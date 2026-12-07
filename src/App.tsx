@@ -2957,6 +2957,13 @@ const LotDashboard = ({
   // colorMode: "status" = cores por disponível/reservado/indisponível; "preco" = cores por faixa de preço
   // A tabela e cores de preços só aparecem na aba Preços (mode === "precos")
   const colorMode: "status" | "preco" = mode === "precos" ? "preco" : "status";
+  // Cores das bolinhas por situação: usa a tabela "coresBolinhas" salva no empreendimento.
+  // Sem tabela, mantém as cores padrão (azul disponível, amarelo reservado, vermelho indisponível/vendido).
+  const coresTabela = {
+    disponivel: (localDev as any)?.coresBolinhas?.disponivel || "#3b82f6",
+    reservado: (localDev as any)?.coresBolinhas?.reservado || "#f59e0b",
+    indisponivel: (localDev as any)?.coresBolinhas?.indisponivel || "#ef4444",
+  };
   const [cardPrecoVisivel, setCardPrecoVisivel] = useState<boolean>(true);
   const [cardPrecoMinimizado, setCardPrecoMinimizado] = useState<boolean>(false);
   const [showCropModal, setShowCropModal] = useState<boolean>(false);
@@ -6131,7 +6138,7 @@ const LotDashboard = ({
         // Aba Preços: preenchimento pela cor da faixa de preço
         // Contorno com cor do status: azul disponível, vermelho vendido, amarelo reservado.
         const corPreco = getCorPorPreco(ponto.quadra, ponto.lote, ponto);
-        mapCtx.fillStyle = corPreco || (indisponivel ? "#ef4444" : reservado ? "#f59e0b" : "#3b82f6");
+        mapCtx.fillStyle = corPreco || (indisponivel ? coresTabela.indisponivel : reservado ? coresTabela.reservado : coresTabela.disponivel);
         mapCtx.shadowColor = 'transparent';
         mapCtx.shadowBlur = 0;
         mapCtx.fill();
@@ -6141,7 +6148,7 @@ const LotDashboard = ({
         mapCtx.stroke();
       } else {
         // Aba Disponíveis: preenchimento do status com contorno branco clássico e sombra sutil
-        mapCtx.fillStyle = indisponivel ? "#ef4444" : reservado ? "#f59e0b" : "#3b82f6";
+        mapCtx.fillStyle = indisponivel ? coresTabela.indisponivel : reservado ? coresTabela.reservado : coresTabela.disponivel;
         mapCtx.shadowColor = 'rgba(0,0,0,0.3)';
         mapCtx.shadowBlur = Math.round(radius * 0.25);
         mapCtx.fill();
@@ -8012,14 +8019,14 @@ const LotDashboard = ({
                   // Preenchimento plano na cor do preço, contorno com a cor do status (azul disponível, vermelho vendido, amarelo reservado)
                   // SEM SOMBRA, desenho plano
                   const corPreco = getCorPorPreco(ponto.quadra, ponto.lote, ponto);
-                  ballBgColor = corPreco || (isVendido ? "#ef4444" : isReservado ? "#f59e0b" : "#3b82f6");
+                  ballBgColor = corPreco || (isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel);
                   ballBorderColor = isVendido ? "#dc2626" : isReservado ? "#d97706" : "#2563eb";
                   borderWidthCalc = ballSize.border;
                   ballBoxShadow = "none";
                 } else {
                   // Regra da Aba Mapa:
                   // Bolinhas azul disponível, vermelho vendido, amarelo reservado com contorno clássico e SEM SOMBRA
-                  ballBgColor = isVendido ? "#ef4444" : isReservado ? "#f59e0b" : "#3b82f6";
+                  ballBgColor = isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel;
                   ballBorderColor = "#ffffff";
                   borderWidthCalc = Math.max(1.5, Math.round(ballSize.border * 0.75));
                   ballBoxShadow = "none";
@@ -9484,8 +9491,8 @@ const LotDashboard = ({
                   const isPrecosModeFS = mode === "precos" || downloadTipoAba === "precos";
                   const corPrecoFS = isPrecosModeFS ? getCorPorPreco(ponto.quadra, ponto.lote, ponto) : null;
                   const ballBgFS = isPrecosModeFS
-                    ? (corPrecoFS || (isVendidoFS ? "#ef4444" : isReservadoFS ? "#f59e0b" : "#3b82f6"))
-                    : (isVendidoFS ? "#ef4444" : isReservadoFS ? "#f59e0b" : "#3b82f6");
+                    ? (corPrecoFS || (isVendidoFS ? coresTabela.indisponivel : isReservadoFS ? coresTabela.reservado : coresTabela.disponivel))
+                    : (isVendidoFS ? coresTabela.indisponivel : isReservadoFS ? coresTabela.reservado : coresTabela.disponivel);
                   const ballBorderFS = isPrecosModeFS
                     ? (isVendidoFS ? "#dc2626" : isReservadoFS ? "#d97706" : "#2563eb")
                     : "#ffffff";
@@ -10003,7 +10010,7 @@ const LotDashboard = ({
               const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
               const isVendido = ponto.status === "indisponivel" || !!venda;
               const isReservado = !isVendido && ponto.status === "reservado";
-              const cor = getCorPorPreco(ponto.quadra, ponto.lote, ponto) || (isVendido ? "#ef4444" : isReservado ? "#f59e0b" : "#3b82f6");
+              const cor = getCorPorPreco(ponto.quadra, ponto.lote, ponto) || (isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel);
               const borderCor = isVendido ? "#dc2626" : isReservado ? "#d97706" : "#2563eb";
               const borderWidthPx = ballSize.border ?? Math.max(2.5, Math.round(ballSize.size * 0.22));
               return (
@@ -10292,9 +10299,9 @@ const LotDashboard = ({
           const totalInd  = todosLotes.filter(l=>l.status==="indisponivel").length;
 
           const statusCfg: Record<string,{label:string;color:string;bg:string;border:string}> = {
-            disponivel:   {label:"Disponível",   color:"#3b82f6", bg:"#eff6ff", border:"#bfdbfe"},
-            reservado:    {label:"Reservado",    color:"#f59e0b", bg:"#fffbeb", border:"#fde68a"},
-            indisponivel: {label:"Indisponível", color:"#ef4444", bg:"#fef2f2", border:"#fecaca"},
+            disponivel:   {label:"Disponível",   color:coresTabela.disponivel, bg:"#eff6ff", border:"#bfdbfe"},
+            reservado:    {label:"Reservado",    color:coresTabela.reservado, bg:"#fffbeb", border:"#fde68a"},
+            indisponivel: {label:"Indisponível", color:coresTabela.indisponivel, bg:"#fef2f2", border:"#fecaca"},
           };
 
           return (
@@ -10331,9 +10338,9 @@ const LotDashboard = ({
               {/* Linha 2: pills status */}
               <div className="flex items-center gap-2 px-3 pb-2 overflow-x-auto" style={{scrollbarWidth:'none'}}>
                 {[
-                  {k:"disponivel",  l:"Disponível",   c:"#3b82f6", bc:"#bfdbfe", bg:"#eff6ff"},
-                  {k:"reservado",   l:"Reservado",    c:"#f59e0b", bc:"#fde68a", bg:"#fffbeb"},
-                  {k:"indisponivel",l:"Indisponível", c:"#ef4444", bc:"#fecaca", bg:"#fef2f2"},
+                  {k:"disponivel",  l:"Disponível",   c:coresTabela.disponivel, bc:"#bfdbfe", bg:"#eff6ff"},
+                  {k:"reservado",   l:"Reservado",    c:coresTabela.reservado, bc:"#fde68a", bg:"#fffbeb"},
+                  {k:"indisponivel",l:"Indisponível", c:coresTabela.indisponivel, bc:"#fecaca", bg:"#fef2f2"},
                 ].map(({k,l,c,bc,bg}) => (
                   <button key={k} onClick={()=>toggleStatusFiltro(k)}
                     className="flex-shrink-0 px-3 py-1.5 rounded-xl text-xs border transition-all whitespace-nowrap"
@@ -11741,7 +11748,7 @@ const LotDashboard = ({
                   </div>
                 )}
                 <div className="flex gap-4">
-                  {([{c:'#3b82f6',l:'Disponível'},{c:'#f59e0b',l:'Reservado'},{c:'#ef4444',l:'Indisponível'}] as any[]).map((i:any) => (
+                  {([{c:coresTabela.disponivel,l:'Disponível'},{c:coresTabela.reservado,l:'Reservado'},{c:coresTabela.indisponivel,l:'Indisponível'}] as any[]).map((i:any) => (
                     <div key={i.l} className="flex items-center gap-1.5">
                       <span className="w-3 h-3 rounded-full flex-shrink-0" style={{background:i.c}}/>
                       <span className="text-xs font-semibold" style={{color:'#475569'}}>{i.l}</span>
