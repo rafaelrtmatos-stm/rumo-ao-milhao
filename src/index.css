@@ -18,6 +18,26 @@
   --text-main: #0f172a;
   --text-muted: #64748b;
   --border-color: #f1f5f9;
+
+  /* ── PADRÃO ÚNICO DE DISTÂNCIAS × CHROME (correção da auditoria de
+     mapas/chrome, 19/12/2026 — regra do Rafael: "padrão tem que ter
+     uma distância"). TODA tela, overlay e modal mede sua relação com
+     o chrome do app por estas constantes, nunca por valores soltos:
+       topo    = altura do header + safe-area-top + respiro (16px)
+       lateral = 16px em tudo
+       abas → conteúdo = 12px
+       rodapé  = altura da barra + safe-area-bottom + respiro (16px)
+     --chrome-fab-clear: distância do topo do FAB (+) até a base da
+     área útil do overlay (barra 64 + vão 12 + FAB 64 = 140px do fim
+     da tela; overlay termina a 64px do fim → 76px) + respiro 16px
+     = 92px de folga de rolagem para o último conteúdo nunca ficar
+     sob o FAB. */
+  --chrome-header-h: 5rem;
+  --chrome-nav-h: 4rem;
+  --chrome-respiro: 1rem;
+  --chrome-lateral: 1rem;
+  --chrome-abas-gap: 0.75rem;
+  --chrome-fab-clear: 5.75rem;
 }
 
 [data-theme='blue-gradient'] {
@@ -234,6 +254,64 @@ img, video, canvas, svg, iframe {
 .app-bottom-nav,
 .app-fab {
   z-index: 50;
+}
+
+/* ── Overlay da tela de mapa de lotes VIVE ABAIXO DO CHROME
+   (correção da auditoria, 19/12/2026 — Achados 4 e 8): antes o
+   overlay era `fixed inset-0` e só o miolo tinha pt-10/pt-11
+   (40/44px), menor que o header (80px): o cabeçalho do overlay
+   (nome, "Mapa de lotes", botão fechar) ficava SOB o header do app,
+   embaçado e não clicável, e a gaveta inferior terminava sob a
+   barra/FAB. Agora a CAIXA do overlay começa exatamente abaixo do
+   header e termina exatamente acima da barra inferior: sobreposição
+   zero, header e barra sempre visíveis e clicáveis, e o cabeçalho
+   do overlay ganha só o respiro padrão por dentro (pt-4 nos
+   componentes). No desktop (≥lg) não há barra inferior: só o topo
+   acompanha o header maior (6rem). */
+.app-map-overlay {
+  top: calc(var(--chrome-header-h) + env(safe-area-inset-top, 0px));
+}
+@media (min-width: 1024px) {
+  .app-map-overlay {
+    top: calc(6rem + env(safe-area-inset-top, 0px));
+  }
+}
+@media (max-width: 1023.98px) {
+  .app-map-overlay {
+    bottom: calc(var(--chrome-nav-h) + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ── Modal do detalhe do empreendimento ("desktop premium") no
+   celular (correção da auditoria — Achados 1, 2, 5 e 6): era
+   `fixed inset-0 z-[100]`, cobria header e barra (a navegação do
+   app sumia; no iPhone o header com blur ainda pintava embaçado
+   por cima do topo do modal) e onde a barra devia estar sobrava só
+   o fundo verde-escuro base da página. No celular o modal passa a
+   viver na MESMA faixa das outras telas: z-30 (abaixo do chrome),
+   com o respiro padrão nos quatro lados — header e barra do app
+   ficam visíveis e clicáveis e o cartão ocupa só a área útil.
+   No desktop nada muda (segue o modal centralizado z-[100]). */
+@media (max-width: 1023.98px) {
+  .app-dev-modal {
+    z-index: 30 !important;
+    padding-top: calc(var(--chrome-header-h) + env(safe-area-inset-top, 0px) + var(--chrome-respiro));
+    padding-bottom: calc(var(--chrome-nav-h) + env(safe-area-inset-bottom, 0px) + var(--chrome-respiro));
+    padding-left: var(--chrome-lateral);
+    padding-right: var(--chrome-lateral);
+  }
+  .app-dev-card {
+    height: 100% !important;
+    max-height: 100% !important;
+  }
+}
+
+/* Folga de rolagem da gaveta inferior do overlay do mapa
+   (correção da auditoria — Achado 7): o último conteúdo da gaveta
+   (estatísticas, botões Imagem/PDF) precisa conseguir rolar até
+   ficar TOTALMENTE acima do FAB (+), não só acima da barra. */
+.app-drawer-scroll {
+  padding-bottom: var(--chrome-fab-clear);
 }
 
 /* Header fixo do shell: desce o conteúdo abaixo do notch e
