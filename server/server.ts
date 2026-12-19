@@ -9,6 +9,7 @@ import { eq, and, ne } from "drizzle-orm";
 import type { RequestHandler } from "express";
 import { localUsersService } from "./localUsersService.js";
 import { createContratosRouter, handleAssinarOgPage } from "./contratosApi.js";
+import { createMonitoramentoRouter } from "./monitoramentoWebhook.js";
 import { supabase } from "./supabase.js";
 import { gerarContratoParceladoPadrao } from "./contratoParceladoPadrao.js";
 import { gerarReciboAVistaPadrao } from "./reciboAVistaPadrao.js";
@@ -560,6 +561,15 @@ app.use(
     return u?.id ? { id: u.id, email: u.email, isAdmin: !!u.isAdmin } : null;
   })
 );
+
+// ============================================================
+// MONITORAMENTO — status + webhook da Evolution API
+// (server/monitoramentoWebhook.ts, também montado na função da
+// Vercel em api/index.ts). O webhook NÃO usa o login do Rumo:
+// valida o próprio segredo (MONITORAMENTO_WEBHOOK_SECRET). Sem a
+// Evolution configurada, o status responde "aguardando_conexao".
+// ============================================================
+app.use("/api", createMonitoramentoRouter());
 
 // Página pública de assinatura com o nome do cliente no título
 // (prévia do WhatsApp). Em dev (Vite) a página é servida pelo

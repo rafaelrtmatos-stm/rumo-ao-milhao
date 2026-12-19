@@ -18,6 +18,7 @@ import { gerarContratoParceladoPadrao } from "../server/contratoParceladoPadrao.
 import { gerarReciboAVistaPadrao } from "../server/reciboAVistaPadrao.js";
 import { localUsersService } from "../server/localUsersService.js";
 import { createContratosRouter, handleAssinarOgPage } from "../server/contratosApi.js";
+import { createMonitoramentoRouter } from "../server/monitoramentoWebhook.js";
 
 const app = express();
 app.use(express.json({ limit: "50mb" }));
@@ -2305,6 +2306,15 @@ app.use(
     return u?.id ? { id: u.id, email: u.email, isAdmin: !!u.isAdmin } : null;
   })
 );
+
+// ============================================================
+// MONITORAMENTO — status + webhook da Evolution API
+// (server/monitoramentoWebhook.ts, também montado no
+// server/server.ts). O webhook NÃO usa o login do Rumo: valida o
+// próprio segredo (MONITORAMENTO_WEBHOOK_SECRET). Sem a Evolution
+// configurada, o status responde "aguardando_conexao".
+// ============================================================
+app.use("/api", createMonitoramentoRouter());
 
 // Página pública de assinatura: injeta o nome do cliente no título
 // (prévia do WhatsApp). Na Vercel, o vercel.json manda /assinar/*

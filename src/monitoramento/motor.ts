@@ -1,0 +1,1042 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Monitoramento — MOTOR DE REGRAS (cérebro, sem WhatsApp e sem banco).
+//
+// Código puro e testável: recebe mensagens de grupo já coletadas (hoje pelos
+// testes; amanhã pelo webhook da Evolution API) e devolve marcações,
+// alertas, estados de lote e ranking, sempre com as evidências (a mensagem
+// original). NENHUMA função aqui envia mensagem, altera o mapa oficial ou
+// libera lote sozinha — quem decide é o administrador.
+//
+// Regras do Rafael que este motor implementa:
+// - Formatos aceitos: "Q15 L06", "QD 15 LT 06", "QUADRA 15 LOTE 06" e variações,
+//   "Lote 4/5 Quadra 34" (vários lotes de uma quadra) e o QUADRA-LOTE solto
+//   ("34-4", "34-5").
+// - Consulta NÃO é reserva/venda.
+// - Resposta citando a mensagem de uma venda é a MESMA venda (dedup por
+//   citação); mensagem apagada/revogada é ignorada.
+// - Para atualização pelo mapa, só valem mensagens DEPOIS do mapa mais
+//   recente: marcação anterior fica no histórico, mas não sobrepõe o mapa
+//   (filtrarMarcacoesAposMapa).
+// - Correção/cancelamento posterior muda o estado preservando o histórico,
+//   sem gerar duplicidade falsa.
+// - Mesmo cliente comprando vários lotes NÃO é duplicidade. Duplicidade é o
+//   mesmo lote marcado para clientes diferentes.
+// - Primeira marcação NÃO prova titularidade nem prioridade: ela só abre a
+//   bolinha amarela (aguardando confirmação no mapa oficial).
+// - Cores: azul = disponível; amarelo = marcado no grupo aguardando
+//   confirmação no mapa oficial; vermelho = confirmado no mapa oficial.
+// - Reserva tem validade CONFIGURÁVEL (horas, dias ou até o fim do dia);
+//   vencida sem cadastro/pagamento vira "reserva vencida — a confirmar" e o
+//   sistema NUNCA libera o lote sozinho.
+// - Ranking: só conta marcação CONFIRMADA no mapa oficial (vermelho) dentro
+//   do prazo configurável (padrão 4h). Se nenhum mapa novo chegou, não pune.
+//   Duplicidade só conta depois de resolvida, para quem ficar com o lote.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type TipoMovimentacao =
+  | "marcacao" // reserva/marcação no grupo
+  | "venda" // venda declarada no grupo
+  | "cancelamento"
+  | "liberacao"
+  | "correcao"
+  | "consulta"
+  | "incompleta" // tem lote, mas falta informação para virar marcação
+  | "outra"; // sem lote ou sem sentido comercial
+
+export type Confianca = "alta" | "media" | "baixa";
+
+export type EstadoMarcacao =
+  | "aguardando_confirmacao"
+  | "confirmada" // mapa oficial confirmou (vermelho)
+  | "cancelada"
+  | "liberada"
+  | "corrigida" // substituída por uma correção posterior
+  | "vencida_a_confirmar"
+  | "lote_livre"; // mapa novo chegou, o prazo passou e o lote NÃO ficou
+  // vermelho: a marcação não se confirmou e o lote está livre de novo
+
+export type TipoAlerta =
+  | "duplicidade"
+  | "lote_indisponivel_marcado"
+  | "venda_sem_confirmacao_mapa"
+  | "mapa_sem_marcacao"
+  | "reserva_vencida"
+  | "baixa_confianca"
+  | "lote_livre";
+
+export interface ConfigMonitoramento {
+  /** Validade da reserva (marcação) antes de virar "vencida — a confirmar". */
+  reservaValidade: { modo: "horas" | "dias" | "fim_do_dia"; valor: number };
+  /** Prazo (horas) para a confirmação no mapa contar no ranking e para o
+   *  alerta "venda no grupo mas o mapa segue disponível". Padrão do Rafael: 4. */
+  prazoConfirmacaoHoras: number;
+}
+
+export const CONFIG_PADRAO: ConfigMonitoramento = {
+  reservaValidade: { modo: "horas", valor: 48 },
+  prazoConfirmacaoHoras: 4,
+};
+
+export const COR_BOLINHA = {
+  azul: "#2563eb",
+  amarelo: "#f59e0b",
+  vermelho: "#dc2626",
+} as const;
+export type CorBolinha = keyof typeof COR_BOLINHA;
+
+/** Ponto do mapa oficial (mesmo formato de mapaPontos / bolinhas.json). */
+export interface PontoOficial {
+  quadra: string;
+  lote: string;
+  status: string; // disponivel | reservado | indisponivel | vendido | bloqueado
+  xPercent: number;
+  yPercent: number;
+}
+
+export interface MensagemEntrada {
+  /** ID único da mensagem no WhatsApp — nunca processar duas vezes. */
+  id: string;
+  grupoId: string;
+  remetenteNome?: string;
+  remetenteJid?: string;
+  texto: string;
+  dataHora: Date | string;
+  /** ID da mensagem citada, quando esta é uma RESPOSTA (reply) a outra.
+   *  Resposta citando uma mensagem que já virou marcação é a MESMA
+   *  venda/marcação — não conta duas vezes (regra do comando do Rafael). */
+  citadaId?: string;
+  /** Mensagem apagada/revogada no grupo: é ignorada por completo. */
+  apagada?: boolean;
+}
+
+export interface Marcacao {
+  id: string; // = id da mensagem de origem
+  mensagemId: string;
+  grupoId: string;
+  corretorNome: string;
+  corretorJid?: string;
+  clienteNome: string | null;
+  quadra: string;
+  lote: string;
+  /** Chave normalizada "quadra-lote" com números sem zero à esquerda. */
+  chave: string;
+  tipo: "marcacao" | "venda";
+  confianca: Confianca;
+  /** Mensagem original, guardada como evidência. */
+  textoOriginal: string;
+  dataHora: Date;
+  estado: EstadoMarcacao;
+  /** Quando a reserva vence (só para tipo "marcacao"). */
+  expiraEm: Date | null;
+  /** Quando o mapa oficial confirmou (preenchido no cruzamento). */
+  confirmadaEm: Date | null;
+  /** Cadastro/pagamento localizado — reserva vencida com cadastro não alerta. */
+  temCadastro: boolean;
+  /** ID da marcação que esta correção substituiu, quando houver. */
+  corrigeId?: string;
+}
+
+export interface AlertaGerado {
+  tipo: TipoAlerta;
+  chave: string;
+  quadra: string;
+  lote: string;
+  /** Resumo neutro, em terceira pessoa (padrão aprovado pelo Rafael). */
+  resumo: string;
+  marcacaoIds: string[];
+  /** Textos originais das mensagens envolvidas (prova). */
+  evidencias: string[];
+  criadoEm: Date;
+}
+
+export interface EstadoLote {
+  chave: string;
+  quadra: string;
+  lote: string;
+  statusMapa: string | null;
+  corBolinha: CorBolinha;
+  corHex: string;
+  marcacoesAtivas: Marcacao[];
+}
+
+// ── Normalização ────────────────────────────────────────────────────────────
+
+export function normalizarTexto(texto: string): string {
+  return (texto || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function chaveLote(quadra: string | number, lote: string | number): string {
+  const q = parseInt(String(quadra), 10);
+  const l = parseInt(String(lote), 10);
+  return `${Number.isNaN(q) ? quadra : q}-${Number.isNaN(l) ? lote : l}`;
+}
+
+function horaCurta(d: Date): string {
+  const h = String(d.getHours()).padStart(2, "0");
+  const m = String(d.getMinutes()).padStart(2, "0");
+  return `${h}h${m}`;
+}
+
+function dataCurta(d: Date): string {
+  return `${d.getDate()}/${d.getMonth() + 1} às ${horaCurta(d)}`;
+}
+
+function intervaloTexto(a: Date, b: Date): string {
+  const min = Math.max(0, Math.round((b.getTime() - a.getTime()) / 60000));
+  if (min < 60) return `${min} minuto${min === 1 ? "" : "s"} depois`;
+  const horas = Math.floor(min / 60);
+  const resto = min % 60;
+  if (horas < 24) {
+    return resto > 0
+      ? `${horas} hora${horas === 1 ? "" : "s"} e ${resto} minuto${resto === 1 ? "" : "s"} depois`
+      : `${horas} hora${horas === 1 ? "" : "s"} depois`;
+  }
+  const dias = Math.floor(horas / 24);
+  return `${dias} dia${dias === 1 ? "" : "s"} depois`;
+}
+
+// ── Extração de quadra/lote ─────────────────────────────────────────────────
+
+export function extrairQuadraLote(
+  texto: string
+): { quadra: string; lote: string } | null {
+  const t = normalizarTexto(texto);
+  const padroes: RegExp[] = [
+    /QUADRA\s*(\d{1,3})\s*[,;]?\s*LOTE\s*(\d{1,3})/,
+    /\bQD\.?\s*(\d{1,3})\s*[,;]?\s*LT\.?\s*(\d{1,3})/,
+    /\bQ\.?\s*(\d{1,3})\s*[,;]?\s*L\.?\s*(\d{1,3})\b/,
+  ];
+  for (const re of padroes) {
+    const m = t.match(re);
+    if (m) return { quadra: m[1], lote: m[2] };
+  }
+  // Ordem invertida: "LOTE 06 QUADRA 15" / "LOTE 06 DA QUADRA 15".
+  const inv = t.match(/LOTE\s*(\d{1,3})\s*(?:DA\s+)?QUADRA\s*(\d{1,3})/);
+  if (inv) return { quadra: inv[2], lote: inv[1] };
+  return null;
+}
+
+/**
+ * Extrai TODOS os lotes citados na mensagem (uma mensagem pode marcar
+ * vários lotes de uma vez). Formatos:
+ * - os clássicos de extrairQuadraLote ("Q15 L06", "QUADRA 15 LOTE 06"...);
+ * - "Lote 4/5 Quadra 34" → quadra 34, lotes 4 e 5 (vários lotes, 1 quadra);
+ * - formato QUADRA-LOTE solto: "34-4", "34-5" (todos os pares do texto).
+ * O formato QUADRA-LOTE solto só é tentado quando nenhum padrão explícito
+ * QUADRA/LOTE aparece — é a convenção dos grupos ("Lote 4/5 Quadra 34"
+ * equivale a 34-4 e 34-5).
+ */
+export function extrairLotes(
+  texto: string
+): { quadra: string; lote: string }[] {
+  const t = normalizarTexto(texto);
+
+  // Vários lotes de uma quadra: "LOTE 4/5 QUADRA 34" / "LOTES 4/5/6 QUADRA 34".
+  const multi = t.match(
+    /LOTES?\s+(\d{1,3}(?:\s*\/\s*\d{1,3})+)\s+(?:DA\s+)?QUADRA\s+(\d{1,3})/
+  );
+  if (multi) {
+    return multi[1]
+      .split("/")
+      .map((l) => ({ quadra: multi[2], lote: l.trim() }));
+  }
+
+  const unico = extrairQuadraLote(texto);
+  if (unico) return [unico];
+
+  // QUADRA-LOTE solto: todos os pares "34-4" do texto, sem repetir.
+  const pares = [...t.matchAll(/\b(\d{1,3})-(\d{1,3})\b/g)];
+  const vistos = new Set<string>();
+  const saida: { quadra: string; lote: string }[] = [];
+  for (const p of pares) {
+    const k = `${p[1]}-${p[2]}`;
+    if (!vistos.has(k)) {
+      vistos.add(k);
+      saida.push({ quadra: p[1], lote: p[2] });
+    }
+  }
+  return saida;
+}
+
+// ── Extração do cliente ─────────────────────────────────────────────────────
+
+const CLIENTE_BLOQUEADOS = new Set([
+  "MIM", "HOJE", "AMANHA", "ONTEM", "FAVOR", "CLIENTE", "GRUPO", "MAPA",
+  "ELE", "ELA", "ISSO", "ESSE", "ESSA", "AQUI", "AGORA", "DEPOIS",
+  "LOTE", "QUADRA", "CEDO", "TARDE", "NOITE", "POR",
+]);
+
+function capitalizarNome(bruto: string): string {
+  return bruto
+    .toLowerCase()
+    .replace(/(^|\s)([a-zà-ú])/g, (_s, ini: string, ch: string) => ini + ch.toUpperCase());
+}
+
+function limparNomeCapturado(bruto: string): string | null {
+  // Corta o nome na primeira palavra bloqueada (ex.: "CARLOS HOJE CEDO").
+  const palavras = bruto.split(" ").filter(Boolean);
+  const uteis: string[] = [];
+  for (const p of palavras) {
+    if (CLIENTE_BLOQUEADOS.has(p)) {
+      if (uteis.length === 0) return null;
+      break;
+    }
+    uteis.push(p);
+  }
+  if (uteis.length === 0) return null;
+  return capitalizarNome(uteis.join(" "));
+}
+
+export function extrairCliente(texto: string): string | null {
+  const original = (texto || "").replace(/\s+/g, " ").trim();
+
+  // 1) Rótulo explícito: "Cliente: Carlos Silva".
+  const mRotulo = original.match(
+    /(?:cliente|comprador|nome)\s*[:\-]\s*([A-ZÀ-Ú][a-zà-ú]+(?:\s+(?:de\s+|da\s+|do\s+)?[A-ZÀ-Ú][a-zà-ú]+){0,2})/i
+  );
+  if (mRotulo) {
+    const nome = limparNomeCapturado(normalizarTexto(mRotulo[1]));
+    if (nome) return nome;
+  }
+
+  // 2) "para (o/a) (cliente) Nome" sobre o texto normalizado (maiúsculas,
+  //    sem acento), exigindo palavras de 2+ letras para não capturar o "Q"
+  //    de "Q16" nem pedaços da frase seguinte.
+  const t = normalizarTexto(original);
+  const mPara = t.match(
+    /PARA\s+(?:O\s+|A\s+)?(?:CLIENTE\s+)?([A-Z]{2,}(?:\s+(?:DE\s+|DA\s+|DO\s+|DOS\s+|DAS\s+)?[A-Z]{2,}){0,2})/
+  );
+  if (mPara) {
+    const nome = limparNomeCapturado(mPara[1]);
+    if (nome) return nome;
+  }
+  return null;
+}
+
+// ── Classificação do tipo de movimentação ───────────────────────────────────
+
+export interface Classificacao {
+  tipo: TipoMovimentacao;
+  confianca: Confianca;
+  /** Primeiro lote citado (compatibilidade); a lista completa vai em `lotes`. */
+  quadra: string | null;
+  lote: string | null;
+  /** Todos os lotes citados na mensagem (pode ser mais de um). */
+  lotes: { quadra: string; lote: string }[];
+  clienteNome: string | null;
+  motivo: string;
+}
+
+export function classificarMensagem(texto: string): Classificacao {
+  const t = normalizarTexto(texto);
+  const lotes = extrairLotes(texto);
+  const ql = lotes[0] ?? null;
+  const cliente = extrairCliente(texto);
+  const base = {
+    quadra: ql?.quadra ?? null,
+    lote: ql?.lote ?? null,
+    lotes,
+    clienteNome: cliente,
+  };
+
+  if (!ql) {
+    // Correção pode vir sem lote novo (ex.: só troca o nome do cliente).
+    if (/CORRECAO|CORRIGINDO|RETIFIC|NA VERDADE|ERRATA|CORRIGE\b/.test(t)) {
+      return {
+        ...base,
+        tipo: "correcao",
+        confianca: "media",
+        motivo: "Correção sem lote novo citado — vale para a marcação vigente do corretor.",
+      };
+    }
+    return {
+      ...base,
+      tipo: "outra",
+      confianca: "baixa",
+      motivo: "Sem quadra/lote identificável na mensagem.",
+    };
+  }
+
+  const temVerboVenda =
+    /VENDID|VENDA FECHADA|FECHOU|COMPROU|CADASTRO (ENVIADO|FEITO|PRONTO)/.test(t);
+  const temVerboMarcacao = /RESERV|MARCAD|MARQUEI|SEGURA|BLOQUEI/.test(t);
+
+  if (/CANCELAD|CANCELEI|CANCELA\b|DESISTI|DESISTEN/.test(t)) {
+    return { ...base, tipo: "cancelamento", confianca: "alta", motivo: "Palavra de cancelamento/desistência." };
+  }
+  if (/LIBERAD|LIBEREI|LIBERA\b|DISPONIVEL NOVAMENTE|VOLTOU PARA (O MAPA|VENDA)/.test(t)) {
+    return { ...base, tipo: "liberacao", confianca: "alta", motivo: "Palavra de liberação." };
+  }
+  if (/CORRECAO|CORRIGINDO|RETIFIC|NA VERDADE|ERRATA|CORRIGE\b/.test(t)) {
+    return { ...base, tipo: "correcao", confianca: "alta", motivo: "Palavra de correção." };
+  }
+  // Consulta: pergunta sobre disponibilidade, sem verbo de venda/marcação.
+  const pareceConsulta =
+    /DISPONIVEL\s*\?|TEM (O |A )?(LOTE|QUADRA|ALGUM)|ALGUEM TEM|CONSULT|DISPONIBILIDADE|AINDA TEM|SOBROU ALGUM/.test(t) ||
+    (t.includes("?") && /DISPONIVEL|TEM\b|LIVRE/.test(t));
+  if (pareceConsulta && !temVerboVenda && !temVerboMarcacao) {
+    return { ...base, tipo: "consulta", confianca: "alta", motivo: "Pergunta de disponibilidade — consulta não é reserva nem venda." };
+  }
+  if (temVerboVenda) {
+    return {
+      ...base,
+      tipo: "venda",
+      confianca: cliente ? "alta" : "media",
+      motivo: "Verbo de venda/cadastro na mensagem.",
+    };
+  }
+  if (temVerboMarcacao) {
+    return {
+      ...base,
+      tipo: "marcacao",
+      confianca: cliente ? "alta" : "media",
+      motivo: "Verbo de reserva/marcação na mensagem.",
+    };
+  }
+  if (cliente) {
+    return {
+      ...base,
+      tipo: "marcacao",
+      confianca: "media",
+      motivo: "Quadra/lote e cliente citados, sem verbo explícito — tratado como marcação a confirmar.",
+    };
+  }
+  return {
+    ...base,
+    tipo: "incompleta",
+    confianca: "baixa",
+    motivo: "Só quadra/lote, sem verbo nem cliente — informação incompleta, vai para conferência.",
+  };
+}
+
+// ── Validade da reserva ─────────────────────────────────────────────────────
+
+export function calcularExpiracao(
+  dataMarcacao: Date,
+  config: ConfigMonitoramento
+): Date {
+  const { modo, valor } = config.reservaValidade;
+  const d = new Date(dataMarcacao);
+  if (modo === "horas") return new Date(d.getTime() + valor * 3600_000);
+  if (modo === "dias") return new Date(d.getTime() + valor * 24 * 3600_000);
+  // fim_do_dia: vence às 23:59:59 do dia da marcação (+ dias extras, se valor > 0)
+  const fim = new Date(d);
+  fim.setDate(fim.getDate() + Math.max(0, valor));
+  fim.setHours(23, 59, 59, 999);
+  return fim;
+}
+
+// ── Processamento de mensagens (histórico preservado) ───────────────────────
+
+export interface ResultadoProcessamento {
+  /** Todas as marcações já vistas, inclusive canceladas/corrigidas (histórico). */
+  marcacoes: Marcacao[];
+  /** Só as vigentes (aguardando confirmação, confirmadas ou vencidas a confirmar). */
+  ativas: Marcacao[];
+  consultas: Classificacao[];
+  incompletas: Classificacao[];
+  /** IDs repetidos ignorados (nunca processar a mesma mensagem 2x). */
+  ignoradasDuplicadas: number;
+  /** Respostas citando uma mensagem que já virou marcação: são a MESMA
+   *  venda/marcação, ignoradas para não contar duas vezes. */
+  ignoradasPorCitacao: number;
+  /** Mensagens apagadas/revogadas ignoradas. */
+  ignoradasApagadas: number;
+  /** Leituras de baixa confiança que pedem conferência humana. */
+  baixaConfianca: { mensagem: MensagemEntrada; classificacao: Classificacao }[];
+}
+
+export function processarMensagens(
+  mensagens: MensagemEntrada[],
+  config: ConfigMonitoramento = CONFIG_PADRAO
+): ResultadoProcessamento {
+  const ordenadas = [...mensagens].sort(
+    (a, b) => new Date(a.dataHora).getTime() - new Date(b.dataHora).getTime()
+  );
+  const idsVistos = new Set<string>();
+  /** IDs de mensagens que de fato viraram marcação (base do dedup por citação). */
+  const idsQueViraramMarcacao = new Set<string>();
+  const marcacoes: Marcacao[] = [];
+  const consultas: Classificacao[] = [];
+  const incompletas: Classificacao[] = [];
+  const baixaConfianca: ResultadoProcessamento["baixaConfianca"] = [];
+  let ignoradasDuplicadas = 0;
+  let ignoradasPorCitacao = 0;
+  let ignoradasApagadas = 0;
+
+  const ativasDaChave = (chave: string) =>
+    marcacoes.filter(
+      (m) =>
+        m.chave === chave &&
+        (m.estado === "aguardando_confirmacao" || m.estado === "vencida_a_confirmar")
+    );
+
+  for (const msg of ordenadas) {
+    if (idsVistos.has(msg.id)) {
+      ignoradasDuplicadas++;
+      continue;
+    }
+    idsVistos.add(msg.id);
+
+    // Mensagem apagada/revogada no grupo: ignora por completo.
+    if (msg.apagada) {
+      ignoradasApagadas++;
+      continue;
+    }
+    // Resposta citando uma mensagem que já virou marcação é a MESMA
+    // venda/marcação — não conta duas vezes (regra do comando do Rafael).
+    if (msg.citadaId && idsQueViraramMarcacao.has(msg.citadaId)) {
+      ignoradasPorCitacao++;
+      continue;
+    }
+
+    const c = classificarMensagem(msg.texto);
+    const dataHora = new Date(msg.dataHora);
+    const corretorNome = msg.remetenteNome || "Corretor não identificado";
+
+    if (c.tipo === "consulta") {
+      consultas.push(c);
+      continue;
+    }
+    if (c.tipo === "incompleta" || c.tipo === "outra") {
+      incompletas.push(c);
+      if (c.tipo === "incompleta") baixaConfianca.push({ mensagem: msg, classificacao: c });
+      continue;
+    }
+    if (c.tipo === "correcao" && (!c.quadra || !c.lote)) {
+      // Correção sem lote novo (ex.: só trocou o nome do cliente): atualiza
+      // a marcação vigente mais recente do mesmo corretor, sem criar outra.
+      const minha = [...marcacoes]
+        .reverse()
+        .find(
+          (m) =>
+            normalizarTexto(m.corretorNome) === normalizarTexto(corretorNome) &&
+            (m.estado === "aguardando_confirmacao" || m.estado === "vencida_a_confirmar")
+        );
+      if (minha && c.clienteNome) minha.clienteNome = c.clienteNome;
+      continue;
+    }
+    if (c.lotes.length === 0) continue;
+
+    if (c.tipo === "cancelamento" || c.tipo === "liberacao") {
+      // Altera o estado da marcação vigente de CADA lote citado (a do
+      // cliente citado, se houver; senão a mais recente), PRESERVANDO o
+      // histórico.
+      for (const item of c.lotes) {
+        const candidatas = ativasDaChave(chaveLote(item.quadra, item.lote));
+        const alvo =
+          (c.clienteNome &&
+            candidatas.find(
+              (m) => normalizarTexto(m.clienteNome || "") === normalizarTexto(c.clienteNome || "")
+            )) ||
+          candidatas[candidatas.length - 1];
+        if (alvo) alvo.estado = c.tipo === "cancelamento" ? "cancelada" : "liberada";
+      }
+      continue;
+    }
+
+    if (c.tipo === "correcao") {
+      // Correção do MESMO corretor: a marcação vigente dele é substituída
+      // (fica no histórico como "corrigida"), sem duplicidade falsa. A
+      // correção pode mudar o LOTE — por isso, no primeiro lote, se não há
+      // vigente dele nesta chave, vale a vigente mais recente dele em
+      // qualquer lote do grupo.
+      c.lotes.forEach((item, idx) => {
+        const chaveItem = chaveLote(item.quadra, item.lote);
+        const minhas = ativasDaChave(chaveItem).filter(
+          (m) => normalizarTexto(m.corretorNome) === normalizarTexto(corretorNome)
+        );
+        let anterior = minhas[minhas.length - 1];
+        if (!anterior && idx === 0) {
+          anterior = [...marcacoes]
+            .reverse()
+            .find(
+              (m) =>
+                normalizarTexto(m.corretorNome) === normalizarTexto(corretorNome) &&
+                (m.estado === "aguardando_confirmacao" || m.estado === "vencida_a_confirmar")
+            );
+        }
+        if (anterior) anterior.estado = "corrigida";
+        marcacoes.push({
+          id: idx === 0 ? msg.id : `${msg.id}:${chaveItem}`,
+          mensagemId: msg.id,
+          grupoId: msg.grupoId,
+          corretorNome,
+          corretorJid: msg.remetenteJid,
+          clienteNome: c.clienteNome ?? anterior?.clienteNome ?? null,
+          quadra: item.quadra,
+          lote: item.lote,
+          chave: chaveItem,
+          tipo: "marcacao",
+          confianca: c.confianca,
+          textoOriginal: msg.texto,
+          dataHora,
+          estado: "aguardando_confirmacao",
+          expiraEm: calcularExpiracao(dataHora, config),
+          confirmadaEm: null,
+          temCadastro: false,
+          corrigeId: anterior?.id,
+        });
+      });
+      idsQueViraramMarcacao.add(msg.id);
+      continue;
+    }
+
+    // marcacao | venda — UMA marcação por lote citado (a mensagem pode
+    // citar vários: "Lote 4/5 Quadra 34"). A primeira usa o ID da
+    // mensagem; as demais usam "id:chave" (mensagemId segue o da origem).
+    c.lotes.forEach((item, idx) => {
+      const chaveItem = chaveLote(item.quadra, item.lote);
+      marcacoes.push({
+        id: idx === 0 ? msg.id : `${msg.id}:${chaveItem}`,
+        mensagemId: msg.id,
+        grupoId: msg.grupoId,
+        corretorNome,
+        corretorJid: msg.remetenteJid,
+        clienteNome: c.clienteNome,
+        quadra: item.quadra,
+        lote: item.lote,
+        chave: chaveItem,
+        tipo: c.tipo as "marcacao" | "venda",
+        confianca: c.confianca,
+        textoOriginal: msg.texto,
+        dataHora,
+        estado: "aguardando_confirmacao",
+        expiraEm: c.tipo === "marcacao" ? calcularExpiracao(dataHora, config) : null,
+        confirmadaEm: null,
+        temCadastro: c.tipo === "venda",
+      });
+    });
+    idsQueViraramMarcacao.add(msg.id);
+    if (c.confianca === "baixa") baixaConfianca.push({ mensagem: msg, classificacao: c });
+  }
+
+  const ativas = marcacoes.filter(
+    (m) =>
+      m.estado === "aguardando_confirmacao" ||
+      m.estado === "confirmada" ||
+      m.estado === "vencida_a_confirmar"
+  );
+  return {
+    marcacoes,
+    ativas,
+    consultas,
+    incompletas,
+    ignoradasDuplicadas,
+    ignoradasPorCitacao,
+    ignoradasApagadas,
+    baixaConfianca,
+  };
+}
+
+/**
+ * Regra do comando do Rafael: para efeito de ATUALIZAÇÃO pelo mapa, só
+ * valem mensagens enviadas DEPOIS do mapa mais recente. Marcação anterior
+ * ao último mapa fica no histórico, mas NÃO sobrepõe o mapa — no
+ * cruzamento, o mapa mais novo prevalece.
+ */
+export function filtrarMarcacoesAposMapa(
+  marcacoes: Marcacao[],
+  mapaMaisRecenteEm: Date
+): Marcacao[] {
+  const corte = mapaMaisRecenteEm.getTime();
+  return marcacoes.filter((m) => m.dataHora.getTime() > corte);
+}
+
+// ── Resumo neutro de duplicidade (terceira pessoa, padrão aprovado) ─────────
+
+export function resumoDuplicidade(a: Marcacao, b: Marcacao): string {
+  const [primeira, segunda] = a.dataHora <= b.dataHora ? [a, b] : [b, a];
+  const clienteA = primeira.clienteNome || "cliente não informado";
+  const clienteB = segunda.clienteNome || "cliente não informado";
+  return (
+    `${primeira.corretorNome} marcou a Quadra ${primeira.quadra}, Lote ${primeira.lote} ` +
+    `para ${clienteA} às ${horaCurta(primeira.dataHora)}. ` +
+    `${intervaloTexto(primeira.dataHora, segunda.dataHora)}, ${segunda.corretorNome} ` +
+    `marcou o mesmo lote para ${clienteB}, às ${horaCurta(segunda.dataHora)}.`
+  );
+}
+
+// ── LOTE LIVRE: marcação que o mapa oficial não confirmou ──────────────────
+//
+// Regra do Rafael (ampliada em 19/12/2026): lote MARCADO no grupo (amarelo,
+// aguardando confirmação) + o prazo de confirmação (padrão 4h, configurável)
+// VENCE + o lote continua LIVRE no mapa oficial mais recente → a marcação
+// não se confirmou: LOTE LIVRE (a bolinha volta a disponível/azul e a
+// marcação não conta no ranking). Vale nos DOIS cenários:
+//   (a) "mapa_novo"     — chegou mapa novo depois da marcação e o lote não
+//                         ficou vermelho nele;
+//   (b) "sem_mapa_novo" — nenhum mapa novo chegou desde a marcação, o prazo
+//                         venceu e o lote segue livre no último mapa.
+// Antes do prazo vencer: sem alerta (é o tempo do cronômetro na tela).
+// Se o lote ficar vermelho dentro do prazo: confirma, sem alerta.
+// Vale só para MARCAÇÃO/reserva (tipo "marcacao"): uma VENDA declarada no
+// grupo não é liberada sozinha pelo sistema — ela segue gerando o alerta
+// "venda_sem_confirmacao_mapa" para decisão humana. E uma reserva cuja
+// VALIDADE venceu primeiro vira "vencida_a_confirmar" (decisão humana)
+// antes desta regra ser avaliada — precedência definida no cruzarComMapa.
+
+export interface EntradaLoteLivre {
+  marcacao: Marcacao;
+  /** Quando a versão mais recente do mapa oficial chegou; null = sem registro de mapa novo. */
+  mapaNovoEm: Date | null;
+  /** Status do lote no mapa oficial mais recente (null = não consta/não lido). */
+  statusNoMapaNovo: string | null;
+  config?: ConfigMonitoramento;
+  agora?: Date;
+}
+
+export interface AvaliacaoLoteLivre {
+  loteLivre: boolean;
+  /** Qual cenário disparou (ou null quando não disparou). */
+  base: "mapa_novo" | "sem_mapa_novo" | null;
+  /** Explicação curta da decisão (para log, teste e conferência). */
+  motivo: string;
+}
+
+export function avaliarLoteLivre(entrada: EntradaLoteLivre): AvaliacaoLoteLivre {
+  const config = entrada.config ?? CONFIG_PADRAO;
+  const agora = entrada.agora ?? new Date();
+  const m = entrada.marcacao;
+  if (m.tipo !== "marcacao") {
+    return { loteLivre: false, base: null, motivo: "venda declarada não é liberada automaticamente" };
+  }
+  if (m.estado !== "aguardando_confirmacao") {
+    return {
+      loteLivre: false,
+      base: null,
+      motivo: `marcação não está aguardando confirmação (estado: ${m.estado})`,
+    };
+  }
+  if (statusEhVermelho(entrada.statusNoMapaNovo)) {
+    return {
+      loteLivre: false,
+      base: null,
+      motivo: "o lote está vermelho no mapa oficial mais recente — marcação confirmada",
+    };
+  }
+  const prazoMs = config.prazoConfirmacaoHoras * 3600_000;
+  if (agora.getTime() < m.dataHora.getTime() + prazoMs) {
+    return { loteLivre: false, base: null, motivo: "o prazo de confirmação ainda não venceu" };
+  }
+  const mapaPosterior =
+    !!entrada.mapaNovoEm && entrada.mapaNovoEm.getTime() > m.dataHora.getTime();
+  return mapaPosterior
+    ? {
+        loteLivre: true,
+        base: "mapa_novo",
+        motivo: "mapa novo posterior à marcação, prazo vencido e lote não ficou vermelho",
+      }
+    : {
+        loteLivre: true,
+        base: "sem_mapa_novo",
+        motivo: "nenhum mapa novo desde a marcação, prazo vencido e lote segue livre",
+      };
+}
+
+// ── Cruzamento com o mapa oficial ───────────────────────────────────────────
+
+export interface OpcoesCruzamento {
+  /** Pontos da versão ANTERIOR do mapa (para saber o que já era vermelho). */
+  pontosAnteriores?: PontoOficial[];
+  /** Quando a versão atual do mapa foi gerada/aprovada. Sem mapa novo,
+   *  nenhum alerta de prazo é gerado (não pune quem marcou). */
+  ultimaVersaoMapaEm?: Date | null;
+  agora?: Date;
+}
+
+const STATUS_VERMELHO = new Set(["indisponivel", "vendido", "bloqueado"]);
+
+export function statusEhVermelho(status: string | null | undefined): boolean {
+  return !!status && STATUS_VERMELHO.has(normalizarTexto(status).toLowerCase());
+}
+
+export interface ResultadoCruzamento {
+  estados: EstadoLote[];
+  alertas: AlertaGerado[];
+  /** Marcações com o estado atualizado (confirmada/vencida) — mesmas refs. */
+  marcacoes: Marcacao[];
+}
+
+export function cruzarComMapa(
+  marcacoes: Marcacao[],
+  pontos: PontoOficial[],
+  config: ConfigMonitoramento = CONFIG_PADRAO,
+  opcoes: OpcoesCruzamento = {}
+): ResultadoCruzamento {
+  const agora = opcoes.agora ?? new Date();
+  const mapaAtual = new Map<string, PontoOficial>();
+  for (const p of pontos) mapaAtual.set(chaveLote(p.quadra, p.lote), p);
+  const mapaAnterior = new Map<string, PontoOficial>();
+  for (const p of opcoes.pontosAnteriores ?? []) {
+    mapaAnterior.set(chaveLote(p.quadra, p.lote), p);
+  }
+
+  const ativas = marcacoes.filter(
+    (m) =>
+      m.estado === "aguardando_confirmacao" ||
+      m.estado === "confirmada" ||
+      m.estado === "vencida_a_confirmar"
+  );
+  const porChave = new Map<string, Marcacao[]>();
+  for (const m of ativas) {
+    const lista = porChave.get(m.chave) ?? [];
+    lista.push(m);
+    porChave.set(m.chave, lista);
+  }
+
+  const alertas: AlertaGerado[] = [];
+
+  // 1) Confirmação no mapa, vencimento de reserva e alertas por marcação.
+  for (const m of ativas) {
+    const ponto = mapaAtual.get(m.chave);
+    const vermelho = statusEhVermelho(ponto?.status);
+    const anterior = mapaAnterior.get(m.chave);
+    const jaEraVermelho = !!anterior && statusEhVermelho(anterior.status);
+    // Só confirma a marcação se o vermelho é NOVO: se o lote já era
+    // vermelho na versão anterior, aquele vermelho não confirma nada —
+    // é o alerta "lote indisponível marcado de novo" (mais abaixo).
+    if (vermelho && !jaEraVermelho && m.estado !== "confirmada") {
+      m.estado = "confirmada";
+      m.confirmadaEm = opcoes.ultimaVersaoMapaEm ?? null;
+    }
+    // Reserva vencida: só vira "a confirmar" — NUNCA libera sozinha.
+    // Avaliada ANTES do lote livre: se a validade da reserva venceu
+    // primeiro, o caso é de decisão humana (vencida_a_confirmar) e a
+    // regra do lote livre nem é aplicada (ela exige "aguardando").
+    if (
+      m.tipo === "marcacao" &&
+      m.estado === "aguardando_confirmacao" &&
+      m.expiraEm &&
+      agora.getTime() > m.expiraEm.getTime() &&
+      !m.temCadastro
+    ) {
+      m.estado = "vencida_a_confirmar";
+      alertas.push({
+        tipo: "reserva_vencida",
+        chave: m.chave,
+        quadra: m.quadra,
+        lote: m.lote,
+        resumo:
+          `${m.corretorNome} marcou a Quadra ${m.quadra}, Lote ${m.lote}` +
+          `${m.clienteNome ? ` para ${m.clienteNome}` : ""} às ${horaCurta(m.dataHora)} ` +
+          `e a reserva passou da validade configurada sem cadastro confirmado. ` +
+          `O lote segue marcado como "reserva vencida — a confirmar"; nada foi liberado automaticamente.`,
+        marcacaoIds: [m.id],
+        evidencias: [m.textoOriginal],
+        criadoEm: agora,
+      });
+    }
+    // LOTE LIVRE: prazo de confirmação vencido + lote segue LIVRE no mapa
+    // oficial mais recente → a marcação não se confirmou, nos dois
+    // cenários da regra (mapa novo sem vermelho, ou nenhum mapa novo).
+    // Ela sai do estado "aguardando" (a bolinha volta a azul na seção 4,
+    // porque a marcação liberada não entra nas ativas do lote) e NÃO
+    // conta no ranking (nunca ganha confirmadaEm). Tem precedência sobre
+    // o alerta genérico de "venda sem confirmação" para o mesmo caso.
+    const avalLivre = avaliarLoteLivre({
+      marcacao: m,
+      mapaNovoEm: opcoes.ultimaVersaoMapaEm ?? null,
+      statusNoMapaNovo: ponto?.status ?? null,
+      config,
+      agora,
+    });
+    if (avalLivre.loteLivre) {
+      m.estado = "lote_livre";
+      const baseTexto =
+        avalLivre.base === "mapa_novo"
+          ? `O mapa oficial foi atualizado em ${dataCurta(opcoes.ultimaVersaoMapaEm!)} e, passado o prazo ` +
+            `de ${config.prazoConfirmacaoHoras}h, o lote não ficou vermelho`
+          : `Nenhum mapa novo chegou desde a marcação` +
+            `${opcoes.ultimaVersaoMapaEm ? ` (o mapa oficial mais recente é de ${dataCurta(opcoes.ultimaVersaoMapaEm)})` : ""}` +
+            ` e, passado o prazo de ${config.prazoConfirmacaoHoras}h, o lote segue livre`;
+      alertas.push({
+        tipo: "lote_livre",
+        chave: m.chave,
+        quadra: m.quadra,
+        lote: m.lote,
+        resumo:
+          `${m.corretorNome} marcou a Quadra ${m.quadra}, Lote ${m.lote}` +
+          `${m.clienteNome ? ` para ${m.clienteNome}` : ""} às ${horaCurta(m.dataHora)}. ` +
+          `${baseTexto}: a marcação não se confirmou e o lote está livre de novo.`,
+        marcacaoIds: [m.id],
+        evidencias: [m.textoOriginal],
+        criadoEm: agora,
+      });
+    }
+    // Lote que JÁ era vermelho na versão anterior marcado de novo.
+    if (jaEraVermelho) {
+      alertas.push({
+        tipo: "lote_indisponivel_marcado",
+        chave: m.chave,
+        quadra: m.quadra,
+        lote: m.lote,
+        resumo:
+          `${m.corretorNome} marcou a Quadra ${m.quadra}, Lote ${m.lote}` +
+          `${m.clienteNome ? ` para ${m.clienteNome}` : ""} às ${horaCurta(m.dataHora)}, ` +
+          `mas esse lote já constava como indisponível na versão anterior do mapa oficial.`,
+        marcacaoIds: [m.id],
+        evidencias: [m.textoOriginal],
+        criadoEm: agora,
+      });
+    }
+    // Venda/marcação antiga + mapa NOVO chegou e o lote segue disponível.
+    // (Quando o caso já virou LOTE LIVRE, este alerta não se repete.)
+    if (
+      !avalLivre.loteLivre &&
+      opcoes.ultimaVersaoMapaEm &&
+      ponto &&
+      !statusEhVermelho(ponto.status) &&
+      opcoes.ultimaVersaoMapaEm.getTime() >
+        m.dataHora.getTime() + config.prazoConfirmacaoHoras * 3600_000
+    ) {
+      alertas.push({
+        tipo: "venda_sem_confirmacao_mapa",
+        chave: m.chave,
+        quadra: m.quadra,
+        lote: m.lote,
+        resumo:
+          `${m.corretorNome} ${m.tipo === "venda" ? "registrou venda" : "marcou"} a Quadra ${m.quadra}, Lote ${m.lote}` +
+          `${m.clienteNome ? ` para ${m.clienteNome}` : ""} às ${horaCurta(m.dataHora)}, ` +
+          `mas a versão mais recente do mapa oficial (depois do prazo de ${config.prazoConfirmacaoHoras}h) ` +
+          `ainda mostra esse lote como disponível.`,
+        marcacaoIds: [m.id],
+        evidencias: [m.textoOriginal],
+        criadoEm: agora,
+      });
+    }
+    if (m.confianca === "baixa") {
+      alertas.push({
+        tipo: "baixa_confianca",
+        chave: m.chave,
+        quadra: m.quadra,
+        lote: m.lote,
+        resumo:
+          `A leitura da marcação da Quadra ${m.quadra}, Lote ${m.lote} feita por ${m.corretorNome} ` +
+          `ficou com confiança baixa e foi enviada para conferência, sem alterar o mapa.`,
+        marcacaoIds: [m.id],
+        evidencias: [m.textoOriginal],
+        criadoEm: agora,
+      });
+    }
+  }
+
+  // 2) Duplicidade: mesmo lote, clientes DIFERENTES (ou corretores
+  //    diferentes com clientes diferentes). Mesmo cliente com vários lotes,
+  //    ou repetindo o mesmo lote, NÃO é duplicidade. Marcação que virou
+  //    LOTE LIVRE não conta mais como vigente para duplicidade.
+  for (const [chave, listaBruta] of porChave) {
+    const lista = listaBruta.filter((m) => m.estado !== "lote_livre");
+    if (lista.length < 2) continue;
+    const ordenadas = [...lista].sort((x, y) => x.dataHora.getTime() - y.dataHora.getTime());
+    for (let i = 1; i < ordenadas.length; i++) {
+      const a = ordenadas[0];
+      const b = ordenadas[i];
+      const clientesDiferentes =
+        !!a.clienteNome &&
+        !!b.clienteNome &&
+        normalizarTexto(a.clienteNome) !== normalizarTexto(b.clienteNome);
+      if (clientesDiferentes) {
+        alertas.push({
+          tipo: "duplicidade",
+          chave,
+          quadra: b.quadra,
+          lote: b.lote,
+          resumo: resumoDuplicidade(a, b),
+          marcacaoIds: [a.id, b.id],
+          evidencias: [a.textoOriginal, b.textoOriginal],
+          criadoEm: agora,
+        });
+      }
+    }
+  }
+
+  // 3) Vermelho NOVO no mapa sem marcação no grupo (mudou sem origem).
+  if (opcoes.pontosAnteriores) {
+    for (const [chave, ponto] of mapaAtual) {
+      if (!statusEhVermelho(ponto.status)) continue;
+      const anterior = mapaAnterior.get(chave);
+      if (anterior && statusEhVermelho(anterior.status)) continue; // já era vermelho
+      if ((porChave.get(chave) ?? []).length > 0) continue; // tem marcação no grupo
+      alertas.push({
+        tipo: "mapa_sem_marcacao",
+        chave,
+        quadra: ponto.quadra,
+        lote: ponto.lote,
+        resumo:
+          `A Quadra ${ponto.quadra}, Lote ${ponto.lote} passou a constar como indisponível ` +
+          `na nova versão do mapa oficial, sem marcação correspondente nos grupos monitorados.`,
+        marcacaoIds: [],
+        evidencias: [],
+        criadoEm: agora,
+      });
+    }
+  }
+
+  // 4) Estados/cores por lote. Marcação LOTE LIVRE não segura o lote:
+  //    sem outra marcação vigente, a bolinha volta a azul (disponível).
+  const estados: EstadoLote[] = [];
+  const chaves = new Set<string>([...mapaAtual.keys(), ...porChave.keys()]);
+  for (const chave of chaves) {
+    const ponto = mapaAtual.get(chave);
+    const lista = (porChave.get(chave) ?? []).filter((m) => m.estado !== "lote_livre");
+    if (!ponto && lista.length === 0) continue;
+    const cor: CorBolinha = statusEhVermelho(ponto?.status)
+      ? "vermelho"
+      : lista.length > 0
+        ? "amarelo"
+        : "azul";
+    const referencia = lista[0] ?? ponto!;
+    estados.push({
+      chave,
+      quadra: referencia.quadra,
+      lote: referencia.lote,
+      statusMapa: ponto?.status ?? null,
+      corBolinha: cor,
+      corHex: COR_BOLINHA[cor],
+      marcacoesAtivas: lista,
+    });
+  }
+
+  return { estados, alertas, marcacoes };
+}
+
+// ── Ranking de corretores (regra das 4h do Rafael) ──────────────────────────
+
+export interface EntradaRanking {
+  marcacao: Marcacao;
+  /** Quando o mapa oficial confirmou; null = ainda não confirmou. */
+  confirmadaEm: Date | null;
+  /** Duplicidade ainda sem decisão — não conta para ninguém. */
+  duplicidadePendente?: boolean;
+  /** Depois de resolvida, conta só para quem ficou com o lote. */
+  vencedorDuplicidade?: boolean;
+}
+
+export interface LinhaRankingMotor {
+  corretor: string;
+  vendasConfirmadas: number;
+}
+
+export function calcularRanking(
+  entradas: EntradaRanking[],
+  config: ConfigMonitoramento = CONFIG_PADRAO
+): LinhaRankingMotor[] {
+  const prazoMs = config.prazoConfirmacaoHoras * 3600_000;
+  const contagem = new Map<string, number>();
+  for (const e of entradas) {
+    if (!e.confirmadaEm) continue;
+    const delta = e.confirmadaEm.getTime() - e.marcacao.dataHora.getTime();
+    if (delta < 0 || delta > prazoMs) continue; // confirmou fora do prazo: não conta
+    if (e.duplicidadePendente && !e.vencedorDuplicidade) continue;
+    contagem.set(e.marcacao.corretorNome, (contagem.get(e.marcacao.corretorNome) ?? 0) + 1);
+  }
+  return [...contagem.entries()]
+    .map(([corretor, vendasConfirmadas]) => ({ corretor, vendasConfirmadas }))
+    .sort((a, b) => b.vendasConfirmadas - a.vendasConfirmadas || a.corretor.localeCompare(b.corretor));
+}
