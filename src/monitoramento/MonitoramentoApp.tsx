@@ -6,10 +6,14 @@ import {
   BarChart3,
   Radar,
   Check,
+  CheckCircle2,
   Eye,
+  FileText,
+  Layers,
   MessageSquare,
   MoreHorizontal,
   RotateCcw,
+  Settings,
   X,
   WifiOff,
   Users,
@@ -21,27 +25,48 @@ import {
 import MapaLeafletViewer, { type PontoMapaLeaflet } from "../components/MapaLeafletViewer";
 import {
   ALERTAS_INICIAIS,
-  CORES_STATUS,
   FICHAS_LOTES,
   GRUPOS_MONITORADOS,
   MAPAS_MON,
   RANKING_BASE,
   ROTULOS_STATUS_ALERTA,
+  aplicarPeriodoPersonalizado,
   aplicarRegraPrazo,
-  lerAlertasSalvos,
   rotuloStatus,
   salvarAlertas,
   type AlertaMon,
   type BolinhasPorMapa,
   type StatusAlerta,
 } from "./dados";
+import {
+  CHECKLIST_CONEXAO,
+  EMPREENDIMENTO_DEMO,
+  AGUARDANDO_DEMO,
+  configParaMotor,
+  coresDoMapa,
+  gerarRelatorioDemo,
+  lerConfigLocal,
+  lerStatusAlertas,
+  rodarPipelineLocal,
+  salvarConfigLocal,
+  salvarStatusAlertas,
+  type ConfigLocalMon,
+  type StatusSalvoAlerta,
+} from "./pipelineLocal";
+import { perfilLegendaPara } from "./calibracaoMapa";
+import type { ItemRelatorioMapa } from "./relatorioMapa";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Monitoramento — aba dentro do Rumo ao Milhão (interface, sem backend).
+// Monitoramento — aba dentro do Rumo ao Milhão.
 // Painel · Mapa · Alertas · Relatórios · Monitor, conforme o protótipo
-// aprovado pelo Rafael. Mapas e bolinhas reais (Supabase, 18/12/2026);
-// alertas dos casos reais do Paes; ranking como estimativa de exemplo.
-// A leitura dos grupos (Evolution API) entra na última etapa.
+// aprovado pelo Rafael. Mapas e bolinhas reais (Supabase, 18/12/2026).
+// As telas rodam o MOTOR de verdade em modo local (pipelineLocal.ts):
+// as mensagens de demonstração do grupo (casos reais de duplicidade do
+// Paes) passam por processarMensagens + cruzarComMapa, e a aba Relatórios
+// roda o relatório de cruzamento sobre o retrato atual do cadastro.
+// Alertas resolvidos e configurações ficam em estado local (localStorage)
+// até a migration 002 ser aplicada. A leitura viva dos grupos (Evolution
+// API) entra na última etapa — ver o checklist na aba Monitor.
 // ─────────────────────────────────────────────────────────────────────────────
 
 type AbaMon = "painel" | "mapa" | "alertas" | "relatorios" | "monitor";
@@ -58,6 +83,64 @@ function mesmoLote(q1: string, l1: string, q2: string, l2: string) {
   return String(q1) === String(q2) && Number(l1) === Number(l2);
 }
 
+function isoLocal(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function fmtDataCurta(iso: string): string {
+  const [ano, mes, dia] = iso.split("-");
+  return `${dia}/${mes}/${ano}`;
+}
+
+function formatarRestante(ms: number): string {
+  const min = Math.ceil(ms / 60000);
+  if (min < 60) return `faltam ${min} min`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  if (h < 24) return `faltam ${h}h${String(m).padStart(2, "0")}`;
+  return `faltam ${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/**
+ * Cronômetro de contagem regressiva do prazo de confirmação de uma
+ * marcação: mostra quanto falta para o prazo acabar ("faltam 2h35"),
+ * atualiza sozinho a cada 30s, fica âmbar na última hora e, ao zerar,
+ * vira "prazo vencido" — é nesse momento que a regra do motor gera o
+ * alerta LOTE LIVRE se o lote seguir livre no mapa oficial.
+ */
+function ContagemRegressiva({
+  marcadaEmISO,
+  prazoHoras,
+}: {
+  marcadaEmISO: string;
+  prazoHoras: number;
+}) {
+  const [agoraMs, setAgoraMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setAgoraMs(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+  const alvo = new Date(marcadaEmISO).getTime() + prazoHoras * 3600_000;
+  const restante = alvo - agoraMs;
+  const vencido = restante <= 0;
+  const urgente = !vencido && restante <= 3600_000;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black whitespace-nowrap ${
+        vencido
+          ? "bg-red-50 text-red-600"
+          : urgente
+            ? "bg-amber-50 text-amber-600"
+            : "bg-emerald-50 text-emerald-700"
+      }`}
+    >
+      <Clock size={11} />
+      {vencido ? "prazo vencido — aguardando o mapa" : formatarRestante(restante)}
+    </span>
+  );
+}
+
 function fmt(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: v % 1 === 0 ? 0 : 2 });
 }
@@ -67,9 +150,19 @@ export function MonitoramentoApp() {
   const [dados, setDados] = useState<BolinhasPorMapa | null>(null);
   const [erroDados, setErroDados] = useState(false);
   const [mapaSel, setMapaSel] = useState("PAES DE CARVALHO");
-  const [alertas, setAlertas] = useState<AlertaMon[]>(() => lerAlertasSalvos());
-  const [periodo, setPeriodo] = useState<"hoje" | "7dias" | "30dias">("7dias");
-  const [prazo, setPrazo] = useState(4);
+  const [config, setConfig] = useState<ConfigLocalMon>(() => lerConfigLocal());
+  const [statusPorId, setStatusPorId] = useState<Record<string, StatusSalvoAlerta>>(() =>
+    lerStatusAlertas()
+  );
+  const [periodo, setPeriodo] = useState<"hoje" | "7dias" | "30dias" | "personalizado">("7dias");
+  const [dataInicio, setDataInicio] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 6);
+    return isoLocal(d);
+  });
+  const [dataFim, setDataFim] = useState<string>(() => isoLocal(new Date()));
+  const [mostrarBolinhas, setMostrarBolinhas] = useState(true);
+  const [relEmp, setRelEmp] = useState("PAES DE CARVALHO");
   const [ficha, setFicha] = useState<{ mapa: string; quadra: string; lote: string; status: string } | null>(null);
   const [foco, setFoco] = useState<{ x: number; y: number; nonce: number } | null>(null);
   const [sheetDup, setSheetDup] = useState(false);
@@ -95,8 +188,46 @@ export function MonitoramentoApp() {
   }, []);
 
   useEffect(() => {
+    salvarConfigLocal(config);
+  }, [config]);
+
+  useEffect(() => {
+    salvarStatusAlertas(statusPorId);
+  }, [statusPorId]);
+
+  // ── Motor rodando em modo local ──────────────────────────────────────────
+  const configMotor = useMemo(() => configParaMotor(config), [config]);
+  const pipeline = useMemo(
+    () => rodarPipelineLocal(dados, configMotor),
+    [dados, configMotor]
+  );
+
+  /** Alertas gerados pelo motor + o status que o Rafael já deu a cada um. */
+  const alertas = useMemo<AlertaMon[]>(
+    () =>
+      pipeline.alertas.map((a) => {
+        const s = statusPorId[a.id];
+        return s
+          ? { ...a, status: s.status, resolvidoPor: s.resolvidoPor, resolvidoQuando: s.resolvidoQuando }
+          : a;
+      }),
+    [pipeline, statusPorId]
+  );
+
+  // Mantém o selo do menu do Rumo em sincronia (ele lê a lista salva).
+  useEffect(() => {
     salvarAlertas(alertas);
   }, [alertas]);
+
+  const coresMapa = useMemo(() => coresDoMapa(mapaSel, config), [mapaSel, config]);
+
+  const relatorioDemo = useMemo(() => {
+    if (!dados || !dados[relEmp]) return null;
+    return gerarRelatorioDemo(
+      dados[relEmp],
+      relEmp === EMPREENDIMENTO_DEMO ? pipeline.marcacoes : []
+    );
+  }, [dados, relEmp, pipeline]);
 
   const pendentes = useMemo(
     () => alertas.filter((a) => a.status === "pendente" || a.status === "aguardando"),
@@ -150,20 +281,56 @@ export function MonitoramentoApp() {
             id: `${mapaSel}-${p[0]}-${p[1]}-${i}`,
             x: p[3],
             y: p[4],
-            fill: CORES_STATUS[p[2]] || "#64748b",
+            fill:
+              p[2] === "disponivel"
+                ? coresMapa.disponivel
+                : p[2] === "reservado"
+                  ? coresMapa.reservado
+                  : coresMapa.vendido,
             stroke: "#ffffff",
             destaque: dup,
             raw: { quadra: p[0], lote: p[1], status: p[2] },
           };
         }),
-    [pontosMapa, mapaSel, pendentes]
+    [pontosMapa, mapaSel, pendentes, coresMapa]
   );
 
   const infoMapa = MAPAS_MON[mapaSel];
-  const ranking = useMemo(
-    () => aplicarRegraPrazo(RANKING_BASE[periodo], prazo),
-    [periodo, prazo]
-  );
+
+  const diasIntervalo = useMemo(() => {
+    const a = new Date(`${dataInicio}T12:00:00`).getTime();
+    const b = new Date(`${dataFim}T12:00:00`).getTime();
+    if (Number.isNaN(a) || Number.isNaN(b)) return 7;
+    return Math.max(1, Math.round((b - a) / 86400000) + 1);
+  }, [dataInicio, dataFim]);
+
+  const ranking = useMemo(() => {
+    const base =
+      periodo === "personalizado"
+        ? aplicarPeriodoPersonalizado(RANKING_BASE["30dias"], diasIntervalo)
+        : RANKING_BASE[periodo];
+    return aplicarRegraPrazo(base, config.prazoConfirmacaoHoras);
+  }, [periodo, config, diasIntervalo]);
+
+  const rotuloPeriodo =
+    periodo === "hoje"
+      ? "Hoje"
+      : periodo === "7dias"
+        ? "7 dias"
+        : periodo === "30dias"
+          ? "30 dias"
+          : `${fmtDataCurta(dataInicio)} a ${fmtDataCurta(dataFim)}`;
+
+  const contagemMapa = (nome: string) => {
+    const c = { total: 0, disponivel: 0, reservado: 0, vendido: 0 };
+    for (const p of dados?.[nome] ?? []) {
+      c.total++;
+      if (p[2] === "disponivel") c.disponivel++;
+      else if (p[2] === "reservado") c.reservado++;
+      else c.vendido++;
+    }
+    return c;
+  };
 
   const verNoMapa = (a: AlertaMon) => {
     setSheetDup(false);
@@ -179,30 +346,35 @@ export function MonitoramentoApp() {
 
   const mudarStatus = (id: string, status: StatusAlerta) => {
     setMenuAberto(null);
-    setAlertas((lista) =>
-      lista.map((a) =>
-        a.id === id
-          ? {
-              ...a,
-              status,
-              resolvidoPor: status === "pendente" ? undefined : "Rafael Tavares",
-              resolvidoQuando: status === "pendente" ? undefined : "agora",
-            }
-          : a
-      )
-    );
+    setStatusPorId((mapa) => ({
+      ...mapa,
+      [id]:
+        status === "pendente"
+          ? { status }
+          : { status, resolvidoPor: "Rafael Tavares", resolvidoQuando: "agora" },
+    }));
+  };
+
+  const mudarPrazo = (valor: number) => {
+    const n = Math.max(1, Math.min(48, Math.round(valor) || 4));
+    setConfig((c) => ({ ...c, prazoConfirmacaoHoras: n }));
   };
 
   // ── Cartão de alerta (Painel, Alertas e folha de duplicidades) ────────────
   const renderAlerta = (a: AlertaMon, completo: boolean) => (
     <div key={a.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
       <div className="flex items-start gap-3">
-        <div className="p-2 rounded-xl bg-red-50 text-red-600 shrink-0">
+        <div
+          className={`p-2 rounded-xl shrink-0 ${
+            a.tipo === "lote_livre" ? "bg-amber-50 text-amber-600" : "bg-red-50 text-red-600"
+          }`}
+        >
           <AlertTriangle size={18} />
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-black text-slate-900">
-            Duplicidade · {a.empreendimento} · Quadra {a.quadra}, Lote {a.lote}
+            {a.tipo === "lote_livre" ? "Lote livre" : "Duplicidade"} · {a.empreendimento} · Quadra{" "}
+            {a.quadra}, Lote {a.lote}
           </p>
           <p className="text-sm text-slate-600 leading-snug mt-0.5">{a.resumo}</p>
           {a.status !== "pendente" && (
@@ -220,7 +392,7 @@ export function MonitoramentoApp() {
       {completo && msgAberta === a.id && (
         <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 space-y-2">
           <p className="text-[11px] font-black uppercase tracking-wide text-slate-400">
-            Mensagens originais do grupo (exemplo)
+            Mensagens originais do grupo (demonstração — casos reais do Paes)
           </p>
           {a.mensagens.map((m, i) => (
             <div key={i} className="flex gap-2 items-start">
@@ -298,7 +470,12 @@ export function MonitoramentoApp() {
   const renderFicha = () => {
     if (!ficha) return null;
     const chave = `${Number(ficha.quadra)}-${Number(ficha.lote)}`;
-    const f = (FICHAS_LOTES[ficha.mapa] || {})[chave];
+    // Dois níveis: a ficha "só marcação" vem das marcações do motor; a de
+    // cadastro completo (quando existe) tem prioridade sobre ela.
+    const f = {
+      ...(pipeline.fichasMarcacao[ficha.mapa] || {}),
+      ...(FICHAS_LOTES[ficha.mapa] || {}),
+    }[chave];
     return (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
         <div className="flex items-start justify-between gap-3">
@@ -347,6 +524,26 @@ export function MonitoramentoApp() {
                   <p className="font-bold text-slate-800">{f.quando}</p>
                 </div>
               )}
+              {f.nivel === "marcacao" &&
+                (() => {
+                  const aguardando = AGUARDANDO_DEMO.find(
+                    (x) =>
+                      x.empreendimento === ficha.mapa &&
+                      mesmoLote(x.quadra, x.lote, ficha.quadra, ficha.lote)
+                  );
+                  if (!aguardando) return null;
+                  return (
+                    <div className="col-span-2 flex items-center gap-2 flex-wrap">
+                      <p className="text-[11px] font-black uppercase tracking-wide text-slate-400">
+                        Prazo de confirmação
+                      </p>
+                      <ContagemRegressiva
+                        marcadaEmISO={aguardando.marcadaEmISO}
+                        prazoHoras={config.prazoConfirmacaoHoras}
+                      />
+                    </div>
+                  );
+                })()}
               {f.nivel === "cadastro" && (
                 <>
                   <div>
@@ -438,6 +635,36 @@ export function MonitoramentoApp() {
     </div>
   );
 
+  // ── Lista do relatório de cruzamento (com teto de exibição) ──────────────
+  const LIMITE_LISTA_REL = 25;
+  const renderListaRelatorio = (titulo: string, itens: ItemRelatorioMapa[], chip: string) => (
+    <div>
+      <p className="text-xs font-black uppercase tracking-wide text-slate-500 mb-1.5">
+        {titulo} ({itens.length})
+      </p>
+      {itens.length === 0 ? (
+        <p className="text-sm font-semibold text-slate-400">Nenhum lote.</p>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {itens.slice(0, LIMITE_LISTA_REL).map((i) => (
+            <span
+              key={i.chave}
+              title={i.detalhe}
+              className={`text-[11px] font-bold border rounded-full px-2 py-0.5 ${chip}`}
+            >
+              Q{i.quadra} L{i.lote}
+            </span>
+          ))}
+          {itens.length > LIMITE_LISTA_REL && (
+            <span className="text-[11px] font-bold text-slate-400 px-1 py-0.5">
+              e mais {itens.length - LIMITE_LISTA_REL}…
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
       {/* Cabeçalho */}
@@ -491,10 +718,11 @@ export function MonitoramentoApp() {
       {/* ── PAINEL ─────────────────────────────────────────────────────────── */}
       {aba === "painel" && (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             {[
               { rotulo: "Lotes nos mapas", valor: totais.lotes, cor: "text-slate-900" },
               { rotulo: "Disponíveis", valor: totais.disponivel, cor: "text-blue-600" },
+              { rotulo: "Reservados", valor: totais.reservado, cor: "text-amber-600" },
               { rotulo: "Vendidos no mapa", valor: totais.vendido, cor: "text-red-600" },
               { rotulo: "Alertas pendentes", valor: pendentes.length, cor: "text-amber-600" },
             ].map((c) => (
@@ -503,6 +731,42 @@ export function MonitoramentoApp() {
                 <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">{c.rotulo}</p>
               </div>
             ))}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500">
+              Por empreendimento
+            </h3>
+            <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-3 gap-y-1 text-xs font-bold text-slate-400 uppercase tracking-wide">
+              <span>Mapa</span>
+              <span className="text-blue-600">Disp.</span>
+              <span className="text-amber-600">Res.</span>
+              <span className="text-red-600">Vend.</span>
+            </div>
+            {mapasOrdenados.map((m) => {
+              const c = contagemMapa(m.nome);
+              return (
+                <button
+                  key={m.nome}
+                  onClick={() => {
+                    setMapaSel(m.nome);
+                    setFicha(null);
+                    setAba("mapa");
+                  }}
+                  className="w-full grid grid-cols-[1fr_auto_auto_auto] gap-x-3 items-center text-left py-1 rounded-lg hover:bg-slate-50 active:scale-[0.99] transition-all"
+                >
+                  <span className="text-sm font-bold text-slate-800 truncate">
+                    {m.nome} <span className="text-slate-400 font-semibold">· {c.total}</span>
+                  </span>
+                  <span className="text-sm font-black text-blue-600 min-w-[2ch] text-right">{c.disponivel}</span>
+                  <span className="text-sm font-black text-amber-600 min-w-[2ch] text-right">{c.reservado}</span>
+                  <span className="text-sm font-black text-red-600 min-w-[2ch] text-right">{c.vendido}</span>
+                </button>
+              );
+            })}
+            <p className="text-[11px] text-slate-400 font-semibold">
+              Contagem calculada das bolinhas oficiais de cada mapa. Toque num empreendimento para abrir o mapa.
+            </p>
           </div>
 
           <div>
@@ -516,6 +780,29 @@ export function MonitoramentoApp() {
             ) : (
               <div className="space-y-3">{pendentes.map((a) => renderAlerta(a, false))}</div>
             )}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+              <Clock size={15} /> Aguardando confirmação
+            </h3>
+            <div className="space-y-2">
+              {AGUARDANDO_DEMO.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 flex-wrap">
+                  <p className="text-sm font-bold text-slate-700 min-w-0 flex-1">
+                    Q{item.quadra} L{item.lote} · {item.corretorNome}
+                    {item.clienteNome ? ` → ${item.clienteNome}` : ""}
+                  </p>
+                  <ContagemRegressiva
+                    marcadaEmISO={item.marcadaEmISO}
+                    prazoHoras={config.prazoConfirmacaoHoras}
+                  />
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-400 font-semibold">
+              Demonstração — o cronômetro mostra quanto falta para o prazo de confirmação acabar.
+            </p>
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
@@ -538,7 +825,7 @@ export function MonitoramentoApp() {
           <div>
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-                <Trophy size={15} /> Ranking de corretores · 7 dias
+                <Trophy size={15} /> Ranking de corretores · {rotuloPeriodo}
               </h3>
               <button
                 onClick={() => setAba("relatorios")}
@@ -547,9 +834,10 @@ export function MonitoramentoApp() {
                 Ver relatórios
               </button>
             </div>
-            {renderRanking(aplicarRegraPrazo(RANKING_BASE["7dias"], prazo), true)}
+            {renderRanking(ranking, true)}
             <p className="text-[11px] text-slate-400 font-semibold mt-2">
-              Estimativa — na prévia, os números do ranking são de exemplo.
+              Estimativa — na prévia, os números do ranking são de exemplo. O período (inclusive um
+              intervalo personalizado) se escolhe na aba Relatórios.
             </p>
           </div>
         </div>
@@ -590,6 +878,22 @@ export function MonitoramentoApp() {
             </button>
           )}
 
+          <div className="flex items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2.5">
+            <span className="text-sm font-bold text-slate-700 flex items-center gap-2">
+              <Layers size={15} className="text-slate-400" /> Camada de bolinhas
+            </span>
+            <button
+              onClick={() => setMostrarBolinhas((v) => !v)}
+              className={`px-3 py-1.5 rounded-full text-xs font-black uppercase tracking-wide active:scale-95 transition-all ${
+                mostrarBolinhas
+                  ? "bg-primary-main text-primary-contrast"
+                  : "bg-slate-100 text-slate-500"
+              }`}
+            >
+              {mostrarBolinhas ? "Ligada" : "Desligada"}
+            </button>
+          </div>
+
           {infoMapa ? (
             <div className="flex flex-col" style={{ height: "58vh", minHeight: 340 }}>
               <MapaLeafletViewer
@@ -599,7 +903,7 @@ export function MonitoramentoApp() {
                 tilesW={infoMapa.tilesW}
                 tilesH={infoMapa.tilesH}
                 tilesMaxNativeZoom={6}
-                pontos={viewerPontos}
+                pontos={mostrarBolinhas ? viewerPontos : []}
                 raioFracaoLargura={infoMapa.bolinhaPct / 200}
                 foco={foco}
                 onSelect={(p) => {
@@ -613,18 +917,24 @@ export function MonitoramentoApp() {
             </div>
           )}
 
-          <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs font-bold text-slate-600">
-            <span className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded-full" style={{ background: CORES_STATUS.disponivel }} /> Disponível
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded-full" style={{ background: CORES_STATUS.reservado }} /> Marcado no
-              grupo, aguardando o mapa oficial
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded-full" style={{ background: CORES_STATUS.vendido }} /> Confirmado
-              vendido no mapa oficial
-            </span>
+          <div className="space-y-1">
+            <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs font-bold text-slate-600">
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full" style={{ background: coresMapa.disponivel }} /> Disponível
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full" style={{ background: coresMapa.reservado }} /> Marcado no
+                grupo, aguardando o mapa oficial
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full" style={{ background: coresMapa.vendido }} /> Confirmado
+                vendido no mapa oficial
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 font-semibold">
+              Legenda pelo perfil do empreendimento: {coresMapa.legendaTexto}. Dá para trocar a cor de
+              disponível deste mapa na aba Monitor, em Configurações.
+            </p>
           </div>
 
           {semPosicao.length > 0 && (
@@ -642,6 +952,44 @@ export function MonitoramentoApp() {
       {/* ── ALERTAS ────────────────────────────────────────────────────────── */}
       {aba === "alertas" && (
         <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+              <Clock size={15} /> Aguardando confirmação no mapa
+            </h3>
+            <p className="text-xs font-semibold text-slate-500">
+              Marcações do grupo ainda dentro do prazo de {config.prazoConfirmacaoHoras}h. Quando o
+              cronômetro zera e o lote segue livre no mapa oficial mais recente, a marcação não se
+              confirma e vira o alerta <strong>Lote livre</strong>.
+            </p>
+            <div className="space-y-2">
+              {AGUARDANDO_DEMO.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center gap-2 flex-wrap rounded-xl bg-slate-50 border border-slate-100 px-3 py-2"
+                >
+                  <p className="text-sm font-bold text-slate-700 min-w-0 flex-1">
+                    Quadra {item.quadra}, Lote {item.lote} · {item.corretorNome}
+                    {item.clienteNome ? ` para ${item.clienteNome}` : ""}{" "}
+                    <span className="text-slate-400 font-semibold">
+                      · marcada às{" "}
+                      {new Date(item.marcadaEmISO).toLocaleTimeString("pt-BR", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </p>
+                  <ContagemRegressiva
+                    marcadaEmISO={item.marcadaEmISO}
+                    prazoHoras={config.prazoConfirmacaoHoras}
+                  />
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-400 font-semibold">
+              Demonstração local — com a conexão viva, esta lista vem das marcações reais aguardando
+              confirmação.
+            </p>
+          </div>
           <div>
             <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 mb-2">Pendentes</h3>
             {pendentes.length === 0 ? (
@@ -672,12 +1020,13 @@ export function MonitoramentoApp() {
             <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
               <Trophy size={15} /> Ranking de corretores
             </h3>
-            <div className="flex gap-1.5">
+            <div className="flex gap-1.5 flex-wrap">
               {(
                 [
                   ["hoje", "Hoje"],
                   ["7dias", "7 dias"],
                   ["30dias", "30 dias"],
+                  ["personalizado", "Personalizado"],
                 ] as const
               ).map(([id, rotulo]) => (
                 <button
@@ -693,6 +1042,48 @@ export function MonitoramentoApp() {
                 </button>
               ))}
             </div>
+            {periodo === "personalizado" && (
+              <div className="flex items-end gap-2 flex-wrap">
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-black uppercase tracking-wide text-slate-400">
+                    Data inicial
+                  </span>
+                  <input
+                    type="date"
+                    value={dataInicio}
+                    max={dataFim}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (!v) return;
+                      setDataInicio(v);
+                      if (v > dataFim) setDataFim(v);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold bg-white"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-black uppercase tracking-wide text-slate-400">
+                    Data final
+                  </span>
+                  <input
+                    type="date"
+                    value={dataFim}
+                    min={dataInicio}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (!v) return;
+                      setDataFim(v);
+                      if (v < dataInicio) setDataInicio(v);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold bg-white"
+                  />
+                </label>
+                <p className="text-sm font-bold text-slate-600 pb-1.5">
+                  {diasIntervalo} dia(s) — o ranking recalcula para esse intervalo, com a mesma regra
+                  das {config.prazoConfirmacaoHoras}h.
+                </p>
+              </div>
+            )}
             <div className="flex items-center gap-2 flex-wrap">
               <Clock size={15} className="text-slate-400" />
               <label className="text-sm font-bold text-slate-600" htmlFor="prazo-ranking">
@@ -703,17 +1094,19 @@ export function MonitoramentoApp() {
                 type="number"
                 min={1}
                 max={48}
-                value={prazo}
-                onChange={(e) => setPrazo(Math.max(1, Math.min(48, Number(e.target.value) || 4)))}
+                value={config.prazoConfirmacaoHoras}
+                onChange={(e) => mudarPrazo(Number(e.target.value))}
                 className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 text-sm font-bold text-center"
               />
               <span className="text-sm font-bold text-slate-600">horas</span>
               {[2, 4, 8, 12].map((h) => (
                 <button
                   key={h}
-                  onClick={() => setPrazo(h)}
+                  onClick={() => mudarPrazo(h)}
                   className={`px-2 py-1 rounded-full text-xs font-black ${
-                    prazo === h ? "bg-primary-main text-primary-contrast" : "bg-slate-100 text-slate-600"
+                    config.prazoConfirmacaoHoras === h
+                      ? "bg-primary-main text-primary-contrast"
+                      : "bg-slate-100 text-slate-600"
                   }`}
                 >
                   {h}h
@@ -732,6 +1125,106 @@ export function MonitoramentoApp() {
             Estimativa — na prévia, os números do ranking são de exemplo. A contagem real começa quando os
             grupos forem conectados.
           </p>
+
+          {/* ── Cruzamento mapa × cadastro (relatório, sem gravar) ─────────── */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+                <FileText size={15} /> Cruzamento mapa × cadastro
+              </h3>
+              <span className="text-[11px] font-black uppercase tracking-wide bg-sky-50 text-sky-700 border border-sky-200 rounded-full px-2 py-0.5">
+                Relatório · demonstração local
+              </span>
+            </div>
+            <p className="text-sm text-slate-600 leading-snug">
+              O relatório compara a leitura do mapa com o cadastro e prepara as três listas para a sua
+              aprovação — <strong>nada é gravado</strong>. Nesta demonstração, a "leitura" usa o retrato
+              atual do cadastro como se fosse o mapa mais recente
+              {relEmp === EMPREENDIMENTO_DEMO
+                ? ", cruzado com as marcações de demonstração do grupo REALIZA ALENQUER"
+                : ""}
+              .
+            </p>
+            <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+              {mapasOrdenados.map((m) => (
+                <button
+                  key={m.nome}
+                  onClick={() => setRelEmp(m.nome)}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap active:scale-95 transition-all ${
+                    relEmp === m.nome
+                      ? "bg-primary-main text-primary-contrast"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {m.nome}
+                </button>
+              ))}
+            </div>
+
+            {relatorioDemo ? (
+              relatorioDemo.mapaDivergente ? (
+                <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-sm font-semibold text-red-700">
+                  Leitura parada: {relatorioDemo.motivoDivergencia} Nada foi proposto e nada foi gravado.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-sm font-bold text-slate-800">
+                    {relatorioDemo.totais.mudam} lote(s) mudam se você aprovar · Como fica: disponíveis{" "}
+                    {relatorioDemo.totais.disponiveisAntes} → {relatorioDemo.totais.disponiveisDepois};
+                    vendidos {relatorioDemo.totais.vendidosAntes} → {relatorioDemo.totais.vendidosDepois}.
+                  </p>
+                  {renderListaRelatorio(
+                    "Marcar como vendido",
+                    relatorioDemo.marcarComoVendido,
+                    "bg-red-50 text-red-700 border-red-200"
+                  )}
+                  {renderListaRelatorio(
+                    "Já estava vendido",
+                    relatorioDemo.jaEstavaVendido,
+                    "bg-slate-100 text-slate-600 border-slate-200"
+                  )}
+                  {renderListaRelatorio(
+                    "Só avisar",
+                    relatorioDemo.soAvisar,
+                    "bg-amber-50 text-amber-700 border-amber-200"
+                  )}
+                  {relatorioDemo.incertos.length > 0 &&
+                    renderListaRelatorio(
+                      'Incertos "?" — conferir manualmente',
+                      relatorioDemo.incertos,
+                      "bg-violet-50 text-violet-700 border-violet-200"
+                    )}
+                  {relatorioDemo.naoExistemNoCadastro.length > 0 &&
+                    renderListaRelatorio(
+                      "Não existem no cadastro",
+                      relatorioDemo.naoExistemNoCadastro,
+                      "bg-violet-50 text-violet-700 border-violet-200"
+                    )}
+                  {relatorioDemo.marcacoesAntigasIgnoradas > 0 && (
+                    <p className="text-xs font-semibold text-slate-500">
+                      {relatorioDemo.marcacoesAntigasIgnoradas} marcação(ões) anterior(es) ao mapa mais
+                      recente ficaram só no histórico — o mapa mais novo prevalece.
+                    </p>
+                  )}
+                  <pre className="whitespace-pre-wrap break-words text-xs leading-relaxed bg-slate-50 border border-slate-100 rounded-xl p-3 max-h-72 overflow-y-auto font-sans text-slate-700">
+                    {relatorioDemo.texto}
+                  </pre>
+                  <button
+                    disabled
+                    className="w-full py-2.5 rounded-xl bg-slate-100 text-slate-400 text-sm font-black uppercase tracking-wide cursor-not-allowed"
+                  >
+                    Gravar alterações
+                  </button>
+                  <p className="text-[11px] text-slate-400 font-semibold">
+                    Gravar só acontece com o seu ok, um a um — nesta prévia o botão fica desligado e nada
+                    é escrito no cadastro.
+                  </p>
+                </div>
+              )
+            ) : (
+              <p className="text-sm font-semibold text-slate-400">Carregando os mapas…</p>
+            )}
+          </div>
         </div>
       )}
 
@@ -747,6 +1240,36 @@ export function MonitoramentoApp() {
               escanear o QR Code do WhatsApp. Até lá, esta aba mostra os grupos escolhidos e o estado da
               conexão — nada é lido nem enviado.
             </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500">
+              O que falta para conectar
+            </h3>
+            {CHECKLIST_CONEXAO.map((item) => (
+              <div key={item.rotulo} className="flex gap-2.5 items-start">
+                {item.estado === "pronto" ? (
+                  <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <Clock size={18} className="text-amber-500 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-800">
+                    {item.rotulo}{" "}
+                    <span
+                      className={`ml-1 text-[10px] font-black uppercase tracking-wide rounded-full px-1.5 py-0.5 align-middle ${
+                        item.estado === "pronto"
+                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          : "bg-amber-50 text-amber-700 border border-amber-200"
+                      }`}
+                    >
+                      {item.estado === "pronto" ? "Pronto" : "Pendente"}
+                    </span>
+                  </p>
+                  <p className="text-xs text-slate-500 font-medium leading-snug">{item.detalhe}</p>
+                </div>
+              </div>
+            ))}
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
@@ -774,6 +1297,137 @@ export function MonitoramentoApp() {
               Liberado após a conexão. Só entram grupos dos quais a conta conectada participa, e dá para
               monitorar vários de uma vez.
             </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4">
+            <div>
+              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+                <Settings size={15} /> Configurações do monitoramento
+              </h3>
+              <p className="text-[11px] text-slate-400 font-semibold mt-1">
+                Nesta prévia, as configurações ficam salvas só neste aparelho. Quando a migration 002 for
+                aplicada, elas passam a morar no banco (mon_config) e valem para todos os aparelhos.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-sm font-bold text-slate-700">Validade da reserva (marcação no grupo)</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  value={config.reservaModo}
+                  onChange={(e) =>
+                    setConfig((c) => ({
+                      ...c,
+                      reservaModo: e.target.value as ConfigLocalMon["reservaModo"],
+                    }))
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold bg-white"
+                >
+                  <option value="horas">Horas</option>
+                  <option value="dias">Dias</option>
+                  <option value="fim_do_dia">Até o fim do dia</option>
+                </select>
+                {config.reservaModo !== "fim_do_dia" && (
+                  <>
+                    <input
+                      type="number"
+                      min={1}
+                      max={720}
+                      value={config.reservaValor}
+                      onChange={(e) =>
+                        setConfig((c) => ({
+                          ...c,
+                          reservaValor: Math.max(1, Math.min(720, Number(e.target.value) || 1)),
+                        }))
+                      }
+                      className="w-20 px-2 py-1.5 rounded-lg border border-slate-300 text-sm font-bold text-center"
+                    />
+                    <span className="text-sm font-bold text-slate-600">
+                      {config.reservaModo === "horas" ? "hora(s)" : "dia(s)"}
+                    </span>
+                  </>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 font-medium leading-snug">
+                Vencida a validade sem cadastro confirmado, a reserva vira "vencida — a confirmar" e gera
+                alerta. O sistema nunca libera o lote sozinho.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-sm font-bold text-slate-700">Prazo de confirmação no mapa (ranking)</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  type="number"
+                  min={1}
+                  max={48}
+                  value={config.prazoConfirmacaoHoras}
+                  onChange={(e) => mudarPrazo(Number(e.target.value))}
+                  className="w-20 px-2 py-1.5 rounded-lg border border-slate-300 text-sm font-bold text-center"
+                />
+                <span className="text-sm font-bold text-slate-600">horas</span>
+                {[2, 4, 8, 12].map((h) => (
+                  <button
+                    key={h}
+                    onClick={() => mudarPrazo(h)}
+                    className={`px-2 py-1 rounded-full text-xs font-black ${
+                      config.prazoConfirmacaoHoras === h
+                        ? "bg-primary-main text-primary-contrast"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {h}h
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-slate-500 font-medium leading-snug">
+                É o mesmo prazo usado na aba Relatórios: só conta no ranking a venda confirmada no mapa
+                oficial dentro dele.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-sm font-bold text-slate-700">Legenda — cor de "disponível" por mapa</p>
+              <div className="space-y-1.5">
+                {Object.keys(MAPAS_MON)
+                  .sort((a, b) => a.localeCompare(b))
+                  .map((nome) => {
+                    const atual =
+                      config.disponivelPorMapa[nome] ?? perfilLegendaPara(nome).corDisponivel;
+                    return (
+                      <div key={nome} className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-slate-700 truncate">{nome}</span>
+                        <div className="flex gap-1 shrink-0">
+                          {(["azul", "verde"] as const).map((cor) => (
+                            <button
+                              key={cor}
+                              onClick={() =>
+                                setConfig((c) => ({
+                                  ...c,
+                                  disponivelPorMapa: { ...c.disponivelPorMapa, [nome]: cor },
+                                }))
+                              }
+                              className={`px-2.5 py-1 rounded-full text-xs font-black uppercase tracking-wide active:scale-95 transition-all ${
+                                atual === cor
+                                  ? cor === "azul"
+                                    ? "bg-blue-600 text-white"
+                                    : "bg-green-600 text-white"
+                                  : "bg-slate-100 text-slate-500"
+                              }`}
+                            >
+                              {cor}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+              <p className="text-xs text-slate-500 font-medium leading-snug">
+                A legenda varia por mapa: Mararu e Vitória Régia usam AZUL para disponível; os demais,
+                VERDE. Vermelho é vendido em todos. A troca vale na hora para as bolinhas da aba Mapa.
+              </p>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">

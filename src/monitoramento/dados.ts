@@ -80,7 +80,7 @@ export interface MensagemGrupo {
 
 export interface AlertaMon {
   id: string;
-  tipo: "duplicidade";
+  tipo: "duplicidade" | "lote_livre";
   empreendimento: string;
   quadra: string;
   lote: string;
@@ -258,6 +258,30 @@ export const RANKING_BASE: Record<"hoje" | "7dias" | "30dias", LinhaRanking[]> =
     { corretor: "Kari", confirmadas: 1, aguardando: 1, naoEntrou: 0 },
   ],
 };
+
+/**
+ * Recalcula a estimativa para um período PERSONALIZADO (data inicial e
+ * final escolhidas pelo Rafael): parte da base de 30 dias e escala os
+ * números pela fração de dias do intervalo escolhido, reordenando pelo
+ * total de confirmadas. Continua sendo estimativa de exemplo — a contagem
+ * real, venda a venda, começa quando os grupos forem conectados (aí o
+ * intervalo filtra as marcações de verdade, com a mesma regra das 4h).
+ */
+export function aplicarPeriodoPersonalizado(
+  linhas30: LinhaRanking[],
+  dias: number
+): LinhaRanking[] {
+  const d = Math.max(1, Math.min(92, Math.round(dias) || 1));
+  const fator = d / 30;
+  return linhas30
+    .map((l) => ({
+      ...l,
+      confirmadas: Math.round(l.confirmadas * fator),
+      aguardando: Math.round(l.aguardando * fator),
+      naoEntrou: Math.round(l.naoEntrou * fator),
+    }))
+    .sort((a, b) => b.confirmadas - a.confirmadas);
+}
 
 /**
  * Aplica a regra das 4 horas (prazo editável): venda só entra no ranking
