@@ -126,6 +126,7 @@ import SolOeste from "./components/SolOeste";
 import MapaGlobalDashboard, { MapaGlobalHandle } from "./components/MapaGlobalDashboard";
 import PickLocationMap from "./components/PickLocationMap";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
+import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import LoadingScreen from "./components/LoadingScreen";
 import ReservaPublica from "./components/ReservaPublica";
 import { CropMapModal } from "./components/CropMapModal";
@@ -3670,6 +3671,7 @@ const LotDashboard = ({
   const [dragStart, setDragStart] = useState<{ mouseX: number; mouseY: number; xPercent: number; yPercent: number } | null>(null);
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapContainerFullscreenRef = useRef<HTMLDivElement>(null);
+  const mapFsRootRef = useRef<HTMLDivElement>(null);
   const getActiveContainer = () => mapFullscreen ? (mapContainerFullscreenRef.current || mapContainerRef.current) : mapContainerRef.current;
   // API do motor Leaflet do mapa (visualização). Quando presente, os botões
   // externos legados de zoom/encaixe delegam para o Leaflet.
@@ -4095,6 +4097,59 @@ const LotDashboard = ({
   // Estados aba Lotes premium
   const [abLoteBusca, setAbLoteBusca] = useState("");
   const [globalFullscreen, setGlobalFullscreen] = useState(false);
+  // Estado do embed do Google na aba Chegar (correção da auditoria — Achado 3):
+  // fica "carregando" até o mapa estar de pé; vira "erro" — com tentar de novo /
+  // abrir no Google Maps — quando a rede não alcança o Google ou se passar de
+  // 12s sem confirmar. Nunca mais a tela bege muda, disfarçada pela bússola e
+  // pela busca. A confirmação exige DOIS sinais, porque o onLoad do iframe
+  // sozinho é falso positivo: no Chromium ele dispara até para a página de erro
+  // de rede do próprio navegador. Sinais: (1) onLoad do iframe; (2) uma sonda
+  // fetch no-cors no mesmo endereço respondeu (host alcançável — em rede morta
+  // a sonda rejeita na hora e o erro aparece sem esperar o prazo).
+  const [chegarEmbedStatus, setChegarEmbedStatus] = useState<"carregando" | "ok" | "erro">("carregando");
+  const [chegarEmbedTentativa, setChegarEmbedTentativa] = useState(0);
+  const chegarEmbedTimerRef = useRef<number | null>(null);
+  const chegarIframeOkRef = useRef(false);
+  const chegarHostOkRef = useRef(false);
+  const tentarMarcarChegarOk = () => {
+    if (chegarIframeOkRef.current && chegarHostOkRef.current) {
+      if (chegarEmbedTimerRef.current) { window.clearTimeout(chegarEmbedTimerRef.current); chegarEmbedTimerRef.current = null; }
+      setChegarEmbedStatus("ok");
+    }
+  };
+  useEffect(() => {
+    const latFx = (localDev as any)?.lat as number | undefined;
+    const lngFx = (localDev as any)?.lng as number | undefined;
+    const temCoords = !!(latFx && lngFx && !isNaN(latFx) && !isNaN(lngFx) && latFx !== 0 && lngFx !== 0);
+    if (mode !== "global" || !temCoords) return;
+    let cancelado = false;
+    chegarIframeOkRef.current = false;
+    chegarHostOkRef.current = false;
+    setChegarEmbedStatus("carregando");
+    if (chegarEmbedTimerRef.current) window.clearTimeout(chegarEmbedTimerRef.current);
+    chegarEmbedTimerRef.current = window.setTimeout(() => {
+      if (!cancelado) setChegarEmbedStatus(prev => (prev === "carregando" ? "erro" : prev));
+    }, 12000);
+    fetch(`https://maps.google.com/maps?q=${latFx},${lngFx}&z=16&t=k&output=embed`, { mode: "no-cors", cache: "no-store" })
+      .then(() => { if (!cancelado) { chegarHostOkRef.current = true; tentarMarcarChegarOk(); } })
+      .catch(() => { if (!cancelado) setChegarEmbedStatus("erro"); });
+    return () => { cancelado = true; if (chegarEmbedTimerRef.current) { window.clearTimeout(chegarEmbedTimerRef.current); chegarEmbedTimerRef.current = null; } };
+  }, [mode, (localDev as any)?.id, (localDev as any)?.lat, (localDev as any)?.lng, chegarEmbedTentativa]);
+  // Padrão de tela cheia dos mapas (19/12/2026): a tela cheia própria do mapa
+  // (motor antigo) e a da aba Chegar também pedem a tela cheia de verdade do
+  // navegador e a trava em PAISAGEM onde há suporte; ao fechar, saem dela e
+  // destravam. No iOS Safari nada disso é forçável pela página — vale a
+  // camada própria de sempre e a rotação física do aparelho (limitação de
+  // plataforma, registrada no relatório da correção).
+  const chegarFsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (mapFullscreen) { void entrarTelaCheiaPaisagem(mapFsRootRef.current); }
+    else { sairTelaCheiaPaisagem(mapFsRootRef.current); }
+  }, [mapFullscreen]);
+  useEffect(() => {
+    if (globalFullscreen) { void entrarTelaCheiaPaisagem(chegarFsRef.current); }
+    else { sairTelaCheiaPaisagem(chegarFsRef.current); }
+  }, [globalFullscreen]);
   const [abLoteQuadraFiltro, setAbLoteQuadraFiltro] = useState("todas");
   const [abLoteStatusFiltro, setAbLoteStatusFiltro] = useState<string[]>([]);
   const [abLoteOrdem, setAbLoteOrdem] = useState("numero");
@@ -9460,7 +9515,7 @@ const LotDashboard = ({
         </AnimatePresence>
           </div>
         {mapFullscreen && (
-          <div className="fixed inset-0 z-[99999] bg-slate-950 overflow-hidden select-none">
+          <div ref={mapFsRootRef} className="fixed inset-0 z-[99999] bg-slate-950 overflow-hidden select-none">
             <div className="absolute top-3 left-3 right-3 z-[100000] flex items-center justify-between gap-2 pointer-events-auto">
               <div className="rounded-2xl bg-slate-900/85 backdrop-blur-md px-3.5 py-2 shadow-xl border border-white/10 text-white flex items-center gap-3">
                 <div>
@@ -10172,7 +10227,7 @@ const LotDashboard = ({
     const lngStr = lng ? `${Math.abs(lng).toFixed(4)}° ${lng < 0 ? 'W' : 'E'}` : '–';
 
     if (globalFullscreen) return (
-      <div style={{position:'fixed', inset:0, zIndex:9999, background:'black', display:'flex', flexDirection:'column'}}>
+      <div ref={chegarFsRef} style={{position:'fixed', inset:0, zIndex:9999, background:'black', display:'flex', flexDirection:'column'}}>
         {/* Barra topo fullscreen */}
         <div style={{position:'absolute', top:12, left:12, right:12, zIndex:10000, display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, pointerEvents:'auto'}}>
           <div style={{background:'rgba(255,255,255,0.92)', backdropFilter:'blur(8px)', borderRadius:14, padding:'8px 14px', boxShadow:'0 4px 20px rgba(0,0,0,0.2)'}}>
@@ -10186,15 +10241,46 @@ const LotDashboard = ({
         </div>
         {/* Iframe fullscreen */}
         <iframe
+          key={`chegar-fs-${(localDev as any).id}-${chegarEmbedTentativa}`}
           title="Como Chegar Fullscreen"
           src={iframeUrl}
           width="100%" height="100%"
           style={{border:0, flex:1}}
           loading="lazy" allowFullScreen
+          onLoad={() => { chegarIframeOkRef.current = true; tentarMarcarChegarOk(); }}
+          onError={() => setChegarEmbedStatus("erro")}
         />
         {/* Sol e bússola */}
         <SolOeste />
         <BussolaInterativa />
+        {/* Estado do embed (auditoria — Achado 3): cobre o mapa enquanto carrega
+            ou quando falha; a barra do topo (zIndex 10000) segue visível */}
+        {chegarEmbedStatus !== "ok" && (
+          <div style={{position:'absolute', inset:0, zIndex:5000, background:'#f4f6f8', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:12, padding:24, textAlign:'center'}}>
+            {chegarEmbedStatus === "carregando" ? (
+              <>
+                <div className="animate-spin" style={{width:40, height:40, borderRadius:'50%', border:'4px solid #e2e8f0', borderTopColor:'#1a4a1a'}} />
+                <p style={{fontSize:13, fontWeight:700, color:'#475569', margin:0}}>Carregando o mapa…</p>
+              </>
+            ) : (
+              <>
+                <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="1.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                <p style={{fontSize:14, fontWeight:800, color:'#334155', margin:0}}>O mapa não carregou</p>
+                <p style={{fontSize:12, color:'#94a3b8', margin:0, maxWidth:280}}>Pode ser a internet ou o Google Maps fora do ar. Tente de novo ou abra direto no aplicativo do Google Maps.</p>
+                <div style={{display:'flex', gap:8, flexWrap:'wrap', justifyContent:'center'}}>
+                  <button onClick={() => setChegarEmbedTentativa(t => t + 1)}
+                    style={{padding:'10px 18px', borderRadius:12, border:'none', background:'#1a4a1a', color:'white', fontSize:12, fontWeight:800, cursor:'pointer'}}>
+                    Tentar de novo
+                  </button>
+                  <a href={gmapsUrl} target="_blank" rel="noopener noreferrer"
+                    style={{padding:'10px 18px', borderRadius:12, border:'1px solid #e2e8f0', background:'white', color:'#374151', fontSize:12, fontWeight:800, textDecoration:'none'}}>
+                    Abrir no Google Maps
+                  </a>
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
     );
 
@@ -10214,11 +10300,14 @@ const LotDashboard = ({
 
           {/* Iframe satélite */}
           <iframe
+            key={`chegar-${(localDev as any).id}-${chegarEmbedTentativa}`}
             title="Como Chegar"
             src={iframeUrl}
             width="100%" height="100%"
             style={{border:0, position:'absolute', inset:0}}
             loading="lazy" allowFullScreen
+            onLoad={() => { chegarIframeOkRef.current = true; tentarMarcarChegarOk(); }}
+            onError={() => setChegarEmbedStatus("erro")}
           />
 
           {/* Barra de busca — inferior centro, alinhada com minimapa */}
@@ -10256,6 +10345,35 @@ const LotDashboard = ({
             </div>
           )}
 
+          {/* Estado do embed (auditoria — Achado 3): enquanto carrega ou quando
+              falha, esta camada cobre mapa, busca, bússola e minimapa — a falha
+              não fica mais disfarçada de tela montada */}
+          {chegarEmbedStatus !== "ok" && (
+            <div style={{position:'absolute', inset:0, zIndex:30, background:'#f4f6f8', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:12, padding:24, textAlign:'center'}}>
+              {chegarEmbedStatus === "carregando" ? (
+                <>
+                  <div className="animate-spin" style={{width:40, height:40, borderRadius:'50%', border:'4px solid #e2e8f0', borderTopColor:'#1a4a1a'}} />
+                  <p style={{fontSize:13, fontWeight:700, color:'#475569', margin:0}}>Carregando o mapa…</p>
+                </>
+              ) : (
+                <>
+                  <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="1.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                  <p style={{fontSize:14, fontWeight:800, color:'#334155', margin:0}}>O mapa não carregou</p>
+                  <p style={{fontSize:12, color:'#94a3b8', margin:0, maxWidth:280}}>Pode ser a internet ou o Google Maps fora do ar. Tente de novo ou abra direto no aplicativo do Google Maps.</p>
+                  <div style={{display:'flex', gap:8, flexWrap:'wrap', justifyContent:'center'}}>
+                    <button onClick={() => setChegarEmbedTentativa(t => t + 1)}
+                      style={{padding:'10px 18px', borderRadius:12, border:'none', background:'#1a4a1a', color:'white', fontSize:12, fontWeight:800, cursor:'pointer'}}>
+                      Tentar de novo
+                    </button>
+                    <a href={gmapsUrl} target="_blank" rel="noopener noreferrer"
+                      style={{padding:'10px 18px', borderRadius:12, border:'1px solid #e2e8f0', background:'white', color:'#374151', fontSize:12, fontWeight:800, textDecoration:'none'}}>
+                      Abrir no Google Maps
+                    </a>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
         </div>
 
@@ -10682,8 +10800,8 @@ const LotDashboard = ({
 
       return (
         <div className="app-map-overlay fixed inset-0 z-[500] flex flex-col overflow-hidden bg-slate-100 font-sans select-none">
-          {/* TOPO MODO LITE */}
-          <div className="flex-shrink-0 bg-white border-b border-slate-200/80 px-3.5 pt-10 pb-2.5 shadow-xs">
+          {/* TOPO MODO LITE — a caixa do overlay já começa abaixo do header do app (.app-map-overlay no index.css); aqui vale só o respiro padrão de 16px e a lateral padrão de 16px */}
+          <div className="flex-shrink-0 bg-white border-b border-slate-200/80 px-4 pt-4 pb-2.5 shadow-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-8 h-8 rounded-xl bg-[#1a4a1a] flex items-center justify-center flex-shrink-0 text-white shadow-xs">
@@ -11125,8 +11243,8 @@ const LotDashboard = ({
           </div>
         )}
 
-        {/* ── HEADER ── */}
-        <div className="flex-shrink-0 bg-white flex items-center gap-3 px-4 pt-11 pb-3 shadow-sm">
+        {/* ── HEADER ── (a caixa do overlay já começa abaixo do header do app — .app-map-overlay no index.css; aqui vale só o respiro padrão de 16px) */}
+        <div className="flex-shrink-0 bg-white flex items-center gap-3 px-4 pt-4 pb-3 shadow-sm">
           <div className="w-10 h-10 rounded-2xl bg-[#1a4a1a] flex items-center justify-center flex-shrink-0 shadow-sm">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
           </div>
@@ -11170,8 +11288,8 @@ const LotDashboard = ({
           </button>
         </div>
 
-        {/* ── ABAS MOBILE ── */}
-        <div className="flex-shrink-0 px-3 py-2 bg-white border-b border-slate-100">
+        {/* ── ABAS MOBILE ── (padrão de distâncias: lateral 16px, 12px acima e abaixo das abas) */}
+        <div className="flex-shrink-0 px-4 py-3 bg-white border-b border-slate-100">
           <div className="flex gap-0.5 bg-slate-100 p-1 rounded-2xl overflow-x-auto" style={{scrollbarWidth:'none'}}>
             {mapaImagem && (
               <button onClick={() => { setMode("mapa"); if (isEditingMap) cancelarEdicaoMapa(); }}
@@ -11635,7 +11753,7 @@ const LotDashboard = ({
             const comPreco = todosLotesPreco.filter(x => x.preco > 0);
 
             return (
-              <div className="flex-1 flex flex-col gap-2.5 px-3 pt-2 pb-3 overflow-y-auto" style={{ WebkitOverflowScrolling: 'touch' }}>
+              <div className="app-drawer-scroll flex-1 flex flex-col gap-2.5 px-4 pt-2 overflow-y-auto" style={{ WebkitOverflowScrolling: 'touch' }}>
                 {/* Cabeçalho do Card de Preços */}
                 <div className="flex items-center justify-between px-0.5">
                   <div className="flex items-center gap-2">
@@ -11833,7 +11951,7 @@ const LotDashboard = ({
           })()}
 
                     {/* Conteúdo scrollável — oculto na aba Como Chegar */}
-          <div className={(mode === "global" || mode === "precos") ? "hidden" : "flex-1 overflow-y-auto px-4 pb-8 space-y-5"}>
+          <div className={(mode === "global" || mode === "precos") ? "hidden" : "app-drawer-scroll flex-1 overflow-y-auto px-4 space-y-5"}>
 
 
 
@@ -12337,30 +12455,30 @@ const LotDashboard = ({
       </div>
     )}
 
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-2 sm:p-4 lg:p-6">
+    <div className="app-dev-modal fixed inset-0 z-[100] flex items-center justify-center p-2 sm:p-4 lg:p-6">
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} className="absolute inset-0 bg-slate-900/70 backdrop-blur-sm" />
 
-      {/* LAYOUT DESKTOP PREMIUM */}
+      {/* LAYOUT DESKTOP PREMIUM — no celular, .app-dev-modal/.app-dev-card (index.css) fazem esta tela viver abaixo do chrome do app, com o padrão único de distâncias */}
       <motion.div
         initial={{ scale: 0.97, opacity: 0, y: 16 }}
         animate={{ scale: 1, opacity: 1, y: 0 }}
         exit={{ scale: 0.97, opacity: 0, y: 16 }}
         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-        className="relative w-full flex flex-col"
+        className="app-dev-card relative w-full flex flex-col"
         style={{ maxWidth: 1400, maxHeight: 'calc(100dvh - 32px)', height: 'calc(100dvh - 32px)' }}
       >
         {/* Card principal */}
         <div className="bg-white rounded-[24px] shadow-2xl flex flex-col h-full overflow-hidden" style={{ boxShadow: '0 32px 80px rgba(0,0,0,0.28), 0 0 0 1px rgba(0,0,0,0.04)' }}>
 
-          {/* HEADER DESKTOP */}
-          <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white flex-shrink-0">
+          {/* HEADER DESKTOP — no celular: respiro menor (px-4 py-3) e subtítulo em 1 linha com reticências, sem espremer o título (auditoria, Achado 6) */}
+          <div className="flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white flex-shrink-0">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-2xl bg-[#1a4a1a] flex items-center justify-center flex-shrink-0 shadow-sm">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
               </div>
               <div className="min-w-0">
                 <h2 className="text-base font-black text-slate-900 truncate leading-tight tracking-tight">{fmtEmp(localDev.nome)}</h2>
-                <p className="text-[11px] text-slate-400 font-medium">
+                <p className="text-[11px] text-slate-400 font-medium truncate">
                   {[localDev.cidade, localDev.estado].filter(Boolean).join(', ') || 'Mapa e lotes do empreendimento'}
                 </p>
               </div>
@@ -12393,7 +12511,7 @@ const LotDashboard = ({
 
               {canEditMap && !mapaImagem && (
                 <label className="flex items-center gap-2 px-4 py-2 bg-[#1a4a1a] text-white rounded-xl text-xs font-black uppercase cursor-pointer hover:bg-[#245424] active:scale-95 transition-all">
-                  <Upload size={13} />Carregar mapa
+                  <Upload size={13} /><span className="hidden sm:inline">Carregar mapa</span>
                   <input type="file" accept="image/png,image/jpeg,image/jpg,image/webp,application/pdf" onChange={handleImageUpload} className="hidden" />
                 </label>
               )}
@@ -12430,8 +12548,8 @@ const LotDashboard = ({
             </div>
           )}
 
-          {/* ABAS UNIFICADAS — mesma ordem em mobile e desktop */}
-          <div className="px-3 pt-2 pb-0 flex-shrink-0">
+          {/* ABAS UNIFICADAS — mesma ordem em mobile e desktop (padrão de distâncias: lateral 16px, 12px acima das abas) */}
+          <div className="px-4 pt-3 pb-0 flex-shrink-0">
             <div className="flex gap-0.5 bg-slate-100 p-1 rounded-2xl overflow-x-auto" style={{scrollbarWidth:'none'}}>
               {/* Mapa */}
               {mapaImagem && (
@@ -14695,7 +14813,7 @@ const EmpreendimentosSection = ({
                             <button style={{width:36,height:36,background:'rgba(255,255,255,0.95)',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',boxShadow:'0 2px 8px rgba(0,0,0,0.15)',fontSize:22,fontWeight:900,color:'#374151',lineHeight:1}}>−</button>
                             {/* Fullscreen */}
                             <button style={{width:36,height:36,background:'rgba(255,255,255,0.95)',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',boxShadow:'0 2px 8px rgba(0,0,0,0.15)'}}
-                              onClick={() => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()}>
+                              onClick={() => { if (document.fullscreenElement) { document.exitFullscreen(); destravarOrientacao(); } else { void entrarTelaCheiaPaisagem(document.documentElement); } }}>
                               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#374151" strokeWidth="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
                             </button>
                           </div>
@@ -25922,8 +26040,11 @@ const ConfigSection = ({
       contaBancaria: prev.contaBancaria || (config as any).contaBancaria || (config as any).bancoContaCorrente || '',
       tipoConta: prev.tipoConta || (config as any).tipoConta || 'Corrente',
       razaoSocial: prev.razaoSocial || (config as any).razaoSocial || (config as any).bancoTitular || '',
+      tipoChavePix: prev.tipoChavePix || (config as any).tipoChavePix || (config as any).pixTipo || '',
     }));
-  }, [(config as any).chavePix, (config as any).nomeFantasia]);
+  }, [(config as any).chavePix, (config as any).nomeFantasia, (config as any).banco, (config as any).razaoSocial]);
+  const [showPixScreen, setShowPixScreen] = useState(false);
+  const [pixSalvoOk, setPixSalvoOk] = useState(false);
   const [migrating, setMigrating] = useState(false);
   const [migrateMsg, setMigrateMsg] = useState('');
   const [showVendedorForm, setShowVendedorForm] = useState(false);
@@ -26118,113 +26239,45 @@ const ConfigSection = ({
 
       <div className="card-premium space-y-8">
 
-        {/* PIX & DADOS DA EMPRESA */}
+        {/* PAGAMENTO PIX — resumo + entrada para a tela dedicada */}
         <div className="space-y-4">
           <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
             <div className="w-8 h-8 rounded-xl bg-emerald-50 flex items-center justify-center">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2.5"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3M17 14h3M14 17v3M20 17v3M20 20h-3"/></svg>
             </div>
             <div>
-              <h4 className="font-black text-slate-800 text-sm">PIX &amp; Dados da Empresa</h4>
-              <p className="text-[10px] text-slate-400">Salvo automaticamente no banco de dados</p>
+              <h4 className="font-black text-slate-800 text-sm">Pagamento Pix</h4>
+              <p className="text-[10px] text-slate-400">Chave Pix, empresa e banco — salvo no banco de dados</p>
             </div>
           </div>
 
-          {/* Empresa */}
-          <div className="bg-slate-50 rounded-2xl p-4 space-y-3">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">🏢 Empresa</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="label">Nome Fantasia</label>
-                <input className="input" placeholder="Ex: Imobiliária Geo Florestal"
-                  value={(formData as any).nomeFantasia || ''}
-                  onChange={e => setFormData((p: any) => ({...p, nomeFantasia: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Razão Social</label>
-                <input className="input" placeholder="Ex: D SOUZA DE ANDRADE IMÓVEIS LTDA"
-                  value={(formData as any).razaoSocial || ''}
-                  onChange={e => setFormData((p: any) => ({...p, razaoSocial: e.target.value}))}/>
-              </div>
-              <div className="sm:col-span-2">
-                <label className="label">CNPJ</label>
-                <input className="input font-mono" placeholder="00.000.000/0001-00"
-                  value={(formData as any).cnpj || ''}
-                  onChange={e => setFormData((p: any) => ({...p, cnpj: e.target.value}))}/>
-              </div>
+          <button
+            type="button"
+            onClick={() => { setPixSalvoOk(false); setShowPixScreen(true); }}
+            className="w-full text-left bg-slate-900 hover:bg-slate-800 active:scale-[0.99] transition-all rounded-2xl p-4 sm:p-5 flex items-center gap-4"
+          >
+            <div className="w-11 h-11 shrink-0 rounded-2xl bg-emerald-500/15 flex items-center justify-center">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#34d399" strokeWidth="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3M17 14h3M14 17v3M20 17v3M20 20h-3"/></svg>
             </div>
-          </div>
-
-          {/* PIX */}
-          <div className="bg-emerald-50 rounded-2xl p-4 space-y-3">
-            <p className="text-[10px] font-black uppercase tracking-widest text-emerald-600">💚 Chave PIX</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="label">Chave PIX</label>
-                <input className="input font-mono" placeholder="CPF, CNPJ, e-mail, telefone ou chave aleatória"
-                  value={(formData as any).chavePix || ''}
-                  onChange={e => setFormData((p: any) => ({...p, chavePix: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Nome do Beneficiário</label>
-                <input className="input" placeholder="Ex: RAFAEL TAVARES" maxLength={25}
-                  value={(formData as any).nomeBeneficiario || ''}
-                  onChange={e => setFormData((p: any) => ({...p, nomeBeneficiario: e.target.value.toUpperCase()}))}/>
-              </div>
-              <div>
-                <label className="label">Cidade</label>
-                <input className="input" placeholder="Ex: SANTAREM" maxLength={15}
-                  value={(formData as any).cidadeBeneficiario || ''}
-                  onChange={e => setFormData((p: any) => ({...p, cidadeBeneficiario: e.target.value.toUpperCase()}))}/>
-              </div>
+            <div className="flex-1 min-w-0">
+              {(formData as any).chavePix ? (
+                <>
+                  {(formData as any).nomeFantasia && <p className="text-sm font-bold text-white truncate">{(formData as any).nomeFantasia}</p>}
+                  <p className="text-xs font-mono text-emerald-400 truncate">PIX: {(formData as any).chavePix}</p>
+                  {(formData as any).banco && <p className="text-[11px] text-slate-400 truncate">🏦 {(formData as any).banco}</p>}
+                </>
+              ) : (
+                <>
+                  <p className="text-sm font-bold text-white">Nenhuma chave Pix configurada</p>
+                  <p className="text-[11px] text-slate-400">Toque para configurar o recebimento via Pix</p>
+                </>
+              )}
+              {pixSalvoOk && <p className="text-[11px] font-bold text-emerald-400 mt-1">✓ Configuração Pix salva</p>}
             </div>
-          </div>
-
-          {/* Dados Bancários */}
-          <div className="bg-slate-50 rounded-2xl p-4 space-y-3">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">🏦 Dados Bancários</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="label">Banco</label>
-                <input className="input" placeholder="Ex: Santander, Nubank, Bradesco"
-                  value={(formData as any).banco || ''}
-                  onChange={e => setFormData((p: any) => ({...p, banco: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Agência</label>
-                <input className="input font-mono" placeholder="Ex: 4375"
-                  value={(formData as any).agencia || ''}
-                  onChange={e => setFormData((p: any) => ({...p, agencia: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Conta</label>
-                <input className="input font-mono" placeholder="Ex: 13.005479-0"
-                  value={(formData as any).contaBancaria || ''}
-                  onChange={e => setFormData((p: any) => ({...p, contaBancaria: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Tipo de Conta</label>
-                <select className="input" value={(formData as any).tipoConta || 'Corrente'}
-                  onChange={e => setFormData((p: any) => ({...p, tipoConta: e.target.value}))}>
-                  <option value="Corrente">Corrente</option>
-                  <option value="Poupança">Poupança</option>
-                  <option value="Pagamento">Pagamento</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Preview dos dados salvos */}
-          {((formData as any).chavePix || (formData as any).contaBancaria) && (
-            <div className="bg-slate-900 rounded-2xl p-4 space-y-1.5">
-              <p className="text-[10px] font-black uppercase tracking-widest text-emerald-400 mb-2">✓ Dados cadastrados</p>
-              {(formData as any).nomeFantasia && <p className="text-xs font-bold text-white">{(formData as any).nomeFantasia}</p>}
-              {(formData as any).razaoSocial && <p className="text-xs text-slate-300">{(formData as any).razaoSocial}</p>}
-              {(formData as any).cnpj && <p className="text-xs font-mono text-slate-400">CNPJ: {(formData as any).cnpj}</p>}
-              {(formData as any).banco && <p className="text-xs text-slate-300">🏦 {(formData as any).banco}{(formData as any).agencia ? ' · Ag: ' + (formData as any).agencia : ''}{(formData as any).contaBancaria ? ' · CC: ' + (formData as any).contaBancaria : ''}</p>}
-              {(formData as any).chavePix && <p className="text-xs font-mono text-emerald-400">PIX: {(formData as any).chavePix}</p>}
-            </div>
-          )}
+            <span className="shrink-0 text-[11px] font-black uppercase tracking-wider text-emerald-400 bg-emerald-500/10 px-3 py-2 rounded-xl">
+              {(formData as any).chavePix ? 'Editar' : 'Configurar'}
+            </span>
+          </button>
         </div>
 
         {/* FORÇAR SINCRONIZAÇÃO */}
@@ -26422,7 +26475,227 @@ const ConfigSection = ({
         )}
       </div>
 
+      {showPixScreen && (
+        <PixConfigScreen
+          initial={formData}
+          onClose={() => setShowPixScreen(false)}
+          onSave={(pix) => {
+            const merged = { ...formData, ...pix };
+            setFormData(merged);
+            onSave(merged);
+            setPixSalvoOk(true);
+          }}
+        />
+      )}
+
       {DeleteModal}
+    </div>
+  );
+};
+
+// ── Tela dedicada "Pagamento Pix" (aba inteira) ─────────────────────────────
+// Campos enxutos, como o Rafael pediu: Nome fantasia, Razão social, Banco e
+// Chave Pix. Agência/Conta/Tipo de conta NÃO aparecem (os dados antigos
+// continuam salvos na config, só saem da interface). Nome/Cidade do
+// beneficiário e CNPJ ficam na área secundária "Dados do recebedor" porque
+// o gerador de QR Pix (BR Code) exige nome e cidade.
+const BANCOS_PIX_COMUNS = [
+  'Banco do Brasil', 'Caixa Econômica Federal', 'Bradesco', 'Itaú Unibanco',
+  'Santander', 'Nubank', 'Inter', 'C6 Bank', 'BTG Pactual', 'Sicoob',
+  'Sicredi', 'Banco da Amazônia', 'Banpará', 'PagBank', 'Mercado Pago',
+  'PicPay', 'Original', 'Safra', 'Daycoval',
+];
+
+const TIPOS_CHAVE_PIX: { id: string; label: string; placeholder: string }[] = [
+  { id: 'cnpj', label: 'CNPJ', placeholder: '00.000.000/0001-00' },
+  { id: 'cpf', label: 'CPF', placeholder: '000.000.000-00' },
+  { id: 'email', label: 'E-mail', placeholder: 'empresa@exemplo.com.br' },
+  { id: 'telefone', label: 'Telefone', placeholder: '+55 93 90000-0000' },
+  { id: 'aleatoria', label: 'Aleatória', placeholder: 'Cole a chave aleatória' },
+];
+
+const PixConfigScreen = ({
+  initial,
+  onSave,
+  onClose,
+}: {
+  initial: any;
+  onSave: (pix: Record<string, any>) => void;
+  onClose: () => void;
+}) => {
+  const [pix, setPix] = useState<Record<string, any>>({
+    nomeFantasia: initial.nomeFantasia || '',
+    razaoSocial: initial.razaoSocial || '',
+    banco: initial.banco || '',
+    chavePix: initial.chavePix || initial.pixChave || '',
+    tipoChavePix: (initial.tipoChavePix || initial.pixTipo || 'cnpj').toString().toLowerCase(),
+    nomeBeneficiario: initial.nomeBeneficiario || initial.pixNome || '',
+    cidadeBeneficiario: initial.cidadeBeneficiario || initial.pixCidade || '',
+    cnpj: initial.cnpj || initial.bancoCnpj || '',
+  });
+  const [salvo, setSalvo] = useState(false);
+  const bancoNaLista = BANCOS_PIX_COMUNS.includes(pix.banco);
+  const [bancoOutro, setBancoOutro] = useState(!!pix.banco && !bancoNaLista);
+  const tipoAtual = TIPOS_CHAVE_PIX.find(t => t.id === pix.tipoChavePix) || TIPOS_CHAVE_PIX[0];
+  const set = (k: string, v: any) => { setPix(p => ({ ...p, [k]: v })); setSalvo(false); };
+
+  const handleSalvar = () => {
+    onSave({
+      nomeFantasia: pix.nomeFantasia,
+      razaoSocial: pix.razaoSocial,
+      banco: pix.banco,
+      chavePix: (pix.chavePix || '').trim(),
+      tipoChavePix: pix.tipoChavePix,
+      pixTipo: pix.tipoChavePix, // espelho legado (leitores antigos)
+      nomeBeneficiario: pix.nomeBeneficiario,
+      cidadeBeneficiario: pix.cidadeBeneficiario,
+      cnpj: pix.cnpj,
+    });
+    setSalvo(true);
+  };
+
+  return (
+    <div className="fixed inset-0 z-[600] bg-[#f8fafc] overflow-y-auto font-sans"
+      style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
+      {/* Cabeçalho */}
+      <div className="sticky top-0 z-10 bg-[#1a3009] text-white shadow-md">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 flex items-center gap-3">
+          <button type="button" onClick={onClose} aria-label="Voltar"
+            className="w-10 h-10 shrink-0 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 transition-all flex items-center justify-center">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+          </button>
+          <div className="flex-1 min-w-0">
+            <h3 className="font-display font-bold text-lg leading-tight">Pagamento Pix</h3>
+            <p className="text-[11px] text-white/60">Configure uma vez — fica salvo para todas as vendas</p>
+          </div>
+          <div className="w-10 h-10 shrink-0 rounded-2xl bg-emerald-500/20 flex items-center justify-center">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#34d399" strokeWidth="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3M17 14h3M14 17v3M20 17v3M20 20h-3"/></svg>
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {/* Herói */}
+        <div className="rounded-3xl bg-gradient-to-br from-[#2d5016] to-[#1a3009] text-white p-5 sm:p-6 shadow-lg">
+          <p className="text-[10px] font-black uppercase tracking-widest text-emerald-300">Recebimento via Pix</p>
+          <p className="font-display font-bold text-xl mt-1 truncate">{pix.nomeFantasia || 'Sua empresa'}</p>
+          <p className="text-xs font-mono text-emerald-300 mt-1 break-all">{pix.chavePix || 'Nenhuma chave configurada ainda'}</p>
+          {pix.banco && <p className="text-[11px] text-white/60 mt-1">🏦 {pix.banco}</p>}
+        </div>
+
+        {salvo && (
+          <div className="flex items-center gap-3 p-4 rounded-2xl bg-emerald-50 border border-emerald-200">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth="2.5" className="shrink-0"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            <div>
+              <p className="text-sm font-bold text-emerald-800">Configuração Pix salva</p>
+              <p className="text-xs text-emerald-600">Salva no banco de dados — vai aparecer preenchida em qualquer aparelho.</p>
+            </div>
+          </div>
+        )}
+
+        {/* Empresa */}
+        <div className="card-premium space-y-4">
+          <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">🏢 Empresa</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="label">Nome Fantasia</label>
+              <input className="input" placeholder="Ex: Imobiliária Geo Florestal"
+                value={pix.nomeFantasia}
+                onChange={e => set('nomeFantasia', e.target.value)} />
+            </div>
+            <div>
+              <label className="label">Razão Social</label>
+              <input className="input" placeholder="Ex: D SOUZA DE ANDRADE IMÓVEIS LTDA"
+                value={pix.razaoSocial}
+                onChange={e => set('razaoSocial', e.target.value)} />
+            </div>
+          </div>
+          <div>
+            <label className="label">Banco</label>
+            <select className="input"
+              value={bancoOutro ? '__outro__' : (pix.banco || '')}
+              onChange={e => {
+                if (e.target.value === '__outro__') { setBancoOutro(true); set('banco', ''); }
+                else { setBancoOutro(false); set('banco', e.target.value); }
+              }}>
+              <option value="">Selecione o banco...</option>
+              {BANCOS_PIX_COMUNS.map(b => <option key={b} value={b}>{b}</option>)}
+              <option value="__outro__">Outro banco...</option>
+            </select>
+            {bancoOutro && (
+              <input className="input mt-2" placeholder="Digite o nome do banco"
+                value={pix.banco}
+                onChange={e => set('banco', e.target.value)} />
+            )}
+          </div>
+        </div>
+
+        {/* Chave Pix */}
+        <div className="card-premium space-y-4">
+          <p className="text-[10px] font-black uppercase tracking-widest text-emerald-600">💚 Chave Pix</p>
+          <div>
+            <label className="label">Tipo de chave</label>
+            <div className="flex flex-wrap gap-2">
+              {TIPOS_CHAVE_PIX.map(t => (
+                <button key={t.id} type="button" onClick={() => set('tipoChavePix', t.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all active:scale-95 ${
+                    pix.tipoChavePix === t.id
+                      ? 'bg-[#2d5016] text-white shadow'
+                      : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                  }`}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="label">Chave Pix</label>
+            <input className="input font-mono" placeholder={tipoAtual.placeholder}
+              value={pix.chavePix}
+              onChange={e => set('chavePix', e.target.value)} />
+          </div>
+        </div>
+
+        {/* Dados do recebedor (secundário — exigidos pelo QR Code) */}
+        <div className="card-premium space-y-4">
+          <div>
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Dados do recebedor</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">Usados na geração do QR Code Pix (nome e cidade vão dentro do código).</p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="label">Nome do Beneficiário</label>
+              <input className="input" placeholder="Ex: RAFAEL TAVARES" maxLength={25}
+                value={pix.nomeBeneficiario}
+                onChange={e => set('nomeBeneficiario', e.target.value.toUpperCase())} />
+            </div>
+            <div>
+              <label className="label">Cidade</label>
+              <input className="input" placeholder="Ex: SANTAREM" maxLength={15}
+                value={pix.cidadeBeneficiario}
+                onChange={e => set('cidadeBeneficiario', e.target.value.toUpperCase())} />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="label">CNPJ</label>
+              <input className="input font-mono" placeholder="00.000.000/0001-00"
+                value={pix.cnpj}
+                onChange={e => set('cnpj', e.target.value)} />
+            </div>
+          </div>
+        </div>
+
+        {/* Ações */}
+        <div className="flex flex-col sm:flex-row gap-3 pb-4">
+          <button type="button" onClick={handleSalvar}
+            className="btn-primary flex-1 py-3.5 text-sm font-black">
+            {salvo ? '✓ Salvo — salvar novamente' : 'Salvar Configuração Pix'}
+          </button>
+          <button type="button" onClick={onClose}
+            className="px-8 py-3.5 rounded-2xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-700 active:scale-95 transition-all">
+            {salvo ? 'Concluir e voltar' : 'Voltar'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 };
@@ -27973,22 +28246,14 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     };
   }, []);
 
-  // Pré-preencher dados bancários uma única vez após montar (não no initializer)
-  useEffect(() => {
-    const defaults: Record<string, string> = {
-      pixChave: "60.659.875/0001-21", pixTipo: "cnpj",
-      pixNome: "D SOUZA DE ANDRADE IMOVEIS", pixCidade: "Santarém",
-      bancoAgencia: "4375", bancoContaCorrente: "13.005479-0",
-      bancoTitular: "D SOUZA DE ANDRADE IMÓVEIS", bancoCnpj: "60.659.875/0001-21",
-      bancoNomeFantasia: "IMOBILIÁRIA GEO FLORESTAL",
-    };
-    const missing = Object.entries(defaults).filter(([k]) => !config[k]);
-    if (missing.length > 0) {
-      const updated = { ...config };
-      missing.forEach(([k, v]) => { updated[k] = v; });
-      saveAppConfig(updated);
-    }
-  }, []); // roda uma única vez
+  // REMOVIDO (bug da config Pix que "não salvava"): havia aqui um useEffect
+  // de mount que espalhava o estado INICIAL vazio da config + valores fixos
+  // legados (pixChave, bancoAgencia, ...) e chamava saveAppConfig — como o
+  // POST /api/config substitui o objeto inteiro no servidor, CADA abertura
+  // do app apagava a config salva (chavePix, banco, proprietarios...) e
+  // regravava os padrões antigos. Os valores legados reais já estão na
+  // config persistida e são migrados para os campos canônicos na leitura
+  // (normalizarConfigPix em dbService.getAppConfig).
 
   const [config, setConfig] = useState<AppConfig>({
     theme: "standard",

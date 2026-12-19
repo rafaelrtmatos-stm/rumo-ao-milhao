@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import { Plus, Minus, Maximize2, Minimize2, Crosshair } from "lucide-react";
+import { travarPaisagem, destravarOrientacao } from "../lib/telaCheia";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MapaLeafletViewer — motor de exibição de mapa de lotes com Leaflet.
@@ -303,7 +304,15 @@ export default function MapaLeafletViewer({
   }, [focoNonce]);
 
   useEffect(() => {
-    const onFs = () => setTelaCheia(Boolean(document.fullscreenElement));
+    // Padrão de tela cheia dos mapas: entrou → trava em PAISAGEM (onde o
+    // navegador suporta; no iOS Safari a página não força rotação e a tela
+    // acompanha o aparelho); saiu (botão ou ESC) → destrava.
+    const onFs = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setTelaCheia(fs);
+      if (fs) travarPaisagem();
+      else destravarOrientacao();
+    };
     document.addEventListener("fullscreenchange", onFs);
     return () => document.removeEventListener("fullscreenchange", onFs);
   }, []);
