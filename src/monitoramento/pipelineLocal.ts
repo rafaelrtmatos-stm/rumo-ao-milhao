@@ -35,7 +35,7 @@ import type {
   PontoBruto,
   StatusAlerta,
 } from "./dados";
-import { lerAlertasSalvos } from "./dados";
+import { GRUPOS_MONITORADOS, lerAlertasSalvos } from "./dados";
 
 // ── Mensagens de demonstração do grupo (casos reais do Paes) ────────────────
 
@@ -149,6 +149,83 @@ export function lerConfigLocal(): ConfigLocalMon {
 export function salvarConfigLocal(config: ConfigLocalMon) {
   try {
     localStorage.setItem(CHAVE_CONFIG, JSON.stringify(config));
+  } catch {
+    /* ignora */
+  }
+}
+
+// ── Conexão do WhatsApp + grupos pretendidos (estado local) ─────────────────
+// A conexão viva (Evolution API) ainda não existe. O que mora aqui é o
+// NÚMERO que será conectado e as INTENÇÕES de grupo cadastradas na aba
+// Monitor (seção "Grupos monitorados"). Quando a Evolution conectar, a
+// lista real de grupos vem da conta e estas intenções são casadas pelo
+// nome do grupo — nada aqui finge uma conexão que não aconteceu.
+
+export const NUMERO_WHATSAPP_PADRAO = "+55 93 99233-2012";
+
+const CHAVE_NUMERO_WHATSAPP = "monitoramento_numero_whatsapp_v1";
+
+export function lerNumeroWhatsapp(): string {
+  try {
+    const bruto = localStorage.getItem(CHAVE_NUMERO_WHATSAPP);
+    if (bruto && bruto.trim()) return bruto;
+  } catch {
+    /* ignora */
+  }
+  return NUMERO_WHATSAPP_PADRAO;
+}
+
+export function salvarNumeroWhatsapp(numero: string) {
+  try {
+    localStorage.setItem(CHAVE_NUMERO_WHATSAPP, numero);
+  } catch {
+    /* ignora */
+  }
+}
+
+export interface GrupoIntencao {
+  id: string;
+  nome: string;
+  empreendimento: string;
+  monitorar: boolean;
+}
+
+export const GRUPOS_INTENCAO_PADRAO: GrupoIntencao[] = GRUPOS_MONITORADOS.map((g, i) => ({
+  id: `grupo-intencao-${i + 1}`,
+  nome: g.grupo,
+  empreendimento: g.empreendimento,
+  monitorar: true,
+}));
+
+const CHAVE_GRUPOS_INTENCAO = "monitoramento_grupos_intencao_v1";
+
+export function lerGruposIntencao(): GrupoIntencao[] {
+  try {
+    const bruto = localStorage.getItem(CHAVE_GRUPOS_INTENCAO);
+    if (bruto) {
+      const lista = JSON.parse(bruto) as GrupoIntencao[];
+      if (Array.isArray(lista)) {
+        return lista
+          .filter(
+            (g) => g && typeof g.nome === "string" && typeof g.empreendimento === "string"
+          )
+          .map((g, i) => ({
+            id: typeof g.id === "string" && g.id ? g.id : `grupo-intencao-${i + 1}`,
+            nome: g.nome,
+            empreendimento: g.empreendimento,
+            monitorar: g.monitorar !== false,
+          }));
+      }
+    }
+  } catch {
+    /* ignora */
+  }
+  return GRUPOS_INTENCAO_PADRAO;
+}
+
+export function salvarGruposIntencao(grupos: GrupoIntencao[]) {
+  try {
+    localStorage.setItem(CHAVE_GRUPOS_INTENCAO, JSON.stringify(grupos));
   } catch {
     /* ignora */
   }

@@ -231,7 +231,10 @@ export const RANKING_BASE: Record<"hoje" | "7dias" | "30dias", LinhaRanking[]> =
   hoje: [
     { corretor: "Daniel Andrade", confirmadas: 3, aguardando: 1, naoEntrou: 0 },
     { corretor: "Rafael Tavares", voce: true, confirmadas: 2, aguardando: 1, naoEntrou: 1 },
-    { corretor: "Rafael Sousa", confirmadas: 1, aguardando: 1, naoEntrou: 0 },
+    // naoEntrou do Rafael Sousa = 1: é o LOTE LIVRE real de hoje no Mararu
+    // Ville 2 (marcação da Marta que o mapa não confirmou), gerado pelo
+    // motor no pipelineLocal — a base acompanha o alerta que a aba mostra.
+    { corretor: "Rafael Sousa", confirmadas: 1, aguardando: 1, naoEntrou: 1 },
     { corretor: "Max Igor", confirmadas: 1, aguardando: 0, naoEntrou: 0 },
     { corretor: "João 3.16", confirmadas: 0, aguardando: 1, naoEntrou: 0 },
   ],
