@@ -21,6 +21,12 @@ import {
   Trophy,
   Clock,
   MapPin,
+  Smartphone,
+  QrCode,
+  Trash2,
+  Plus,
+  ArrowLeft,
+  ChevronRight,
 } from "lucide-react";
 import MapaLeafletViewer, { type PontoMapaLeaflet } from "../components/MapaLeafletViewer";
 import {
@@ -46,15 +52,24 @@ import {
   coresDoMapa,
   gerarRelatorioDemo,
   lerConfigLocal,
+  lerGruposIntencao,
+  lerNumeroWhatsapp,
   lerStatusAlertas,
   rodarPipelineLocal,
   salvarConfigLocal,
+  salvarGruposIntencao,
+  salvarNumeroWhatsapp,
   salvarStatusAlertas,
   type ConfigLocalMon,
+  type GrupoIntencao,
   type StatusSalvoAlerta,
 } from "./pipelineLocal";
 import { perfilLegendaPara } from "./calibracaoMapa";
 import type { ItemRelatorioMapa } from "./relatorioMapa";
+import {
+  gerarFichaCorretor,
+  type SituacaoHistorico,
+} from "./fichaCorretor";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Monitoramento — aba dentro do Rumo ao Milhão.
@@ -66,7 +81,10 @@ import type { ItemRelatorioMapa } from "./relatorioMapa";
 // roda o relatório de cruzamento sobre o retrato atual do cadastro.
 // Alertas resolvidos e configurações ficam em estado local (localStorage)
 // até a migration 002 ser aplicada. A leitura viva dos grupos (Evolution
-// API) entra na última etapa — ver o checklist na aba Monitor.
+// API) entra na última etapa — a aba Monitor tem as seções "Conexão do
+// WhatsApp" (estado, número que será conectado e o checklist) e "Grupos
+// monitorados" (intenções de grupo × empreendimento, casadas pelo nome
+// quando a conexão existir).
 // ─────────────────────────────────────────────────────────────────────────────
 
 type AbaMon = "painel" | "mapa" | "alertas" | "relatorios" | "monitor";
@@ -141,6 +159,65 @@ function ContagemRegressiva({
   );
 }
 
+/** Interruptor liga/desliga (monitorar este grupo sim/não). */
+function Interruptor({
+  ligado,
+  onChange,
+  rotulo,
+}: {
+  ligado: boolean;
+  onChange: (v: boolean) => void;
+  rotulo: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={ligado}
+      aria-label={rotulo}
+      onClick={() => onChange(!ligado)}
+      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 active:scale-95 ${
+        ligado ? "bg-primary-main" : "bg-slate-300"
+      }`}
+    >
+      <span
+        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${
+          ligado ? "left-[22px]" : "left-0.5"
+        }`}
+      />
+    </button>
+  );
+}
+
+// ── Ficha do corretor: rótulos e formatação ─────────────────────────────────
+
+const SITUACAO_FICHA: Record<SituacaoHistorico, { rotulo: string; classe: string }> = {
+  confirmada: { rotulo: "Confirmada no mapa", classe: "bg-emerald-50 text-emerald-700" },
+  aguardando: { rotulo: "Aguardando confirmação", classe: "bg-amber-50 text-amber-700" },
+  lote_livre: { rotulo: "Lote livre — não confirmou", classe: "bg-orange-50 text-orange-700" },
+  duplicidade: { rotulo: "Duplicidade", classe: "bg-red-50 text-red-600" },
+  cancelada: { rotulo: "Cancelada", classe: "bg-slate-100 text-slate-500" },
+};
+
+const TIPO_FICHA: Record<string, string> = {
+  marcacao: "Marcação",
+  venda: "Venda",
+  cancelamento: "Cancelamento",
+  liberacao: "Liberação",
+  correcao: "Correção",
+};
+
+function fmtDataHora(iso: string): string {
+  const d = new Date(iso);
+  const hora = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const hoje = new Date();
+  const ontem = new Date();
+  ontem.setDate(ontem.getDate() - 1);
+  if (d.toDateString() === hoje.toDateString()) return `Hoje, às ${hora}`;
+  if (d.toDateString() === ontem.toDateString()) return `Ontem, às ${hora}`;
+  return `${d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}, às ${hora}`;
+}
+
 function fmt(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: v % 1 === 0 ? 0 : 2 });
 }
@@ -168,6 +245,14 @@ export function MonitoramentoApp() {
   const [sheetDup, setSheetDup] = useState(false);
   const [msgAberta, setMsgAberta] = useState<string | null>(null);
   const [menuAberto, setMenuAberto] = useState<string | null>(null);
+  // Ficha do corretor aberta a partir do ranking (null = nenhuma).
+  const [corretorSel, setCorretorSel] = useState<string | null>(null);
+  // Conexão do WhatsApp + grupos pretendidos (aba Monitor, estado local).
+  const [numeroWhats, setNumeroWhats] = useState<string>(() => lerNumeroWhatsapp());
+  const [gruposInt, setGruposInt] = useState<GrupoIntencao[]>(() => lerGruposIntencao());
+  const [avisoConexao, setAvisoConexao] = useState(false);
+  const [novoGrupoNome, setNovoGrupoNome] = useState("");
+  const [novoGrupoEmp, setNovoGrupoEmp] = useState("PAES DE CARVALHO");
 
   useEffect(() => {
     let vivo = true;
@@ -194,6 +279,29 @@ export function MonitoramentoApp() {
   useEffect(() => {
     salvarStatusAlertas(statusPorId);
   }, [statusPorId]);
+
+  useEffect(() => {
+    salvarNumeroWhatsapp(numeroWhats);
+  }, [numeroWhats]);
+
+  useEffect(() => {
+    salvarGruposIntencao(gruposInt);
+  }, [gruposInt]);
+
+  const adicionarGrupoIntencao = () => {
+    const nome = novoGrupoNome.trim();
+    if (!nome) return;
+    setGruposInt((lista) => [
+      ...lista,
+      {
+        id: `grupo-intencao-${Date.now()}`,
+        nome,
+        empreendimento: novoGrupoEmp,
+        monitorar: true,
+      },
+    ]);
+    setNovoGrupoNome("");
+  };
 
   // ── Motor rodando em modo local ──────────────────────────────────────────
   const configMotor = useMemo(() => configParaMotor(config), [config]);
@@ -320,6 +428,41 @@ export function MonitoramentoApp() {
         : periodo === "30dias"
           ? "30 dias"
           : `${fmtDataCurta(dataInicio)} a ${fmtDataCurta(dataFim)}`;
+
+  // ── Ficha do corretor (a partir do ranking) ──────────────────────────────
+  // Os totais saem da MESMA linha do ranking em exibição (já com a regra
+  // do prazo), então a ficha nunca diverge do ranking — invariante
+  // conferida em fichaCorretor.test.ts.
+  const fichaCorretor = useMemo(() => {
+    if (!corretorSel) return null;
+    const linha = ranking.find((l) => l.corretor === corretorSel) ?? {
+      corretor: corretorSel,
+      confirmadas: 0,
+      aguardando: 0,
+      naoEntrou: 0,
+    };
+    let inicio: Date;
+    let fim: Date;
+    if (periodo === "personalizado") {
+      inicio = new Date(`${dataInicio}T00:00:00`);
+      fim = new Date(`${dataFim}T23:59:59`);
+    } else {
+      inicio = new Date();
+      inicio.setHours(0, 0, 0, 0);
+      if (periodo === "7dias") inicio.setDate(inicio.getDate() - 6);
+      if (periodo === "30dias") inicio.setDate(inicio.getDate() - 29);
+      fim = new Date();
+    }
+    return gerarFichaCorretor({
+      linha,
+      periodo: { inicio, fim },
+      dados,
+      marcacoes: pipeline.marcacoes,
+      alertas: pipeline.alertas,
+      aguardandoDemo: AGUARDANDO_DEMO,
+      agora: new Date(),
+    });
+  }, [corretorSel, ranking, periodo, dataInicio, dataFim, dados, pipeline]);
 
   const contagemMapa = (nome: string) => {
     const c = { total: 0, disponivel: 0, reservado: 0, vendido: 0 };
@@ -590,13 +733,134 @@ export function MonitoramentoApp() {
     );
   };
 
+  // ── Ficha do corretor ────────────────────────────────────────────────────
+  const renderFichaCorretor = () => {
+    if (!fichaCorretor || !corretorSel) return null;
+    const linhaSel = ranking.find((l) => l.corretor === corretorSel);
+    const t = fichaCorretor.totais;
+    const cartoes = [
+      { rotulo: "Marcações no período", valor: t.marcacoes, cor: "text-slate-900" },
+      { rotulo: "Confirmadas no mapa", valor: t.confirmadas, cor: "text-emerald-600" },
+      { rotulo: "Aguardando confirmação", valor: t.aguardando, cor: "text-amber-600" },
+      { rotulo: "Lote livre (não confirmou)", valor: t.loteLivre, cor: "text-orange-600" },
+      { rotulo: "Duplicidades envolvidas", valor: t.duplicidades, cor: "text-red-600" },
+      { rotulo: "Cancelamentos", valor: t.cancelamentos, cor: "text-slate-500" },
+    ];
+    return (
+      <div className="space-y-4">
+        <button
+          onClick={() => setCorretorSel(null)}
+          className="inline-flex items-center gap-1.5 text-sm font-bold text-primary-main bg-white border border-slate-200 rounded-full px-3.5 py-2 active:scale-95 transition-all"
+        >
+          <ArrowLeft size={15} /> Voltar ao ranking
+        </button>
+
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+          <h3 className="text-lg font-black text-slate-900 flex items-center gap-2 flex-wrap">
+            <Users size={18} className="text-primary-main" />
+            {corretorSel}
+            {linhaSel?.voce && (
+              <span className="text-[10px] font-black uppercase bg-primary-main text-primary-contrast rounded-full px-1.5 py-0.5">
+                Você
+              </span>
+            )}
+          </h3>
+          <p className="text-xs text-slate-500 font-semibold mt-0.5">
+            Período: {rotuloPeriodo} · prazo de confirmação no mapa: {config.prazoConfirmacaoHoras}h
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-4">
+            {cartoes.map((c) => (
+              <div key={c.rotulo} className="bg-slate-50 rounded-2xl border border-slate-100 p-3">
+                <p className={`text-2xl font-black ${c.cor}`}>{c.valor}</p>
+                <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">{c.rotulo}</p>
+              </div>
+            ))}
+          </div>
+          <p className="text-xs text-slate-400 font-semibold mt-3">
+            Os totais são os mesmos do ranking. O histórico abaixo é montado das marcações locais
+            desta prévia — os casos reais do Paes (duplicidades, vendas confirmadas e lote livre)
+            entram com a mensagem original; a lista real, venda a venda, vem quando os grupos
+            forem conectados.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Histórico de terrenos ({fichaCorretor.historico.length})
+          </p>
+          {fichaCorretor.historico.length === 0 && (
+            <p className="text-sm font-semibold text-slate-400">
+              Nenhuma movimentação deste corretor no período.
+            </p>
+          )}
+          {fichaCorretor.historico.map((item) => {
+            const sit = SITUACAO_FICHA[item.situacao];
+            const aberta = msgAberta === `ficha-${item.id}`;
+            return (
+              <div key={item.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3.5 space-y-2">
+                <div className="flex items-start gap-2 flex-wrap">
+                  <p className="text-sm font-black text-slate-900">
+                    Quadra {item.quadra}, Lote {item.lote}
+                  </p>
+                  <span className="text-[10px] font-black uppercase bg-slate-100 text-slate-500 rounded-full px-1.5 py-0.5">
+                    {TIPO_FICHA[item.tipo] ?? item.tipo}
+                  </span>
+                  {item.real && (
+                    <span className="text-[10px] font-black uppercase bg-primary-main/10 text-primary-main rounded-full px-1.5 py-0.5">
+                      Caso real
+                    </span>
+                  )}
+                  <span className="ml-auto text-xs font-bold text-slate-400 whitespace-nowrap">
+                    {fmtDataHora(item.dataHoraISO)}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 font-semibold">
+                  {item.empreendimento}
+                  {item.cliente ? ` · para ${item.cliente}` : ""}
+                </p>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black ${sit.classe}`}>
+                    {sit.rotulo}
+                  </span>
+                  {item.marcadaEmISO && item.situacao !== "cancelada" && (
+                    <ContagemRegressiva marcadaEmISO={item.marcadaEmISO} prazoHoras={config.prazoConfirmacaoHoras} />
+                  )}
+                  <button
+                    onClick={() => setMsgAberta(aberta ? null : `ficha-${item.id}`)}
+                    className="ml-auto inline-flex items-center gap-1 text-xs font-bold text-primary-main"
+                  >
+                    <MessageSquare size={13} /> {aberta ? "Fechar mensagem" : "Mensagem original"}
+                  </button>
+                </div>
+                {aberta && (
+                  <div className="bg-slate-50 border border-slate-100 rounded-xl px-3 py-2">
+                    <p className="text-sm text-slate-700 font-medium">“{item.textoOriginal}”</p>
+                    <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
+                      Mensagem de {item.corretor} no grupo — guardada como evidência do registro.
+                    </p>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   // ── Ranking ────────────────────────────────────────────────────────────────
   const renderRanking = (linhas: typeof ranking, compacto: boolean) => (
     <div className="space-y-2">
       {(compacto ? linhas.slice(0, 3) : linhas).map((l, i) => (
-        <div
+        <button
+          type="button"
           key={l.corretor}
-          className={`flex items-center gap-3 rounded-2xl border p-3 ${
+          onClick={() => {
+            setCorretorSel(l.corretor);
+            setAba("relatorios");
+          }}
+          title={`Ver o histórico de ${l.corretor}`}
+          className={`w-full text-left flex items-center gap-3 rounded-2xl border p-3 active:scale-[0.99] transition-all ${
             l.voce ? "bg-primary-main/5 border-primary-main/30" : "bg-white border-slate-200"
           }`}
         >
@@ -630,7 +894,8 @@ export function MonitoramentoApp() {
             <p className="text-lg font-black text-slate-900 leading-none">{l.confirmadas}</p>
             <p className="text-[10px] font-bold text-slate-400 uppercase">vendas</p>
           </div>
-        </div>
+          <ChevronRight size={16} className="text-slate-300 shrink-0" />
+        </button>
       ))}
     </div>
   );
@@ -690,7 +955,10 @@ export function MonitoramentoApp() {
           return (
             <button
               key={a.id}
-              onClick={() => setAba(a.id)}
+              onClick={() => {
+                setCorretorSel(null);
+                setAba(a.id);
+              }}
               className={`flex shrink-0 items-center gap-1.5 px-3.5 py-2 rounded-full text-sm font-bold whitespace-nowrap active:scale-95 transition-all ${
                 ativa
                   ? "bg-primary-main text-primary-contrast shadow-md shadow-primary-main/20"
@@ -716,7 +984,10 @@ export function MonitoramentoApp() {
       )}
 
       {/* ── PAINEL ─────────────────────────────────────────────────────────── */}
-      {aba === "painel" && (
+      {/* ── FICHA DO CORRETOR (a partir do ranking) ─────────────────────── */}
+      {corretorSel && renderFichaCorretor()}
+
+      {aba === "painel" && !corretorSel && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             {[
@@ -844,7 +1115,7 @@ export function MonitoramentoApp() {
       )}
 
       {/* ── MAPA ───────────────────────────────────────────────────────────── */}
-      {aba === "mapa" && (
+      {aba === "mapa" && !corretorSel && (
         <div className="space-y-3">
           <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
             {mapasOrdenados.map((m) => (
@@ -950,7 +1221,7 @@ export function MonitoramentoApp() {
       )}
 
       {/* ── ALERTAS ────────────────────────────────────────────────────────── */}
-      {aba === "alertas" && (
+      {aba === "alertas" && !corretorSel && (
         <div className="space-y-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
             <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
@@ -1014,7 +1285,7 @@ export function MonitoramentoApp() {
       )}
 
       {/* ── RELATÓRIOS ─────────────────────────────────────────────────────── */}
-      {aba === "relatorios" && (
+      {aba === "relatorios" && !corretorSel && (
         <div className="space-y-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
             <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
@@ -1229,74 +1500,218 @@ export function MonitoramentoApp() {
       )}
 
       {/* ── MONITOR ────────────────────────────────────────────────────────── */}
-      {aba === "monitor" && (
+      {aba === "monitor" && !corretorSel && (
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
-            <p className="text-sm font-black text-slate-900 flex items-center gap-2">
-              <WifiOff size={17} className="text-amber-600" /> Aguardando conexão
-            </p>
-            <p className="text-sm text-slate-600 leading-snug">
-              A leitura dos grupos entra na última etapa: instalar a Evolution API no servidor, conectar e
-              escanear o QR Code do WhatsApp. Até lá, esta aba mostra os grupos escolhidos e o estado da
-              conexão — nada é lido nem enviado.
-            </p>
-          </div>
-
+          {/* ── Seção 1: Conexão do WhatsApp ─────────────────────────────── */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500">
-              O que falta para conectar
-            </h3>
-            {CHECKLIST_CONEXAO.map((item) => (
-              <div key={item.rotulo} className="flex gap-2.5 items-start">
-                {item.estado === "pronto" ? (
-                  <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
-                ) : (
-                  <Clock size={18} className="text-amber-500 shrink-0 mt-0.5" />
-                )}
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-800">
-                    {item.rotulo}{" "}
-                    <span
-                      className={`ml-1 text-[10px] font-black uppercase tracking-wide rounded-full px-1.5 py-0.5 align-middle ${
-                        item.estado === "pronto"
-                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                          : "bg-amber-50 text-amber-700 border border-amber-200"
-                      }`}
-                    >
-                      {item.estado === "pronto" ? "Pronto" : "Pendente"}
-                    </span>
-                  </p>
-                  <p className="text-xs text-slate-500 font-medium leading-snug">{item.detalhe}</p>
-                </div>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+                <Smartphone size={15} /> Conexão do WhatsApp
+              </h3>
+              <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5">
+                Não conectado — aguardando o servidor
+              </span>
+            </div>
+            <p className="text-sm text-slate-600 leading-snug">
+              É aqui que a conexão vai ser configurada. Quando o servidor estiver no ar, o WhatsApp
+              entra como <strong>aparelho conectado</strong> (igual ao WhatsApp Web), por{" "}
+              <strong>QR Code</strong> ou por <strong>código de pareamento com o número</strong> — sem
+              nenhuma tela de WhatsApp aberta e em modo <strong>somente leitura</strong>: o monitor
+              não envia, não responde e não apaga nada.
+            </p>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="mon-numero-whats"
+                className="text-sm font-bold text-slate-700 block"
+              >
+                Número que será conectado
+              </label>
+              <input
+                id="mon-numero-whats"
+                type="tel"
+                inputMode="tel"
+                value={numeroWhats}
+                onChange={(e) => setNumeroWhats(e.target.value)}
+                placeholder="+55 93 90000-0000"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold bg-white"
+              />
+              <p className="text-xs text-slate-500 font-medium leading-snug">
+                É o número da conta que participa dos grupos monitorados. Quem confirma a conexão no
+                celular é você — o número fica salvo neste aparelho até o servidor existir.
+              </p>
+            </div>
+            <button
+              onClick={() => setAvisoConexao(true)}
+              className="w-full py-2.5 rounded-xl bg-primary-main text-primary-contrast text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+            >
+              <QrCode size={16} /> Conectar WhatsApp
+            </button>
+            {avisoConexao && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-1">
+                <p className="text-xs text-amber-800 font-bold leading-snug flex items-start gap-1.5">
+                  <WifiOff size={14} className="shrink-0 mt-px" />
+                  Ainda não dá para conectar: falta o servidor.
+                </p>
+                <p className="text-xs text-amber-700 font-medium leading-snug">
+                  É preciso concluir a Verificação Segura (MFA) da Oracle, criar o servidor e instalar
+                  a Evolution API. Assim que estiver no ar, este botão gera o QR Code — ou o código de
+                  pareamento — aqui mesmo. Nada foi conectado por enquanto.
+                </p>
               </div>
-            ))}
+            )}
+            <div className="border-t border-slate-100 pt-3 space-y-3">
+              <h4 className="text-xs font-black uppercase tracking-wide text-slate-400">
+                O que falta para conectar
+              </h4>
+              {CHECKLIST_CONEXAO.map((item) => (
+                <div key={item.rotulo} className="flex gap-2.5 items-start">
+                  {item.estado === "pronto" ? (
+                    <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <Clock size={18} className="text-amber-500 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-800">
+                      {item.rotulo}{" "}
+                      <span
+                        className={`ml-1 text-[10px] font-black uppercase tracking-wide rounded-full px-1.5 py-0.5 align-middle ${
+                          item.estado === "pronto"
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                            : "bg-amber-50 text-amber-700 border border-amber-200"
+                        }`}
+                      >
+                        {item.estado === "pronto" ? "Pronto" : "Pendente"}
+                      </span>
+                    </p>
+                    <p className="text-xs text-slate-500 font-medium leading-snug">{item.detalhe}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
 
+          {/* ── Seção 2: Grupos monitorados ──────────────────────────────── */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
             <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
               <Users size={15} /> Grupos monitorados
             </h3>
-            {GRUPOS_MONITORADOS.map((g) => (
-              <div key={g.grupo} className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-800 truncate">{g.grupo}</p>
-                  <p className="text-xs text-slate-500 font-semibold">Empreendimento: {g.empreendimento}</p>
+            <p className="text-sm text-slate-600 leading-snug">
+              É aqui que os grupos aparecem. Depois de conectar, os grupos de que a conta participa
+              são listados nesta seção: você liga ou desliga quais quer monitorar e vincula cada um
+              ao empreendimento dele. Já dá para deixar as intenções cadastradas abaixo — quando a
+              conexão for feita, a lista real vem da conta e as intenções são casadas pelo nome do
+              grupo.
+            </p>
+            {gruposInt.length === 0 && (
+              <p className="text-sm text-slate-400 font-semibold">
+                Nenhum grupo cadastrado ainda — adicione o primeiro abaixo.
+              </p>
+            )}
+            {gruposInt.map((g) => (
+              <div key={g.id} className="rounded-xl border border-slate-200 p-3 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-sm font-bold text-slate-800 min-w-0 break-words">{g.nome}</p>
+                  <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5 shrink-0">
+                    Aguardando conexão
+                  </span>
                 </div>
-                <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5 shrink-0">
-                  {g.estado}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-slate-500 shrink-0">Empreendimento:</span>
+                  <select
+                    value={g.empreendimento}
+                    onChange={(e) =>
+                      setGruposInt((lista) =>
+                        lista.map((x) =>
+                          x.id === g.id ? { ...x, empreendimento: e.target.value } : x
+                        )
+                      )
+                    }
+                    aria-label={`Empreendimento do grupo ${g.nome}`}
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold bg-white"
+                  >
+                    {Object.keys(MAPAS_MON)
+                      .sort((a, b) => a.localeCompare(b))
+                      .map((nome) => (
+                        <option key={nome} value={nome}>
+                          {nome}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-600 flex items-center gap-2">
+                    Monitorar este grupo
+                    <span
+                      className={`text-[10px] font-black uppercase tracking-wide ${
+                        g.monitorar ? "text-emerald-600" : "text-slate-400"
+                      }`}
+                    >
+                      {g.monitorar ? "Sim" : "Não"}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <Interruptor
+                      ligado={g.monitorar}
+                      onChange={(v) =>
+                        setGruposInt((lista) =>
+                          lista.map((x) => (x.id === g.id ? { ...x, monitorar: v } : x))
+                        )
+                      }
+                      rotulo={`Monitorar o grupo ${g.nome}`}
+                    />
+                    <button
+                      onClick={() =>
+                        setGruposInt((lista) => lista.filter((x) => x.id !== g.id))
+                      }
+                      aria-label={`Remover o grupo ${g.nome}`}
+                      className="p-1.5 rounded-lg bg-slate-100 text-slate-500 active:scale-95"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </span>
+                </div>
               </div>
             ))}
-            <button
-              disabled
-              className="w-full py-2.5 rounded-xl bg-slate-100 text-slate-400 text-sm font-black uppercase tracking-wide cursor-not-allowed"
-            >
-              Adicionar grupo
-            </button>
-            <p className="text-xs text-slate-400 font-semibold">
-              Liberado após a conexão. Só entram grupos dos quais a conta conectada participa, e dá para
-              monitorar vários de uma vez.
-            </p>
+            <div className="border-t border-slate-100 pt-3 space-y-2">
+              <p className="text-sm font-bold text-slate-700">Adicionar grupo (intenção)</p>
+              <input
+                type="text"
+                value={novoGrupoNome}
+                onChange={(e) => setNovoGrupoNome(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") adicionarGrupoIntencao();
+                }}
+                placeholder="Nome do grupo no WhatsApp"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold bg-white"
+              />
+              <div className="flex gap-2">
+                <select
+                  value={novoGrupoEmp}
+                  onChange={(e) => setNovoGrupoEmp(e.target.value)}
+                  aria-label="Empreendimento do novo grupo"
+                  className="flex-1 min-w-0 px-2.5 py-2 rounded-xl border border-slate-300 text-sm font-bold bg-white"
+                >
+                  {Object.keys(MAPAS_MON)
+                    .sort((a, b) => a.localeCompare(b))
+                    .map((nome) => (
+                      <option key={nome} value={nome}>
+                        {nome}
+                      </option>
+                    ))}
+                </select>
+                <button
+                  onClick={adicionarGrupoIntencao}
+                  disabled={!novoGrupoNome.trim()}
+                  className="px-3 py-2 rounded-xl bg-primary-main text-primary-contrast text-sm font-black uppercase tracking-wide active:scale-[0.98] transition-all flex items-center gap-1.5 disabled:bg-slate-100 disabled:text-slate-400 disabled:active:scale-100 shrink-0"
+                >
+                  <Plus size={15} /> Adicionar
+                </button>
+              </div>
+              <p className="text-xs text-slate-400 font-semibold leading-snug">
+                Só entram grupos dos quais a conta conectada participa, e dá para monitorar vários
+                de uma vez. A intenção fica salva neste aparelho.
+              </p>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4">
