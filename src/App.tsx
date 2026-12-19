@@ -129,6 +129,9 @@ import LoadingScreen from "./components/LoadingScreen";
 import ReservaPublica from "./components/ReservaPublica";
 import { CropMapModal } from "./components/CropMapModal";
 import { ColorPickerModal } from "./components/ColorPickerModal";
+import { ContratosApp } from "./contratos/ContratosApp";
+import type { ContractData } from "./contratos/types/contract";
+import { buildContratoPrefillFromVenda } from "./contratos/utils/vendaPrefill";
 import * as pdfjsLibLocal from "pdfjs-dist";
 // Vite empacota o worker como asset local (sem depender de CDN externo como cdnjs.cloudflare.com,
 // que pode ser bloqueado por extensões de segurança/antivírus/políticas de rede corporativa)
@@ -2211,7 +2214,7 @@ const Header = ({
   forceDesktop: boolean;
   onGoDashboard?: () => void;
 }) => (
-  <header className={`h-20 lg:h-24 bg-surface-card/80 backdrop-blur-md border-b border-border-subtle flex items-center px-6 lg:px-10 fixed top-0 right-0 z-40 ${forceDesktop ? "left-72" : "left-0 lg:left-72"}`}>
+  <header className={`app-header h-20 lg:h-24 bg-surface-card/80 backdrop-blur-md border-b border-border-subtle flex items-center px-6 lg:px-10 fixed top-0 right-0 z-40 ${forceDesktop ? "left-72" : "left-0 lg:left-72"}`}>
     <button
       onClick={toggleSidebar}
       aria-label="Abrir menu inicial"
@@ -2276,7 +2279,7 @@ const BottomNav = ({
 
   return (
     <nav
-      className="fixed bottom-0 left-0 right-0 bg-surface-card/95 backdrop-blur-xl border-t border-border-subtle shadow-[0_-8px_30px_rgba(0,0,0,0.08)] z-50 no-print"
+      className="app-bottom-nav fixed bottom-0 left-0 right-0 bg-surface-card/95 backdrop-blur-xl border-t border-border-subtle shadow-[0_-8px_30px_rgba(0,0,0,0.08)] z-50 no-print"
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
     >
       <div className="flex items-stretch justify-around h-16 px-1">
@@ -2306,7 +2309,7 @@ const BottomNav = ({
 const FAB = ({ setSection }: { setSection: (s: Section) => void }) => (
   <button
     onClick={() => setSection("vendas")}
-    className="lg:hidden fixed right-6 bottom-28 w-16 h-16 bg-primary-main text-primary-contrast rounded-2xl shadow-2xl shadow-primary-main/30 flex items-center justify-center z-50 active:scale-90 transition-transform no-print"
+    className="app-fab lg:hidden fixed w-16 h-16 bg-primary-main text-primary-contrast rounded-2xl shadow-2xl shadow-primary-main/30 flex items-center justify-center z-50 active:scale-90 transition-transform no-print"
   >
     <Plus size={28} />
   </button>
@@ -2661,7 +2664,43 @@ const DashboardSection = ({
           </button>
         </div>
 
-        <div className="overflow-x-auto -mx-6 px-6 sm:mx-0 sm:px-0">
+        {/* Celular: cartões empilhados (a tabela estourava a lateral do card) */}
+        <div className="sm:hidden space-y-2">
+          {sales.slice(0, 5).map((venda) => (
+            <div
+              key={venda.id}
+              onClick={() => onViewContract?.(venda)}
+              className="bg-slate-50 rounded-2xl px-3.5 py-3 cursor-pointer active:bg-primary-main/5 transition-colors"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 font-semibold text-sm text-slate-800 truncate">
+                  {venda.clienteNome}
+                </div>
+                <div className="font-display font-bold text-primary-main text-sm whitespace-nowrap">
+                  {new Intl.NumberFormat("pt-BR", {
+                    style: "currency",
+                    currency: "BRL",
+                  }).format(venda.valorLote)}
+                </div>
+              </div>
+              <div className="mt-1 text-xs text-slate-500 truncate">
+                {venda.empreendimentoNome}
+                <span className="mx-1.5 text-slate-300">•</span>
+                <span className="font-mono font-bold">L:{venda.numeroLote}/Q:{venda.quadra}</span>
+                <span className="mx-1.5 text-slate-300">•</span>
+                {new Date(venda.dataVenda).toLocaleDateString("pt-BR")}
+              </div>
+            </div>
+          ))}
+          {sales.length === 0 && (
+            <div className="py-12 text-center text-slate-300 font-medium italic">
+              Nenhuma venda registrada ainda.
+            </div>
+          )}
+        </div>
+
+        {/* Telas maiores: tabela completa, dentro da margem do card */}
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-left border-separate border-spacing-y-2">
             <thead>
               <tr className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
@@ -15793,7 +15832,7 @@ const EmpreendimentosSection = ({
                       </div>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto min-h-0">
+                    <div className="flex-1 overflow-auto min-h-0">
                       {allLotsInDev.length === 0 ? (
                         <div className="p-10 text-center text-slate-400 space-y-2">
                           <MapPin size={32} className="mx-auto opacity-30" />
@@ -23342,7 +23381,7 @@ VENDEDOR: ${vendedorLabel}`;
               {/* Linha 1: Contrato, Recibo, Copiar */}
               <div className="grid grid-cols-3 gap-2">
                 <button
-                  onClick={() => handleOpenGerarContratoForVenda(venda)}
+                  onClick={() => venda.contratoGerado ? handleOpenGerarContratoForVenda(venda) : onGoToContracts(venda)}
                   className={`flex flex-col items-center gap-1 p-3 rounded-xl shadow-sm border transition-all ${venda.contratoGerado ? "bg-white text-primary-main border-border-subtle" : "bg-primary-main/10 text-primary-main border-primary-main/20"}`}
                 >
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 1.5L18.5 9H13V3.5zM6 20V4h5v7h7v9H6z"/></svg>
@@ -23480,7 +23519,7 @@ VENDEDOR: ${vendedorLabel}`;
               <td className="py-4 px-2 sm:px-4 bg-slate-50 group-hover:bg-primary-main/5 rounded-r-2xl transition-colors text-center">
                 <div className="flex justify-center items-center gap-1">
                   {/* Contrato */}
-                  <button onClick={() => handleOpenGerarContratoForVenda(venda)}
+                  <button onClick={() => venda.contratoGerado ? handleOpenGerarContratoForVenda(venda) : onGoToContracts(venda)}
                     className={`px-2 py-1.5 rounded-lg border transition-all flex items-center gap-1 text-[10px] font-bold whitespace-nowrap ${venda.contratoGerado ? "bg-white text-primary-main border-primary-main/30 hover:bg-primary-main hover:text-white" : "bg-primary-main/10 text-primary-main border-primary-main/20 hover:bg-primary-main hover:text-white"}`}
                     title={venda.contratoGerado ? "Ver contrato" : "Gerar contrato"}>
                     <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 1.5L18.5 9H13V3.5zM6 20V4h5v7h7v9H6z"/></svg>
@@ -24959,7 +24998,71 @@ const ClientesSection = ({
       </div>
 
       <div className="card-premium !p-2 sm:!p-6">
-        <div className="overflow-x-auto -mx-2 sm:mx-0">
+        {/* Celular: cartões empilhados (a tabela larga estourava a lateral
+            e a lixeira ficava cortada na borda da tela) */}
+        <div className="sm:hidden space-y-2">
+          {clients.map((cliente) => {
+            const totalInvestido = sales
+              .filter((v) => v.clienteId === cliente.id)
+              .reduce((acc, v) => acc + v.valorLote, 0);
+            return (
+              <div
+                key={cliente.id}
+                onClick={() => setSelectedClient(cliente)}
+                className="bg-slate-50 rounded-2xl px-3.5 py-3 cursor-pointer active:bg-primary-main/5 transition-colors"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-bold text-primary-main text-sm truncate">
+                      {cliente.nome}
+                    </div>
+                    <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">
+                      {genderizeEstadoCivil(cliente.estadoCivil || '', cliente.genero || 'M')}
+                    </div>
+                  </div>
+                  <div className="font-display font-bold text-primary-main text-sm whitespace-nowrap">
+                    {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 }).format(totalInvestido)}
+                  </div>
+                </div>
+                <div className="mt-1 text-xs font-bold text-slate-600 break-all">
+                  {cliente.telefone1}
+                </div>
+                <div className="mt-2 flex items-center justify-end gap-1.5 border-t border-slate-200/60 pt-2">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setSelectedClient(cliente); }}
+                    className="text-xs font-bold text-blue-500 px-3 py-2 rounded-lg active:bg-blue-50 transition-colors"
+                    title="Ver informações"
+                  >
+                    Ver
+                  </button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); openEdit(cliente); }}
+                    className="text-xs font-bold text-primary-main px-3 py-2 rounded-lg active:bg-primary-main/10 transition-colors"
+                  >
+                    Editar
+                  </button>
+                  {isAdmin && onDeleteCliente && (
+                    <button
+                      onClick={(e) => { e.stopPropagation(); onDeleteCliente(cliente.id); }}
+                      className="text-red-400 px-3 py-2 rounded-lg active:bg-red-50 transition-colors"
+                      title="Excluir cliente"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {clients.length === 0 && (
+            <div className="py-16 text-center text-slate-300 italic font-medium">
+              Nenhum cliente na base.
+            </div>
+          )}
+        </div>
+
+        {/* Telas maiores: tabela completa, dentro da margem do card */}
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-left border-separate border-spacing-y-1 sm:border-spacing-y-2">
             <thead>
               <tr className="text-[8px] sm:text-[10px] font-bold uppercase tracking-widest text-slate-400">
@@ -27922,6 +28025,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     mudarModoVisualizacaoGlobal(next ? "pc" : "lite");
   };
   const [contractToOpen, setContractToOpen] = useState<Venda | null>(null);
+  // JUNÇÃO CONTRATOS (fase 2): contrato pré-preenchido a partir de
+  // uma venda, entregue ao módulo Contratos (que abre o formulário;
+  // nada é salvo até o usuário confirmar lá dentro).
+  const [contratoPrefill, setContratoPrefill] = useState<ContractData | null>(null);
+  const [contratoPrefillNonce, setContratoPrefillNonce] = useState(0);
   const [showPixModal, setShowPixModal] = useState(false);
   const [showReciboAvulso, setShowReciboAvulso] = useState(false);
   const [reciboAvulsoData, setReciboAvulsoData] = useState({
@@ -28392,6 +28500,35 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     setSection("contratos");
     setContractToOpen(v);
     setContractInitialMode(undefined);
+    // JUNÇÃO CONTRATOS (fase 2): monta o pré-preenchimento da venda
+    // para o módulo Contratos abrir o formulário já preenchido
+    // (cliente, empreendimento, quadra/lote, valor, entrada,
+    // parcelas). Gerar de fato, só com a confirmação do usuário
+    // dentro do Contratos.
+    const clientePrefill = clients.find((c) => c.id === v.clienteId) || null;
+    const devPrefill = developments.find((d) => d.id === v.empreendimentoId) || null;
+    setContratoPrefill(
+      buildContratoPrefillFromVenda(v, clientePrefill, devPrefill, config.proprietarios || [])
+    );
+    setContratoPrefillNonce((n) => n + 1);
+  };
+
+  // JUNÇÃO CONTRATOS (fase 2): clique numa venda (Dashboard
+  // "Vendas Recentes", Aniversários) abre o módulo Contratos. Se a
+  // venda ainda NÃO tem contrato gerado, abre o formulário já
+  // pré-preenchido com os dados dela; se já tem (fluxo antigo),
+  // abre só a seção, sem pré-preencher nada.
+  const handleViewContractFromVenda = (v: Venda) => {
+    setSection("contratos");
+    setContractToOpen(v);
+    if (!v.contratoGerado) {
+      const clientePrefill = clients.find((c) => c.id === v.clienteId) || null;
+      const devPrefill = developments.find((d) => d.id === v.empreendimentoId) || null;
+      setContratoPrefill(
+        buildContratoPrefillFromVenda(v, clientePrefill, devPrefill, config.proprietarios || [])
+      );
+      setContratoPrefillNonce((n) => n + 1);
+    }
   };
 
   const handleGoToContractsRecibo = (v: Venda) => {
@@ -28860,7 +28997,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             developments={developments}
             clients={clients}
             onNavigate={(s) => setSection(s)}
-            onViewContract={(v) => { setSection("contratos"); setContractToOpen(v); }}
+            onViewContract={handleViewContractFromVenda}
           />
         );
       case "empreendimentos":
@@ -28874,7 +29011,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onUpdateLotesInfo={updateLotesInfo}
             onDeleteLot={deleteLot}
             onStartSale={handleStartSale}
-            onViewContract={(v) => { setSection("contratos"); setContractToOpen(v); }}
+            onViewContract={handleViewContractFromVenda}
             onReleaseSoldLot={(vendaId) => updateVendaStatus(vendaId, "cancelado")}
             proprietarios={config.proprietarios || []}
             canEditMap={!!isAdmin || userPermissions?.editar_mapas === true}
@@ -28906,26 +29043,20 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           />
         );
       case "contratos":
+        // JUNÇÃO (fase 1): a seção "contratos" abre o aplicativo Contratos
+        // completo (módulo src/contratos), com login único do Rumo.
+        // A ContratosSection antiga continua definida neste arquivo, sem
+        // uso, para reversão rápida se o Rafael pedir.
         return (
-          <ContratosSection
-            sales={sales}
-            clients={clients}
-            developments={developments}
-            initialVenda={contractToOpen}
-            onUpdateStatus={updateVendaStatus}
-            onSaveVenda={saveSale}
-            onDeleteVenda={deleteVenda}
-            onUpdateVenda={updateVenda}
-            vendedores={[...(appUsers.filter(function(u) { return u.profile?.nome; }).map(function(u) { return { id: u.id, nome: u.profile.nome || u.email }; })), ...((config.vendedores || []).filter(function(v) { return !appUsers.some(function(u) { return u.profile?.nome === v.nome; }); }))]}
-            proprietarios={config.proprietarios || []}
-            initialMode={contractInitialMode}
-            onUpdateProprietario={handleUpdateProprietario}
-            onSaveProprietario={handleSaveProprietario}
-            onEditVenda={handleEditVenda}
-            onNovoContrato={() => { setEditingVendaEntry(null); setSection("vendas"); }}
-            onClearInitialVenda={() => setContractToOpen(null)}
-            userProfile={userProfile}
-            appConfig={config}
+          <ContratosApp
+            userId={userId}
+            email={userEmail}
+            isAdmin={isAdmin}
+            userPermissions={userPermissions}
+            onSignOut={onLogout}
+            prefillContract={contratoPrefill}
+            prefillNonce={contratoPrefillNonce}
+            onPrefillConsumed={() => setContratoPrefill(null)}
           />
         );
       case "clientes":
@@ -28949,7 +29080,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           <AniversariosSection
             clients={clients}
             sales={sales}
-            onViewContract={(v) => { setSection("contratos"); setContractToOpen(v); }}
+            onViewContract={handleViewContractFromVenda}
             isAdmin={!!isAdmin}
             onDeleteCliente={handleDeleteCliente}
           />
@@ -29377,7 +29508,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         userEmail={userEmail}
       />
 
-      <main className={`flex-1 min-w-0 w-full max-w-full overflow-x-hidden ${forceDesktop ? "ml-72" : "lg:ml-72"} no-print transition-all duration-300 p-4 sm:p-8 lg:p-10 pt-24 lg:pt-32 ${forceDesktop ? "pb-10" : "pb-32 lg:pb-10"}`}>
+      <main className={`app-main flex-1 min-w-0 w-full max-w-full overflow-x-hidden ${forceDesktop ? "ml-72" : "lg:ml-72"} no-print transition-all duration-300 p-4 sm:p-8 lg:p-10 pt-24 lg:pt-32 ${forceDesktop ? "pb-10" : "pb-32 lg:pb-10"}`}>
         <Header
           title={getTitle()}
           toggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}

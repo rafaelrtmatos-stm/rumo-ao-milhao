@@ -1,0 +1,174 @@
+/* CSS próprio do módulo Contratos (extraído de contratos/src/index.css).
+   Entraram só as classes de componente; as regras globais de html/body/#root
+   e o @import do Tailwind ficaram de fora porque o Rumo já tem as dele. */
+/* Área de zoom e pan exclusiva para visualização de documentos de contrato */
+.document-zoom-viewport {
+  width: 100%;
+  max-width: 100%;
+  overflow: auto;
+  touch-action: pan-x pan-y pinch-zoom;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.document-zoom-content {
+  transform-origin: top center;
+  transition: transform 0.15s ease-out;
+  margin: 0 auto;
+}
+
+/* Comportamento "de app": trava zoom por pinça/duplo-toque na tela toda,
+   respeita a área segura do notch/barra do sistema (viewport-fit=cover no
+   index.html) e evita o "elástico" de rolagem que expõe fundo em branco -
+   igual apps nativos, sem parecer site aberto no navegador. */
+html, body {
+  height: 100dvh;
+  overscroll-behavior-y: none;
+  touch-action: pan-x pan-y;
+}
+
+body {
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+
+/* Barra de navegação inferior mobile (estilo app) - nunca fica escondida
+   atrás da barra de gestos/home indicator do sistema */
+.mobile-safe-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@media (max-width: 767px) {
+  .mobile-safe-content-bottom {
+    padding-bottom: calc(6rem + env(safe-area-inset-bottom)) !important;
+  }
+}
+
+/* Custom smooth scrollbar for horizontal tabs on mobile */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Estilo Dourado / Amarelo Ouro Nobre e Luminoso */
+.bg-gold-gradient {
+  background: linear-gradient(135deg, #f5e283 0%, #dfb739 45%, #b8860b 100%);
+}
+
+.bg-gold-card {
+  background: linear-gradient(135deg, #faf7e8 0%, #f6ebb2 30%, #e8c652 70%, #dfb739 100%);
+  border: 1px solid #d4af37;
+  box-shadow: 0 4px 15px rgba(212, 175, 55, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.btn-chrome-gold,
+.btn-gold {
+  background-color: #dfb739;
+  background-image: linear-gradient(180deg, #f5e488 0%, #dfb739 45%, #c79a24 85%, #a67c13 100%);
+  border: 1px solid #b8860b;
+  color: #171202;
+  box-shadow: 0 2px 6px rgba(184, 134, 11, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.65), inset 0 -1px 0 rgba(100, 70, 5, 0.2);
+  transition: all 0.2s ease;
+}
+
+.btn-chrome-gold:hover,
+.btn-gold:hover {
+  background-color: #e8c348;
+  background-image: linear-gradient(180deg, #faf0a4 0%, #e8c348 45%, #d4af37 85%, #b8860b 100%);
+  box-shadow: 0 4px 14px rgba(212, 175, 55, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  transform: translateY(-1px);
+}
+
+.btn-chrome-gold:active,
+.btn-gold:active {
+  background-color: #b8860b;
+  background-image: linear-gradient(180deg, #c79a24 0%, #a67c13 60%, #886208 100%);
+  box-shadow: inset 0 2px 5px rgba(50, 35, 0, 0.4);
+  transform: translateY(0);
+}
+
+.gold-badge {
+  background-color: #fefce8;
+  border: 1px solid #dfb739;
+  color: #713f12;
+}
+
+.gold-shine-text {
+  background: linear-gradient(90deg, #b8860b 0%, #dfb739 30%, #f7e890 50%, #dfb739 70%, #b8860b 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Cinza Grafite Escuro & Preto Puro - Ações Secundárias / Estruturais (Sem Tom Azulado) */
+.btn-chrome-graphite,
+.btn-chrome-emerald,
+.btn-chrome-silver,
+.btn-chrome-purple {
+  background: linear-gradient(180deg, #262626 0%, #171717 40%, #0a0a0a 85%, #000000 100%);
+  border: 1px solid #404040;
+  color: #f5f5f5;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.15), inset 0 -1px 0 rgba(0, 0, 0, 0.6);
+  transition: all 0.2s ease;
+}
+.btn-chrome-graphite:hover,
+.btn-chrome-emerald:hover,
+.btn-chrome-silver:hover,
+.btn-chrome-purple:hover {
+  background: linear-gradient(180deg, #333333 0%, #262626 35%, #171717 85%, #0a0a0a 100%);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transform: translateY(-1px);
+}
+.btn-chrome-graphite:active,
+.btn-chrome-emerald:active,
+.btn-chrome-silver:active,
+.btn-chrome-purple:active {
+  background: linear-gradient(180deg, #0a0a0a 0%, #171717 50%, #262626 100%);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.7);
+  transform: translateY(0);
+}
+
+@media print {
+  body {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+  }
+  
+  #contract-paper-document {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+
+  #digital-signature-stamp {
+    width: 100% !important;
+    max-width: 155mm !important;
+    margin: 6mm auto !important;
+    page-break-inside: avoid !important;
+    box-shadow: none !important;
+  }
+
+  .print\:hidden {
+    display: none !important;
+  }
+}
+
+/* Estilos para PDF e visualização de impressão */
+@page {
+  margin: 20mm;
+}
+
+#digital-signature-stamp {
+  break-inside: avoid;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { LoginScreen, SetupScreen } from "./auth";
+import { ContratosPublicRoutes } from "./contratos/ContratosApp";
 import "./index.css";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
@@ -346,8 +347,26 @@ function Root() {
   );
 }
 
+// ── Rotas públicas do módulo Contratos (junção, fase 1) ─────────────────────
+// /assinar/:token, /cadastro, /cadastro/:id, /cadastro-cliente e /validar
+// abrem SEM login — são links que vão para clientes. Elas são resolvidas
+// aqui, antes de qualquer barreira de autenticação do Rumo.
+function isContratosPublicPath(pathname: string): boolean {
+  return (
+    pathname === "/cadastro" ||
+    pathname === "/cadastro-cliente" ||
+    pathname.startsWith("/cadastro/") ||
+    pathname.startsWith("/assinar/") ||
+    pathname === "/validar"
+  );
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
-    <Root />
+    {isContratosPublicPath(window.location.pathname) ? (
+      <ContratosPublicRoutes />
+    ) : (
+      <Root />
+    )}
   </ErrorBoundary>
 );
