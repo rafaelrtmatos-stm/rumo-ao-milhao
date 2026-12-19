@@ -25922,8 +25922,11 @@ const ConfigSection = ({
       contaBancaria: prev.contaBancaria || (config as any).contaBancaria || (config as any).bancoContaCorrente || '',
       tipoConta: prev.tipoConta || (config as any).tipoConta || 'Corrente',
       razaoSocial: prev.razaoSocial || (config as any).razaoSocial || (config as any).bancoTitular || '',
+      tipoChavePix: prev.tipoChavePix || (config as any).tipoChavePix || (config as any).pixTipo || '',
     }));
-  }, [(config as any).chavePix, (config as any).nomeFantasia]);
+  }, [(config as any).chavePix, (config as any).nomeFantasia, (config as any).banco, (config as any).razaoSocial]);
+  const [showPixScreen, setShowPixScreen] = useState(false);
+  const [pixSalvoOk, setPixSalvoOk] = useState(false);
   const [migrating, setMigrating] = useState(false);
   const [migrateMsg, setMigrateMsg] = useState('');
   const [showVendedorForm, setShowVendedorForm] = useState(false);
@@ -26118,113 +26121,45 @@ const ConfigSection = ({
 
       <div className="card-premium space-y-8">
 
-        {/* PIX & DADOS DA EMPRESA */}
+        {/* PAGAMENTO PIX — resumo + entrada para a tela dedicada */}
         <div className="space-y-4">
           <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
             <div className="w-8 h-8 rounded-xl bg-emerald-50 flex items-center justify-center">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2.5"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3M17 14h3M14 17v3M20 17v3M20 20h-3"/></svg>
             </div>
             <div>
-              <h4 className="font-black text-slate-800 text-sm">PIX &amp; Dados da Empresa</h4>
-              <p className="text-[10px] text-slate-400">Salvo automaticamente no banco de dados</p>
+              <h4 className="font-black text-slate-800 text-sm">Pagamento Pix</h4>
+              <p className="text-[10px] text-slate-400">Chave Pix, empresa e banco — salvo no banco de dados</p>
             </div>
           </div>
 
-          {/* Empresa */}
-          <div className="bg-slate-50 rounded-2xl p-4 space-y-3">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">🏢 Empresa</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="label">Nome Fantasia</label>
-                <input className="input" placeholder="Ex: Imobiliária Geo Florestal"
-                  value={(formData as any).nomeFantasia || ''}
-                  onChange={e => setFormData((p: any) => ({...p, nomeFantasia: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Razão Social</label>
-                <input className="input" placeholder="Ex: D SOUZA DE ANDRADE IMÓVEIS LTDA"
-                  value={(formData as any).razaoSocial || ''}
-                  onChange={e => setFormData((p: any) => ({...p, razaoSocial: e.target.value}))}/>
-              </div>
-              <div className="sm:col-span-2">
-                <label className="label">CNPJ</label>
-                <input className="input font-mono" placeholder="00.000.000/0001-00"
-                  value={(formData as any).cnpj || ''}
-                  onChange={e => setFormData((p: any) => ({...p, cnpj: e.target.value}))}/>
-              </div>
+          <button
+            type="button"
+            onClick={() => { setPixSalvoOk(false); setShowPixScreen(true); }}
+            className="w-full text-left bg-slate-900 hover:bg-slate-800 active:scale-[0.99] transition-all rounded-2xl p-4 sm:p-5 flex items-center gap-4"
+          >
+            <div className="w-11 h-11 shrink-0 rounded-2xl bg-emerald-500/15 flex items-center justify-center">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#34d399" strokeWidth="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3M17 14h3M14 17v3M20 17v3M20 20h-3"/></svg>
             </div>
-          </div>
-
-          {/* PIX */}
-          <div className="bg-emerald-50 rounded-2xl p-4 space-y-3">
-            <p className="text-[10px] font-black uppercase tracking-widest text-emerald-600">💚 Chave PIX</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="label">Chave PIX</label>
-                <input className="input font-mono" placeholder="CPF, CNPJ, e-mail, telefone ou chave aleatória"
-                  value={(formData as any).chavePix || ''}
-                  onChange={e => setFormData((p: any) => ({...p, chavePix: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Nome do Beneficiário</label>
-                <input className="input" placeholder="Ex: RAFAEL TAVARES" maxLength={25}
-                  value={(formData as any).nomeBeneficiario || ''}
-                  onChange={e => setFormData((p: any) => ({...p, nomeBeneficiario: e.target.value.toUpperCase()}))}/>
-              </div>
-              <div>
-                <label className="label">Cidade</label>
-                <input className="input" placeholder="Ex: SANTAREM" maxLength={15}
-                  value={(formData as any).cidadeBeneficiario || ''}
-                  onChange={e => setFormData((p: any) => ({...p, cidadeBeneficiario: e.target.value.toUpperCase()}))}/>
-              </div>
+            <div className="flex-1 min-w-0">
+              {(formData as any).chavePix ? (
+                <>
+                  {(formData as any).nomeFantasia && <p className="text-sm font-bold text-white truncate">{(formData as any).nomeFantasia}</p>}
+                  <p className="text-xs font-mono text-emerald-400 truncate">PIX: {(formData as any).chavePix}</p>
+                  {(formData as any).banco && <p className="text-[11px] text-slate-400 truncate">🏦 {(formData as any).banco}</p>}
+                </>
+              ) : (
+                <>
+                  <p className="text-sm font-bold text-white">Nenhuma chave Pix configurada</p>
+                  <p className="text-[11px] text-slate-400">Toque para configurar o recebimento via Pix</p>
+                </>
+              )}
+              {pixSalvoOk && <p className="text-[11px] font-bold text-emerald-400 mt-1">✓ Configuração Pix salva</p>}
             </div>
-          </div>
-
-          {/* Dados Bancários */}
-          <div className="bg-slate-50 rounded-2xl p-4 space-y-3">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">🏦 Dados Bancários</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="label">Banco</label>
-                <input className="input" placeholder="Ex: Santander, Nubank, Bradesco"
-                  value={(formData as any).banco || ''}
-                  onChange={e => setFormData((p: any) => ({...p, banco: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Agência</label>
-                <input className="input font-mono" placeholder="Ex: 4375"
-                  value={(formData as any).agencia || ''}
-                  onChange={e => setFormData((p: any) => ({...p, agencia: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Conta</label>
-                <input className="input font-mono" placeholder="Ex: 13.005479-0"
-                  value={(formData as any).contaBancaria || ''}
-                  onChange={e => setFormData((p: any) => ({...p, contaBancaria: e.target.value}))}/>
-              </div>
-              <div>
-                <label className="label">Tipo de Conta</label>
-                <select className="input" value={(formData as any).tipoConta || 'Corrente'}
-                  onChange={e => setFormData((p: any) => ({...p, tipoConta: e.target.value}))}>
-                  <option value="Corrente">Corrente</option>
-                  <option value="Poupança">Poupança</option>
-                  <option value="Pagamento">Pagamento</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Preview dos dados salvos */}
-          {((formData as any).chavePix || (formData as any).contaBancaria) && (
-            <div className="bg-slate-900 rounded-2xl p-4 space-y-1.5">
-              <p className="text-[10px] font-black uppercase tracking-widest text-emerald-400 mb-2">✓ Dados cadastrados</p>
-              {(formData as any).nomeFantasia && <p className="text-xs font-bold text-white">{(formData as any).nomeFantasia}</p>}
-              {(formData as any).razaoSocial && <p className="text-xs text-slate-300">{(formData as any).razaoSocial}</p>}
-              {(formData as any).cnpj && <p className="text-xs font-mono text-slate-400">CNPJ: {(formData as any).cnpj}</p>}
-              {(formData as any).banco && <p className="text-xs text-slate-300">🏦 {(formData as any).banco}{(formData as any).agencia ? ' · Ag: ' + (formData as any).agencia : ''}{(formData as any).contaBancaria ? ' · CC: ' + (formData as any).contaBancaria : ''}</p>}
-              {(formData as any).chavePix && <p className="text-xs font-mono text-emerald-400">PIX: {(formData as any).chavePix}</p>}
-            </div>
-          )}
+            <span className="shrink-0 text-[11px] font-black uppercase tracking-wider text-emerald-400 bg-emerald-500/10 px-3 py-2 rounded-xl">
+              {(formData as any).chavePix ? 'Editar' : 'Configurar'}
+            </span>
+          </button>
         </div>
 
         {/* FORÇAR SINCRONIZAÇÃO */}
@@ -26422,7 +26357,227 @@ const ConfigSection = ({
         )}
       </div>
 
+      {showPixScreen && (
+        <PixConfigScreen
+          initial={formData}
+          onClose={() => setShowPixScreen(false)}
+          onSave={(pix) => {
+            const merged = { ...formData, ...pix };
+            setFormData(merged);
+            onSave(merged);
+            setPixSalvoOk(true);
+          }}
+        />
+      )}
+
       {DeleteModal}
+    </div>
+  );
+};
+
+// ── Tela dedicada "Pagamento Pix" (aba inteira) ─────────────────────────────
+// Campos enxutos, como o Rafael pediu: Nome fantasia, Razão social, Banco e
+// Chave Pix. Agência/Conta/Tipo de conta NÃO aparecem (os dados antigos
+// continuam salvos na config, só saem da interface). Nome/Cidade do
+// beneficiário e CNPJ ficam na área secundária "Dados do recebedor" porque
+// o gerador de QR Pix (BR Code) exige nome e cidade.
+const BANCOS_PIX_COMUNS = [
+  'Banco do Brasil', 'Caixa Econômica Federal', 'Bradesco', 'Itaú Unibanco',
+  'Santander', 'Nubank', 'Inter', 'C6 Bank', 'BTG Pactual', 'Sicoob',
+  'Sicredi', 'Banco da Amazônia', 'Banpará', 'PagBank', 'Mercado Pago',
+  'PicPay', 'Original', 'Safra', 'Daycoval',
+];
+
+const TIPOS_CHAVE_PIX: { id: string; label: string; placeholder: string }[] = [
+  { id: 'cnpj', label: 'CNPJ', placeholder: '00.000.000/0001-00' },
+  { id: 'cpf', label: 'CPF', placeholder: '000.000.000-00' },
+  { id: 'email', label: 'E-mail', placeholder: 'empresa@exemplo.com.br' },
+  { id: 'telefone', label: 'Telefone', placeholder: '+55 93 90000-0000' },
+  { id: 'aleatoria', label: 'Aleatória', placeholder: 'Cole a chave aleatória' },
+];
+
+const PixConfigScreen = ({
+  initial,
+  onSave,
+  onClose,
+}: {
+  initial: any;
+  onSave: (pix: Record<string, any>) => void;
+  onClose: () => void;
+}) => {
+  const [pix, setPix] = useState<Record<string, any>>({
+    nomeFantasia: initial.nomeFantasia || '',
+    razaoSocial: initial.razaoSocial || '',
+    banco: initial.banco || '',
+    chavePix: initial.chavePix || initial.pixChave || '',
+    tipoChavePix: (initial.tipoChavePix || initial.pixTipo || 'cnpj').toString().toLowerCase(),
+    nomeBeneficiario: initial.nomeBeneficiario || initial.pixNome || '',
+    cidadeBeneficiario: initial.cidadeBeneficiario || initial.pixCidade || '',
+    cnpj: initial.cnpj || initial.bancoCnpj || '',
+  });
+  const [salvo, setSalvo] = useState(false);
+  const bancoNaLista = BANCOS_PIX_COMUNS.includes(pix.banco);
+  const [bancoOutro, setBancoOutro] = useState(!!pix.banco && !bancoNaLista);
+  const tipoAtual = TIPOS_CHAVE_PIX.find(t => t.id === pix.tipoChavePix) || TIPOS_CHAVE_PIX[0];
+  const set = (k: string, v: any) => { setPix(p => ({ ...p, [k]: v })); setSalvo(false); };
+
+  const handleSalvar = () => {
+    onSave({
+      nomeFantasia: pix.nomeFantasia,
+      razaoSocial: pix.razaoSocial,
+      banco: pix.banco,
+      chavePix: (pix.chavePix || '').trim(),
+      tipoChavePix: pix.tipoChavePix,
+      pixTipo: pix.tipoChavePix, // espelho legado (leitores antigos)
+      nomeBeneficiario: pix.nomeBeneficiario,
+      cidadeBeneficiario: pix.cidadeBeneficiario,
+      cnpj: pix.cnpj,
+    });
+    setSalvo(true);
+  };
+
+  return (
+    <div className="fixed inset-0 z-[600] bg-[#f8fafc] overflow-y-auto font-sans"
+      style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
+      {/* Cabeçalho */}
+      <div className="sticky top-0 z-10 bg-[#1a3009] text-white shadow-md">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 flex items-center gap-3">
+          <button type="button" onClick={onClose} aria-label="Voltar"
+            className="w-10 h-10 shrink-0 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 transition-all flex items-center justify-center">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+          </button>
+          <div className="flex-1 min-w-0">
+            <h3 className="font-display font-bold text-lg leading-tight">Pagamento Pix</h3>
+            <p className="text-[11px] text-white/60">Configure uma vez — fica salvo para todas as vendas</p>
+          </div>
+          <div className="w-10 h-10 shrink-0 rounded-2xl bg-emerald-500/20 flex items-center justify-center">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#34d399" strokeWidth="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3M17 14h3M14 17v3M20 17v3M20 20h-3"/></svg>
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {/* Herói */}
+        <div className="rounded-3xl bg-gradient-to-br from-[#2d5016] to-[#1a3009] text-white p-5 sm:p-6 shadow-lg">
+          <p className="text-[10px] font-black uppercase tracking-widest text-emerald-300">Recebimento via Pix</p>
+          <p className="font-display font-bold text-xl mt-1 truncate">{pix.nomeFantasia || 'Sua empresa'}</p>
+          <p className="text-xs font-mono text-emerald-300 mt-1 break-all">{pix.chavePix || 'Nenhuma chave configurada ainda'}</p>
+          {pix.banco && <p className="text-[11px] text-white/60 mt-1">🏦 {pix.banco}</p>}
+        </div>
+
+        {salvo && (
+          <div className="flex items-center gap-3 p-4 rounded-2xl bg-emerald-50 border border-emerald-200">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth="2.5" className="shrink-0"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            <div>
+              <p className="text-sm font-bold text-emerald-800">Configuração Pix salva</p>
+              <p className="text-xs text-emerald-600">Salva no banco de dados — vai aparecer preenchida em qualquer aparelho.</p>
+            </div>
+          </div>
+        )}
+
+        {/* Empresa */}
+        <div className="card-premium space-y-4">
+          <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">🏢 Empresa</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="label">Nome Fantasia</label>
+              <input className="input" placeholder="Ex: Imobiliária Geo Florestal"
+                value={pix.nomeFantasia}
+                onChange={e => set('nomeFantasia', e.target.value)} />
+            </div>
+            <div>
+              <label className="label">Razão Social</label>
+              <input className="input" placeholder="Ex: D SOUZA DE ANDRADE IMÓVEIS LTDA"
+                value={pix.razaoSocial}
+                onChange={e => set('razaoSocial', e.target.value)} />
+            </div>
+          </div>
+          <div>
+            <label className="label">Banco</label>
+            <select className="input"
+              value={bancoOutro ? '__outro__' : (pix.banco || '')}
+              onChange={e => {
+                if (e.target.value === '__outro__') { setBancoOutro(true); set('banco', ''); }
+                else { setBancoOutro(false); set('banco', e.target.value); }
+              }}>
+              <option value="">Selecione o banco...</option>
+              {BANCOS_PIX_COMUNS.map(b => <option key={b} value={b}>{b}</option>)}
+              <option value="__outro__">Outro banco...</option>
+            </select>
+            {bancoOutro && (
+              <input className="input mt-2" placeholder="Digite o nome do banco"
+                value={pix.banco}
+                onChange={e => set('banco', e.target.value)} />
+            )}
+          </div>
+        </div>
+
+        {/* Chave Pix */}
+        <div className="card-premium space-y-4">
+          <p className="text-[10px] font-black uppercase tracking-widest text-emerald-600">💚 Chave Pix</p>
+          <div>
+            <label className="label">Tipo de chave</label>
+            <div className="flex flex-wrap gap-2">
+              {TIPOS_CHAVE_PIX.map(t => (
+                <button key={t.id} type="button" onClick={() => set('tipoChavePix', t.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all active:scale-95 ${
+                    pix.tipoChavePix === t.id
+                      ? 'bg-[#2d5016] text-white shadow'
+                      : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                  }`}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="label">Chave Pix</label>
+            <input className="input font-mono" placeholder={tipoAtual.placeholder}
+              value={pix.chavePix}
+              onChange={e => set('chavePix', e.target.value)} />
+          </div>
+        </div>
+
+        {/* Dados do recebedor (secundário — exigidos pelo QR Code) */}
+        <div className="card-premium space-y-4">
+          <div>
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Dados do recebedor</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">Usados na geração do QR Code Pix (nome e cidade vão dentro do código).</p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="label">Nome do Beneficiário</label>
+              <input className="input" placeholder="Ex: RAFAEL TAVARES" maxLength={25}
+                value={pix.nomeBeneficiario}
+                onChange={e => set('nomeBeneficiario', e.target.value.toUpperCase())} />
+            </div>
+            <div>
+              <label className="label">Cidade</label>
+              <input className="input" placeholder="Ex: SANTAREM" maxLength={15}
+                value={pix.cidadeBeneficiario}
+                onChange={e => set('cidadeBeneficiario', e.target.value.toUpperCase())} />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="label">CNPJ</label>
+              <input className="input font-mono" placeholder="00.000.000/0001-00"
+                value={pix.cnpj}
+                onChange={e => set('cnpj', e.target.value)} />
+            </div>
+          </div>
+        </div>
+
+        {/* Ações */}
+        <div className="flex flex-col sm:flex-row gap-3 pb-4">
+          <button type="button" onClick={handleSalvar}
+            className="btn-primary flex-1 py-3.5 text-sm font-black">
+            {salvo ? '✓ Salvo — salvar novamente' : 'Salvar Configuração Pix'}
+          </button>
+          <button type="button" onClick={onClose}
+            className="px-8 py-3.5 rounded-2xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-700 active:scale-95 transition-all">
+            {salvo ? 'Concluir e voltar' : 'Voltar'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 };
@@ -27973,22 +28128,14 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     };
   }, []);
 
-  // Pré-preencher dados bancários uma única vez após montar (não no initializer)
-  useEffect(() => {
-    const defaults: Record<string, string> = {
-      pixChave: "60.659.875/0001-21", pixTipo: "cnpj",
-      pixNome: "D SOUZA DE ANDRADE IMOVEIS", pixCidade: "Santarém",
-      bancoAgencia: "4375", bancoContaCorrente: "13.005479-0",
-      bancoTitular: "D SOUZA DE ANDRADE IMÓVEIS", bancoCnpj: "60.659.875/0001-21",
-      bancoNomeFantasia: "IMOBILIÁRIA GEO FLORESTAL",
-    };
-    const missing = Object.entries(defaults).filter(([k]) => !config[k]);
-    if (missing.length > 0) {
-      const updated = { ...config };
-      missing.forEach(([k, v]) => { updated[k] = v; });
-      saveAppConfig(updated);
-    }
-  }, []); // roda uma única vez
+  // REMOVIDO (bug da config Pix que "não salvava"): havia aqui um useEffect
+  // de mount que espalhava o estado INICIAL vazio da config + valores fixos
+  // legados (pixChave, bancoAgencia, ...) e chamava saveAppConfig — como o
+  // POST /api/config substitui o objeto inteiro no servidor, CADA abertura
+  // do app apagava a config salva (chavePix, banco, proprietarios...) e
+  // regravava os padrões antigos. Os valores legados reais já estão na
+  // config persistida e são migrados para os campos canônicos na leitura
+  // (normalizarConfigPix em dbService.getAppConfig).
 
   const [config, setConfig] = useState<AppConfig>({
     theme: "standard",

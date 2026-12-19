@@ -166,6 +166,7 @@ export interface AppConfig {
   vendedores?: Vendedor[];
   proprietarios?: Proprietario[];
   chavePix?: string;
+  tipoChavePix?: string;
   nomeBeneficiario?: string;
   cidadeBeneficiario?: string;
   nomeFantasia?: string;

@@ -600,6 +600,37 @@ async function deleteVendaById(id: string): Promise<void> {
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
+// Normalização PIX: versões antigas do app salvaram os dados do Pix com
+// nomes de campo legados (pixChave, bancoAgencia, ...). A chave canônica é
+// a dos campos atuais (chavePix, nomeFantasia, banco, ...). Esta função
+// preenche os campos canônicos a partir dos legados quando eles faltam,
+// sem apagar os legados (leitores antigos continuam funcionando) — assim a
+// config é UMA só, venha de onde vier (API, IndexedDB ou localStorage).
+const PIX_ALIASES: Record<string, string[]> = {
+  chavePix: ['pixChave'],
+  nomeBeneficiario: ['pixNome'],
+  cidadeBeneficiario: ['pixCidade'],
+  nomeFantasia: ['bancoNomeFantasia'],
+  cnpj: ['bancoCnpj'],
+  agencia: ['bancoAgencia'],
+  contaBancaria: ['bancoContaCorrente'],
+  razaoSocial: ['bancoTitular'],
+  tipoChavePix: ['pixTipo'],
+};
+
+export function normalizarConfigPix<T extends Record<string, any>>(cfg: T): T {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  const out: Record<string, any> = { ...cfg };
+  for (const [canonico, aliases] of Object.entries(PIX_ALIASES)) {
+    if (!out[canonico]) {
+      for (const alias of aliases) {
+        if (out[alias]) { out[canonico] = out[alias]; break; }
+      }
+    }
+  }
+  return out as T;
+}
+
 async function getAppConfig(): Promise<AppConfig> {
   let localCfg: AppConfig | null = null;
   try {
@@ -616,21 +647,23 @@ async function getAppConfig(): Promise<AppConfig> {
   if (navigator.onLine) {
     try {
       const config = await apiGet<AppConfig>('/api/config');
-      if (config && (config.vendedores?.length || config.proprietarios?.length || config.theme)) {
-        await db.config.put({ id: 'main', data: config, syncStatus: 'synced', updatedAt: Date.now() });
-        return config;
+      if (config && (config.vendedores?.length || config.proprietarios?.length || config.theme || (config as any).chavePix || (config as any).pixChave)) {
+        const normalizada = normalizarConfigPix(config);
+        await db.config.put({ id: 'main', data: normalizada, syncStatus: 'synced', updatedAt: Date.now() });
+        return normalizada;
       } else if (localCfg) {
         saveAppConfig(localCfg).catch(console.warn);
-        return localCfg;
+        return normalizarConfigPix(localCfg);
       }
     } catch (err) {
       console.warn('[db] getAppConfig API falhou, usando cache:', err);
     }
   }
-  return localCfg ?? ({} as AppConfig);
+  return localCfg ? normalizarConfigPix(localCfg) : ({} as AppConfig);
 }
 
 async function saveAppConfig(config: AppConfig): Promise<void> {
+  config = normalizarConfigPix(config);
   await db.config.put({ id: 'main', data: config, syncStatus: 'pending', updatedAt: Date.now() });
   if (navigator.onLine) {
     try {
