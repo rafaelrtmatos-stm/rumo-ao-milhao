@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Settings,
   X,
+  Wifi,
   WifiOff,
   Users,
   AlertTriangle,
@@ -42,22 +43,30 @@ import {
   salvarAlertas,
   type AlertaMon,
   type BolinhasPorMapa,
+  type FichaLote,
   type StatusAlerta,
 } from "./dados";
 import {
   CHECKLIST_CONEXAO,
   EMPREENDIMENTO_DEMO,
   AGUARDANDO_DEMO,
+  GRUPOS_DEMO_CONEXAO,
+  MENSAGENS_GRUPO_DEMO,
+  NOMES_COBERTOS_DEMO,
   configParaMotor,
   coresDoMapa,
   gerarRelatorioDemo,
   lerConfigLocal,
+  lerDemoGruposMonitorar,
   lerGruposIntencao,
+  lerModoDemoConexao,
   lerNumeroWhatsapp,
   lerStatusAlertas,
   rodarPipelineLocal,
   salvarConfigLocal,
+  salvarDemoGruposMonitorar,
   salvarGruposIntencao,
+  salvarModoDemoConexao,
   salvarNumeroWhatsapp,
   salvarStatusAlertas,
   type ConfigLocalMon,
@@ -70,6 +79,18 @@ import {
   gerarFichaCorretor,
   type SituacaoHistorico,
 } from "./fichaCorretor";
+import { chaveLote } from "./motor";
+import {
+  avaliarMarcacaoMapa,
+  criarMarcacaoMapa,
+  desfazerMarcacaoMapa,
+  lerMarcacoesMapa,
+  marcacaoAtivaDoLote,
+  marcacaoMapaParaAguardando,
+  salvarMarcacoesMapa,
+  type MarcacaoMapaLocal,
+  type MarcacaoVigenteInfo,
+} from "./marcarMapa";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Monitoramento — aba dentro do Rumo ao Milhão.
@@ -85,6 +106,20 @@ import {
 // WhatsApp" (estado, número que será conectado e o checklist) e "Grupos
 // monitorados" (intenções de grupo × empreendimento, casadas pelo nome
 // quando a conexão existir).
+// MODO DEMONSTRAÇÃO DA CONEXÃO (pipelineLocal.ts) — pedido do Rafael em
+// 19/12/2026: um interruptor no topo da aba Monitor mostra as duas seções
+// "como se já tivesse conectado" (cartão Conectado, os grupos reais da
+// imobiliária e o passo a passo de como a conexão acontece), sempre com
+// o selo SIMULAÇÃO visível. É só visual: nada conecta de verdade, e com
+// o interruptor desligado as seções voltam ao estado real.
+// MARCAR NO MAPA (marcarMapa.ts) — decisão final do Rafael em
+// 19/12/2026: depois de descartar o envio ao grupo e a tela de digitar,
+// ele simplificou para marcar DIRETO NO MAPA, na ficha do lote. Lote
+// livre marca na hora e a bolinha fica amarela (aguardando confirmação,
+// com cronômetro); lote amarelo/vermelho não marca por cima, com o
+// motivo na ficha; desfazer a própria marcação fica na mesma ficha.
+// No modo local a marcação vale neste aparelho — o tempo real
+// compartilhado depende da migration 002 (ainda não aplicada).
 // ─────────────────────────────────────────────────────────────────────────────
 
 type AbaMon = "painel" | "mapa" | "alertas" | "relatorios" | "monitor";
@@ -189,6 +224,19 @@ function Interruptor({
   );
 }
 
+/**
+ * Selo permanente do modo demonstração da conexão: enquanto a simulação
+ * estiver ligada, tudo que ela "finge" carrega este selo — nenhum outro
+ * usuário confunde o visual com uma conexão real.
+ */
+function SeloSimulacao() {
+  return (
+    <span className="text-[10px] font-black uppercase tracking-widest bg-violet-600 text-white rounded-full px-2 py-0.5 shrink-0">
+      Simulação
+    </span>
+  );
+}
+
 // ── Ficha do corretor: rótulos e formatação ─────────────────────────────────
 
 const SITUACAO_FICHA: Record<SituacaoHistorico, { rotulo: string; classe: string }> = {
@@ -253,6 +301,18 @@ export function MonitoramentoApp() {
   const [avisoConexao, setAvisoConexao] = useState(false);
   const [novoGrupoNome, setNovoGrupoNome] = useState("");
   const [novoGrupoEmp, setNovoGrupoEmp] = useState("PAES DE CARVALHO");
+  // Modo demonstração da conexão (SIMULAÇÃO visual pedida pelo Rafael):
+  // camada sobre as seções Conexão/Grupos da aba Monitor. Ligado por
+  // padrão nesta entrega; desligado, volta o estado real da conexão.
+  const [demoConexao, setDemoConexao] = useState<boolean>(() => lerModoDemoConexao());
+  const [demoMonitorar, setDemoMonitorar] = useState<Record<string, boolean>>(() =>
+    lerDemoGruposMonitorar()
+  );
+  const [avisoDemoDesconectar, setAvisoDemoDesconectar] = useState(false);
+  // Marcações feitas direto no mapa (ficha do lote), em estado local.
+  const [marcacoesMapa, setMarcacoesMapa] = useState<MarcacaoMapaLocal[]>(() =>
+    lerMarcacoesMapa()
+  );
 
   useEffect(() => {
     let vivo = true;
@@ -288,6 +348,18 @@ export function MonitoramentoApp() {
     salvarGruposIntencao(gruposInt);
   }, [gruposInt]);
 
+  useEffect(() => {
+    salvarModoDemoConexao(demoConexao);
+  }, [demoConexao]);
+
+  useEffect(() => {
+    salvarDemoGruposMonitorar(demoMonitorar);
+  }, [demoMonitorar]);
+
+  useEffect(() => {
+    salvarMarcacoesMapa(marcacoesMapa);
+  }, [marcacoesMapa]);
+
   const adicionarGrupoIntencao = () => {
     const nome = novoGrupoNome.trim();
     if (!nome) return;
@@ -309,6 +381,51 @@ export function MonitoramentoApp() {
     () => rodarPipelineLocal(dados, configMotor),
     [dados, configMotor]
   );
+
+  // ── Marcar no mapa: fichas, cronômetros e ações ─────────────────────────
+  /** Fichas "só marcação" das marcações que ele fez direto no mapa. */
+  const fichasLocaisMapa = useMemo(() => {
+    const porMapa: Record<string, Record<string, FichaLote>> = {};
+    for (const m of marcacoesMapa) {
+      if (!m.ativa) continue;
+      const chave = chaveLote(m.quadra, m.lote);
+      (porMapa[m.mapa] ??= {})[chave] = {
+        nivel: "marcacao",
+        corretor: m.corretorNome,
+        cliente: m.clienteNome || "—",
+        quando: `Hoje, às ${new Date(m.marcadaEmISO).toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })}`,
+      };
+    }
+    return porMapa;
+  }, [marcacoesMapa]);
+
+  /** Aguardando confirmação: as do grupo (demo) + as que ele marcou no mapa. */
+  const aguardandoTodos = useMemo(
+    () => [
+      ...AGUARDANDO_DEMO,
+      ...marcacoesMapa.filter((m) => m.ativa).map(marcacaoMapaParaAguardando),
+    ],
+    [marcacoesMapa]
+  );
+
+  const marcarLoteNoMapa = () => {
+    if (!ficha) return;
+    const nova = criarMarcacaoMapa({
+      mapa: ficha.mapa,
+      quadra: ficha.quadra,
+      lote: ficha.lote,
+      corretorNome: "Rafael Tavares",
+      agora: new Date(),
+    });
+    setMarcacoesMapa((lista) => [...lista, nova]);
+  };
+
+  const desfazerLoteNoMapa = (id: string) => {
+    setMarcacoesMapa((lista) => desfazerMarcacaoMapa(lista, id, new Date()));
+  };
 
   /** Alertas gerados pelo motor + o status que o Rafael já deu a cada um. */
   const alertas = useMemo<AlertaMon[]>(
@@ -385,22 +502,27 @@ export function MonitoramentoApp() {
           const dup = pendentes.some(
             (a) => a.empreendimento === mapaSel && mesmoLote(a.quadra, a.lote, p[0], p[1])
           );
+          // Marcação dele direto no mapa: a bolinha fica AMARELA na hora
+          // (aguardando confirmação), igual às marcações do grupo.
+          const marcadoPorEle = !!marcacaoAtivaDoLote(marcacoesMapa, mapaSel, p[0], p[1]);
           return {
             id: `${mapaSel}-${p[0]}-${p[1]}-${i}`,
             x: p[3],
             y: p[4],
             fill:
-              p[2] === "disponivel"
-                ? coresMapa.disponivel
-                : p[2] === "reservado"
-                  ? coresMapa.reservado
-                  : coresMapa.vendido,
+              marcadoPorEle && p[2] === "disponivel"
+                ? coresMapa.reservado
+                : p[2] === "disponivel"
+                  ? coresMapa.disponivel
+                  : p[2] === "reservado"
+                    ? coresMapa.reservado
+                    : coresMapa.vendido,
             stroke: "#ffffff",
             destaque: dup,
             raw: { quadra: p[0], lote: p[1], status: p[2] },
           };
         }),
-    [pontosMapa, mapaSel, pendentes, coresMapa]
+    [pontosMapa, mapaSel, pendentes, coresMapa, marcacoesMapa]
   );
 
   const infoMapa = MAPAS_MON[mapaSel];
@@ -618,6 +740,7 @@ export function MonitoramentoApp() {
     const f = {
       ...(pipeline.fichasMarcacao[ficha.mapa] || {}),
       ...(FICHAS_LOTES[ficha.mapa] || {}),
+      ...(fichasLocaisMapa[ficha.mapa] || {}),
     }[chave];
     return (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
@@ -669,7 +792,7 @@ export function MonitoramentoApp() {
               )}
               {f.nivel === "marcacao" &&
                 (() => {
-                  const aguardando = AGUARDANDO_DEMO.find(
+                  const aguardando = aguardandoTodos.find(
                     (x) =>
                       x.empreendimento === ficha.mapa &&
                       mesmoLote(x.quadra, x.lote, ficha.quadra, ficha.lote)
@@ -729,6 +852,90 @@ export function MonitoramentoApp() {
             Sem marcação de corretor registrada para este lote.
           </p>
         )}
+
+        {/* ── Marcar no mapa (decisão final do Rafael, 19/12/2026) ─────── */}
+        {(() => {
+          const minhaMapa = marcacaoAtivaDoLote(
+            marcacoesMapa,
+            ficha.mapa,
+            ficha.quadra,
+            ficha.lote
+          );
+          const aguardandoLote = aguardandoTodos.find(
+            (x) =>
+              x.empreendimento === ficha.mapa &&
+              mesmoLote(x.quadra, x.lote, ficha.quadra, ficha.lote)
+          );
+          const vigente: MarcacaoVigenteInfo | null = minhaMapa
+            ? null
+            : aguardandoLote
+              ? {
+                  corretorNome: aguardandoLote.corretorNome,
+                  clienteNome: aguardandoLote.clienteNome,
+                  quandoTexto: `hoje, às ${new Date(aguardandoLote.marcadaEmISO).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`,
+                  marcadaEmISO: aguardandoLote.marcadaEmISO,
+                }
+              : f && f.nivel === "marcacao"
+                ? {
+                    corretorNome: f.corretor,
+                    clienteNome: f.cliente === "—" ? null : f.cliente,
+                    quandoTexto: f.quando ?? "",
+                    marcadaEmISO: null,
+                  }
+                : null;
+          const av = avaliarMarcacaoMapa({
+            statusMapa: ficha.status,
+            minhaMarcacaoMapa: minhaMapa ?? null,
+            marcacaoVigente: vigente,
+            corretorNome: "Rafael Tavares",
+            prazoConfirmacaoHoras: config.prazoConfirmacaoHoras,
+            agora: new Date(),
+          });
+          return (
+            <div className="border-t border-slate-100 pt-3 space-y-2">
+              <p className="text-[11px] font-black uppercase tracking-wide text-slate-400 flex items-center gap-1.5">
+                <MapPin size={12} /> Marcar no mapa
+              </p>
+              {av.podeMarcar ? (
+                <>
+                  <button
+                    onClick={marcarLoteNoMapa}
+                    className="w-full py-2.5 rounded-xl bg-primary-main text-primary-contrast text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+                  >
+                    <MapPin size={15} /> Marcar este lote
+                  </button>
+                  <p className="text-xs font-semibold text-slate-500 leading-snug">{av.motivo}</p>
+                </>
+              ) : av.podeDesfazer && minhaMapa ? (
+                <>
+                  <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2 leading-snug">
+                    {av.motivo}
+                  </p>
+                  <button
+                    onClick={() => desfazerLoteNoMapa(minhaMapa.id)}
+                    className="w-full py-2.5 rounded-xl border-2 border-red-200 text-red-600 text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+                  >
+                    <RotateCcw size={15} /> Desfazer minha marcação
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    disabled
+                    className="w-full py-2.5 rounded-xl bg-slate-100 text-slate-400 text-sm font-black uppercase tracking-wide cursor-not-allowed flex items-center justify-center gap-2"
+                  >
+                    <AlertTriangle size={15} /> Indisponível para marcar
+                  </button>
+                  <p className="text-xs font-semibold text-slate-600 leading-snug">{av.motivo}</p>
+                </>
+              )}
+              <p className="text-[11px] text-slate-400 font-semibold leading-snug">
+                Marcação local deste aparelho: o tempo real entre aparelhos depende da base do
+                monitoramento (migration 002, ainda não aplicada).
+              </p>
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -942,9 +1149,18 @@ export function MonitoramentoApp() {
             Marcações dos grupos conferidas contra o mapa oficial.
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-3 py-1.5">
-          <WifiOff size={13} /> Aguardando conexão
-        </span>
+        {demoConexao ? (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full px-3 py-1.5">
+              <Wifi size={13} /> Conectado
+            </span>
+            <SeloSimulacao />
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-3 py-1.5">
+            <WifiOff size={13} /> Aguardando conexão
+          </span>
+        )}
       </div>
 
       {/* Abas internas */}
@@ -1058,7 +1274,7 @@ export function MonitoramentoApp() {
               <Clock size={15} /> Aguardando confirmação
             </h3>
             <div className="space-y-2">
-              {AGUARDANDO_DEMO.map((item) => (
+              {aguardandoTodos.map((item) => (
                 <div key={item.id} className="flex items-center gap-2 flex-wrap">
                   <p className="text-sm font-bold text-slate-700 min-w-0 flex-1">
                     Q{item.quadra} L{item.lote} · {item.corretorNome}
@@ -1228,12 +1444,13 @@ export function MonitoramentoApp() {
               <Clock size={15} /> Aguardando confirmação no mapa
             </h3>
             <p className="text-xs font-semibold text-slate-500">
-              Marcações do grupo ainda dentro do prazo de {config.prazoConfirmacaoHoras}h. Quando o
-              cronômetro zera e o lote segue livre no mapa oficial mais recente, a marcação não se
-              confirma e vira o alerta <strong>Lote livre</strong>.
+              Marcações ainda dentro do prazo de {config.prazoConfirmacaoHoras}h — as do grupo e as
+              suas, feitas direto no mapa. Quando o cronômetro zera e o lote segue livre no mapa
+              oficial mais recente, a marcação não se confirma e vira o alerta{" "}
+              <strong>Lote livre</strong>.
             </p>
             <div className="space-y-2">
-              {AGUARDANDO_DEMO.map((item) => (
+              {aguardandoTodos.map((item) => (
                 <div
                   key={item.id}
                   className="flex items-center gap-2 flex-wrap rounded-xl bg-slate-50 border border-slate-100 px-3 py-2"
@@ -1502,16 +1719,136 @@ export function MonitoramentoApp() {
       {/* ── MONITOR ────────────────────────────────────────────────────────── */}
       {aba === "monitor" && !corretorSel && (
         <div className="space-y-4">
+          {/* ── Modo demonstração da conexão (SIMULAÇÃO) ─────────────────── */}
+          <div className="bg-violet-50 rounded-2xl border border-violet-200 shadow-sm p-4 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black uppercase tracking-wide text-violet-800 flex items-center gap-2 min-w-0">
+                <Eye size={15} className="shrink-0" /> Modo demonstração
+                {demoConexao && <SeloSimulacao />}
+              </h3>
+              <Interruptor
+                ligado={demoConexao}
+                onChange={setDemoConexao}
+                rotulo="Modo demonstração da conexão"
+              />
+            </div>
+            <p className="text-sm text-violet-900/80 leading-snug">
+              Ligado, as seções <strong>Conexão do WhatsApp</strong> e{" "}
+              <strong>Grupos monitorados</strong> abaixo mostram{" "}
+              <strong>como vai ficar depois de conectar</strong> — com os grupos reais da
+              imobiliária — para você conhecer o visual e como a conexão funciona. É uma{" "}
+              <strong>simulação</strong>: nada está conectado de verdade e nenhum dado sai do
+              aparelho. Desligue para ver o estado real da conexão.
+            </p>
+          </div>
+
           {/* ── Seção 1: Conexão do WhatsApp ─────────────────────────────── */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
                 <Smartphone size={15} /> Conexão do WhatsApp
               </h3>
-              <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5">
-                Não conectado — aguardando o servidor
-              </span>
+              {demoConexao ? (
+                <span className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[11px] font-black uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full px-2 py-0.5">
+                    Conectado
+                  </span>
+                  <SeloSimulacao />
+                </span>
+              ) : (
+                <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5">
+                  Não conectado — aguardando o servidor
+                </span>
+              )}
             </div>
+            {demoConexao ? (
+              <>
+                {/* Visual de conectado — SIMULAÇÃO (modo demonstração ligado) */}
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 space-y-2">
+                  <p className="flex items-center gap-2 text-emerald-800 font-black text-base">
+                    <span className="relative flex h-3 w-3 shrink-0">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+                      <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500" />
+                    </span>
+                    <Wifi size={18} /> Conectado
+                    <SeloSimulacao />
+                  </p>
+                  <div className="space-y-1 text-sm">
+                    <p className="text-slate-700">
+                      <span className="font-bold text-slate-500">Número conectado:</span>{" "}
+                      <span className="font-black text-slate-800">{numeroWhats}</span>
+                    </p>
+                    <p className="text-slate-700">
+                      <span className="font-bold text-slate-500">Aparelho:</span>{" "}
+                      <span className="font-bold text-slate-800">
+                        aparelho conectado — sem nenhuma tela de WhatsApp aberta
+                      </span>
+                    </p>
+                    <p className="text-slate-700">
+                      <span className="font-bold text-slate-500">Última sincronização:</span>{" "}
+                      <span className="font-bold text-slate-800">agora há pouco</span>
+                    </p>
+                  </div>
+                  <p className="text-xs text-emerald-800/80 font-semibold leading-snug">
+                    Neste visual, os grupos escolhidos na seção abaixo estão sendo lidos em modo
+                    somente leitura: o monitor não envia, não responde e não apaga nada.
+                  </p>
+                </div>
+                <div className="border-t border-slate-100 pt-3 space-y-3">
+                  <h4 className="text-xs font-black uppercase tracking-wide text-slate-400">
+                    Como a conexão acontece
+                  </h4>
+                  {[
+                    {
+                      titulo: "O sistema gera o código",
+                      texto:
+                        "Quando o servidor estiver no ar, é aqui nesta tela que aparece o QR Code — ou o código de pareamento, se preferir conectar pelo número.",
+                    },
+                    {
+                      titulo: "Você confirma no seu celular",
+                      texto:
+                        "No seu WhatsApp: Aparelhos conectados → Conectar um aparelho. Você escaneia o QR Code ou digita o código de pareamento. Só você confirma — ninguém conecta por você.",
+                    },
+                    {
+                      titulo: "Pronto: a leitura começa",
+                      texto:
+                        "Os grupos que você escolheu passam a ser lidos na hora, sem tela de WhatsApp aberta e sem enviar nada. Marcações, mapas novos e duplicidades viram alertas aqui no Monitoramento.",
+                    },
+                  ].map((passo, i) => (
+                    <div key={passo.titulo} className="flex gap-2.5 items-start">
+                      <span className="w-6 h-6 rounded-full bg-primary-main text-primary-contrast text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
+                        {i + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-800">{passo.titulo}</p>
+                        <p className="text-xs text-slate-500 font-medium leading-snug">
+                          {passo.texto}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  onClick={() => setAvisoDemoDesconectar(true)}
+                  className="w-full py-2.5 rounded-xl border border-red-200 bg-white text-red-600 text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all"
+                >
+                  Desconectar
+                </button>
+                {avisoDemoDesconectar && (
+                  <div className="rounded-xl bg-violet-50 border border-violet-200 p-3 space-y-1">
+                    <p className="text-xs text-violet-900 font-bold leading-snug">
+                      Isto é uma demonstração — não há conexão real para desconectar.
+                    </p>
+                    <p className="text-xs text-violet-800/80 font-medium leading-snug">
+                      O visual de "conectado" é a simulação que você pediu para conhecer a tela.
+                      Para voltar ao estado real da conexão, desligue o{" "}
+                      <strong>Modo demonstração</strong> no topo desta aba.
+                    </p>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
             <p className="text-sm text-slate-600 leading-snug">
               É aqui que a conexão vai ser configurada. Quando o servidor estiver no ar, o WhatsApp
               entra como <strong>aparelho conectado</strong> (igual ao WhatsApp Web), por{" "}
@@ -1588,13 +1925,24 @@ export function MonitoramentoApp() {
                 </div>
               ))}
             </div>
+              </>
+            )}
           </div>
 
           {/* ── Seção 2: Grupos monitorados ──────────────────────────────── */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
             <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
               <Users size={15} /> Grupos monitorados
+              {demoConexao && <SeloSimulacao />}
             </h3>
+            {demoConexao && (
+              <p className="text-sm text-violet-800 leading-snug">
+                <strong>Visual da demonstração:</strong> é assim que os grupos vão aparecer quando
+                a conexão estiver no ar — os nomes reais da imobiliária, com os contadores da
+                leitura de hoje. Os interruptores funcionam (neste aparelho) para você conhecer o
+                comportamento.
+              </p>
+            )}
             <p className="text-sm text-slate-600 leading-snug">
               É aqui que os grupos aparecem. Depois de conectar, os grupos de que a conta participa
               são listados nesta seção: você liga ou desliga quais quer monitorar e vincula cada um
@@ -1602,12 +1950,85 @@ export function MonitoramentoApp() {
               conexão for feita, a lista real vem da conta e as intenções são casadas pelo nome do
               grupo.
             </p>
+            {demoConexao &&
+              GRUPOS_DEMO_CONEXAO.map((g) => {
+                const monitorando = demoMonitorar[g.id] !== false;
+                const marcacoes =
+                  g.marcacoesHoje ?? MENSAGENS_GRUPO_DEMO.length;
+                const alertasG =
+                  g.alertasPendentes ??
+                  alertas.filter(
+                    (a) =>
+                      a.empreendimento === "PAES DE CARVALHO" &&
+                      (a.status === "pendente" || a.status === "aguardando")
+                  ).length;
+                return (
+                  <div
+                    key={g.id}
+                    className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-800 break-words">{g.nome}</p>
+                        {g.nota && (
+                          <p className="text-[11px] text-slate-500 font-semibold">{g.nota}</p>
+                        )}
+                      </div>
+                      <span
+                        className={`text-[11px] font-black uppercase tracking-wide border rounded-full px-2 py-0.5 shrink-0 ${
+                          monitorando
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-slate-50 text-slate-500 border-slate-200"
+                        }`}
+                      >
+                        {monitorando ? "Conectado · Monitorando" : "Conectado · Pausado"}
+                      </span>
+                    </div>
+                    <p className="text-xs font-bold text-slate-600">
+                      Empreendimento:{" "}
+                      {g.empreendimento ? (
+                        <span className="text-slate-800">{g.empreendimento}</span>
+                      ) : (
+                        <span className="text-amber-600">a definir</span>
+                      )}
+                    </p>
+                    <p className="text-xs font-semibold text-slate-500">
+                      {marcacoes} {g.rotuloContador} · {alertasG} alerta(s) pendente(s)
+                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-600 flex items-center gap-2">
+                        Monitorar este grupo
+                        <span
+                          className={`text-[10px] font-black uppercase tracking-wide ${
+                            monitorando ? "text-emerald-600" : "text-slate-400"
+                          }`}
+                        >
+                          {monitorando ? "Sim" : "Não"}
+                        </span>
+                      </span>
+                      <Interruptor
+                        ligado={monitorando}
+                        onChange={(v) =>
+                          setDemoMonitorar((m) => ({ ...m, [g.id]: v }))
+                        }
+                        rotulo={`Monitorar o grupo ${g.nome} (demonstração)`}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             {gruposInt.length === 0 && (
               <p className="text-sm text-slate-400 font-semibold">
                 Nenhum grupo cadastrado ainda — adicione o primeiro abaixo.
               </p>
             )}
-            {gruposInt.map((g) => (
+            {gruposInt
+              .filter(
+                (g) =>
+                  !demoConexao ||
+                  !NOMES_COBERTOS_DEMO.has(g.nome.trim().toUpperCase())
+              )
+              .map((g) => (
               <div key={g.id} className="rounded-xl border border-slate-200 p-3 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <p className="text-sm font-bold text-slate-800 min-w-0 break-words">{g.nome}</p>

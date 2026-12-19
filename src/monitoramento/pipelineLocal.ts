@@ -231,6 +231,129 @@ export function salvarGruposIntencao(grupos: GrupoIntencao[]) {
   }
 }
 
+// ── Modo demonstração da conexão (SIMULAÇÃO visual, pedido do Rafael) ──────
+// Em 19/12/2026 o Rafael pediu para ver o sistema "como se já tivesse
+// conectado" com a Evolution — com os grupos reais da imobiliária — "pelo
+// menos para eu ver o visual: como é que funciona a conexão, como a gente
+// conecta". É uma camada VISUAL sobre as seções Conexão/Grupos da aba
+// Monitor, sempre com o selo SIMULAÇÃO bem visível: NADA aqui é conexão
+// real, nenhum dado sai do aparelho e a regra de somente leitura segue
+// intacta. Desligando o interruptor, a aba volta ao estado real ("Não
+// conectado — aguardando o servidor"). Ligado por padrão nesta entrega,
+// para ele abrir o app e ver o visual direto.
+
+const CHAVE_MODO_DEMO_CONEXAO = "monitoramento_demo_conexao_v1";
+
+export function lerModoDemoConexao(): boolean {
+  try {
+    const bruto = localStorage.getItem(CHAVE_MODO_DEMO_CONEXAO);
+    if (bruto !== null) return bruto === "1";
+  } catch {
+    /* ignora */
+  }
+  return true; // ligado por padrão nesta entrega
+}
+
+export function salvarModoDemoConexao(ligado: boolean) {
+  try {
+    localStorage.setItem(CHAVE_MODO_DEMO_CONEXAO, ligado ? "1" : "0");
+  } catch {
+    /* ignora */
+  }
+}
+
+export interface GrupoDemoConexao {
+  id: string;
+  /** Nome do grupo como o Rafael ditou (nomes reais da imobiliária). */
+  nome: string;
+  /** Empreendimento vinculado; null = "a definir". */
+  empreendimento: string | null;
+  /** Nota curta exibida sob o nome (ex.: é o grupo Agenda & Cadastros). */
+  nota?: string;
+  /** Rótulo do contador principal ("marcações hoje", "cadastros hoje"). */
+  rotuloContador: string;
+  /**
+   * Marcações/cadastros de hoje na simulação; null = derivar do pipeline
+   * demo na tela (grupo REALIZA: mensagens demo de hoje).
+   */
+  marcacoesHoje: number | null;
+  /** Alertas pendentes na simulação; null = derivar dos alertas do Paes. */
+  alertasPendentes: number | null;
+}
+
+export const GRUPOS_DEMO_CONEXAO: GrupoDemoConexao[] = [
+  {
+    id: "demo-realiza-alenquer",
+    nome: "REALIZA ALENQUER",
+    empreendimento: "PAES DE CARVALHO",
+    rotuloContador: "marcações hoje",
+    marcacoesHoje: null,
+    alertasPendentes: null,
+  },
+  {
+    id: "demo-geoflorestal-cadastro",
+    nome: "GRUPO GEOFLORESTAL CADASTRO",
+    empreendimento: "PAES DE CARVALHO",
+    nota: "É o grupo Agenda & Cadastros",
+    rotuloContador: "cadastros hoje",
+    marcacoesHoje: 3,
+    alertasPendentes: 0,
+  },
+  {
+    id: "demo-base-geo-florestal",
+    nome: "BASE GEO FLORESTAL",
+    empreendimento: null,
+    rotuloContador: "marcações hoje",
+    marcacoesHoje: 0,
+    alertasPendentes: 0,
+  },
+  {
+    id: "demo-exclusivo-geo-florestal",
+    nome: "GRUPO EXCLUSIVO GEO FLORESTAL",
+    empreendimento: null,
+    rotuloContador: "marcações hoje",
+    marcacoesHoje: 0,
+    alertasPendentes: 0,
+  },
+];
+
+/** Nomes (normalizados) que a demonstração já cobre — as intenções com
+ *  estes nomes não se repetem na lista de intenções com a demo ligada. */
+export const NOMES_COBERTOS_DEMO = new Set([
+  "REALIZA ALENQUER",
+  "AGENDA & CADASTROS",
+  "GRUPO GEOFLORESTAL CADASTRO",
+]);
+
+const CHAVE_DEMO_GRUPOS_MONITORAR = "monitoramento_demo_grupos_monitorar_v1";
+
+export function lerDemoGruposMonitorar(): Record<string, boolean> {
+  const padrao: Record<string, boolean> = {};
+  for (const g of GRUPOS_DEMO_CONEXAO) padrao[g.id] = true;
+  try {
+    const bruto = localStorage.getItem(CHAVE_DEMO_GRUPOS_MONITORAR);
+    if (bruto) {
+      const salvo = JSON.parse(bruto) as Record<string, boolean>;
+      if (salvo && typeof salvo === "object") {
+        for (const g of GRUPOS_DEMO_CONEXAO) {
+          if (typeof salvo[g.id] === "boolean") padrao[g.id] = salvo[g.id];
+        }
+      }
+    }
+  } catch {
+    /* ignora */
+  }
+  return padrao;
+}
+
+export function salvarDemoGruposMonitorar(mapa: Record<string, boolean>) {
+  try {
+    localStorage.setItem(CHAVE_DEMO_GRUPOS_MONITORAR, JSON.stringify(mapa));
+  } catch {
+    /* ignora */
+  }
+}
+
 export function configParaMotor(config: ConfigLocalMon): ConfigMonitoramento {
   return {
     reservaValidade: { modo: config.reservaModo, valor: config.reservaValor },
