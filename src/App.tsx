@@ -10681,7 +10681,7 @@ const LotDashboard = ({
       const statusSel = vendaSel ? "indisponivel" : (selectedPoint?.status || "disponivel");
 
       return (
-        <div className="fixed inset-0 z-[500] flex flex-col overflow-hidden bg-slate-100 font-sans select-none">
+        <div className="app-map-overlay fixed inset-0 z-[500] flex flex-col overflow-hidden bg-slate-100 font-sans select-none">
           {/* TOPO MODO LITE */}
           <div className="flex-shrink-0 bg-white border-b border-slate-200/80 px-3.5 pt-10 pb-2.5 shadow-xs">
             <div className="flex items-center justify-between gap-2">
@@ -11110,7 +11110,7 @@ const LotDashboard = ({
           </div>
         </div>
       )}
-      <div className="fixed inset-0 z-[500] flex flex-col overflow-hidden"
+      <div className="app-map-overlay fixed inset-0 z-[500] flex flex-col overflow-hidden"
         style={{ background: '#f5f7fb', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' }}>
 
         {/* BARRA DE PROGRESSO FLUTUANTE */}
@@ -14438,7 +14438,7 @@ const EmpreendimentosSection = ({
 
           {/* ── WRAPPER MOBILE DO MAPA GLOBAL ── */}
           {isMapaMobile ? (
-            <div style={{ position: 'relative', margin: '0 0 8px' }}>
+            <div className="app-map-frame" style={{ position: 'relative', margin: '0 0 8px' }}>
 
 
 
@@ -27943,7 +27943,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       const saved = localStorage.getItem('lastSection') as Section;
       const modo = localStorage.getItem("tipo_visualizacao_modo");
       if (modo === "lite") {
-        const liteValid: Section[] = ["empreendimentos", "vendas", "clientes", "inicio"];
+        const liteValid: Section[] = ["empreendimentos", "vendas", "clientes", "inicio", "contratos", "monitoramento"];
         return liteValid.includes(saved) ? saved : "empreendimentos";
       }
       const valid: Section[] = ["dashboard","vendas","empreendimentos","contratos","monitoramento","clientes","aniversarios","proprietarios","usuarios","calculadora","config","historico"];
@@ -29010,6 +29010,28 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                 </button>
               ))}
             </div>
+
+            {/* Cartões de atalho do modo Simples — Contratos e Monitoramento
+                não têm item de menu no lite; é por aqui que se entra neles. */}
+            <button
+              onClick={() => {
+                setSection("contratos");
+                try { localStorage.setItem('lastSection', 'contratos'); } catch {};
+              }}
+              className="w-full flex items-center gap-3 p-4 bg-white rounded-2xl shadow-sm border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/50 transition-all active:scale-95 text-left">
+              <div className="w-10 h-10 rounded-xl bg-[#1a4a1a] flex items-center justify-center flex-shrink-0">
+                <FileText size={18} color="white" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-black text-slate-800 text-sm">
+                  Contratos
+                </p>
+                <p className="text-xs text-slate-400">
+                  Gerar, assinar e acompanhar os contratos das vendas
+                </p>
+              </div>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" className="ml-auto shrink-0"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
 
             {/* Cartão do Monitoramento — no modo Simples é por aqui que se
                 entra na aba (lá não há item de menu). */}

@@ -314,7 +314,7 @@ export default function MapaLeafletViewer({
   return (
     <div
       ref={wrapRef}
-      className="relative flex-1 min-h-0 w-full bg-slate-100 rounded-2xl overflow-hidden"
+      className="app-map-viewer relative flex-1 min-h-0 w-full bg-slate-100 rounded-2xl overflow-hidden"
       style={{ minHeight: minAltura }}
       data-mapa-leaflet="true"
     >

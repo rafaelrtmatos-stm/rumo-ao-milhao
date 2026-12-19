@@ -201,6 +201,41 @@ img, video, canvas, svg, iframe {
   max-width: none !important;
 }
 
+/* Camadas do mapa × chrome do app (correção 19/12/2026 — relato do
+   Rafael: no Modo Completo o mapa aberto ficava POR CIMA dos botões
+   do app). Causa: a tela do mapa de lotes (LotDashboard mobile) é um
+   overlay `fixed inset-0 z-[500]`, enquanto o header do app é z-40 e
+   a barra inferior/FAB são z-50 — o overlay cobria tudo. E os painéis
+   internos do Leaflet (z-index 400–1000 no CSS da biblioteca) podiam
+   escapar do contêiner por falta de contexto de empilhamento próprio.
+   Correção em três frentes:
+   1) todo mapa (Leaflet ou moldura) ganha contexto de empilhamento
+      isolado com z-index 0 — nada de dentro dele passa do chrome;
+   2) o overlay da tela de mapa (lite/pro) fica em z-index 30, abaixo
+      do header (40) e da barra inferior/FAB (50);
+   3) o chrome do app reafirma seus z-index aqui.
+   A tela cheia de verdade (requestFullscreen do visualizador) usa a
+   camada superior do navegador e não é afetada por z-index. */
+.leaflet-container {
+  z-index: 0;
+  isolation: isolate;
+}
+.app-map-viewer,
+.app-map-frame {
+  z-index: 0;
+  isolation: isolate;
+}
+.app-map-overlay {
+  z-index: 30 !important;
+}
+.app-header {
+  z-index: 40;
+}
+.app-bottom-nav,
+.app-fab {
+  z-index: 50;
+}
+
 /* Header fixo do shell: desce o conteúdo abaixo do notch e
    encosta nas laterais só até a área segura.
    Estabilização de composição (translateZ/will-change): no Safari
