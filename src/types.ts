@@ -5,6 +5,7 @@ export type Section =
   | "empreendimentos"
   | "proprietarios"
   | "contratos"
+  | "monitoramento"
   | "clientes"
   | "aniversarios"
   | "calculadora"

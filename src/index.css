@@ -187,6 +187,20 @@ img, video, canvas, svg, iframe {
   max-width: 100%;
 }
 
+/* Exceção Leaflet (mapa de lotes): os painéis internos do Leaflet têm
+   largura 0 por design e os filhos (canvas das bolinhas, imagem e
+   tiles) são posicionados por tamanho próprio em px. A regra global
+   acima esmagava o canvas das bolinhas para largura 0 (bolinhas
+   desenhadas mas invisíveis). Dentro do mapa, vale o tamanho do
+   próprio Leaflet. */
+.leaflet-container img,
+.leaflet-container canvas,
+.leaflet-container svg,
+.leaflet-container video,
+.leaflet-container iframe {
+  max-width: none !important;
+}
+
 /* Header fixo do shell: desce o conteúdo abaixo do notch e
    encosta nas laterais só até a área segura.
    Estabilização de composição (translateZ/will-change): no Safari

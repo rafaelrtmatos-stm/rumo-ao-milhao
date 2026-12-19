@@ -110,8 +110,10 @@ async function apiDelete(path: string): Promise<void> {
 async function getEmpreendimentos(): Promise<Empreendimento[]> {
   // 1. Ler dados salvos localmente (Dexie e localStorage) para prevenir perda de visibilidade
   let localItems: Empreendimento[] = [];
+  let temPendentesDevs = false;
   try {
     const records = await db.empreendimentos.filter(r => r.syncStatus !== 'deleted').toArray();
+    temPendentesDevs = records.some(r => r.syncStatus === 'pending');
     localItems = records.map(r => injectCoordenadas(r.data));
   } catch (e) {
     console.warn('[db] Erro ao ler Dexie:', e);
@@ -126,6 +128,15 @@ async function getEmpreendimentos(): Promise<Empreendimento[]> {
         }
       }
     } catch {}
+  }
+
+  // ABERTURA RÁPIDA (stale-while-revalidate): com cache local válido e sem
+  // edições pendentes de sincronizar, devolve o cache NA HORA e atualiza
+  // pela API em segundo plano (os assinantes recebem os dados novos).
+  // Sem cache, ou com pendências, mantém o comportamento de sempre.
+  if (localItems.length > 0 && !temPendentesDevs) {
+    if (navigator.onLine) void atualizarEmpreendimentosEmSegundoPlano(localItems);
+    return localItems;
   }
 
   if (navigator.onLine) {
@@ -168,6 +179,39 @@ async function getEmpreendimentos(): Promise<Empreendimento[]> {
   }
 
   return localItems;
+}
+
+// Atualização em segundo plano: busca a lista nova na API, persiste no
+// cache local e avisa os assinantes. Falha em silêncio — a tela já abriu
+// com o cache e nada pode travar por causa desta atualização.
+async function atualizarEmpreendimentosEmSegundoPlano(localItems: Empreendimento[]): Promise<void> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    const res = await authFetch('/api/empreendimentos', {
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return;
+    const items: Empreendimento[] = await res.json();
+    if (Array.isArray(items) && items.length > 0) {
+      (async () => {
+        try {
+          const now = Date.now();
+          const bulkItems = items.map(item => ({
+            id: item.id,
+            data: item,
+            syncStatus: 'synced' as const,
+            updatedAt: now,
+          }));
+          await db.empreendimentos.bulkPut(bulkItems);
+        } catch {}
+      })();
+      notificarDevs(items.map(r => injectCoordenadas(r)));
+    } else if (localItems.length > 0) {
+      // Servidor vazio: mesmo resgate do caminho principal.
+      saveEmpreendimentos(localItems).catch(() => {});
+    }
+  } catch {}
 }
 
 async function saveEmpreendimentos(items: Empreendimento[]): Promise<void> {
@@ -283,8 +327,10 @@ function stripHeavy(item: Empreendimento): Empreendimento {
 
 async function getClientes(): Promise<Cliente[]> {
   let localClientes: Cliente[] = [];
+  let temPendentesClientes = false;
   try {
     const records = await db.clientes.filter(r => r.syncStatus !== 'deleted').toArray();
+    temPendentesClientes = records.some(r => r.syncStatus === 'pending');
     localClientes = records.map(r => r.data);
   } catch (e) {
     console.warn('[db] Erro ao ler clientes do Dexie:', e);
@@ -297,6 +343,12 @@ async function getClientes(): Promise<Cliente[]> {
         if (Array.isArray(parsed) && parsed.length > 0) localClientes = parsed;
       }
     } catch {}
+  }
+
+  // ABERTURA RÁPIDA (stale-while-revalidate): idem getEmpreendimentos.
+  if (localClientes.length > 0 && !temPendentesClientes) {
+    if (navigator.onLine) void atualizarClientesEmSegundoPlano(localClientes);
+    return localClientes;
   }
 
   if (navigator.onLine) {
@@ -338,6 +390,36 @@ async function getClientes(): Promise<Cliente[]> {
   return localClientes;
 }
 
+// Atualização em segundo plano de clientes (ver getEmpreendimentos).
+async function atualizarClientesEmSegundoPlano(localClientes: Cliente[]): Promise<void> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    const res = await authFetch('/api/clientes', {
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return;
+    const items: Cliente[] = await res.json();
+    if (Array.isArray(items) && items.length > 0) {
+      (async () => {
+        try {
+          const now = Date.now();
+          const bulkItems = items.map(item => ({
+            id: item.id,
+            data: item,
+            syncStatus: 'synced' as const,
+            updatedAt: now,
+          }));
+          await db.clientes.bulkPut(bulkItems);
+        } catch {}
+      })();
+      notificarClientes(items);
+    } else if (localClientes.length > 0) {
+      saveClientes(localClientes).catch(() => {});
+    }
+  } catch {}
+}
+
 async function saveClientes(items: Cliente[]): Promise<void> {
   if (navigator.onLine) {
     await apiPost('/api/clientes', items);
@@ -374,8 +456,10 @@ async function upsertCliente(item: Cliente): Promise<void> {
 
 async function getVendas(): Promise<Venda[]> {
   let localVendas: Venda[] = [];
+  let temPendentesVendas = false;
   try {
     const records = await db.vendas.filter(r => r.syncStatus !== 'deleted').toArray();
+    temPendentesVendas = records.some(r => r.syncStatus === 'pending');
     localVendas = records.map(r => r.data);
   } catch (e) {
     console.warn('[db] Erro ao ler vendas do Dexie:', e);
@@ -388,6 +472,12 @@ async function getVendas(): Promise<Venda[]> {
         if (Array.isArray(parsed) && parsed.length > 0) localVendas = parsed;
       }
     } catch {}
+  }
+
+  // ABERTURA RÁPIDA (stale-while-revalidate): idem getEmpreendimentos.
+  if (localVendas.length > 0 && !temPendentesVendas) {
+    if (navigator.onLine) void atualizarVendasEmSegundoPlano(localVendas);
+    return localVendas;
   }
 
   if (navigator.onLine) {
@@ -420,6 +510,30 @@ async function getVendas(): Promise<Venda[]> {
   }
 
   return localVendas;
+}
+
+// Atualização em segundo plano de vendas (ver getEmpreendimentos).
+async function atualizarVendasEmSegundoPlano(localVendas: Venda[]): Promise<void> {
+  try {
+    const items = await apiGet<Venda[]>('/api/vendas');
+    if (Array.isArray(items) && items.length > 0) {
+      (async () => {
+        try {
+          const now = Date.now();
+          const bulkItems = items.map(item => ({
+            id: item.id,
+            data: item,
+            syncStatus: 'synced' as const,
+            updatedAt: now,
+          }));
+          await db.vendas.bulkPut(bulkItems);
+        } catch {}
+      })();
+      notificarVendas(items);
+    } else if (localVendas.length > 0) {
+      saveVendas(localVendas).catch(() => {});
+    }
+  } catch {}
 }
 
 async function saveVendas(items: Venda[]): Promise<void> {
@@ -531,16 +645,36 @@ async function saveAppConfig(config: AppConfig): Promise<void> {
   processSyncQueue();
 }
 
-// ── Subscriptions (compatibilidade) ───────────────────────────────────────────
+// ── Subscriptions ─────────────────────────────────────────────────────────────
+// Assinantes reais: usados pela atualização em segundo plano (SWR) dos
+// getters — quando a API responde depois que a tela já abriu com o cache
+// local, quem assinou recebe os dados novos e a tela se atualiza sozinha.
 
-function subscribeToEmpreendimentos(_cb: (devs: Empreendimento[]) => void) {
-  return { unsubscribe: () => {} };
+const subsDevs = new Set<(devs: Empreendimento[]) => void>();
+const subsClientes = new Set<(clientes: Cliente[]) => void>();
+const subsVendas = new Set<(vendas: Venda[]) => void>();
+
+function notificarDevs(items: Empreendimento[]) {
+  subsDevs.forEach((cb) => { try { cb(items); } catch {} });
 }
-function subscribeToClientes(_cb: (clientes: Cliente[]) => void) {
-  return { unsubscribe: () => {} };
+function notificarClientes(items: Cliente[]) {
+  subsClientes.forEach((cb) => { try { cb(items); } catch {} });
 }
-function subscribeToVendas(_cb: (vendas: Venda[]) => void) {
-  return { unsubscribe: () => {} };
+function notificarVendas(items: Venda[]) {
+  subsVendas.forEach((cb) => { try { cb(items); } catch {} });
+}
+
+function subscribeToEmpreendimentos(cb: (devs: Empreendimento[]) => void) {
+  subsDevs.add(cb);
+  return { unsubscribe: () => { subsDevs.delete(cb); } };
+}
+function subscribeToClientes(cb: (clientes: Cliente[]) => void) {
+  subsClientes.add(cb);
+  return { unsubscribe: () => { subsClientes.delete(cb); } };
+}
+function subscribeToVendas(cb: (vendas: Venda[]) => void) {
+  subsVendas.add(cb);
+  return { unsubscribe: () => { subsVendas.delete(cb); } };
 }
 
 // ── Migração de localStorage ───────────────────────────────────────────────────

@@ -75,6 +75,7 @@ import {
   GripHorizontal,
   RotateCcw,
   Crosshair,
+  Radar,
   Grid,
   Tag,
   Hand,
@@ -128,8 +129,19 @@ import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from
 import LoadingScreen from "./components/LoadingScreen";
 import ReservaPublica from "./components/ReservaPublica";
 import { CropMapModal } from "./components/CropMapModal";
+import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from "./components/MapaLeafletViewer";
+// ABERTURA RÁPIDA: Monitoramento carrega sob demanda (chunk separado) —
+// o pacote inicial não precisa dele para abrir a primeira tela.
+const MonitoramentoApp = React.lazy(() =>
+  import("./monitoramento/MonitoramentoApp").then((m) => ({ default: m.MonitoramentoApp }))
+);
+import { contarAlertasPendentes } from "./monitoramento/dados";
 import { ColorPickerModal } from "./components/ColorPickerModal";
-import { ContratosApp } from "./contratos/ContratosApp";
+// ABERTURA RÁPIDA: o módulo de Contratos (o mais pesado do app) carrega
+// sob demanda (chunk separado) quando a seção é aberta pela primeira vez.
+const ContratosApp = React.lazy(() =>
+  import("./contratos/ContratosApp").then((m) => ({ default: m.ContratosApp }))
+);
 import type { ContractData } from "./contratos/types/contract";
 import { buildContratoPrefillFromVenda } from "./contratos/utils/vendaPrefill";
 import * as pdfjsLibLocal from "pdfjs-dist";
@@ -1948,11 +1960,25 @@ const Sidebar = ({
   userPermissions?: Record<string, boolean>;
   userEmail?: string;
 }) => {
+  // Selo do Monitoramento: nº de alertas pendentes (estado local do módulo,
+  // compartilhado via localStorage + evento "mon-alertas").
+  const [monPendentes, setMonPendentes] = useState<number>(() => contarAlertasPendentes());
+  useEffect(() => {
+    const atualizar = () => setMonPendentes(contarAlertasPendentes());
+    atualizar();
+    window.addEventListener("mon-alertas", atualizar);
+    window.addEventListener("storage", atualizar);
+    return () => {
+      window.removeEventListener("mon-alertas", atualizar);
+      window.removeEventListener("storage", atualizar);
+    };
+  }, [currentSection]);
   const allMenuItems = [
     { id: "inicio", label: "Início", icon: Home },
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "vendas", label: "Nova Venda", icon: ShoppingCart },
     { id: "contratos", label: "Contratos", icon: FileText },
+    { id: "monitoramento", label: "Monitoramento", icon: Radar },
     { id: "empreendimentos", label: "Empreendimentos", icon: Building2 },
     { id: "clientes", label: "Clientes", icon: Users },
     { id: "aniversarios", label: "Aniversários", icon: Cake },
@@ -2115,10 +2141,15 @@ const Sidebar = ({
                   <Icon size={18} />
                 </div>
                 <span className="text-sm">{item.label}</span>
+                {item.id === "monitoramento" && monPendentes > 0 && (
+                  <span className="ml-auto min-w-[22px] h-[22px] px-1.5 rounded-full bg-red-600 text-white text-[11px] font-black flex items-center justify-center shadow-sm">
+                    {monPendentes}
+                  </span>
+                )}
                 {isActive && (
                   <motion.div
                     layoutId="nav-active"
-                    className="ml-auto w-1.5 h-1.5 rounded-full bg-primary-contrast shadow-sm"
+                    className={`${item.id === "monitoramento" && monPendentes > 0 ? "" : "ml-auto"} w-1.5 h-1.5 rounded-full bg-primary-contrast shadow-sm`}
                   />
                 )}
               </button>
@@ -3640,6 +3671,9 @@ const LotDashboard = ({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapContainerFullscreenRef = useRef<HTMLDivElement>(null);
   const getActiveContainer = () => mapFullscreen ? (mapContainerFullscreenRef.current || mapContainerRef.current) : mapContainerRef.current;
+  // API do motor Leaflet do mapa (visualização). Quando presente, os botões
+  // externos legados de zoom/encaixe delegam para o Leaflet.
+  const leafletApiRef = useRef<MapaLeafletApi | null>(null);
   const mapViewportRef = useRef<HTMLDivElement>(null);
   const mapViewportFullscreenRef = useRef<HTMLDivElement>(null);
   // Retorna o viewport ativo (fullscreen ou normal)
@@ -4197,6 +4231,15 @@ const LotDashboard = ({
   // focalX/focalY = coordenadas do ponto focal em px relativas ao viewport
   const setMapZoomAtPoint = (nextZoom: number, focalX?: number, focalY?: number) => {
     const clamped = Math.max(0.15, Math.min(10, nextZoom));
+    // Motor Leaflet ativo (visualização): os botões externos de +/− movem o
+    // zoom do Leaflet pelo mesmo delta, sem tocar no motor antigo.
+    if (leafletApiRef.current) {
+      const delta = clamped - (mapZoomRef.current || 1);
+      if (delta !== 0) leafletApiRef.current.zoomBy(delta);
+      mapZoomRef.current = clamped;
+      setMapZoom(clamped);
+      return;
+    }
     if ((localDev as any).mapaPdfOriginalBase64 || (localDev as any).mapaPdfUrl) {
       schedulePdfRender(clamped);
     } else if (clamped > MED_RES_ZOOM_THRESHOLD) {
@@ -4241,6 +4284,10 @@ const LotDashboard = ({
 
   // Encaixar mapa exatamente na largura da tela (100% da largura, permitindo scroll/pan vertical livre)
   const fitMapToWidth = (attempt = 0) => {
+    if (leafletApiRef.current) {
+      leafletApiRef.current.fit();
+      return;
+    }
     requestAnimationFrame(() => {
       const viewport = getActiveViewport() || mapViewportRef.current;
       const img = getActiveImage() || mapImageRef.current;
@@ -4281,6 +4328,10 @@ const LotDashboard = ({
 
   // Encaixar o mapa inteiro na tela (contido sem cortes na largura nem na altura)
   const fitMapToScreen = (attempt = 0) => {
+    if (leafletApiRef.current) {
+      leafletApiRef.current.fit();
+      return;
+    }
     requestAnimationFrame(() => {
       const viewport = getActiveViewport() || mapViewportRef.current;
       const img = getActiveImage() || mapImageRef.current;
@@ -7911,6 +7962,84 @@ const LotDashboard = ({
   // RENDERIZAR MAPA
   // ──────────────────────────────────────────────
   const renderMapa = () => {
+    // ── MOTOR NOVO (Leaflet) — somente a visualização da aba Mapa ──────────
+    // Troca o zoom caseiro (div com transform + bolinhas em botões React) por
+    // Leaflet com bolinhas em canvas, igual aos mapas bons do site. A imagem é
+    // sempre a original em alta resolução; a leve de 900px vira só fundo
+    // enquanto a camada principal carrega. Edição de mapa, aba Preços e mapas
+    // só em PDF continuam no motor antigo (abaixo), sem mudança.
+    const devIdStr = String((localDev as any).id ?? "");
+    const isPaesMapa =
+      devIdStr === "1797304168748" || /paes de carvalho/i.test(String(localDev.nome || ""));
+    const imagemAltaMapa =
+      (localDev as any).mapaImagemHighResBase64 ||
+      (localDev as any).mapaImagemUrl ||
+      (localDev as any).mapaImagemBase64 ||
+      mapaImagemOriginal ||
+      "";
+    if (!isEditingMap && mode === "mapa" && (isPaesMapa || imagemAltaMapa)) {
+      const pctTam = Math.max(40, Math.min(220, Number(markerSizePercent) || 100)) / 100;
+      const refW = Math.max(320, Number((localDev as any).mapaMarkerReferenceWidth || 794));
+      const pontosLeaflet: PontoMapaLeaflet[] = mapaPontos
+        .filter(
+          (p: any) =>
+            Number(p.xPercent) >= 0 &&
+            Number(p.xPercent) <= 100 &&
+            Number(p.yPercent) >= 0 &&
+            Number(p.yPercent) <= 100
+        )
+        .map((ponto: any) => {
+          const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
+          const isVendido =
+            ponto.status === "indisponivel" ||
+            ponto.status === "vendido" ||
+            ponto.status === "bloqueado" ||
+            !!venda;
+          const isReservado = !isVendido && ponto.status === "reservado";
+          return {
+            id: String(ponto.id),
+            x: Number(ponto.xPercent),
+            y: Number(ponto.yPercent),
+            fill: isVendido
+              ? coresTabela.indisponivel
+              : isReservado
+                ? coresTabela.reservado
+                : coresTabela.disponivel,
+            stroke: "#ffffff",
+            opacity:
+              tipoVisualizacao === "lite" && liteStatusFiltro !== "todos" && ponto.status !== liteStatusFiltro
+                ? 0.25
+                : 1,
+            raw: { ponto, venda },
+          };
+        });
+      return (
+        <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
+          <MapaLeafletViewer
+            key={devIdStr}
+            imageUrl={isPaesMapa ? undefined : imagemAltaMapa}
+            natW={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalWidth) || 0}
+            natH={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalHeight) || 0}
+            tilesUrl={
+              isPaesMapa
+                ? "https://www.rafaeltavarescorretor.com.br/imagens/paes-mapa-tiles-v4/{z}/{x}/{y}.jpg"
+                : undefined
+            }
+            tilesW={13995}
+            tilesH={3375}
+            tilesMaxNativeZoom={6}
+            pontos={pontosLeaflet}
+            controles={false}
+            raioFracaoLargura={(5 * pctTam) / refW}
+            fallbackUrl={(localDev as any).mapaImagemLeveBase64 || undefined}
+            apiRef={leafletApiRef}
+            onSelect={(p) => {
+              if (p.raw) setSelectedPoint({ ...p.raw.ponto, venda: p.raw.venda });
+            }}
+          />
+        </div>
+      );
+    }
     const ballSize = getBallPixelSize();
     return (
         <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
@@ -27817,7 +27946,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         const liteValid: Section[] = ["empreendimentos", "vendas", "clientes", "inicio"];
         return liteValid.includes(saved) ? saved : "empreendimentos";
       }
-      const valid: Section[] = ["dashboard","vendas","empreendimentos","contratos","clientes","aniversarios","proprietarios","usuarios","calculadora","config","historico"];
+      const valid: Section[] = ["dashboard","vendas","empreendimentos","contratos","monitoramento","clientes","aniversarios","proprietarios","usuarios","calculadora","config","historico"];
       // Dados bancários serão preenchidos via useEffect após montar
       return valid.includes(saved) ? saved : "dashboard";
     } catch { return "dashboard"; }
@@ -28071,22 +28200,26 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     const load = async () => {
       try {
         setLoadProgress(10);
-        // Carregar em sequência para mostrar progresso real
-        const [r0, r1, r2, r3] = await Promise.allSettled([
-          dbService.getEmpreendimentos().then(v => { setLoadProgress(35); return v; }),
-          dbService.getClientes().then(v => { setLoadProgress(60); return v; }),
-          dbService.getVendas().then(v => { setLoadProgress(80); return v; }),
-          dbService.getAppConfig().then(v => { setLoadProgress(95); return v; }),
-        ]);
-        const results = [r0, r1, r2, r3];
+        // ABERTURA RÁPIDA: as quatro cargas partem juntas, mas a primeira
+        // tela só espera o ESSENCIAL (empreendimentos + configuração).
+        // Clientes e vendas são aplicados assim que chegarem, em segundo
+        // plano, sem segurar a tela de carregamento.
+        const pDevs = dbService.getEmpreendimentos().then(v => { setLoadProgress(35); return v; });
+        const pClientes = dbService.getClientes().then(v => { setLoadProgress(60); return v; });
+        const pVendas = dbService.getVendas().then(v => { setLoadProgress(80); return v; });
+        const pConfig = dbService.getAppConfig().then(v => { setLoadProgress(95); return v; });
+        pClientes.then(v => setClients(v)).catch(e => console.error('Erro clientes:', e));
+        pVendas.then(v => setSales(v)).catch(e => console.error('Erro vendas:', e));
+        const [r0, r3] = await Promise.allSettled([pDevs, pConfig]);
+        const results = [r0, r3];
 
-        if (results[0].status === 'fulfilled') {
-          setDevelopments(results[0].value);
+        if (r0.status === 'fulfilled') {
+          setDevelopments(r0.value);
           // Abrir empreendimento via query param ?empreendimento=ID
           const params = new URLSearchParams(window.location.search);
           const empId = params.get('empreendimento');
           if (empId) {
-            const dev = results[0].value.find((d: any) => d.id === empId);
+            const dev = r0.value.find((d: any) => d.id === empId);
             if (dev) {
               setSelectedDevForMap(dev as any);
               document.body.style.overflow = 'hidden';
@@ -28095,16 +28228,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             }
           }
         }
-        else console.error('Erro empreendimentos:', results[0].reason);
+        else console.error('Erro empreendimentos:', r0.reason);
 
-        if (results[1].status === 'fulfilled') setClients(results[1].value);
-        else console.error('Erro clientes:', results[1].reason);
-
-        if (results[2].status === 'fulfilled') setSales(results[2].value);
-        else console.error('Erro vendas:', results[2].reason);
-
-        if (results[3].status === 'fulfilled') {
-          const cfg = results[3].value as any;
+        if (r3.status === 'fulfilled') {
+          const cfg = r3.value as any;
           // Migração: copiar campos antigos do PIX para os novos campos
           const migrated = { ...cfg };
           if (!migrated.chavePix && cfg.pixChave) migrated.chavePix = cfg.pixChave;
@@ -28118,7 +28245,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           if (!migrated.razaoSocial && cfg.bancoTitular) migrated.razaoSocial = cfg.bancoTitular;
           setConfig(migrated);
         }
-        else console.error('Erro config:', results[3].reason);
+        else console.error('Erro config:', r3.reason);
 
         const anyFailed = results.some(r => r.status === 'rejected');
         if (anyFailed) {
@@ -28138,8 +28265,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         subVendas = dbService.subscribeToVendas((d) => setSales(d));
 
         // Geocoding automático em background: empreendimentos com link Maps mas sem lat/lng
-        if (results[0].status === 'fulfilled') {
-          const devs = results[0].value as Empreendimento[];
+        if (r0.status === 'fulfilled') {
+          const devs = r0.value as Empreendimento[];
           const semCoords = devs.filter((d: any) => {
             const semLatLng = !d.lat || !d.lng || d.lat === 0;
             const temLink = getEmpreendimentoMapsUrl(d);
@@ -28884,6 +29011,35 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               ))}
             </div>
 
+            {/* Cartão do Monitoramento — no modo Simples é por aqui que se
+                entra na aba (lá não há item de menu). */}
+            <button
+              onClick={() => {
+                setSection("monitoramento");
+                try { localStorage.setItem('lastSection', 'monitoramento'); } catch {};
+              }}
+              className="w-full flex items-center gap-3 p-4 bg-white rounded-2xl shadow-sm border border-slate-100 hover:border-red-200 hover:bg-red-50/50 transition-all active:scale-95 text-left">
+              <div className="w-10 h-10 rounded-xl bg-red-600 flex items-center justify-center flex-shrink-0">
+                <Radar size={18} color="white" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-black text-slate-800 text-sm flex items-center gap-2">
+                  Monitoramento de lotes
+                  {contarAlertasPendentes() > 0 && (
+                    <span className="min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-black flex items-center justify-center">
+                      {contarAlertasPendentes()}
+                    </span>
+                  )}
+                </p>
+                <p className="text-xs text-slate-400">
+                  {contarAlertasPendentes() > 0
+                    ? `${contarAlertasPendentes()} alertas pendentes — duplicidades para conferir`
+                    : "Marcações dos grupos conferidas contra o mapa oficial"}
+                </p>
+              </div>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" className="ml-auto shrink-0"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
+
             {/* Resumo */}
             <div className="grid grid-cols-3 gap-3">
               {[
@@ -29052,16 +29208,26 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         // A ContratosSection antiga continua definida neste arquivo, sem
         // uso, para reversão rápida se o Rafael pedir.
         return (
-          <ContratosApp
-            userId={userId}
-            email={userEmail}
-            isAdmin={isAdmin}
-            userPermissions={userPermissions}
-            onSignOut={onLogout}
-            prefillContract={contratoPrefill}
-            prefillNonce={contratoPrefillNonce}
-            onPrefillConsumed={() => setContratoPrefill(null)}
-          />
+          <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm font-bold text-slate-400">Carregando Contratos…</div>}>
+            <ContratosApp
+              userId={userId}
+              email={userEmail}
+              isAdmin={isAdmin}
+              userPermissions={userPermissions}
+              onSignOut={onLogout}
+              prefillContract={contratoPrefill}
+              prefillNonce={contratoPrefillNonce}
+              onPrefillConsumed={() => setContratoPrefill(null)}
+            />
+          </React.Suspense>
+        );
+      case "monitoramento":
+        // Aba Monitoramento: marcações dos grupos × mapa oficial
+        // (interface completa; a conexão com os grupos entra por último).
+        return (
+          <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm font-bold text-slate-400">Carregando Monitoramento…</div>}>
+            <MonitoramentoApp />
+          </React.Suspense>
         );
       case "clientes":
         return (
@@ -29129,6 +29295,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
 
   const getTitle = () => {
     const titles: Record<Section, string> = {
+      inicio: "Início",
+      monitoramento: "Monitoramento de Lotes",
       dashboard: "Dashboard Geral",
       empreendimentos: "Empreendimentos",
       proprietarios: "Proprietários",
