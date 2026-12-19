@@ -1988,34 +1988,31 @@ const Sidebar = ({
   const historicoItem = { id: "historico", label: "Lixeira", icon: Trash2 };
   const showHistorico = tipoVisualizacao !== "lite" && (isAdmin || temAcessoPerm('historico'));
 
-  const [modoDropdownOpen, setModoDropdownOpen] = useState(false);
-
   const MODOS_VISUALIZACAO = [
     {
       id: "lite" as const,
-      label: "Celular Lite",
-      desc: "Mapa ágil e vendas (sem abas pesadas)",
+      label: "Simples",
+      shortLabel: "Simples",
+      desc: "Mapa e vendas rápidos, sem abas pesadas",
       icon: Zap,
-      tag: "Ágil",
     },
     {
       id: "pro" as const,
-      label: "Celular Pro",
-      desc: "Celular completo com todas as abas e edição",
+      label: "Completo",
+      shortLabel: "Completo",
+      desc: "Todas as abas e edição no celular",
       icon: Smartphone,
-      tag: "Completo",
     },
     {
       id: "pc" as const,
       label: "Modo PC",
-      desc: "Visualização desktop para computadores",
+      shortLabel: "PC",
+      desc: "Visão de computador, tudo aberto",
       icon: Monitor,
-      tag: "Desktop",
     },
   ];
 
   const currentModo = MODOS_VISUALIZACAO.find(m => m.id === tipoVisualizacao) || MODOS_VISUALIZACAO[2];
-  const CurrentIcon = currentModo.icon;
 
   return (
     <>
@@ -2052,6 +2049,46 @@ const Sidebar = ({
           </button>
         </div>
 
+        {/* SELETOR DE MODOS (SEGMENTADO) */}
+        <div className="px-4 pt-4">
+          <div
+            className="flex bg-slate-100 border border-slate-200/80 rounded-2xl p-1 gap-1"
+            role="tablist"
+            aria-label="Modo de visualização"
+          >
+            {MODOS_VISUALIZACAO.map((m) => {
+              const MIcon = m.icon;
+              const isSelected = tipoVisualizacao === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    if (onSelectVisualizacao) {
+                      onSelectVisualizacao(m.id);
+                    } else {
+                      onToggleDesktop();
+                    }
+                  }}
+                  className={`flex-1 flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-xl transition-all duration-200 active:scale-95 ${
+                    isSelected
+                      ? "bg-primary-main text-primary-contrast shadow-md shadow-primary-main/25"
+                      : "text-slate-500 hover:text-primary-main hover:bg-white"
+                  }`}
+                >
+                  <MIcon size={18} className={isSelected ? "stroke-[2.4]" : "stroke-[2]"} />
+                  <span className="text-xs font-black leading-none">{m.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-slate-500 font-medium text-center mt-2 px-1 leading-snug">
+            {currentModo.desc}
+          </p>
+        </div>
+
         <nav className="flex-1 px-4 py-4 space-y-2 overflow-y-auto pb-2">
           {mainMenuItems.map((item) => {
             const Icon = item.icon;
@@ -2085,115 +2122,6 @@ const Sidebar = ({
             );
           })}
 
-          {/* SELETOR DE MODOS (LISTA SUSPENSA COMPACTA) */}
-          <div className="mx-1 my-2 p-1.5 bg-slate-50 border border-slate-200/90 rounded-2xl shadow-xs transition-all">
-            <button
-              type="button"
-              onClick={() => setModoDropdownOpen(!modoDropdownOpen)}
-              className="w-full flex items-center justify-between p-2 rounded-xl text-left hover:bg-white transition-all group"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors ${
-                    tipoVisualizacao === "lite"
-                      ? "bg-emerald-100 text-emerald-800"
-                      : tipoVisualizacao === "pro"
-                      ? "bg-blue-100 text-blue-800"
-                      : "bg-slate-200 text-slate-700"
-                  }`}
-                >
-                  <CurrentIcon size={14} />
-                </div>
-                <div className="min-w-0 text-left">
-                  <p className="text-[9px] font-black uppercase text-slate-400 tracking-wider leading-none">
-                    Visualização
-                  </p>
-                  <p className="text-xs font-black text-slate-800 leading-tight truncate mt-0.5">
-                    {currentModo.label}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 flex-shrink-0 ml-2">
-                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-slate-200/70 text-slate-600 uppercase">
-                  {currentModo.tag}
-                </span>
-                <ChevronDown
-                  size={14}
-                  className={`text-slate-400 group-hover:text-slate-600 transition-transform duration-200 ${
-                    modoDropdownOpen ? "rotate-180" : ""
-                  }`}
-                />
-              </div>
-            </button>
-
-            {/* Itens da lista suspensa */}
-            <AnimatePresence>
-              {modoDropdownOpen && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: "auto" }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.15 }}
-                  className="overflow-hidden pt-1.5 border-t border-slate-200/80 space-y-1"
-                >
-                  {MODOS_VISUALIZACAO.map((m) => {
-                    const MIcon = m.icon;
-                    const isSelected = tipoVisualizacao === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          if (onSelectVisualizacao) {
-                            onSelectVisualizacao(m.id);
-                          } else {
-                            onToggleDesktop();
-                          }
-                          setModoDropdownOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between p-2 rounded-xl text-left transition-all ${
-                          isSelected
-                            ? "bg-[#1a4a1a] text-white shadow-xs font-black"
-                            : "text-slate-600 hover:bg-white hover:text-slate-900 font-bold"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div
-                            className={`w-6 h-6 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                              isSelected
-                                ? "bg-white/20 text-white"
-                                : m.id === "lite"
-                                ? "bg-emerald-50 text-emerald-600"
-                                : m.id === "pro"
-                                ? "bg-blue-50 text-blue-600"
-                                : "bg-slate-200/70 text-slate-600"
-                            }`}
-                          >
-                            <MIcon size={13} />
-                          </div>
-                          <div className="min-w-0">
-                            <span className="text-xs block leading-tight font-black">
-                              {m.label}
-                            </span>
-                            <span
-                              className={`text-[9px] block leading-none mt-0.5 truncate ${
-                                isSelected ? "text-emerald-100" : "text-slate-400 font-medium"
-                              }`}
-                            >
-                              {m.desc}
-                            </span>
-                          </div>
-                        </div>
-                        {isSelected && (
-                          <Check size={14} className="text-white shrink-0 ml-1.5" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
 
           {/* Lixeira */}
           {showHistorico && (() => {
@@ -2311,52 +2239,66 @@ const Header = ({
 const BottomNav = ({
   currentSection,
   setSection,
-  tipoVisualizacao = "pc",
+  onOpenMenu,
 }: {
   currentSection: Section;
   setSection: (s: Section) => void;
-  tipoVisualizacao?: "lite" | "pro" | "pc";
+  onOpenMenu: () => void;
 }) => {
-  const items = tipoVisualizacao === "lite" ? [
-    { id: "empreendimentos", label: "Mapa / Lotes", icon: Building2 },
-    { id: "vendas", label: "Venda", icon: ShoppingCart },
-    { id: "clientes", label: "Clientes", icon: Users },
-  ] : [
-    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { id: "vendas", label: "Venda", icon: ShoppingCart },
-    { id: "contratos", label: "Contratos", icon: FileText },
-    { id: "empreendimentos", label: "Empreend.", icon: Building2 },
+  const sideItems = [
+    { id: "inicio", label: "Início", icon: Home },
+    { id: "empreendimentos", label: "Mapa", icon: MapPin },
   ];
+  const sideItemsRight = [{ id: "clientes", label: "Clientes", icon: Users }];
+
+  const renderSideItem = (item: { id: string; label: string; icon: any }) => {
+    const Icon = item.icon;
+    const isActive = currentSection === item.id;
+    return (
+      <button
+        key={item.id}
+        onClick={() => setSection(item.id as Section)}
+        className={`flex flex-col items-center justify-center gap-1 flex-1 h-full transition-all duration-200 relative active:scale-95 ${isActive ? "text-primary-main" : "text-slate-400 hover:text-slate-600"}`}
+      >
+        {isActive && (
+          <motion.div
+            layoutId="bottom-nav-indicator"
+            className="absolute top-0 w-8 h-1 bg-primary-main rounded-full"
+          />
+        )}
+        <Icon size={isActive ? 22 : 20} className={isActive ? "stroke-[2.5]" : "stroke-[2]"} />
+        <span className={`text-[10px] font-bold uppercase tracking-wider ${isActive ? "opacity-100" : "opacity-70"}`}>
+          {item.label}
+        </span>
+      </button>
+    );
+  };
 
   return (
-    <nav className="lg:hidden fixed bottom-6 left-6 right-6 h-18 bg-surface-card/90 backdrop-blur-xl border border-border-subtle rounded-3xl shadow-2xl flex items-center justify-around px-2 z-50 no-print">
-      {items.map((item) => {
-        const Icon = item.icon;
-        const isActive = currentSection === item.id;
-        return (
+    <nav
+      className="fixed bottom-0 left-0 right-0 bg-surface-card/95 backdrop-blur-xl border-t border-border-subtle shadow-[0_-8px_30px_rgba(0,0,0,0.08)] z-50 no-print"
+      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+    >
+      <div className="flex items-stretch justify-around h-16 px-1">
+        {sideItems.map(renderSideItem)}
+        <div className="flex items-center justify-center px-1">
           <button
-            key={item.id}
-            onClick={() => setSection(item.id as Section)}
-            className={`flex flex-col items-center justify-center gap-1.5 transition-all duration-200 relative px-4 py-2 rounded-2xl active:scale-95 ${isActive ? "text-primary-main bg-primary-main/10 shadow-sm" : "text-slate-400 hover:text-slate-600 hover:bg-slate-50"}`}
+            onClick={() => setSection("vendas")}
+            className="flex items-center gap-1.5 bg-[#5a9538] text-white font-black text-sm px-5 py-2.5 rounded-full shadow-lg shadow-[#5a9538]/30 active:scale-95 transition-transform whitespace-nowrap"
           >
-            {isActive && (
-              <motion.div
-                layoutId="bottom-nav-indicator"
-                className="absolute -top-1 w-8 h-1 bg-primary-main rounded-full"
-              />
-            )}
-            <Icon
-              size={isActive ? 22 : 20}
-              className={isActive ? "stroke-[2.5]" : "stroke-[2]"}
-            />
-            <span
-              className={`text-[10px] font-bold uppercase tracking-wider ${isActive ? "opacity-100" : "opacity-70"}`}
-            >
-              {item.label}
-            </span>
+            <Plus size={18} className="stroke-[3]" />
+            Venda
           </button>
-        );
-      })}
+        </div>
+        {sideItemsRight.map(renderSideItem)}
+        <button
+          onClick={onOpenMenu}
+          className="flex flex-col items-center justify-center gap-1 flex-1 h-full transition-all duration-200 text-slate-400 hover:text-slate-600 active:scale-95"
+        >
+          <Menu size={20} className="stroke-[2]" />
+          <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">Menu</span>
+        </button>
+      </div>
     </nav>
   );
 };
@@ -27910,6 +27852,16 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     return (localStorage.getItem('force-desktop') === 'true' || window.innerWidth >= 768) ? "pc" : "lite";
   });
 
+  // Barra inferior fixa: só no celular (largura < 768px), nos modos Simples e Completo
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(
+    () => typeof window !== "undefined" && window.innerWidth < 768
+  );
+  useEffect(() => {
+    const onResize = () => setIsMobileViewport(window.innerWidth < 768);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   const mudarModoVisualizacaoGlobal = (tipo: "lite" | "pro" | "pc") => {
     setTipoVisualizacaoGlobal(tipo);
     try {
@@ -29476,7 +29428,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
 
 
 
-      {!forceDesktop && <BottomNav currentSection={section} setSection={setSection} tipoVisualizacao={tipoVisualizacaoGlobal} />}
+      {!forceDesktop && isMobileViewport && (tipoVisualizacaoGlobal === "lite" || tipoVisualizacaoGlobal === "pro") && (
+        <BottomNav currentSection={section} setSection={setSection} onOpenMenu={() => setIsSidebarOpen(true)} />
+      )}
       {section !== "vendas" && !forceDesktop && <FAB setSection={setSection} />}
 
       {/* Hidden print area for contracts */}
