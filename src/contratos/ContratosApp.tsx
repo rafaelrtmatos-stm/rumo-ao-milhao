@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { ContractData, ContractType } from './types/contract';
-import { Navbar } from './components/Navbar';
+import { EmbeddedNav } from './components/EmbeddedNav';
 import { Dashboard } from './components/Dashboard';
 import { ContractForm } from './components/ContractForm';
 import { ContractViewer } from './components/ContractViewer';
@@ -344,25 +344,27 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed }: Contratos
 
   return (
     <div className="min-h-screen bg-white text-slate-900 font-sans flex flex-col antialiased">
-      {/* Barra de Navegação */}
-      <Navbar
-        currentView={currentView}
-        onNavigateDashboard={() => {
-          setCurrentView('dashboard');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onOpenSettings={() => setIsSettingsPanelOpen(true)}
-        onOpenWordTemplates={() => setIsWordTemplateModalOpen(true)}
-        onOpenTrash={() => setIsTrashModalOpen(true)}
-        contractCount={contracts.length}
-        onSignOut={signOut}
-        userEmail={profile?.email}
-        userName={profile?.nome}
-        canManageTemplates={hasPermission(profile, 'gerenciar_templates')}
-      />
-
       {/* Conteúdo Principal */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6">
+        {/* Navegação secundária do módulo no padrão do Rumo (chips claros).
+            Substitui a antiga barra escura do app Contratos standalone:
+            o Rumo já tem cabeçalho e menu próprios, então aqui dentro o
+            módulo se comporta como uma aba nativa. */}
+        <EmbeddedNav
+          currentView={currentView}
+          onNavigateDashboard={() => {
+            setCurrentView('dashboard');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onOpenSettings={() => setIsSettingsPanelOpen(true)}
+          onOpenWordTemplates={() => setIsWordTemplateModalOpen(true)}
+          onOpenTrash={() => setIsTrashModalOpen(true)}
+          contractCount={contracts.length}
+          onSignOut={signOut}
+          userEmail={profile?.email}
+          userName={profile?.nome}
+          canManageTemplates={hasPermission(profile, 'gerenciar_templates')}
+        />
         {isLoading && (
           <div className="text-center text-slate-500 py-20">Carregando contratos...</div>
         )}

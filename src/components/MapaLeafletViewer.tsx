@@ -1,0 +1,397 @@
+import { useEffect, useRef, useState } from "react";
+import L from "leaflet";
+import { Plus, Minus, Maximize2, Minimize2, Crosshair } from "lucide-react";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MapaLeafletViewer — motor de exibição de mapa de lotes com Leaflet.
+//
+// Substitui o zoom caseiro em React (div com transform + bolinhas em botões
+// reposicionados a cada movimento) por:
+//  • imagem original em alta resolução como camada (imageOverlay, CRS.Simple)
+//    ou camada de tiles (Paes de Carvalho, igual ao site);
+//  • bolinhas como círculos num canvas único (preferCanvas) — arrastar e dar
+//    zoom NÃO re-renderiza lista nenhuma em React; quem redesenha é o Leaflet.
+// As bolinhas ficam presas às coordenadas oficiais (xPercent/yPercent) e o
+// raio é proporcional à largura do mapa (regra mapaMarkerSizePercent +
+// mapaMarkerReferenceWidth, a mesma dos mapas bons do site).
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface PontoMapaLeaflet {
+  id: string;
+  x: number; // 0..100 (% sobre a largura da imagem)
+  y: number; // 0..100 (% sobre a altura da imagem)
+  fill: string;
+  stroke: string;
+  opacity?: number; // 0..1 (ex.: filtro do modo Simples)
+  destaque?: boolean; // anel tracejado (duplicidade / foco)
+  raw?: any;
+}
+
+export interface MapaLeafletApi {
+  zoomBy: (delta: number) => void;
+  fit: () => void;
+  focusOn: (x: number, y: number) => void;
+}
+
+interface MapaLeafletViewerProps {
+  /** URL/dataURL da imagem em ALTA resolução (nunca a versão leve de 900px). */
+  imageUrl?: string;
+  /** Dimensões naturais da imagem. Se 0 e houver imageUrl, mede sozinho. */
+  natW?: number;
+  natH?: number;
+  /** Camada de tiles (Paes): URL no formato {z}/{x}/{y}. */
+  tilesUrl?: string;
+  tilesW?: number;
+  tilesH?: number;
+  tilesMaxNativeZoom?: number;
+  pontos: PontoMapaLeaflet[];
+  /**
+   * Raio da bolinha como fração da largura da imagem
+   * (regra do site: 5 × mapaMarkerSizePercent ÷ mapaMarkerReferenceWidth).
+   * O raio em unidades é calculado com a largura real da camada (imagem/tiles).
+   */
+  raioFracaoLargura: number;
+  /** Espessura do contorno da bolinha em px de tela. */
+  bordaPx?: number;
+  /** Imagem leve exibida por baixo enquanto a camada principal carrega. */
+  fallbackUrl?: string;
+  onSelect?: (ponto: PontoMapaLeaflet) => void;
+  /** API imperativa para os botões externos legados (+/−/encaixar). */
+  apiRef?: React.MutableRefObject<MapaLeafletApi | null>;
+  /** Ponto para centralizar (Ver no mapa): muda com nonce. */
+  foco?: { x: number; y: number; nonce: number } | null;
+  minAltura?: number;
+  /** Mostra os botões próprios (+/−/encaixar/tela cheia). No modal de
+   *  Empreendimentos do Rumo os botões externos do app já fazem esse
+   *  papel (delegando para este viewer) — lá usa-se controles={false}
+   *  para não duplicar a coluna de botões. */
+  controles?: boolean;
+}
+
+export default function MapaLeafletViewer({
+  imageUrl,
+  natW = 0,
+  natH = 0,
+  tilesUrl,
+  tilesW = 0,
+  tilesH = 0,
+  tilesMaxNativeZoom = 6,
+  pontos,
+  raioFracaoLargura,
+  bordaPx = 1.5,
+  fallbackUrl,
+  onSelect,
+  apiRef,
+  foco,
+  minAltura = 320,
+  controles = true,
+}: MapaLeafletViewerProps) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const elRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const layerRef = useRef<L.LayerGroup | null>(null);
+  const fitZoomRef = useRef(0);
+  // Enquanto o usuário não mexe no mapa, mudanças de tamanho do contêiner
+  // (animação de abertura do modal, rotação etc.) refazem o encaixe — sem
+  // isso o mapa nascia "zoomado" quando o contêiner mudava de tamanho
+  // logo depois da criação.
+  const autoFitRef = useRef(true);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  // Convenção do site (vale para tiles e imagem): latitude NEGATIVA —
+  // lat = -(y da imagem), lng = x da imagem. Com latitude positiva o
+  // Leaflet pede tiles com y negativo e o mapa de tiles fica em branco.
+  // Convenção do site para tiles: o espaço lat/lng é a imagem dividida por
+  // 2^ZN (ZN = zoom nativo máximo). Sem isso o zoom de encaixe fica negativo
+  // e o Leaflet pede tiles com coordenadas erradas (x/y fora da pirâmide).
+  const coordS = tilesUrl ? Math.pow(2, -tilesMaxNativeZoom) : 1;
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(
+    tilesUrl ? { w: tilesW, h: tilesH } : natW > 0 && natH > 0 ? { w: natW, h: natH } : null
+  );
+  const [carregou, setCarregou] = useState(false);
+  const [telaCheia, setTelaCheia] = useState(false);
+
+  // Mede a imagem quando as dimensões naturais não vieram do cadastro.
+  useEffect(() => {
+    if (tilesUrl) {
+      setDims({ w: tilesW, h: tilesH });
+      return;
+    }
+    if (natW > 0 && natH > 0) {
+      setDims({ w: natW, h: natH });
+      return;
+    }
+    if (!imageUrl) {
+      setDims(null);
+      return;
+    }
+    let vivo = true;
+    const img = new Image();
+    img.onload = () => {
+      if (vivo) setDims({ w: img.naturalWidth, h: img.naturalHeight });
+    };
+    img.src = imageUrl;
+    return () => {
+      vivo = false;
+    };
+  }, [imageUrl, natW, natH, tilesUrl, tilesW, tilesH]);
+
+  // Cria o mapa (uma vez por fonte de imagem/dimensões).
+  useEffect(() => {
+    if (!elRef.current || !dims || mapRef.current) return;
+    const W = dims.w * coordS;
+    const H = dims.h * coordS;
+    if (!W || !H) return;
+
+    const map = L.map(elRef.current, {
+      crs: L.CRS.Simple,
+      preferCanvas: true,
+      zoomControl: false,
+      attributionControl: false,
+      // minZoom precisa nascer NEGATIVO: em CRS.Simple o zoom de encaixe
+      // de um mapa grande é negativo (ex.: -3,3) e o padrão do Leaflet
+      // (minZoom 0) travaria o primeiro fitBounds em zoom 0. Os limites
+      // exatos são ajustados logo depois do primeiro encaixe.
+      minZoom: -10,
+      maxZoom: 10,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      wheelPxPerZoomLevel: 90,
+      maxBoundsViscosity: 0.8,
+      bounceAtZoomLimits: false,
+      doubleClickZoom: true,
+    });
+    mapRef.current = map;
+
+    const bounds = L.latLngBounds(L.latLng(-H, 0), L.latLng(0, W));
+    if (tilesUrl) {
+      const tl = L.tileLayer(tilesUrl, {
+        tileSize: 256,
+        minNativeZoom: 0,
+        maxNativeZoom: tilesMaxNativeZoom,
+        noWrap: true,
+        bounds,
+        keepBuffer: 4,
+      });
+      tl.on("load", () => setCarregou(true));
+      tl.addTo(map);
+    } else if (imageUrl) {
+      const ov = L.imageOverlay(imageUrl, bounds, { interactive: false });
+      ov.on("load", () => {
+        setCarregou(true);
+        if (autoFitRef.current && mapRef.current) {
+          mapRef.current.fitBounds(bounds, { animate: false });
+          fitZoomRef.current = mapRef.current.getZoom();
+        }
+      });
+      ov.addTo(map);
+    }
+
+    layerRef.current = L.layerGroup().addTo(map);
+    map.fitBounds(bounds, { animate: false });
+    const fitZ = map.getZoom();
+    fitZoomRef.current = fitZ;
+    map.setMinZoom(Math.max(fitZ - 0.5, -10));
+    map.setMaxZoom(tilesUrl ? tilesMaxNativeZoom + 0.5 : fitZ + 4);
+    map.setMaxBounds(bounds.pad(0.15));
+
+    if (apiRef) {
+      apiRef.current = {
+        zoomBy: (delta: number) => {
+          autoFitRef.current = false;
+          if (mapRef.current) mapRef.current.setZoom(mapRef.current.getZoom() + delta);
+        },
+        fit: () => {
+          if (mapRef.current) mapRef.current.fitBounds(bounds, { animate: true });
+        },
+        focusOn: (x: number, y: number) => {
+          autoFitRef.current = false;
+          if (!mapRef.current) return;
+          const ll = L.latLng(-((y / 100) * H), (x / 100) * W);
+          mapRef.current.flyTo(ll, Math.max(mapRef.current.getZoom(), fitZoomRef.current + 2), { duration: 0.6 });
+        },
+      };
+    }
+
+    // Primeiro gesto do usuário no mapa desliga o encaixe automático.
+    const desligarAutoFit = () => {
+      autoFitRef.current = false;
+    };
+    const el = elRef.current;
+    el.addEventListener("pointerdown", desligarAutoFit);
+    el.addEventListener("wheel", desligarAutoFit, { passive: true });
+    el.addEventListener("touchstart", desligarAutoFit, { passive: true });
+
+    let ultimoTam = "";
+    const ro = new ResizeObserver(() => {
+      if (!mapRef.current) return;
+      mapRef.current.invalidateSize();
+      if (!autoFitRef.current || !wrapRef.current) return;
+      const r = wrapRef.current.getBoundingClientRect();
+      const tam = `${Math.round(r.width)}x${Math.round(r.height)}`;
+      if (tam !== ultimoTam) {
+        ultimoTam = tam;
+        mapRef.current.fitBounds(bounds, { animate: false });
+        fitZoomRef.current = mapRef.current.getZoom();
+        mapRef.current.setMinZoom(Math.max(fitZoomRef.current - 0.5, -10));
+        mapRef.current.setMaxZoom(tilesUrl ? tilesMaxNativeZoom + 0.5 : fitZoomRef.current + 4);
+      }
+    });
+    if (wrapRef.current) ro.observe(wrapRef.current);
+
+    return () => {
+      ro.disconnect();
+      if (apiRef) apiRef.current = null;
+      map.remove();
+      mapRef.current = null;
+      layerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dims, imageUrl, tilesUrl]);
+
+  // (Re)desenha as bolinhas no canvas do Leaflet — sem tocar no DOM do React.
+  useEffect(() => {
+    const map = mapRef.current;
+    const layer = layerRef.current;
+    if (!map || !layer || !dims) return;
+    const W = dims.w * coordS;
+    const H = dims.h * coordS;
+    const raioUnidades = Math.max(0.01, raioFracaoLargura * W);
+    layer.clearLayers();
+    const renderer = L.canvas({ padding: 0.5 });
+    pontos.forEach((p) => {
+      if (p.x < 0 || p.x > 100 || p.y < 0 || p.y > 100) return;
+      const ll = L.latLng(-((p.y / 100) * H), (p.x / 100) * W);
+      const op = p.opacity == null ? 1 : p.opacity;
+      const c = L.circle(ll, {
+        renderer,
+        radius: raioUnidades,
+        color: p.stroke,
+        weight: bordaPx,
+        opacity: op,
+        fillColor: p.fill,
+        fillOpacity: op,
+      });
+      c.on("click", () => {
+        if (onSelectRef.current) onSelectRef.current(p);
+      });
+      c.addTo(layer);
+      if (p.destaque) {
+        L.circle(ll, {
+          renderer,
+          radius: raioUnidades * 2.1,
+          color: "#dc2626",
+          weight: 2.5,
+          opacity: 1,
+          fill: false,
+          dashArray: "6 5",
+        }).addTo(layer);
+      }
+    });
+  }, [pontos, dims, raioFracaoLargura, bordaPx]);
+
+  // Foco externo (Ver no mapa).
+  const focoNonce = foco?.nonce;
+  useEffect(() => {
+    if (!foco || !mapRef.current || !dims) return;
+    autoFitRef.current = false;
+    const W = dims.w * coordS;
+    const H = dims.h * coordS;
+    const ll = L.latLng(-((foco.y / 100) * H), (foco.x / 100) * W);
+    mapRef.current.flyTo(ll, Math.max(mapRef.current.getZoom(), fitZoomRef.current + 2), { duration: 0.6 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focoNonce]);
+
+  useEffect(() => {
+    const onFs = () => setTelaCheia(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, []);
+
+  const btnCls =
+    "w-9 h-9 bg-white rounded-xl shadow-md border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-50 active:scale-90 transition-all";
+
+  return (
+    <div
+      ref={wrapRef}
+      className="app-map-viewer relative flex-1 min-h-0 w-full bg-slate-100 rounded-2xl overflow-hidden"
+      style={{ minHeight: minAltura }}
+      data-mapa-leaflet="true"
+    >
+      {fallbackUrl && !carregou && (
+        <img
+          src={fallbackUrl}
+          alt=""
+          aria-hidden
+          className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+          draggable={false}
+        />
+      )}
+      <div ref={elRef} className="absolute inset-0" style={{ background: "#f1f5f9" }} />
+
+      {/* Controles do próprio mapa (zoom por botões + tela cheia) */}
+      {controles && (
+      <div className="absolute right-3 top-3 z-[500] flex flex-col gap-1.5">
+        <button
+          type="button"
+          aria-label="Aproximar"
+          className={btnCls}
+          onClick={() => {
+            autoFitRef.current = false;
+            mapRef.current?.zoomIn();
+          }}
+        >
+          <Plus size={18} />
+        </button>
+        <button
+          type="button"
+          aria-label="Afastar"
+          className={btnCls}
+          onClick={() => {
+            autoFitRef.current = false;
+            mapRef.current?.zoomOut();
+          }}
+        >
+          <Minus size={18} />
+        </button>
+        <button
+          type="button"
+          aria-label="Encaixar o mapa inteiro"
+          className={btnCls}
+          onClick={() => {
+            if (mapRef.current && dims) {
+              mapRef.current.fitBounds(
+                L.latLngBounds(L.latLng(-(dims.h * coordS), 0), L.latLng(0, dims.w * coordS)),
+                { animate: true }
+              );
+            }
+          }}
+        >
+          <Crosshair size={16} />
+        </button>
+        <button
+          type="button"
+          aria-label="Tela cheia"
+          className={btnCls}
+          onClick={() => {
+            if (document.fullscreenElement) {
+              void document.exitFullscreen();
+            } else if (wrapRef.current) {
+              void wrapRef.current.requestFullscreen?.();
+            }
+          }}
+        >
+          {telaCheia ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+        </button>
+      </div>
+      )}
+
+      {!dims && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-slate-500 pointer-events-none">
+          <div className="w-8 h-8 border-[3px] border-emerald-600 border-t-transparent rounded-full animate-spin" />
+          <p className="font-bold text-sm text-slate-700">Carregando mapa…</p>
+        </div>
+      )}
+    </div>
+  );
+}
