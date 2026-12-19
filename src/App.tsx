@@ -14489,7 +14489,7 @@ const EmpreendimentosSection = ({
             <form
               ref={devFormRef}
               onSubmit={handleSubmit}
-              className="card-premium grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-50/50"
+              className="card-premium app-form-rodape-fixo grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-50/50"
             >
               {/* HEADER DO FORMULÁRIO */}
               <div className="md:col-span-2 border-b border-slate-100 -mx-6 px-4 -mt-6 pt-4 pb-3 bg-white rounded-t-3xl">
@@ -15041,8 +15041,12 @@ const EmpreendimentosSection = ({
                 )}
               </div>
 
-              {/* Botão salvar fixo no rodapé — sempre visível no mobile */}
-              <div className="md:col-span-2 sticky bottom-0 bg-white/95 backdrop-blur-sm -mx-6 px-4 py-3 border-t border-slate-100 flex gap-2 rounded-b-3xl">
+              {/* Botão salvar fixo no rodapé — sempre visível no mobile.
+                  No celular a classe app-form-footer-fixo (index.css) torna
+                  a barra FIXA de verdade acima da barra inferior: o sticky
+                  antigo não grudava na viewport por causa do overflow-x
+                  dos ancestrais do shell. No md+ segue sticky no cartão. */}
+              <div className="app-form-footer-fixo md:col-span-2 sticky bottom-0 bg-white/95 backdrop-blur-sm -mx-6 px-4 py-3 border-t border-slate-100 flex gap-2 rounded-b-3xl">
                 <button type="button"
                   onClick={() => { setIsAdding(false); setEditingDev(null); setFormData(emptyForm); }}
                   className="px-4 py-3 rounded-2xl bg-slate-100 text-slate-600 text-xs font-black uppercase active:scale-95 transition-all">

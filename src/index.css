@@ -188,12 +188,21 @@ img, video, canvas, svg, iframe {
 }
 
 /* Header fixo do shell: desce o conteúdo abaixo do notch e
-   encosta nas laterais só até a área segura. */
+   encosta nas laterais só até a área segura.
+   Estabilização de composição (translateZ/will-change): no Safari
+   do iPhone, elemento `fixed` com `backdrop-blur` sem camada
+   própria some/pisca durante a rolagem — era a "barra de título
+   que some" relatada pelo Rafael no aparelho real (19/12/2026).
+   A camada própria força o iOS a manter a barra pintada. */
 .app-header {
   padding-top: env(safe-area-inset-top, 0px);
   padding-left: max(1.5rem, env(safe-area-inset-left, 0px));
   padding-right: max(1.5rem, env(safe-area-inset-right, 0px));
   height: calc(5rem + env(safe-area-inset-top, 0px));
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+  will-change: transform;
+  -webkit-backdrop-filter: blur(12px);
 }
 @media (min-width: 1024px) {
   .app-header {
@@ -233,16 +242,68 @@ img, video, canvas, svg, iframe {
 }
 
 /* Botão flutuante (+): ancorado a 16px da direita (nunca menos
-   que a área segura) e acima da barra inferior + área segura. */
+   que a área segura) e LOGO ACIMA da barra inferior: a barra mede
+   4rem de conteúdo + o próprio safe-area-inset-bottom de respiro,
+   então o FAB usa a mesma base (4rem + inset) + 0,75rem de vão.
+   Antes era 7,5rem + inset: no iPhone real (inset de 34px) o vão
+   acima da barra passava de ~3,5rem e o botão "flutuava alto
+   demais" (relato do Rafael, 19/12/2026). Com a conta casada, o
+   vão é sempre 0,75rem, em qualquer aparelho. */
 .app-fab {
   right: max(1rem, env(safe-area-inset-right, 0px));
-  bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
+  bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+  will-change: transform;
 }
 
-/* Barra inferior fixa: laterais respeitam a área segura. */
+/* Barra inferior fixa: laterais e parte de baixo respeitam a área
+   segura (o respiro da barra de gestos mora AQUI, na classe, e não
+   mais só no style inline do componente — assim nenhuma renderização
+   da barra fica sem ele). Mesma estabilização de composição do
+   header: fixed + backdrop-blur no iOS some sem camada própria. */
 .app-bottom-nav {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+  will-change: transform;
+  -webkit-backdrop-filter: blur(24px);
+}
+
+/* Rodapé de ações de formulário (hoje: Novo/Editar Empreendimento).
+   A barra era `sticky bottom-0`, mas sticky não gruda na viewport
+   aqui: os ancestrais do shell têm overflow-x hidden/clip, então a
+   barra só "gruda" no fim da própria caixa — no iPhone o botão
+   Salvar ficava no fim de um formulário longo, fora do alcance
+   ("botões muito baixos", relato do Rafael em 19/12/2026).
+   No celular (< md) a barra vira FIXA de verdade, logo acima da
+   barra inferior (mesma conta do FAB: 4rem + inset + 0,75rem),
+   e o formulário ganha respiro no fim pra nada ficar atrás dela.
+   No md+ nada muda: segue sticky no rodapé do cartão, como antes. */
+@media (max-width: 767.98px) {
+  .app-form-footer-fixo {
+    position: fixed;
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    z-index: 40;
+    margin-left: 0;
+    margin-right: 0;
+    /* Respiro à direita: o FAB (+) do shell flutua exatamente sobre
+       o canto direito desta barra; sem o respiro ele cobre o fim do
+       botão Salvar (conferido na captura de teste em 390px). */
+    padding-right: 5.25rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 1.5rem;
+    box-shadow: 0 20px 40px rgba(15, 23, 42, 0.18);
+    -webkit-transform: translateZ(0);
+    transform: translateZ(0);
+  }
+  .app-form-rodape-fixo {
+    padding-bottom: 7rem;
+  }
 }
 
 @utility no-scrollbar {
