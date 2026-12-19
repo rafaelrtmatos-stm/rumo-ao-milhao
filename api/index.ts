@@ -17,6 +17,7 @@ import {
 import { gerarContratoParceladoPadrao } from "../server/contratoParceladoPadrao.js";
 import { gerarReciboAVistaPadrao } from "../server/reciboAVistaPadrao.js";
 import { localUsersService } from "../server/localUsersService.js";
+import { createContratosRouter, handleAssinarOgPage } from "../server/contratosApi.js";
 
 const app = express();
 app.use(express.json({ limit: "50mb" }));
@@ -418,12 +419,28 @@ app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
   const u = getRequestUser(req);
   try {
     const row = await localUsersService.findById(u.id);
-    res.json({
+    const publicUser = {
       id: u.id,
       email: row?.email ?? u.email,
       isAdmin: row?.is_admin ?? false,
       permissions: row?.permissions ?? {},
       profile: row?.profile ?? {},
+    };
+    res.json({
+      ...publicUser,
+      // JUNÇÃO CONTRATOS (fase 2): o módulo Contratos lê o usuário
+      // atual de `body.user` no formato dele (is_admin). Chave
+      // ADITIVA — o front do Rumo continua lendo os campos do topo.
+      user: {
+        id: publicUser.id,
+        email: publicUser.email,
+        is_admin: publicUser.isAdmin,
+        permissions: publicUser.permissions,
+        profile: publicUser.profile,
+        created_at: row?.created_at
+          ? new Date(row.created_at).toISOString()
+          : undefined,
+      },
     });
   } catch {
     res.json({ id: u.id, email: u.email, isAdmin: false, permissions: {}, profile: {} });
@@ -2255,5 +2272,48 @@ app.post("/api/resolve-maps-url", isAuthenticated, async (req: any, res: any) =>
     res.status(500).json({ error: String(err?.message || err) });
   }
 });
+
+// ============================================================
+// JUNÇÃO CONTRATOS (fase 2) — endpoints do módulo Contratos
+// (/api/contracts/*, /api/saved-parties, /api/auth/users) montados
+// por ÚLTIMO: todas as rotas acima têm prioridade; estas são novas
+// e não colidem com nenhuma existente. Autenticação = a MESMA do
+// Rumo (JWT do login único verificado com o mesmo segredo, ou a
+// sessão local); a identidade validada é repassada ao router
+// (server/contratosApi.ts, também montado no server/server.ts).
+// O vercel.json NÃO foi alterado: ele já manda todo /api/* para
+// esta função.
+// ============================================================
+app.use(
+  "/api",
+  createContratosRouter((req: any) => {
+    // Mesma verificação do isAuthenticated acima (JWT do login
+    // único com o AUTH_SECRET do Rumo, ou a sessão local) — o
+    // router faz a própria checagem por rota para não bloquear
+    // nenhuma rota pública que não seja dele.
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+    if (token) {
+      try {
+        const decoded = jwt.verify(token, AUTH_SECRET) as any;
+        if (decoded?.id) {
+          return { id: decoded.id, email: decoded.email, isAdmin: !!decoded.isAdmin };
+        }
+      } catch {}
+    }
+    const u = (req.session as any)?.localUser;
+    return u?.id ? { id: u.id, email: u.email, isAdmin: !!u.isAdmin } : null;
+  })
+);
+
+// Página pública de assinatura: injeta o nome do cliente no título
+// (prévia do WhatsApp). Na Vercel, o vercel.json manda /assinar/*
+// para o index.html estático, então lá quem atende é a SPA (a
+// assinatura funciona do mesmo jeito, via RPC); este handler vale
+// para o servidor Express (server/server.ts) e fica pronto aqui
+// caso o roteamento mude no futuro — sem tocar no vercel.json.
+app.get("/assinar/:token", (req: any, res: any, next: any) =>
+  handleAssinarOgPage(req, res, next)
+);
 
 export default app;

@@ -286,6 +286,29 @@ export const localUsersService = {
     }
   },
 
+  // JUNÇÃO CONTRATOS (fase 2): troca de senha pelo adaptador
+  // /api/auth/users (SettingsPanel do módulo Contratos). Mesmo padrão
+  // de updatePermissions/updateProfile: banco (se houver) + memória +
+  // arquivo local. O hash nunca sai do servidor.
+  async updatePassword(id: string, newPassword: string): Promise<void> {
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    try {
+      if (isDbAvailable) {
+        await db
+          .update(localUsers)
+          .set({ passwordHash } as any)
+          .where(eq(localUsers.id, id));
+      }
+    } catch (e: any) {
+      console.warn("[LocalUsers] DB updatePassword fallback to memory:", e?.message);
+    }
+    const existing = inMemoryUsers.get(id);
+    if (existing) {
+      existing.password_hash = passwordHash;
+      saveUsersToFile();
+    }
+  },
+
   async updateProfile(id: string, profile: UserProfile): Promise<void> {
     try {
       if (isDbAvailable) {

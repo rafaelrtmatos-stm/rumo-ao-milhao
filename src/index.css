@@ -159,6 +159,92 @@
   background-color: rgba(254, 242, 242, 0.6) !important;
 }
 
+/* ============================================================
+   BORDA DE SEGURANÇA GLOBAL — passada de layout (19/12/2026)
+   Objetivo: nenhuma página, card, tabela ou botão pode passar da
+   largura da tela do celular; tudo vive dentro de uma margem
+   lateral fixa e respeita a área segura do iPhone (notch e barra
+   de gestos). Vale para o Rumo inteiro e para as rotas públicas
+   do módulo Contratos (que não passam pelo App).
+   ============================================================ */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+#root {
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+img, video, canvas, svg, iframe {
+  max-width: 100%;
+}
+
+/* Header fixo do shell: desce o conteúdo abaixo do notch e
+   encosta nas laterais só até a área segura. */
+.app-header {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: max(1.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1.5rem, env(safe-area-inset-right, 0px));
+  height: calc(5rem + env(safe-area-inset-top, 0px));
+}
+@media (min-width: 1024px) {
+  .app-header {
+    height: calc(6rem + env(safe-area-inset-top, 0px));
+    padding-left: max(2.5rem, env(safe-area-inset-left, 0px));
+    padding-right: max(2.5rem, env(safe-area-inset-right, 0px));
+  }
+}
+
+/* Conteúdo principal do shell: margem lateral fixa de 16px no
+   celular (nunca menor que a área segura lateral), topo casado
+   com o header fixo e respiro extra no fim para a última linha
+   nunca ficar escondida sob o botão flutuante (+) nem sob a
+   barra inferior. */
+.app-main {
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+  padding-top: calc(6rem + env(safe-area-inset-top, 0px));
+}
+@media (min-width: 640px) {
+  .app-main {
+    padding-left: max(2rem, env(safe-area-inset-left, 0px));
+    padding-right: max(2rem, env(safe-area-inset-right, 0px));
+  }
+}
+@media (min-width: 1024px) {
+  .app-main {
+    padding-top: calc(8rem + env(safe-area-inset-top, 0px));
+    padding-left: max(2.5rem, env(safe-area-inset-left, 0px));
+    padding-right: max(2.5rem, env(safe-area-inset-right, 0px));
+  }
+}
+@media (max-width: 1023.98px) {
+  .app-main {
+    padding-bottom: calc(12rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Botão flutuante (+): ancorado a 16px da direita (nunca menos
+   que a área segura) e acima da barra inferior + área segura. */
+.app-fab {
+  right: max(1rem, env(safe-area-inset-right, 0px));
+  bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Barra inferior fixa: laterais respeitam a área segura. */
+.app-bottom-nav {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
 @utility no-scrollbar {
   &::-webkit-scrollbar {
     display: none;

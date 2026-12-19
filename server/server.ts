@@ -8,6 +8,7 @@ import { empreendimentos, clientes, vendas, appConfig } from "../shared/schema.j
 import { eq, and, ne } from "drizzle-orm";
 import type { RequestHandler } from "express";
 import { localUsersService } from "./localUsersService.js";
+import { createContratosRouter, handleAssinarOgPage } from "./contratosApi.js";
 import { supabase } from "./supabase.js";
 import { gerarContratoParceladoPadrao } from "./contratoParceladoPadrao.js";
 import { gerarReciboAVistaPadrao } from "./reciboAVistaPadrao.js";
@@ -462,12 +463,28 @@ app.get("/api/auth/user", async (req: any, res) => {
     if (payload) {
       try {
         const row = await localUsersService.findById(payload.id);
-        return res.json({
+        const publicUser = {
           id: payload.id,
           email: row?.email ?? payload.email,
           isAdmin: row?.is_admin ?? payload.isAdmin ?? false,
           permissions: row?.permissions ?? {},
           profile: row?.profile ?? {},
+        };
+        return res.json({
+          ...publicUser,
+          // JUNÇÃO CONTRATOS (fase 2): chave ADITIVA no formato que
+          // o módulo Contratos espera (body.user, com is_admin) —
+          // o front do Rumo continua lendo os campos do topo.
+          user: {
+            id: publicUser.id,
+            email: publicUser.email,
+            is_admin: publicUser.isAdmin,
+            permissions: publicUser.permissions,
+            profile: publicUser.profile,
+            created_at: row?.created_at
+              ? new Date(row.created_at).toISOString()
+              : undefined,
+          },
         });
       } catch {
         return res.json({ id: payload.id, email: payload.email, isAdmin: payload.isAdmin ?? false, permissions: {}, profile: {} });
@@ -480,12 +497,27 @@ app.get("/api/auth/user", async (req: any, res) => {
   if (localUser?.id) {
     try {
       const row = await localUsersService.findById(localUser.id);
-      return res.json({
+      const publicUser = {
         id: localUser.id,
         email: row?.email ?? localUser.email,
         isAdmin: row?.is_admin ?? localUser.isAdmin ?? false,
         permissions: row?.permissions ?? {},
         profile: row?.profile ?? {},
+      };
+      return res.json({
+        ...publicUser,
+        // JUNÇÃO CONTRATOS (fase 2): mesma chave aditiva `user`
+        // da branch por token, no formato do módulo Contratos.
+        user: {
+          id: publicUser.id,
+          email: publicUser.email,
+          is_admin: publicUser.isAdmin,
+          permissions: publicUser.permissions,
+          profile: publicUser.profile,
+          created_at: row?.created_at
+            ? new Date(row.created_at).toISOString()
+            : undefined,
+        },
       });
     } catch {
       return res.json({ id: localUser.id, email: localUser.email, isAdmin: false, permissions: {}, profile: {} });
@@ -498,6 +530,45 @@ app.get("/api/auth/user", async (req: any, res) => {
   }
 
   return res.status(401).json({ message: "Unauthorized" });
+});
+
+// ============================================================
+// JUNÇÃO CONTRATOS (fase 2) — endpoints do módulo Contratos
+// (/api/contracts/*, /api/saved-parties, /api/auth/users), os
+// mesmos montados na função da Vercel (api/index.ts) a partir do
+// módulo compartilhado server/contratosApi.ts. Autenticação = a
+// deste servidor (isAuthenticated: JWT do login único ou sessão);
+// a identidade validada é repassada ao router. Montado aqui, antes
+// do fallback estático registrado em startServer().
+// ============================================================
+app.use(
+  "/api",
+  createContratosRouter((req: any) => {
+    // Mesma verificação do isAuthenticated deste servidor (JWT do
+    // login único via verifyToken, ou a sessão local) — o router
+    // faz a própria checagem por rota para não bloquear as rotas
+    // públicas registradas depois daqui (/api/db-status,
+    // /api/auth/setup, /api/proxy-image...).
+    const token = extractToken(req);
+    if (token) {
+      const payload = verifyToken(token);
+      if (payload?.id) {
+        return { id: payload.id, email: payload.email, isAdmin: !!payload.isAdmin };
+      }
+    }
+    const u = (req.session as any)?.localUser;
+    return u?.id ? { id: u.id, email: u.email, isAdmin: !!u.isAdmin } : null;
+  })
+);
+
+// Página pública de assinatura com o nome do cliente no título
+// (prévia do WhatsApp). Em dev (Vite) a página é servida pelo
+// middleware do Vite; em produção, este handler injeta as metas
+// no index.html do build. Qualquer falha cai para o próximo
+// handler (a SPA normal).
+app.get("/assinar/:token", (req: any, res: any, next: any) => {
+  if (process.env.NODE_ENV !== "production") return next();
+  return handleAssinarOgPage(req, res, next);
 });
 
 function safeParseJson(text: string | undefined | null): any {
