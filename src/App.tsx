@@ -22961,6 +22961,28 @@ const ReciboModalPadrao = ({
   const [reciboCidade, setReciboCidade] = useState((venda as any).reciboCidade || "");
   const [reciboCorretor, setReciboCorretor] = useState((venda as any).reciboCorretor || "");
   const reciboRef = useRef<HTMLDivElement>(null);
+  const previewAreaRef = useRef<HTMLDivElement>(null);
+  const folhaEscalaRef = useRef<HTMLDivElement>(null);
+  const [folhaEscala, setFolhaEscala] = useState(1);
+
+  // A folha do recibo tem largura fixa de 900px (tamanho da captura
+  // Imagem/PDF). Na tela do celular ela estourava a largura, cortava
+  // as bordas e exigia rolagem lateral — a prévia agora é escalada
+  // pra caber inteira na área visível, sem rolagem horizontal.
+  useEffect(() => {
+    const area = previewAreaRef.current;
+    if (!area) return;
+    const medir = () => {
+      const cs = window.getComputedStyle(area);
+      const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const livre = area.clientWidth - pad;
+      if (livre > 0) setFolhaEscala(Math.min(1, livre / 900));
+    };
+    medir();
+    const ro = new ResizeObserver(medir);
+    ro.observe(area);
+    return () => ro.disconnect();
+  }, []);
   const [reciboDownloading, setReciboDownloading] = useState<'img' | 'pdf' | 'docx' | null>(null);
 
   const client = clients.find((c) => c.id === vendaAtual.clienteId) || null;
@@ -22974,30 +22996,39 @@ const ReciboModalPadrao = ({
   const captureReciboCanvas = async (): Promise<HTMLCanvasElement> => {
     if (!reciboRef.current) throw new Error('Elemento de recibo não encontrado. Certifique-se de que o recibo está visível na tela.');
     const captureEl = reciboRef.current;
-    const html2canvas = (await import('html2canvas')).default;
-    const canvas = await html2canvas(captureEl, {
-      scale: 2,
-      backgroundColor: '#ffffff',
-      useCORS: true,
-      logging: false,
-      allowTaint: false,
-      width: captureEl.scrollWidth,
-      height: captureEl.scrollHeight,
-      windowWidth: captureEl.scrollWidth,
-      windowHeight: captureEl.scrollHeight,
-      onclone: (_clonedDoc: Document, clonedEl: HTMLElement) => {
-        // html2canvas não suporta oklch (Tailwind v4) — neutralizar antes da captura
-        const style = clonedEl.ownerDocument.createElement('style');
-        style.textContent = [
-          '* { color: revert-layer !important; background-color: revert-layer !important; border-color: revert-layer !important; }',
-          '[class*="bg-"] { background-color: white !important; }',
-          '[class*="text-"] { color: black !important; }',
-          '[class*="border-"] { border-color: #d1d5db !important; }',
-        ].join(String.fromCharCode(10));
-        clonedEl.ownerDocument.head.appendChild(style);
-      },
-    });
-    return canvas;
+    // A prévia na tela é escalada pra caber no celular; a captura
+    // neutraliza a escala pra Imagem/PDF saírem no tamanho original.
+    const escalaEl = folhaEscalaRef.current;
+    const transformAnterior = escalaEl ? escalaEl.style.transform : '';
+    if (escalaEl) escalaEl.style.transform = 'none';
+    try {
+      const html2canvas = (await import('html2canvas')).default;
+      const canvas = await html2canvas(captureEl, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+        logging: false,
+        allowTaint: false,
+        width: captureEl.scrollWidth,
+        height: captureEl.scrollHeight,
+        windowWidth: captureEl.scrollWidth,
+        windowHeight: captureEl.scrollHeight,
+        onclone: (_clonedDoc: Document, clonedEl: HTMLElement) => {
+          // html2canvas não suporta oklch (Tailwind v4) — neutralizar antes da captura
+          const style = clonedEl.ownerDocument.createElement('style');
+          style.textContent = [
+            '* { color: revert-layer !important; background-color: revert-layer !important; border-color: revert-layer !important; }',
+            '[class*="bg-"] { background-color: white !important; }',
+            '[class*="text-"] { color: black !important; }',
+            '[class*="border-"] { border-color: #d1d5db !important; }',
+          ].join(String.fromCharCode(10));
+          clonedEl.ownerDocument.head.appendChild(style);
+        },
+      });
+      return canvas;
+    } finally {
+      if (escalaEl) escalaEl.style.transform = transformAnterior;
+    }
   };
 
   const handleDownloadImage = async () => {
@@ -23058,12 +23089,20 @@ const ReciboModalPadrao = ({
       {/* Modal: Gerar Recibo */}
       <AnimatePresence>
         {vendaAtual && (
-          <div className="fixed inset-0 z-[110] flex items-center justify-center p-0 lg:p-8 bg-slate-900/60 backdrop-blur-md">
+          <div
+            className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/60 backdrop-blur-md"
+            style={{
+              paddingTop: 'max(16px, env(safe-area-inset-top))',
+              paddingBottom: 'max(16px, env(safe-area-inset-bottom))',
+              paddingLeft: 'max(16px, env(safe-area-inset-left))',
+              paddingRight: 'max(16px, env(safe-area-inset-right))',
+            }}
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.97 }}
-              className="bg-white w-full max-w-3xl h-full lg:h-auto lg:max-h-[90vh] rounded-none lg:rounded-[32px] shadow-2xl flex flex-col overflow-hidden"
+              className="bg-white w-full max-w-3xl h-full lg:h-auto lg:max-h-full rounded-[24px] lg:rounded-[32px] shadow-2xl flex flex-col overflow-hidden"
             >
               <div className="p-4 sm:p-6 border-b border-slate-100">
                 <div className="flex items-start justify-between gap-3 mb-3">
@@ -23173,7 +23212,9 @@ const ReciboModalPadrao = ({
                   </button>
                 </div>
               </div>
-              <div className="flex-1 overflow-auto p-4 sm:p-8 bg-slate-100/50">
+              <div ref={previewAreaRef} className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8 bg-slate-100/50">
+                <div style={{width: `${900 * folhaEscala}px`, height: `${1260 * folhaEscala}px`, margin: '0 auto', position: 'relative'}}>
+                  <div ref={folhaEscalaRef} style={{transform: `scale(${folhaEscala})`, transformOrigin: 'top left', width: '900px', height: '1260px'}}>
                 <div ref={reciboRef} style={{width:'900px',height:'1260px',flexShrink:0,margin:'0 auto',position:'relative',fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif'}} className="bg-white border border-slate-200 flex flex-col overflow-hidden rounded-[24px]">
                   {/* CABEÇALHO */}
                   <div style={{background:'#1a4a1a',padding:'36px 40px 32px',textAlign:'center',color:'white',flexShrink:0}}>
@@ -23318,6 +23359,8 @@ const ReciboModalPadrao = ({
                         <p style={{fontSize:'14px',fontWeight:700,color:'#ef4444',textAlign:'center'}}>{new Date().toLocaleDateString('pt-BR')}</p>
                       </div>
                     )}
+                  </div>
+                </div>
                   </div>
                 </div>
                   <div className="flex justify-between items-start border-b-4 border-slate-900 pb-8 mb-10">
