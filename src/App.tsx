@@ -308,6 +308,226 @@ function parseFicha(text: string): Record<string, any> {
   return result;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// PREÇO SALVO DO LOTE (escopo de módulo) — 20/12/2026
+// Mesmas fontes e ordem do getPrecoInfoDoLote (mapa do empreendimento):
+// lotesInfo (chave direta e busca flexível) → precosRegras (campos estruturados,
+// faixas/script; regra SEM recorte = empreendimento inteiro) → mapaPontos →
+// precosPadrao. Quando o lotesInfo não guarda a parcela, busca a parcela da
+// regra de mesmo valor (tabela oficial). Retorna null se o lote não tem preço
+// salvo em lugar nenhum — nada é inventado.
+// Usado pelo Cadastro por Conversa (pré-preencher valor/entrada/parcelas) e
+// pela rede de segurança do resumo do cadastro (buildResumoCadastro).
+type PrecoSalvoLote = {
+  preco: number;
+  entrada: number;
+  temEntrada: boolean;
+  parcelas: number;
+  parcela: number;
+};
+
+function resolverPrecoSalvoDoLote(dev: any, quadra: string, lote: string): PrecoSalvoLote | null {
+  if (!dev || (!quadra && !lote)) return null;
+
+  const cleanQ = String(quadra ?? "").trim().toUpperCase().replace(/^QUADRA\s*|^QD\s*|^Q\s*/i, "").trim();
+  const matchNumQ = cleanQ.match(/\d+/);
+  const numQ = matchNumQ ? parseInt(matchNumQ[0], 10) : null;
+  const cleanL = String(lote ?? "").trim().toUpperCase().replace(/^LOTE\s*|^LT\s*|^L\s*/i, "").trim();
+  const matchNumL = cleanL.match(/\d+/);
+  const numL = matchNumL ? parseInt(matchNumL[0], 10) : null;
+  const suffixL = cleanL.replace(/^\d+/, "").trim();
+
+  const matchQ = (targetQ: string): boolean => {
+    const cq = String(targetQ ?? "").trim().toUpperCase().replace(/^QUADRA\s*|^QD\s*|^Q\s*/i, "").trim();
+    if (cq === cleanQ) return true;
+    const mnq = cq.match(/\d+/);
+    const nq = mnq ? parseInt(mnq[0], 10) : null;
+    if (numQ !== null && nq !== null && numQ === nq) return true;
+    if (cq && cleanQ && (cq.includes(cleanQ) || cleanQ.includes(cq))) return true;
+    return false;
+  };
+
+  const matchL = (targetL: string): boolean => {
+    const cl = String(targetL ?? "").trim().toUpperCase().replace(/^LOTE\s*|^LT\s*|^L\s*/i, "").trim();
+    if (cl === cleanL) return true;
+    const mnl = cl.match(/\d+/);
+    const nl = mnl ? parseInt(mnl[0], 10) : null;
+    if (numL !== null && nl !== null && numL === nl) {
+      const targetSuffix = cl.replace(/^\d+/, "").trim();
+      if (!suffixL || !targetSuffix || suffixL === targetSuffix) return true;
+    }
+    return false;
+  };
+
+  const fromInfo = (info: any): PrecoSalvoLote | null => {
+    const prc = parsePrecoNumero(info?.preco ?? info?.valor ?? info?.valorLote ?? info?.precoLote);
+    if (prc <= 0) return null;
+    const temEntrada = info?.entrada !== undefined && info?.entrada !== null && String(info.entrada) !== "";
+    return {
+      preco: prc,
+      entrada: parsePrecoNumero(info?.entrada),
+      temEntrada,
+      parcelas: parseInt(String(info?.parcelas || 0), 10) || 0,
+      parcela: parseParcelaSalva(info?.parcela ?? info?.valorParcela),
+    };
+  };
+
+  const regras: any[] = Array.isArray(dev.precosRegras) ? dev.precosRegras : [];
+  const fromRegra = (r: any): PrecoSalvoLote | null => {
+    let prc = parsePrecoNumero(r?.valor ?? r?.preco ?? r?.valorLote);
+    if (!prc && r?.script) {
+      const mv = String(r.script).match(/VALOR:\s*([\d.,]+)/i);
+      if (mv) prc = parsePrecoNumero(mv[1]);
+    }
+    if (prc <= 0) return null;
+    const script = String(r?.script || "");
+    const temEntrada =
+      (r?.entrada !== undefined && r?.entrada !== null && String(r.entrada) !== "") ||
+      /ENTRADA:\s*[\d.,]+/i.test(script);
+    return {
+      preco: prc,
+      entrada: parsePrecoNumero(r?.entrada ?? (script.match(/ENTRADA:\s*([\d.,]+)/i)?.[1] || 0)),
+      temEntrada,
+      parcelas: parseInt(String(r?.parcelas || (script.match(/PARCELAS:\s*(\d+)/i)?.[1] || 0)), 10) || 0,
+      parcela: parseParcelaSalva(r?.parcela ?? (script.match(/PARCELA:\s*([\d.,]+)/i)?.[1] || 0)),
+    };
+  };
+
+  // Se a fonte achada não guarda a parcela, usa a parcela da regra oficial de
+  // mesmo valor total (ex.: Mararu — lotesInfo tem preco/entrada/parcelas e a
+  // parcela oficial de R$ 277,77 está na regra de R$ 50.600).
+  const enriquecerParcela = (info: PrecoSalvoLote): PrecoSalvoLote => {
+    if (info.parcela > 0 || !(info.parcelas > 0)) return info;
+    for (const r of regras) {
+      const ri = fromRegra(r);
+      if (ri && ri.preco === info.preco && ri.parcela > 0) return { ...info, parcela: ri.parcela };
+    }
+    return info;
+  };
+
+  const lotesInfo = (dev.lotesInfo as any) || {};
+
+  // 1. Busca direta pelas chaves comuns de lotesInfo
+  const quadraReal = findQuadraName(dev, quadra) || quadra;
+  const pad2 = (n: number | null) => (n !== null ? String(n).padStart(2, "0") : "");
+  const numQStr = numQ !== null ? String(numQ) : cleanQ;
+  const numLStr = numL !== null ? String(numL) : cleanL;
+  const numQPad = pad2(numQ);
+  const numLPad = pad2(numL);
+  const directKeys = [
+    getLotInfoKey(quadra, lote),
+    getLotInfoKey(quadraReal, lote),
+    `${quadra}-${lote}`,
+    `${quadraReal}-${lote}`,
+    `${cleanQ}-${cleanL}`,
+    `${cleanQ}:${cleanL}`,
+    `${cleanQ}_${cleanL}`,
+    `Q${cleanQ}-L${cleanL}`,
+    `Q${cleanQ}:L${cleanL}`,
+    `${numQStr}-${numLStr}`,
+    `${numQPad}-${numLPad}`,
+    `${numQStr}-${numLPad}`,
+    `${numQPad}-${numLStr}`,
+    `Q${numQStr}-L${numLStr}`,
+    `Q${numQPad}-L${numLPad}`,
+    `Q${numQStr}:L${numLStr}`,
+    ...(suffixL ? [`${numQStr}-${numLStr}${suffixL}`, `Q${numQStr}-L${numLStr}${suffixL}`] : []),
+  ];
+  for (const k of directKeys) {
+    const info = lotesInfo[k] || lotesInfo[k.toUpperCase()] || lotesInfo[k.toLowerCase()];
+    const achado = fromInfo(info);
+    if (achado) return enriquecerParcela(achado);
+  }
+
+  // 2. Busca flexível em todas as chaves de lotesInfo
+  for (const [k, v] of Object.entries(lotesInfo)) {
+    const parts = k.split(/[-:_]/);
+    if (parts.length < 2) continue;
+    const kLote = parts[parts.length - 1];
+    const kQuadra = parts.slice(0, -1).join("-");
+    if (matchQ(kQuadra) && matchL(kLote)) {
+      const achado = fromInfo(v);
+      if (achado) return enriquecerParcela(achado);
+    }
+  }
+
+  // 3. precosRegras: recorte por quadra/lotes, por faixas (script ou faixas[])
+  //    ou regra sem recorte nenhum (vale pro empreendimento inteiro)
+  let regraGlobal: PrecoSalvoLote | null = null;
+  for (const r of regras) {
+    const info = fromRegra(r);
+    if (!info) continue;
+    const faixas = getRegraFaixas(r);
+    const temRecorte = faixas.length > 0 || !!(r?.quadra && String(r.quadra).trim());
+    if (!temRecorte) {
+      if (!regraGlobal) regraGlobal = info;
+      continue;
+    }
+    if (r?.quadra && matchQ(String(r.quadra))) {
+      if (!r.lotes || matchL(String(r.lotes))) return info;
+    }
+    for (const f of faixas) {
+      if (!matchQ(f.quadra)) continue;
+      const ini = parseInt(String(f.loteInicial).match(/\d+/)?.[0] || "", 10);
+      const fim = parseInt(String(f.loteFinal).match(/\d+/)?.[0] || "", 10);
+      if (numL !== null && !isNaN(ini) && !isNaN(fim)) {
+        if (numL >= Math.min(ini, fim) && numL <= Math.max(ini, fim)) return info;
+      } else if (matchL(f.loteInicial) || matchL(f.loteFinal)) {
+        return info;
+      }
+    }
+  }
+  if (regraGlobal) return regraGlobal;
+
+  // 4. mapaPontos
+  const ptMapa = (((dev as any)?.mapaPontos || []) as any[]).find(
+    (p: any) => matchQ(String(p.quadra ?? "")) && matchL(String(p.lote ?? p.numeroLote ?? ""))
+  );
+  if (ptMapa) {
+    const achado = fromInfo(ptMapa);
+    if (achado) return enriquecerParcela(achado);
+  }
+
+  // 5. precosPadrao do empreendimento
+  const padrao = (dev as any)?.precosPadrao;
+  if (padrao) {
+    const achado = fromInfo({
+      preco: padrao.valor ?? padrao.preco,
+      entrada: padrao.entrada,
+      parcelas: padrao.parcelas,
+      parcela: padrao.parcela ?? padrao.valorParcela,
+    });
+    if (achado) return enriquecerParcela(achado);
+  }
+
+  return null;
+}
+
+// Parser da PARCELA salva: nas regras/lotesInfo ela pode estar como número,
+// como string pt-BR ("277,77") ou como string de número JS ("277.77",
+// "312.5") — o parsePrecoNumero genérico (ponto = milhar) leria "277.77"
+// como 27777. Aqui: com vírgula → pt-BR; sem vírgula e ponto seguido de 1–2
+// dígitos no fim → ponto decimal; demais casos → ponto é milhar.
+function parseParcelaSalva(v: any): number {
+  if (typeof v === "number") return isNaN(v) ? 0 : v;
+  if (v === undefined || v === null || v === "") return 0;
+  const s = String(v).trim().replace(/R\$\s*/gi, "");
+  if (!s) return 0;
+  if (s.includes(",")) return parseFloat(s.replace(/\./g, "").replace(",", ".")) || 0;
+  if (/^\d+\.\d{1,2}$/.test(s)) return parseFloat(s) || 0;
+  return parseFloat(s.replace(/\./g, "")) || 0;
+}
+
+// Parcela cheia quando só há total/entrada/quantidade: (total − entrada) ÷
+// parcelas em centavos — a última parcela absorve a diferença de arredonda-
+// mento (regra do formato fixo: total = entrada + soma das parcelas).
+function calcularParcelaDeTotal(total: number, entrada: number, parcelas: number): number {
+  if (!(parcelas > 0) || !(total > 0)) return 0;
+  const v = (total - entrada) / parcelas;
+  if (!(v > 0)) return 0;
+  return Math.round(v * 100) / 100;
+}
+
 function getEmpreendimentoMapsUrl(dev?: Partial<Empreendimento> | null): string {
   if (!dev) return "";
   const anyDev = dev as any;
@@ -19338,6 +19558,32 @@ const VendasSection = ({
     const brl = (v: number) =>
       new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
 
+    // Rede de segurança (20/12/2026): se a venda foi salva com o VALOR TOTAL
+    // em branco mas o lote tem preço salvo no empreendimento, o resumo usa o
+    // preço salvo — o resumo NUNCA sai com VALOR TOTAL vazio havendo preço
+    // cadastrado pro lote. Entrada/parcelas vazias são completadas da mesma
+    // fonte. Sem preço salvo, mantém os valores da venda como estão.
+    let valorLoteResumo = Number(vendaResumo.valorLote) || 0;
+    let valorEntradaResumo = Number(vendaResumo.valorEntrada) || 0;
+    let qtdParcelasResumo = Number(vendaResumo.quantidadeParcelas) || 0;
+    let valorParcelaResumo = Number(vendaResumo.valorParcela) || 0;
+    if (!(valorLoteResumo > 0) && vendaResumo.quadra && vendaResumo.numeroLote) {
+      const devResumo = developments.find((d) => d.id === vendaResumo.empreendimentoId);
+      const infoResumo = devResumo
+        ? resolverPrecoSalvoDoLote(devResumo, String(vendaResumo.quadra), String(vendaResumo.numeroLote))
+        : null;
+      if (infoResumo && infoResumo.preco > 0) {
+        valorLoteResumo = infoResumo.preco;
+        if (!(valorEntradaResumo > 0) && infoResumo.temEntrada) valorEntradaResumo = infoResumo.entrada;
+        if (!(qtdParcelasResumo > 0) && infoResumo.parcelas > 0) qtdParcelasResumo = infoResumo.parcelas;
+        if (!(valorParcelaResumo > 0) && qtdParcelasResumo > 0) {
+          valorParcelaResumo = infoResumo.parcela > 0
+            ? infoResumo.parcela
+            : calcularParcelaDeTotal(valorLoteResumo, valorEntradaResumo, qtdParcelasResumo);
+        }
+      }
+    }
+
     // Format phone to +55 DD XXXXX-XXXX
     const fmtPhone = (raw: string) => {
       const digits = raw.replace(/\D/g, "");
@@ -19382,11 +19628,11 @@ ${phoneLabel}
 LOTE: ${vendaResumo.numeroLote}
 QUADRA: ${vendaResumo.quadra}
 EMPREENDIMENTO: ${vendaResumo.empreendimentoNome.toUpperCase()}
-VALOR TOTAL: ${brl(vendaResumo.valorLote)}
-ENTRADA: ${brl(vendaResumo.valorEntrada)}
+VALOR TOTAL: ${brl(valorLoteResumo)}
+ENTRADA: ${brl(valorEntradaResumo)}
 ${isMararuOuBelaVista(vendaResumo.empreendimentoNome)
-  ? (vendaResumo.quantidadeParcelas > 0 ? (vendaResumo.valorParcela > 0 ? `PLANO: ${vendaResumo.quantidadeParcelas}x de ${brl(vendaResumo.valorParcela)}` : `PLANO: ${vendaResumo.quantidadeParcelas}x`) : 'PAGAMENTO: À VISTA')
-  : `QUANTIDADE DE PARCELAS: ${vendaResumo.quantidadeParcelas}x de ${brl(vendaResumo.valorParcela)}`}
+  ? (qtdParcelasResumo > 0 ? (valorParcelaResumo > 0 ? `PLANO: ${qtdParcelasResumo}x de ${brl(valorParcelaResumo)}` : `PLANO: ${qtdParcelasResumo}x`) : 'PAGAMENTO: À VISTA')
+  : `QUANTIDADE DE PARCELAS: ${qtdParcelasResumo}x de ${brl(valorParcelaResumo)}`}
 DATA DE VENCIMENTO: ${diaVenc}
 VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || "")].filter(Boolean).map(v => v.toUpperCase()).join("/ ")}`;
 
@@ -20071,10 +20317,53 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       setLotesAdicionais([{ quadra: parsed.quadra || "", lotes: parsed.lotesExtras.join(", ") }]);
     }
     applyDataToState(parsed, developments);
-    const next = { ...base, ...parsed };
+    let next = { ...base, ...parsed };
     if (empId) next.empreendimentoId = empId;
+
+    // ── Preço salvo do lote (20/12/2026) ──────────────────────────────────
+    // Com empreendimento + quadra + lote definidos, se valor total, entrada
+    // ou quantidade de parcelas ainda estiverem vazios, preenche do preço
+    // SALVO do lote (lotesInfo/precosRegras do cadastro) — o valor da venda
+    // nunca fica em branco quando o sistema já guarda o preço. O que o
+    // Rafael digitar depois prevalece (correção normal da conversa).
+    let precoMsg: string | null = null;
+    const quadraPreco = String(next.quadra || "").trim();
+    const lotePreco = String(next.lote || "").trim();
+    const faltaTotal = !(Number(next.valorTotal) > 0);
+    const faltaEntrada = next.entrada === undefined || next.entrada === null || String(next.entrada) === "";
+    const faltaParcelas = !next.avista && !(Number(next.numeroParcelas) > 0);
+    if (next.empreendimentoId && quadraPreco && lotePreco && (faltaTotal || faltaEntrada || faltaParcelas)) {
+      const devPreco = developments.find((dv) => dv.id === next.empreendimentoId);
+      const infoPreco = devPreco ? resolverPrecoSalvoDoLote(devPreco, quadraPreco, lotePreco) : null;
+      if (infoPreco && infoPreco.preco > 0) {
+        const preencher: Record<string, any> = {};
+        if (faltaTotal) preencher.valorTotal = infoPreco.preco;
+        if (faltaEntrada && infoPreco.temEntrada) preencher.entrada = infoPreco.entrada;
+        if (faltaParcelas && infoPreco.parcelas > 0) preencher.numeroParcelas = infoPreco.parcelas;
+        const qtdFinal = Number(preencher.numeroParcelas ?? next.numeroParcelas) || 0;
+        if (!next.avista && qtdFinal > 0 && !(Number(next.valorParcela) > 0)) {
+          const totalFinal = Number(preencher.valorTotal ?? next.valorTotal) || 0;
+          const entradaFinal = Number(preencher.entrada ?? next.entrada) || 0;
+          const vp = infoPreco.parcela > 0 ? infoPreco.parcela : calcularParcelaDeTotal(totalFinal, entradaFinal, qtdFinal);
+          if (vp > 0) preencher.valorParcela = vp;
+        }
+        if (Object.keys(preencher).length > 0) {
+          applyDataToState(preencher, developments);
+          next = { ...next, ...preencher };
+          if (qtdFinal > 0) setTipoVenda("parcelado");
+          const brlMsg = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
+          const totalMsg = Number(next.valorTotal) || 0;
+          const entradaMsg = Number(next.entrada) || 0;
+          const vpMsg = Number(next.valorParcela) || 0;
+          precoMsg = qtdFinal > 0
+            ? `✓ Preço do lote aplicado: total ${brlMsg(totalMsg)}, entrada ${brlMsg(entradaMsg)}, ${qtdFinal}x de ${brlMsg(vpMsg)}`
+            : `✓ Preço do lote aplicado: total ${brlMsg(totalMsg)}${entradaMsg > 0 ? `, entrada ${brlMsg(entradaMsg)}` : ""}`;
+        }
+      }
+    }
+
     setChatDados(next);
-    return { rotulos, next };
+    return { rotulos, next, precoMsg };
   };
 
   const perguntarProximoChat = (dados: Record<string, any>) => {
@@ -20212,12 +20501,17 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
     const parsed = res.parsed || {};
     if (parsed.numeroParcelas) setTipoVenda("parcelado");
-    const { rotulos, next } = aplicarDadosChat(chatDados, parsed);
+    const { rotulos, next, precoMsg } = aplicarDadosChat(chatDados, parsed);
     if (parsed.empreendimento && !next.empreendimentoId) {
       chatPush("sistema", `⚠️ Não encontrei o empreendimento "${parsed.empreendimento}" na lista de empreendimentos. Confira o nome — pode corrigir aqui na conversa ou escolher no formulário.`);
     }
     if (rotulos.length > 0) {
       chatPush("sistema", `✓ Anotei: ${rotulos.join(", ")}`);
+    }
+    if (precoMsg) {
+      chatPush("sistema", precoMsg);
+    }
+    if (rotulos.length > 0 || precoMsg) {
       perguntarProximoChat(next);
     } else {
       const campo = CHAT_CAMPOS.find((c) => c.chave === chatCampoAtual);
@@ -20233,9 +20527,14 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     setChatProcessando(true);
     try {
       const data = await geminiService.extractFromFiles(lista);
-      const { rotulos, next } = aplicarDadosChat(chatDados, normalizarDadosChat(data || {}));
+      const { rotulos, next, precoMsg } = aplicarDadosChat(chatDados, normalizarDadosChat(data || {}));
       if (rotulos.length > 0) {
         chatPush("sistema", `✓ Li a foto e anotei: ${rotulos.join(", ")}`);
+      }
+      if (precoMsg) {
+        chatPush("sistema", precoMsg);
+      }
+      if (rotulos.length > 0 || precoMsg) {
         perguntarProximoChat(next);
       } else {
         chatPush("sistema", "Não consegui identificar dados nessa foto. Tente uma foto mais nítida ou digite aqui.");
