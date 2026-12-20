@@ -4190,6 +4190,17 @@ const LotDashboard = ({
     if (globalFullscreen) { void entrarTelaCheiaPaisagem(chegarFsRef.current); }
     else { sairTelaCheiaPaisagem(chegarFsRef.current); }
   }, [globalFullscreen]);
+  // Enquanto uma camada própria de tela cheia está aberta (mapa do motor
+  // antigo ou aba Chegar), o chrome do app se esconde via classe no body
+  // (regra em index.css): essas camadas vivem dentro da árvore da seção,
+  // presas num contexto de empilhamento, e o cabeçalho/barra pintavam por
+  // cima delas cobrindo a barra do topo — o ✕ Fechar não era tocável
+  // (diagnóstico 20/12/2026). Com o chrome escondido, a camada é a tela.
+  useEffect(() => {
+    const ativo = mapFullscreen || globalFullscreen;
+    document.body.classList.toggle("app-mapa-fs-ativo", ativo);
+    return () => { document.body.classList.remove("app-mapa-fs-ativo"); };
+  }, [mapFullscreen, globalFullscreen]);
   const [abLoteQuadraFiltro, setAbLoteQuadraFiltro] = useState("todas");
   const [abLoteStatusFiltro, setAbLoteStatusFiltro] = useState<string[]>([]);
   const [abLoteOrdem, setAbLoteOrdem] = useState("numero");
@@ -9668,7 +9679,7 @@ const LotDashboard = ({
           </div>
         {mapFullscreen && (
           <div ref={mapFsRootRef} className="fixed inset-0 z-[99999] bg-slate-950 overflow-hidden select-none">
-            <div className="absolute top-3 left-3 right-3 z-[100000] flex items-center justify-between gap-2 pointer-events-auto">
+            <div className="absolute top-3 left-3 right-3 z-[100000] flex items-center justify-between gap-2 pointer-events-auto" style={{ top: "calc(0.75rem + env(safe-area-inset-top, 0px))", left: "calc(0.75rem + env(safe-area-inset-left, 0px))", right: "calc(0.75rem + env(safe-area-inset-right, 0px))" }}>
               <div className="rounded-2xl bg-slate-900/85 backdrop-blur-md px-3.5 py-2 shadow-xl border border-white/10 text-white flex items-center gap-3">
                 <div>
                   <p className="text-[11px] font-black uppercase tracking-wider text-emerald-400 leading-tight">{localDev.nome || "Mapa do Empreendimento"}</p>
@@ -9851,7 +9862,7 @@ const LotDashboard = ({
 
               {/* Legenda de faixas de preço flutuante em tela cheia (quando em modo preços) */}
               {(mode === "precos" || downloadTipoAba === "precos") && faixasPrecoGlobal.length > 0 && (
-                <div className="absolute bottom-6 left-5 z-[100001] max-w-[calc(100vw-120px)] sm:max-w-xl bg-slate-900/90 backdrop-blur-md p-3 rounded-2xl border border-white/10 shadow-2xl pointer-events-auto flex flex-wrap gap-2 items-center">
+                <div className="absolute bottom-6 left-5 z-[100001] max-w-[calc(100vw-120px)] sm:max-w-xl bg-slate-900/90 backdrop-blur-md p-3 rounded-2xl border border-white/10 shadow-2xl pointer-events-auto flex flex-wrap gap-2 items-center" style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))", left: "calc(1.25rem + env(safe-area-inset-left, 0px))" }}>
                   <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-slate-300 mr-1">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
                     <span>Faixas de Preço:</span>
@@ -9866,7 +9877,7 @@ const LotDashboard = ({
               )}
 
               {/* Controles flutuantes de zoom e ajuste em tela cheia */}
-              <div className="absolute bottom-6 right-5 z-[100001] flex flex-col gap-2 pointer-events-auto">
+              <div className="absolute bottom-6 right-5 z-[100001] flex flex-col gap-2 pointer-events-auto" style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))", right: "calc(1.25rem + env(safe-area-inset-right, 0px))" }}>
                 <button
                   type="button"
                   onClick={(ev) => { ev.stopPropagation(); setDownloadModalAberto(true); }}
@@ -10404,9 +10415,9 @@ const LotDashboard = ({
     const lngStr = lng ? `${Math.abs(lng).toFixed(4)}° ${lng < 0 ? 'W' : 'E'}` : '–';
 
     if (globalFullscreen) return (
-      <div ref={chegarFsRef} style={{position:'fixed', inset:0, zIndex:9999, background:'black', display:'flex', flexDirection:'column'}}>
+      <div ref={chegarFsRef} className="fixed inset-0" style={{position:'fixed', inset:0, zIndex:9999, background:'black', display:'flex', flexDirection:'column'}}>
         {/* Barra topo fullscreen */}
-        <div style={{position:'absolute', top:12, left:12, right:12, zIndex:10000, display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, pointerEvents:'auto'}}>
+        <div style={{position:'absolute', top:'calc(12px + env(safe-area-inset-top, 0px))', left:'calc(12px + env(safe-area-inset-left, 0px))', right:'calc(12px + env(safe-area-inset-right, 0px))', zIndex:10000, display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, pointerEvents:'auto'}}>
           <div style={{background:'rgba(255,255,255,0.92)', backdropFilter:'blur(8px)', borderRadius:14, padding:'8px 14px', boxShadow:'0 4px 20px rgba(0,0,0,0.2)'}}>
             <p style={{fontSize:11, fontWeight:900, color:'#1a4a1a', margin:0}}>{fmtEmp(String(localDev.nome||''))}</p>
             <p style={{fontSize:9, color:'#94a3b8', margin:0}}>{latStr}, {lngStr}</p>
