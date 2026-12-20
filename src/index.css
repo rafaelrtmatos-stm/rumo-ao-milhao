@@ -251,6 +251,37 @@ img, video, canvas, svg, iframe {
 .app-header {
   z-index: 40;
 }
+
+/* ── TELA CHEIA PRÓPRIA dos mapas Leaflet (fallback sem Fullscreen API,
+   correção 20/12/2026): no iPhone Safari requestFullscreen não existe
+   para elementos e o botão de expandir morria em silêncio. Sem a API, o
+   MapaLeafletViewer porta o contêiner para o <body> e aplica esta
+   classe: posição fixa na viewport visual inteira (100dvh), acima de
+   todo o chrome do app, sem raio de canto. Os controles internos já se
+   posicionam com safe-area + respiro de 16px (estilos inline do
+   componente). */
+.app-map-pseudo-fs {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  z-index: 9990 !important;
+  border-radius: 0 !important;
+}
+
+/* ── Camadas próprias de tela cheia do MOTOR ANTIGO (e a da aba Chegar)
+   vivem dentro da árvore da seção, presa num contexto de empilhamento:
+   o cabeçalho (z-40) e a barra/FAB (z-50) pintavam POR CIMA da camada
+   (z-99999) e cobriam a barra do topo dela — o ✕ Fechar ficava visível
+   embaçado atrás do header e NÃO era tocável (medido em 20/12/2026).
+   Enquanto uma dessas camadas está aberta, o chrome do app se esconde:
+   a camada vira a tela inteira, com os controles dela alcançáveis. */
+body.app-mapa-fs-ativo .app-header,
+body.app-mapa-fs-ativo .app-bottom-nav,
+body.app-mapa-fs-ativo .app-fab {
+  visibility: hidden !important;
+}
 .app-bottom-nav,
 .app-fab {
   z-index: 50;

@@ -217,6 +217,83 @@ export const FICHAS_LOTES: Record<string, Record<string, FichaLote>> = {
   },
 };
 
+// ── Tamanhos dos lotes (frente × fundo + área) ─────────────────────────────
+// Transcritos da arte oficial do mapa (PDF de 12/12/2026) e gravados no
+// cadastro (lotesInfo: frente/fundo/area_m2) em 20/12/2026, a pedido do
+// Rafael. area_aproximada = decimais da área cobertos pela bolinha impressa
+// na arte — valor aproximado, sem dígito inventado.
+export interface TamanhoLoteMon {
+  frente: number;
+  fundo: number;
+  area_m2: number;
+  area_aproximada?: boolean;
+}
+
+export const TAMANHOS_LOTES: Record<string, Record<string, TamanhoLoteMon>> = {
+  "BELA VISTA DO MARARU": {
+    "2-1": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-2": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-3": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-4": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-5": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-6": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-7": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-8": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-9": { frente: 10.63, fundo: 42.49, area_m2: 418.18 },
+    "2-10": { frente: 10.63, fundo: 42.48, area_m2: 418.15 },
+    "2-11": { frente: 10.63, fundo: 42.48, area_m2: 418.12 },
+    "2-12": { frente: 10.63, fundo: 42.48, area_m2: 418.09 },
+    "2-13": { frente: 10.63, fundo: 42.47, area_m2: 418.06 },
+    "2-14": { frente: 10.63, fundo: 42.47, area_m2: 418.02 },
+    "2-15": { frente: 10.63, fundo: 42.47, area_m2: 417.99 },
+    "2-16": { frente: 10.63, fundo: 42.47, area_m2: 417.96 },
+    "2-17": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-18": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-19": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-20": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-21": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-22": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-23": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-24": { frente: 10.63, fundo: 30.0, area_m2: 313.0, area_aproximada: true },
+    "2-25": { frente: 10.63, fundo: 42.53, area_m2: 418.63 },
+    "2-26": { frente: 10.63, fundo: 42.53, area_m2: 418.6 },
+    "2-27": { frente: 10.63, fundo: 42.53, area_m2: 418.57 },
+    "2-28": { frente: 10.63, fundo: 42.53, area_m2: 418.54 },
+    "2-29": { frente: 10.63, fundo: 42.52, area_m2: 418.51 },
+    "2-30": { frente: 10.63, fundo: 42.52, area_m2: 418.47 },
+    "2-31": { frente: 10.63, fundo: 42.52, area_m2: 418.44 },
+    "2-32": { frente: 10.63, fundo: 42.51, area_m2: 418.41 },
+    "3-1": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-2": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-3": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-4": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-5": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-6": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-7": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-8": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-9": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-10": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-11": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-12": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-13": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-14": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-15": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-16": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-17": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-18": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-19": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-20": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-21": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-22": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-23": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-24": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-25": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-26": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-27": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+    "3-28": { frente: 10.0, fundo: 30.0, area_m2: 295.0, area_aproximada: true },
+  },
+};
+
 // ── Ranking de corretores (estimativa — números de exemplo) ─────────────────
 
 export interface LinhaRanking {

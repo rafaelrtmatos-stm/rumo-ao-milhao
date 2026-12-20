@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import L from "leaflet";
-import { Plus, Minus, Maximize2, Minimize2, Crosshair } from "lucide-react";
+import { Plus, Minus, Maximize2, Minimize2, Crosshair, X } from "lucide-react";
 import { travarPaisagem, destravarOrientacao } from "../lib/telaCheia";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -117,6 +118,51 @@ export default function MapaLeafletViewer({
   );
   const [carregou, setCarregou] = useState(false);
   const [telaCheia, setTelaCheia] = useState(false);
+  // Tela cheia PRÓPRIA (fallback): no iPhone Safari a Fullscreen API não
+  // existe para elementos — requestFullscreen é undefined e o botão morria
+  // em silêncio (diagnóstico 20/12/2026: tocar em expandir não mudava nada,
+  // nos dois modos). Sem suporte nativo, o viewer entra num modo de tela
+  // cheia próprio: o contêiner é portado para o <body> (escapa de qualquer
+  // contexto de empilhamento/transform dos ancestrais, que prendia a camada
+  // embaixo do cabeçalho e da barra do app) e ocupa 100% da viewport visual.
+  const [pseudoFs, setPseudoFs] = useState(false);
+  const emFs = telaCheia || pseudoFs;
+  // Época do mapa: trocar o destino do portal (lugar × <body>) faz o
+  // React recriar os nós DOM do viewer, e o DOM imperativo do Leaflet
+  // (panes/canvas) se perde — o mapa precisa ser recriado no nó novo.
+  // O efeito detector abaixo percebe a troca e sobe a época, que é
+  // dependência dos efeitos de criação e de desenho das bolinhas.
+  const [mapEpoch, setMapEpoch] = useState(0);
+
+  const alternarTelaCheia = async () => {
+    if (document.fullscreenElement) {
+      try { await document.exitFullscreen(); } catch {}
+      return;
+    }
+    if (pseudoFs) {
+      setPseudoFs(false);
+      return;
+    }
+    const el = wrapRef.current;
+    if (el && typeof el.requestFullscreen === "function") {
+      try {
+        const r = el.requestFullscreen();
+        if (r && typeof (r as any).catch === "function") {
+          let falhou = false;
+          await (r as any).catch(() => { falhou = true; });
+          if (!falhou) return; // entrou na tela cheia nativa
+        } else {
+          return; // navegadores antigos: chamada aceita, sem promise
+        }
+      } catch {
+        // sem suporte na prática — cai para o modo próprio abaixo
+      }
+    }
+    setPseudoFs(true);
+    travarPaisagem(); // tenta; no iOS é no-op e a rotação é a do aparelho
+  };
+  const alternarFsRef = useRef(alternarTelaCheia);
+  alternarFsRef.current = alternarTelaCheia;
 
   // Mede a imagem quando as dimensões naturais não vieram do cadastro.
   useEffect(() => {
@@ -219,13 +265,10 @@ export default function MapaLeafletViewer({
         },
         // Mesma ação do botão "Tela cheia" do próprio viewer — exposta
         // porque os botões de expandir do LotDashboard ficam FORA do
-        // viewer (que é renderizado com controles={false}).
+        // viewer (que é renderizado com controles={false}). Passa pela
+        // função completa (nativa onde existe; modo próprio onde não).
         toggleFullscreen: () => {
-          if (document.fullscreenElement) {
-            void document.exitFullscreen();
-          } else if (wrapRef.current) {
-            void wrapRef.current.requestFullscreen?.();
-          }
+          void alternarFsRef.current();
         },
       };
     }
@@ -264,7 +307,7 @@ export default function MapaLeafletViewer({
       layerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dims, imageUrl, tilesUrl]);
+  }, [dims, imageUrl, tilesUrl, mapEpoch]);
 
   // (Re)desenha as bolinhas no canvas do Leaflet — sem tocar no DOM do React.
   useEffect(() => {
@@ -282,11 +325,12 @@ export default function MapaLeafletViewer({
       const op = p.opacity == null ? 1 : p.opacity;
       // Bolinha = DOIS círculos concêntricos no espaço de coordenadas do
       // mapa: externo BRANCO SÓLIDO de raio R e interno com a cor do status
-      // de raio R/2. O anel branco resultante tem espessura radial R/2 =
-      // 25% do diâmetro total (2R) em QUALQUER zoom — nada de traço
-      // (weight) em pixel de tela, que afinava ao aproximar e engrossava
-      // ao afastar. O diâmetro total (2R) é o diâmetro calibrado que os
-      // chamadores passam em raioFracaoLargura.
+      // de raio R×0,8. O anel branco resultante tem espessura radial 0,2R =
+      // 10% do diâmetro total (2R) em QUALQUER zoom — padrão escolhido pelo
+      // Rafael em 20/12/2026 (comparação 25/15/10). Nada de traço (weight)
+      // em pixel de tela, que afinava ao aproximar e engrossava ao afastar.
+      // O diâmetro total (2R) é o diâmetro calibrado que os chamadores
+      // passam em raioFracaoLargura.
       const externo = L.circle(ll, {
         renderer,
         radius: raioUnidades,
@@ -301,7 +345,7 @@ export default function MapaLeafletViewer({
       externo.addTo(layer);
       const interno = L.circle(ll, {
         renderer,
-        radius: raioUnidades / 2,
+        radius: raioUnidades * 0.8,
         stroke: false,
         opacity: op,
         fillColor: p.fill,
@@ -323,7 +367,21 @@ export default function MapaLeafletViewer({
         }).addTo(layer);
       }
     });
-  }, [pontos, dims, raioFracaoLargura, bordaPx]);
+  }, [pontos, dims, raioFracaoLargura, bordaPx, mapEpoch]);
+
+  // Detector de troca de nó (portal lugar × <body>): se o contêiner do
+  // mapa vivo não é mais o nó atual do viewer, o React recriou o DOM e o
+  // mapa ficou órfão — zera as refs e sobe a época para os efeitos de
+  // criação/desenho reconstruírem tudo no nó novo (a limpeza do efeito
+  // de criação remove o mapa antigo).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map && elRef.current && map.getContainer() !== elRef.current) {
+      mapRef.current = null;
+      layerRef.current = null;
+      setMapEpoch((e) => e + 1);
+    }
+  });
 
   // Foco externo (Ver no mapa).
   const focoNonce = foco?.nonce;
@@ -351,13 +409,37 @@ export default function MapaLeafletViewer({
     return () => document.removeEventListener("fullscreenchange", onFs);
   }, []);
 
+  // Modo próprio de tela cheia: trava a rolagem do fundo, ESC sai, e o
+  // mapa recalcula o tamanho ao entrar/sair (o ResizeObserver do contêiner
+  // também dispara e refaz o encaixe enquanto o usuário não mexeu no mapa).
+  useEffect(() => {
+    if (!pseudoFs) {
+      destravarOrientacao();
+      return;
+    }
+    const overflowAnterior = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPseudoFs(false);
+    };
+    document.addEventListener("keydown", onKey);
+    const t1 = window.setTimeout(() => mapRef.current?.invalidateSize(), 50);
+    const t2 = window.setTimeout(() => mapRef.current?.invalidateSize(), 300);
+    return () => {
+      document.body.style.overflow = overflowAnterior;
+      document.removeEventListener("keydown", onKey);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [pseudoFs]);
+
   const btnCls =
     "w-9 h-9 bg-white rounded-xl shadow-md border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-50 active:scale-90 transition-all";
 
-  return (
+  const conteudo = (
     <div
       ref={wrapRef}
-      className="app-map-viewer relative flex-1 min-h-0 w-full bg-slate-100 rounded-2xl overflow-hidden"
+      className={`app-map-viewer relative flex-1 min-h-0 w-full bg-slate-100 overflow-hidden ${pseudoFs ? "app-map-pseudo-fs fixed inset-0" : "rounded-2xl"}`}
       style={{ minHeight: minAltura }}
       data-mapa-leaflet="true"
     >
@@ -372,9 +454,41 @@ export default function MapaLeafletViewer({
       )}
       <div ref={elRef} className="absolute inset-0" style={{ background: "#f1f5f9" }} />
 
-      {/* Controles do próprio mapa (zoom por botões + tela cheia) */}
-      {controles && (
-      <div className="absolute right-3 top-3 z-[500] flex flex-col gap-1.5">
+      {/* Em tela cheia (nativa ou própria) SEMPRE há um ✕ de saída visível
+          e tocável, com respiro de 16px + safe-area — inclusive quando o
+          viewer é renderizado com controles={false} (LotDashboard), caso
+          em que os botões externos ficam fora da tela cheia. */}
+      {emFs && (
+        <button
+          type="button"
+          aria-label="Sair da tela cheia"
+          className="absolute z-[600] h-10 px-3.5 bg-white rounded-xl shadow-md border border-slate-200 flex items-center gap-1.5 text-slate-700 text-xs font-black uppercase hover:bg-slate-50 active:scale-95 transition-all"
+          style={{
+            top: "calc(0.75rem + env(safe-area-inset-top, 0px))",
+            right: "calc(0.75rem + env(safe-area-inset-right, 0px))",
+          }}
+          onClick={() => void alternarTelaCheia()}
+        >
+          <X size={16} />
+          Sair
+        </button>
+      )}
+
+      {/* Controles do próprio mapa (zoom por botões + tela cheia). Em tela
+          cheia a coluna aparece SEMPRE (mesmo com controles={false}) e
+          desce abaixo do botão Sair, respeitando a safe-area. */}
+      {(controles || emFs) && (
+      <div
+        className="absolute z-[500] flex flex-col gap-1.5"
+        style={
+          emFs
+            ? {
+                top: "calc(3.75rem + env(safe-area-inset-top, 0px))",
+                right: "calc(0.75rem + env(safe-area-inset-right, 0px))",
+              }
+            : { top: "0.75rem", right: "0.75rem" }
+        }
+      >
         <button
           type="button"
           aria-label="Aproximar"
@@ -416,15 +530,9 @@ export default function MapaLeafletViewer({
           type="button"
           aria-label="Tela cheia"
           className={btnCls}
-          onClick={() => {
-            if (document.fullscreenElement) {
-              void document.exitFullscreen();
-            } else if (wrapRef.current) {
-              void wrapRef.current.requestFullscreen?.();
-            }
-          }}
+          onClick={() => void alternarTelaCheia()}
         >
-          {telaCheia ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          {emFs ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </button>
       </div>
       )}
@@ -435,6 +543,18 @@ export default function MapaLeafletViewer({
           <p className="font-bold text-sm text-slate-700">Carregando mapa…</p>
         </div>
       )}
+    </div>
+  );
+
+  // O viewer vive SEMPRE dentro de um portal: no lugar, o destino é o
+  // suporte abaixo (que ocupa o espaço do viewer no layout); no modo
+  // próprio de tela cheia, o destino vira o <body>. Trocar o destino
+  // recria os nós DOM do viewer (o DOM imperativo do Leaflet se perde),
+  // e o efeito detector reconstrói o mapa no nó novo via mapEpoch.
+  const [suporteEl, setSuporteEl] = useState<HTMLDivElement | null>(null);
+  return (
+    <div ref={setSuporteEl} className="relative flex-1 min-h-0 w-full flex flex-col">
+      {suporteEl && createPortal(conteudo, pseudoFs ? document.body : suporteEl)}
     </div>
   );
 }

@@ -128,6 +128,7 @@ import PickLocationMap from "./components/PickLocationMap";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY } from "./lib/mapaPaesTiles";
+import { formatarTamanhoLote } from "./lib/tamanhoLote";
 import LoadingScreen from "./components/LoadingScreen";
 import ReservaPublica from "./components/ReservaPublica";
 import { CropMapModal } from "./components/CropMapModal";
@@ -3088,6 +3089,29 @@ const LotDashboard = ({
     const isLandscape = (nw && nh) ? (nw >= nh) : true;
     const a4RefWidth = isLandscape ? 1123 : 794;
 
+    // CORTE NÃO-DESTRUTIVO: antes do PRIMEIRO corte, guarda o estado original
+    // (imagem, referências do PDF e pontos no espaço original) em mapaOriginalBackup.
+    // Nas reedits o backup existente é mantido — ele é a referência do espaço original,
+    // e o editor já abre sobre ele (sem compor transformações). Antes desta correção o
+    // corte APAGAVA os campos do PDF e sobrescrevia a imagem, sem volta.
+    const backupExistente: any = (localDev as any).mapaOriginalBackup || null;
+    const mapaOriginalBackup: any = backupExistente || {
+      mapaImagemBase64: (localDev as any).mapaImagemBase64 || "",
+      mapaImagemUrl: (localDev as any).mapaImagemUrl || "",
+      mapaImagemLeveBase64: (localDev as any).mapaImagemLeveBase64 || "",
+      mapaImagemMedResBase64: (localDev as any).mapaImagemMedResBase64 || "",
+      mapaImagemHighResBase64: (localDev as any).mapaImagemHighResBase64 || "",
+      mapaPdfOriginalBase64: (localDev as any).mapaPdfOriginalBase64 || "",
+      mapaPdfUrl: (localDev as any).mapaPdfUrl || "",
+      mapaPdfOriginalName: (localDev as any).mapaPdfOriginalName || "",
+      mapaPdfPagina: (localDev as any).mapaPdfPagina || 1,
+      mapaImagemNaturalWidth: (localDev as any).mapaImagemNaturalWidth || 0,
+      mapaImagemNaturalHeight: (localDev as any).mapaImagemNaturalHeight || 0,
+      mapaOrientacao: (localDev as any).mapaOrientacao,
+      mapaMarkerReferenceWidth: (localDev as any).mapaMarkerReferenceWidth,
+      mapaPontos: ((latestPontosRef.current || []) as any[]).map((p: any) => ({ ...p })),
+    };
+
     const nextDev: Empreendimento = {
       ...localDev,
       mapaImagemBase64: croppedBase64,
@@ -3097,10 +3121,12 @@ const LotDashboard = ({
       mapaImagemHighResBase64: croppedBase64,
       mapaRecortado: true,
       mapaCrop: cropArea || (localDev as any).mapaCrop,
-      mapaPdfOriginalBase64: "" as any,
-      mapaPdfUrl: "" as any,
-      mapaPdfOriginalName: "" as any,
-      mapaPdfPagina: 1,
+      // PDF original PRESERVADO (antes era zerado aqui — corte era destrutivo)
+      mapaPdfOriginalBase64: (localDev as any).mapaPdfOriginalBase64 || ("" as any),
+      mapaPdfUrl: (localDev as any).mapaPdfUrl || ("" as any),
+      mapaPdfOriginalName: (localDev as any).mapaPdfOriginalName || ("" as any),
+      mapaPdfPagina: (localDev as any).mapaPdfPagina || 1,
+      mapaOriginalBackup,
       mapaImagemNaturalWidth: nw || (localDev as any).mapaImagemNaturalWidth,
       mapaImagemNaturalHeight: nh || (localDev as any).mapaImagemNaturalHeight,
       mapaOrientacao: isLandscape ? "landscape" : "portrait",
@@ -3119,10 +3145,10 @@ const LotDashboard = ({
         body: JSON.stringify({
           mapaImagemUrl: finalUrl,
           mapaImagemBase64: null,
-          mapaPdfUrl: null,
-          mapaPdfOriginalBase64: null,
-          mapaPdfOriginalName: null,
-          mapaPdfPagina: null,
+          // Sem os nulls do PDF: os campos de origem são preservados no servidor
+          // (o endpoint só altera o que vem no corpo). Backup vai junto para o
+          // servidor guardar o estado pré-corte (reeditar/restaurar).
+          mapaOriginalBackup,
           mapaRecortado: true,
           mapaCrop: cropArea || (localDev as any).mapaCrop,
           mapaOrientacao: isLandscape ? "landscape" : "portrait",
@@ -3141,6 +3167,74 @@ const LotDashboard = ({
       });
     } catch (apiErr) {
       console.warn('[handleConfirmCrop] Sincronização direta na API:', apiErr);
+    }
+
+    setTimeout(() => {
+      fitMapToScreen(0);
+    }, 120);
+  };
+
+  // RESTAURAR O TAMANHO ORIGINAL: desfaz o corte com um toque — imagem, referências
+  // do PDF, dimensões e pontos voltam ao estado guardado em mapaOriginalBackup.
+  const handleRestoreOriginalMap = async () => {
+    const backup: any = (localDev as any).mapaOriginalBackup;
+    if (!backup) return;
+    const restoredPoints: MapaPonto[] = Array.isArray(backup.mapaPontos)
+      ? backup.mapaPontos
+      : (((localDev as any).mapaPontos || []) as MapaPonto[]);
+
+    const restoredDev: Empreendimento = {
+      ...localDev,
+      mapaImagemBase64: backup.mapaImagemBase64 || "",
+      mapaImagemUrl: backup.mapaImagemUrl || "",
+      mapaImagemLeveBase64: backup.mapaImagemLeveBase64 || "",
+      mapaImagemMedResBase64: backup.mapaImagemMedResBase64 || "",
+      mapaImagemHighResBase64: backup.mapaImagemHighResBase64 || "",
+      mapaPdfOriginalBase64: backup.mapaPdfOriginalBase64 || ("" as any),
+      mapaPdfUrl: backup.mapaPdfUrl || ("" as any),
+      mapaPdfOriginalName: backup.mapaPdfOriginalName || ("" as any),
+      mapaPdfPagina: backup.mapaPdfPagina || 1,
+      mapaImagemNaturalWidth: backup.mapaImagemNaturalWidth || (localDev as any).mapaImagemNaturalWidth,
+      mapaImagemNaturalHeight: backup.mapaImagemNaturalHeight || (localDev as any).mapaImagemNaturalHeight,
+      mapaOrientacao: backup.mapaOrientacao || (localDev as any).mapaOrientacao,
+      mapaMarkerReferenceWidth: backup.mapaMarkerReferenceWidth || (localDev as any).mapaMarkerReferenceWidth,
+      mapaRecortado: false,
+      mapaCrop: null as any,
+      mapaOriginalBackup: null,
+      mapaPontos: restoredPoints,
+    };
+
+    setLocalDev(restoredDev);
+    persistDev(restoredDev);
+
+    try {
+      await fetch(`/api/empreendimentos/${localDev.id}/mapa`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mapaImagemUrl: restoredDev.mapaImagemUrl,
+          mapaImagemBase64: backup.mapaImagemBase64 ?? "",
+          mapaPdfUrl: backup.mapaPdfUrl ?? "",
+          mapaPdfOriginalBase64: backup.mapaPdfOriginalBase64 ?? "",
+          mapaPdfOriginalName: backup.mapaPdfOriginalName ?? "",
+          mapaPdfPagina: backup.mapaPdfPagina ?? null,
+          mapaRecortado: false,
+          mapaCrop: null,
+          mapaOriginalBackup: null,
+          mapaOrientacao: restoredDev.mapaOrientacao,
+          mapaMarkerReferenceWidth: restoredDev.mapaMarkerReferenceWidth,
+          mapaImagemNaturalWidth: restoredDev.mapaImagemNaturalWidth,
+          mapaImagemNaturalHeight: restoredDev.mapaImagemNaturalHeight,
+        }),
+      });
+
+      await fetch(`/api/empreendimentos/${localDev.id}/pontos`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mapaPontos: restoredPoints }),
+      });
+    } catch (apiErr) {
+      console.warn('[handleRestoreOriginalMap] Sincronização direta na API:', apiErr);
     }
 
     setTimeout(() => {
@@ -4190,6 +4284,17 @@ const LotDashboard = ({
     if (globalFullscreen) { void entrarTelaCheiaPaisagem(chegarFsRef.current); }
     else { sairTelaCheiaPaisagem(chegarFsRef.current); }
   }, [globalFullscreen]);
+  // Enquanto uma camada própria de tela cheia está aberta (mapa do motor
+  // antigo ou aba Chegar), o chrome do app se esconde via classe no body
+  // (regra em index.css): essas camadas vivem dentro da árvore da seção,
+  // presas num contexto de empilhamento, e o cabeçalho/barra pintavam por
+  // cima delas cobrindo a barra do topo — o ✕ Fechar não era tocável
+  // (diagnóstico 20/12/2026). Com o chrome escondido, a camada é a tela.
+  useEffect(() => {
+    const ativo = mapFullscreen || globalFullscreen;
+    document.body.classList.toggle("app-mapa-fs-ativo", ativo);
+    return () => { document.body.classList.remove("app-mapa-fs-ativo"); };
+  }, [mapFullscreen, globalFullscreen]);
   const [abLoteQuadraFiltro, setAbLoteQuadraFiltro] = useState("todas");
   const [abLoteStatusFiltro, setAbLoteStatusFiltro] = useState<string[]>([]);
   const [abLoteOrdem, setAbLoteOrdem] = useState("numero");
@@ -5646,10 +5751,11 @@ const LotDashboard = ({
       size = diametroDerivadoMapa(mapaPontos, aspectoHW) * (mapWAtual || 794);
     }
     const font = Math.max(5, Math.round(size * 0.40));
-    // Anel = 25% do diâmetro, sempre: sem arredondamento, sem piso e sem
+    // Anel = 10% do diâmetro, sempre: sem arredondamento, sem piso e sem
     // fator solto por ponto de uso (era isso que fazia o contorno
-    // "ficar fino, ficar grosso" conforme o zoom).
-    const border = size * 0.25;
+    // "ficar fino, ficar grosso" conforme o zoom). Percentual escolhido
+    // pelo Rafael em 20/12/2026 (comparação 25/15/10; antes era 25%).
+    const border = size * 0.10;
     return { size, font, border };
   };
 
@@ -6447,15 +6553,30 @@ const LotDashboard = ({
       )}
 
       {/* MODAL DE CORTE DO MAPA */}
-      {showCropModal && Boolean(mapaImagem || localDev.mapaImagemBase64 || localDev.mapaImagemUrl || pdfRenderedUrl) && (
-        <CropMapModal
-          isOpen={showCropModal}
-          onClose={() => setShowCropModal(false)}
-          imageUrl={(localDev.mapaImagemUrl || localDev.mapaImagemBase64 || pdfRenderedUrl || (mapaImagem !== "pdf" ? mapaImagem : "")) as string}
-          onConfirmCrop={handleConfirmCrop}
-          existingPoints={mapaPontos}
-        />
-      )}
+      {showCropModal && Boolean(mapaImagem || localDev.mapaImagemBase64 || localDev.mapaImagemUrl || pdfRenderedUrl) && (() => {
+        // Com backup do original, o editor abre sobre a IMAGEM ORIGINAL, com os pontos
+        // no espaço original e o corte atual pré-carregado (reeditar de verdade).
+        // Sem backup, abre sobre a imagem atual — na MESMA prioridade da tela do mapa
+        // (base64 primeiro). Antes o modal usava URL primeiro e a tela base64 primeiro:
+        // quando os dois campos guardavam imagens diferentes, o corte remapeava as
+        // bolinhas sobre a imagem errada e tudo saía do lugar.
+        const backupCrop: any = (localDev as any).mapaOriginalBackup || null;
+        const editandoDoOriginal = Boolean(backupCrop && (backupCrop.mapaImagemBase64 || backupCrop.mapaImagemUrl));
+        return (
+          <CropMapModal
+            isOpen={showCropModal}
+            onClose={() => setShowCropModal(false)}
+            imageUrl={(editandoDoOriginal
+              ? (backupCrop.mapaImagemBase64 || backupCrop.mapaImagemUrl)
+              : (localDev.mapaImagemBase64 || localDev.mapaImagemUrl || pdfRenderedUrl || (mapaImagem !== "pdf" ? mapaImagem : ""))) as string}
+            onConfirmCrop={handleConfirmCrop}
+            existingPoints={editandoDoOriginal && Array.isArray(backupCrop.mapaPontos) ? backupCrop.mapaPontos : mapaPontos}
+            initialCrop={editandoDoOriginal ? ((localDev as any).mapaCrop || undefined) : undefined}
+            hasOriginalBackup={Boolean(backupCrop)}
+            onRestoreOriginal={handleRestoreOriginalMap}
+          />
+        );
+      })()}
 
       {/* MODAL DE DOWNLOAD DO MAPA (Para ambos os modos: Mapa de Lotes ou Mapa de Preços) */}
       {downloadModalAberto && (
@@ -9667,7 +9788,7 @@ const LotDashboard = ({
           </div>
         {mapFullscreen && (
           <div ref={mapFsRootRef} className="fixed inset-0 z-[99999] bg-slate-950 overflow-hidden select-none">
-            <div className="absolute top-3 left-3 right-3 z-[100000] flex items-center justify-between gap-2 pointer-events-auto">
+            <div className="absolute top-3 left-3 right-3 z-[100000] flex items-center justify-between gap-2 pointer-events-auto" style={{ top: "calc(0.75rem + env(safe-area-inset-top, 0px))", left: "calc(0.75rem + env(safe-area-inset-left, 0px))", right: "calc(0.75rem + env(safe-area-inset-right, 0px))" }}>
               <div className="rounded-2xl bg-slate-900/85 backdrop-blur-md px-3.5 py-2 shadow-xl border border-white/10 text-white flex items-center gap-3">
                 <div>
                   <p className="text-[11px] font-black uppercase tracking-wider text-emerald-400 leading-tight">{localDev.nome || "Mapa do Empreendimento"}</p>
@@ -9850,7 +9971,7 @@ const LotDashboard = ({
 
               {/* Legenda de faixas de preço flutuante em tela cheia (quando em modo preços) */}
               {(mode === "precos" || downloadTipoAba === "precos") && faixasPrecoGlobal.length > 0 && (
-                <div className="absolute bottom-6 left-5 z-[100001] max-w-[calc(100vw-120px)] sm:max-w-xl bg-slate-900/90 backdrop-blur-md p-3 rounded-2xl border border-white/10 shadow-2xl pointer-events-auto flex flex-wrap gap-2 items-center">
+                <div className="absolute bottom-6 left-5 z-[100001] max-w-[calc(100vw-120px)] sm:max-w-xl bg-slate-900/90 backdrop-blur-md p-3 rounded-2xl border border-white/10 shadow-2xl pointer-events-auto flex flex-wrap gap-2 items-center" style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))", left: "calc(1.25rem + env(safe-area-inset-left, 0px))" }}>
                   <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-slate-300 mr-1">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
                     <span>Faixas de Preço:</span>
@@ -9865,7 +9986,7 @@ const LotDashboard = ({
               )}
 
               {/* Controles flutuantes de zoom e ajuste em tela cheia */}
-              <div className="absolute bottom-6 right-5 z-[100001] flex flex-col gap-2 pointer-events-auto">
+              <div className="absolute bottom-6 right-5 z-[100001] flex flex-col gap-2 pointer-events-auto" style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))", right: "calc(1.25rem + env(safe-area-inset-right, 0px))" }}>
                 <button
                   type="button"
                   onClick={(ev) => { ev.stopPropagation(); setDownloadModalAberto(true); }}
@@ -9990,6 +10111,7 @@ const LotDashboard = ({
     const ponto = selectedPoint;
     const venda = ponto.venda || vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
     const temVenda = !!(ponto.vendaId || venda);
+    const tamanhoLote = formatarTamanhoLote(localDev.lotesInfo?.[getLotInfoKey(ponto.quadra, ponto.lote)]);
     return (
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-slate-900/30 flex items-center justify-center p-4 z-[10050]">
         <div className="bg-white rounded-3xl shadow-2xl p-6 w-full max-w-sm space-y-4">
@@ -10006,6 +10128,11 @@ const LotDashboard = ({
           <div>
             <h4 className="font-display font-bold text-slate-800 text-lg">Quadra {ponto.quadra} · Lote {ponto.lote}</h4>
             <p className="text-sm text-slate-500">{getMapaStatusLabel(ponto.status, temVenda)}</p>
+            {tamanhoLote && (
+              <p className="text-sm text-slate-500 mt-1">
+                Tamanho: <strong className="text-slate-700">{tamanhoLote}</strong>
+              </p>
+            )}
             {ponto.observacao && <p className="text-sm text-slate-500 mt-1">Obs.: {ponto.observacao}</p>}
           </div>
 
@@ -10403,9 +10530,9 @@ const LotDashboard = ({
     const lngStr = lng ? `${Math.abs(lng).toFixed(4)}° ${lng < 0 ? 'W' : 'E'}` : '–';
 
     if (globalFullscreen) return (
-      <div ref={chegarFsRef} style={{position:'fixed', inset:0, zIndex:9999, background:'black', display:'flex', flexDirection:'column'}}>
+      <div ref={chegarFsRef} className="fixed inset-0" style={{position:'fixed', inset:0, zIndex:9999, background:'black', display:'flex', flexDirection:'column'}}>
         {/* Barra topo fullscreen */}
-        <div style={{position:'absolute', top:12, left:12, right:12, zIndex:10000, display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, pointerEvents:'auto'}}>
+        <div style={{position:'absolute', top:'calc(12px + env(safe-area-inset-top, 0px))', left:'calc(12px + env(safe-area-inset-left, 0px))', right:'calc(12px + env(safe-area-inset-right, 0px))', zIndex:10000, display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, pointerEvents:'auto'}}>
           <div style={{background:'rgba(255,255,255,0.92)', backdropFilter:'blur(8px)', borderRadius:14, padding:'8px 14px', boxShadow:'0 4px 20px rgba(0,0,0,0.2)'}}>
             <p style={{fontSize:11, fontWeight:900, color:'#1a4a1a', margin:0}}>{fmtEmp(String(localDev.nome||''))}</p>
             <p style={{fontSize:9, color:'#94a3b8', margin:0}}>{latStr}, {lngStr}</p>
@@ -10973,6 +11100,7 @@ const LotDashboard = ({
       const precoSel = selectedPoint ? getPrecoInfoDoLote(selectedPoint.quadra, selectedPoint.lote, selectedPoint) : null;
       const vendaSel = selectedPoint ? (selectedPoint.venda || vendaDoLote(selectedPoint.quadra, selectedPoint.lote)) : null;
       const statusSel = vendaSel ? "indisponivel" : (selectedPoint?.status || "disponivel");
+      const tamanhoSel = selectedPoint ? formatarTamanhoLote(localDev.lotesInfo?.[getLotInfoKey(selectedPoint.quadra, selectedPoint.lote)]) : null;
 
       return (
         <div className="app-map-overlay fixed inset-0 z-[500] flex flex-col overflow-hidden bg-slate-100 font-sans select-none">
@@ -11259,6 +11387,11 @@ const LotDashboard = ({
                       <span className="text-[11px] text-slate-400 italic">· {selectedPoint.observacao}</span>
                     )}
                   </div>
+                  {tamanhoSel && (
+                    <p className="text-[11px] font-semibold text-slate-600 mt-1">
+                      Tamanho: <strong className="text-slate-800">{tamanhoSel}</strong>
+                    </p>
+                  )}
                 </div>
 
                 <button

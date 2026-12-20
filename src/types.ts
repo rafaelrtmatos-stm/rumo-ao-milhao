@@ -152,6 +152,25 @@ export interface Empreendimento {
   mapaImagemBase64?: string;
   mapaRecortado?: boolean;
   mapaCrop?: { x: number; y: number; width: number; height: number };
+  // Estado do mapa ANTES do primeiro corte (corte não-destrutivo): guarda a imagem
+  // original, as referências do PDF e os pontos no espaço de coordenadas original.
+  // Permite REEDITAR o corte sobre a imagem original e RESTAURAR o tamanho original.
+  mapaOriginalBackup?: {
+    mapaImagemBase64?: string;
+    mapaImagemUrl?: string;
+    mapaImagemLeveBase64?: string;
+    mapaImagemMedResBase64?: string;
+    mapaImagemHighResBase64?: string;
+    mapaPdfOriginalBase64?: string;
+    mapaPdfUrl?: string;
+    mapaPdfOriginalName?: string;
+    mapaPdfPagina?: number;
+    mapaImagemNaturalWidth?: number;
+    mapaImagemNaturalHeight?: number;
+    mapaOrientacao?: string;
+    mapaMarkerReferenceWidth?: number;
+    mapaPontos?: MapaPonto[];
+  } | null;
   mapaPontos?: MapaPonto[];
   mapaBolinhaTamanho?: "pequena" | "media" | "grande";
   mapaHistorico?: any[];
