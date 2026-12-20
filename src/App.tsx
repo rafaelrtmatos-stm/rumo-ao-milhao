@@ -5646,10 +5646,11 @@ const LotDashboard = ({
       size = diametroDerivadoMapa(mapaPontos, aspectoHW) * (mapWAtual || 794);
     }
     const font = Math.max(5, Math.round(size * 0.40));
-    // Anel = 25% do diâmetro, sempre: sem arredondamento, sem piso e sem
+    // Anel = 10% do diâmetro, sempre: sem arredondamento, sem piso e sem
     // fator solto por ponto de uso (era isso que fazia o contorno
-    // "ficar fino, ficar grosso" conforme o zoom).
-    const border = size * 0.25;
+    // "ficar fino, ficar grosso" conforme o zoom). Percentual escolhido
+    // pelo Rafael em 20/12/2026 (comparação 25/15/10; antes era 25%).
+    const border = size * 0.10;
     return { size, font, border };
   };
 

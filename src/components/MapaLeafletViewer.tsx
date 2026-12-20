@@ -282,11 +282,12 @@ export default function MapaLeafletViewer({
       const op = p.opacity == null ? 1 : p.opacity;
       // Bolinha = DOIS círculos concêntricos no espaço de coordenadas do
       // mapa: externo BRANCO SÓLIDO de raio R e interno com a cor do status
-      // de raio R/2. O anel branco resultante tem espessura radial R/2 =
-      // 25% do diâmetro total (2R) em QUALQUER zoom — nada de traço
-      // (weight) em pixel de tela, que afinava ao aproximar e engrossava
-      // ao afastar. O diâmetro total (2R) é o diâmetro calibrado que os
-      // chamadores passam em raioFracaoLargura.
+      // de raio R×0,8. O anel branco resultante tem espessura radial 0,2R =
+      // 10% do diâmetro total (2R) em QUALQUER zoom — padrão escolhido pelo
+      // Rafael em 20/12/2026 (comparação 25/15/10). Nada de traço (weight)
+      // em pixel de tela, que afinava ao aproximar e engrossava ao afastar.
+      // O diâmetro total (2R) é o diâmetro calibrado que os chamadores
+      // passam em raioFracaoLargura.
       const externo = L.circle(ll, {
         renderer,
         radius: raioUnidades,
@@ -301,7 +302,7 @@ export default function MapaLeafletViewer({
       externo.addTo(layer);
       const interno = L.circle(ll, {
         renderer,
-        radius: raioUnidades / 2,
+        radius: raioUnidades * 0.8,
         stroke: false,
         opacity: op,
         fillColor: p.fill,
