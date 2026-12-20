@@ -2,6 +2,7 @@ export type Section =
   | "inicio"
   | "dashboard"
   | "vendas"
+  | "historico-vendas"
   | "empreendimentos"
   | "proprietarios"
   | "contratos"

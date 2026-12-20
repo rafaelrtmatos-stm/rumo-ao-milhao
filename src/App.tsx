@@ -2242,6 +2242,7 @@ const Sidebar = ({
     { id: "inicio", label: "Início", icon: Home },
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "vendas", label: "Nova Venda", icon: ShoppingCart },
+    { id: "historico-vendas", label: "Histórico de Vendas", icon: History },
     { id: "contratos", label: "Contratos", icon: FileText },
     { id: "monitoramento", label: "Monitoramento", icon: Radar },
     { id: "empreendimentos", label: "Empreendimentos", icon: Building2 },
@@ -2262,7 +2263,7 @@ const Sidebar = ({
     // Vendas, Clientes e Início) + Contratos e Monitoramento SÓ no menu lateral
     // (pedido do Rafael em 20/12/2026: sem cartões deles na tela inicial do lite).
     if (tipoVisualizacao === "lite") {
-      const liteAllowed = ["empreendimentos", "vendas", "clientes", "inicio", "contratos", "monitoramento"];
+      const liteAllowed = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento"];
       items = items.filter(item => liteAllowed.includes(item.id));
     }
     // Remover ocultos
@@ -22923,6 +22924,385 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
 
 
 // ============================================================
+// buildResumoCadastroVenda — resumo no formato fixo do cadastro
+// a partir de uma venda JÁ SALVA e do cliente dela. É o mesmo
+// texto do buildResumoCadastro do Cadastro por Conversa (que usa
+// o clientData do formulário da Nova Venda) e do antigo
+// copyResumoVenda da ContratosSection — aqui em nível de módulo
+// pra poder ser usado pelo Histórico de Vendas com qualquer
+// venda da lista, com a mesma rede de segurança de preço.
+// ============================================================
+function buildResumoCadastroVenda(
+  vendaResumo: Venda,
+  clienteResumo: Cliente | undefined,
+  developmentsResumo: Empreendimento[]
+): string {
+  const brl = (v: number) =>
+    new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
+
+  // Rede de segurança (igual à do Cadastro por Conversa): se a
+  // venda foi salva com o VALOR TOTAL em branco mas o lote tem
+  // preço salvo no empreendimento, o resumo usa o preço salvo.
+  let valorLoteResumo = Number(vendaResumo.valorLote) || 0;
+  let valorEntradaResumo = Number(vendaResumo.valorEntrada) || 0;
+  let qtdParcelasResumo = Number(vendaResumo.quantidadeParcelas) || 0;
+  let valorParcelaResumo = Number(vendaResumo.valorParcela) || 0;
+  const devResumo = developmentsResumo.find((d) => d.id === vendaResumo.empreendimentoId);
+  if (!(valorLoteResumo > 0) && vendaResumo.quadra && vendaResumo.numeroLote) {
+    const infoResumo = devResumo
+      ? resolverPrecoSalvoDoLote(devResumo, String(vendaResumo.quadra), String(vendaResumo.numeroLote))
+      : null;
+    if (infoResumo && infoResumo.preco > 0) {
+      valorLoteResumo = infoResumo.preco;
+      if (!(valorEntradaResumo > 0) && infoResumo.temEntrada) valorEntradaResumo = infoResumo.entrada;
+      if (!(qtdParcelasResumo > 0) && infoResumo.parcelas > 0) qtdParcelasResumo = infoResumo.parcelas;
+      if (!(valorParcelaResumo > 0) && qtdParcelasResumo > 0) {
+        valorParcelaResumo = infoResumo.parcela > 0
+          ? infoResumo.parcela
+          : calcularParcelaDeTotal(valorLoteResumo, valorEntradaResumo, qtdParcelasResumo);
+      }
+    }
+  }
+
+  const fmtPhone = (raw: string) => {
+    const digits = raw.replace(/\D/g, "");
+    if (digits.length === 11)
+      return `+55 ${digits.slice(0, 2)} ${digits.slice(2, 7)}-${digits.slice(7)}`;
+    if (digits.length === 10)
+      return `+55 ${digits.slice(0, 2)} ${digits.slice(2, 6)}-${digits.slice(6)}`;
+    return raw;
+  };
+
+  const fmtNasc = (d: string) => {
+    if (!d) return "";
+    const [y, m, day] = d.split("-");
+    return `${day}/${m}/${y}`;
+  };
+
+  const diaVenc = vendaResumo.dataVencimento
+    ? new Date(vendaResumo.dataVencimento + "T12:00:00").getDate()
+    : "";
+
+  const phones = [clienteResumo?.telefone1, (clienteResumo as any)?.telefone2]
+    .filter(Boolean)
+    .map((p) => fmtPhone(p as string));
+  const phoneLabel = `CONTATO: ${phones.join(" / ")}`;
+
+  const nomeEmpreendimento = vendaResumo.empreendimentoNome || devResumo?.nome || "";
+
+  return `CADASTRO DO COMPRADOR
+NOME: ${(clienteResumo?.nome || vendaResumo.clienteNome || "").toUpperCase()}
+RG: ${(clienteResumo?.rg || "").toUpperCase()}
+CPF: ${clienteResumo?.cpf || ""}
+ESTADO CIVIL: ${genderizeEstadoCivil(clienteResumo?.estadoCivil || "", clienteResumo?.genero || "M").toUpperCase()}
+DATA DE ANIVERSÁRIO: ${fmtNasc(clienteResumo?.nascimento || "")}
+ENDEREÇO: ${(clienteResumo?.endereco || "").toUpperCase()}
+Nº: ${clienteResumo?.numero || ""}
+BAIRRO: ${(clienteResumo?.bairro || "").toUpperCase()}
+CIDADE: ${(clienteResumo?.cidade || "").toUpperCase()}
+ESTADO: ${(clienteResumo?.estado || "").toUpperCase()}
+CEP: ${clienteResumo?.cep || ""}
+${phoneLabel}
+LOTE: ${vendaResumo.numeroLote}
+QUADRA: ${vendaResumo.quadra}
+EMPREENDIMENTO: ${nomeEmpreendimento.toUpperCase()}
+VALOR TOTAL: ${brl(valorLoteResumo)}
+ENTRADA: ${brl(valorEntradaResumo)}
+${isMararuOuBelaVista(nomeEmpreendimento)
+  ? (qtdParcelasResumo > 0 ? (valorParcelaResumo > 0 ? `PLANO: ${qtdParcelasResumo}x de ${brl(valorParcelaResumo)}` : `PLANO: ${qtdParcelasResumo}x`) : 'PAGAMENTO: À VISTA')
+  : `QUANTIDADE DE PARCELAS: ${qtdParcelasResumo}x de ${brl(valorParcelaResumo)}`}
+DATA DE VENCIMENTO: ${diaVenc}
+VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || "")].filter(Boolean).map(v => v.toUpperCase()).join("/ ")}`;
+}
+
+// ============================================================
+// HistoricoVendasSection — HISTÓRICO DE VENDAS (restaurado em
+// 20/12/2026, pedido do Rafael). A lista de vendas com botões
+// Recibo/Copiar existia dentro da antiga ContratosSection; na
+// junção com o módulo Contratos aquela seção deixou de ser
+// renderizada e o histórico sumiu dos três modos (Simples,
+// Completo e PC). Esta tela devolve a lista — com busca e
+// filtro — e as ações por venda: Gerar Recibo (abre o
+// ReciboModalPadrao do App), Ver Cadastro (resumo no formato
+// fixo, com botão Copiar) e Gerar Contrato (ponte que abre o
+// módulo Contratos já com a venda pré-preenchida).
+// ============================================================
+const HistoricoVendasSection = ({
+  sales,
+  clients,
+  developments,
+  onRecibo,
+  onContrato,
+}: {
+  sales: Venda[];
+  clients: Cliente[];
+  developments: Empreendimento[];
+  onRecibo: (v: Venda) => void;
+  onContrato: (v: Venda) => void;
+}) => {
+  const [busca, setBusca] = useState("");
+  const [filtroStatus, setFiltroStatus] = useState<"todas" | "ativas" | "canceladas">("todas");
+  const [cadastroVenda, setCadastroVenda] = useState<Venda | null>(null);
+  const [copiado, setCopiado] = useState(false);
+
+  const brl = (v: number) =>
+    new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v || 0);
+
+  const nomeCliente = (v: Venda) =>
+    v.clienteNome || clients.find((c) => c.id === v.clienteId)?.nome || "Cliente";
+  const nomeDev = (v: Venda) =>
+    v.empreendimentoNome || developments.find((d) => d.id === v.empreendimentoId)?.nome || "";
+
+  const vendasOrdenadas = [...sales].sort((a, b) => {
+    const da = (a.dataVenda || "") + ((a as any).createdAt || "");
+    const db = (b.dataVenda || "") + ((b as any).createdAt || "");
+    return db.localeCompare(da);
+  });
+
+  const filtradas = vendasOrdenadas.filter((v) => {
+    const cancelada = v.status === "cancelado";
+    if (filtroStatus === "ativas" && cancelada) return false;
+    if (filtroStatus === "canceladas" && !cancelada) return false;
+    const q = busca.trim().toLowerCase();
+    if (!q) return true;
+    const alvo = [
+      nomeCliente(v),
+      nomeDev(v),
+      v.vendedor || "",
+      `q${v.quadra} l${v.numeroLote}`,
+      String(v.quadra || ""),
+      String(v.numeroLote || ""),
+    ].join(" ").toLowerCase();
+    return alvo.includes(q);
+  });
+
+  // Canceladas aparecem na lista (marcadas), mas FORA da soma.
+  const totalFiltradas = filtradas
+    .filter((v) => v.status !== "cancelado")
+    .reduce((s, v) => s + (Number(v.valorLote) || 0), 0);
+  const qtdCanceladas = filtradas.filter((v) => v.status === "cancelado").length;
+
+  const textoCadastro = cadastroVenda
+    ? buildResumoCadastroVenda(
+        cadastroVenda,
+        clients.find((c) => c.id === cadastroVenda.clienteId),
+        developments
+      )
+    : "";
+
+  const copiarCadastro = async () => {
+    try {
+      await navigator.clipboard.writeText(textoCadastro);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = textoCadastro;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopiado(true);
+    setTimeout(() => setCopiado(false), 2000);
+  };
+
+  const fmtData = (d?: string) => {
+    if (!d) return "";
+    try {
+      return new Date(d.length <= 10 ? d + "T12:00:00" : d).toLocaleDateString("pt-BR", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+      });
+    } catch {
+      return d;
+    }
+  };
+
+  return (
+    <div className="p-4 sm:p-6 lg:p-10 max-w-6xl mx-auto space-y-4">
+      {/* Busca e filtros */}
+      <div className="bg-white rounded-3xl border border-border-subtle shadow-sm p-4 sm:p-5 space-y-3">
+        <div className="relative">
+          <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            placeholder="Buscar por cliente, empreendimento, quadra/lote ou vendedor…"
+            className="w-full pl-10 pr-4 py-3 rounded-2xl border border-slate-200 bg-slate-50 text-sm font-medium text-slate-700 outline-none focus:ring-2 focus:ring-primary-main/30 focus:border-primary-main/40"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {([
+            { id: "todas", label: "Todas" },
+            { id: "ativas", label: "Ativas" },
+            { id: "canceladas", label: "Canceladas" },
+          ] as const).map((f) => (
+            <button
+              key={f.id}
+              onClick={() => setFiltroStatus(f.id)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all active:scale-95 ${
+                filtroStatus === f.id
+                  ? "bg-primary-main text-white shadow-md shadow-primary-main/25"
+                  : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+          <span className="ml-auto text-xs font-semibold text-slate-500">
+            {filtradas.length} venda{filtradas.length === 1 ? "" : "s"} · Total{" "}
+            <strong className="text-primary-main">{brl(totalFiltradas)}</strong>
+            {qtdCanceladas > 0 && (
+              <span className="text-red-400"> · {qtdCanceladas} cancelada{qtdCanceladas === 1 ? "" : "s"} (fora da soma)</span>
+            )}
+          </span>
+        </div>
+      </div>
+
+      {/* Lista de vendas */}
+      {filtradas.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-border-subtle shadow-sm p-10 text-center">
+          <History size={36} className="mx-auto text-slate-300 mb-3" />
+          <p className="font-bold text-slate-500">Nenhuma venda encontrada</p>
+          <p className="text-sm text-slate-400 mt-1">Ajuste a busca ou o filtro para ver as vendas.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {filtradas.map((v) => {
+            const cancelada = v.status === "cancelado";
+            const preVenda = v.status === "rascunho" || (v as any).origemReserva === "site_publico";
+            return (
+              <div
+                key={v.id}
+                className={`bg-white rounded-3xl border shadow-sm p-4 space-y-3 ${
+                  cancelada ? "border-red-200 bg-red-50/40" : "border-border-subtle"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className={`font-bold truncate ${cancelada ? "text-red-700 line-through" : "text-slate-800"}`}>
+                      {nomeCliente(v)}
+                    </p>
+                    <p className="text-xs text-slate-500 truncate">
+                      {nomeDev(v)} · Q{v.quadra} L{v.numeroLote}
+                    </p>
+                  </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    {cancelada ? (
+                      <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-red-100 text-red-600">
+                        Cancelada
+                      </span>
+                    ) : preVenda ? (
+                      <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-amber-100 text-amber-700">
+                        Pré-venda
+                      </span>
+                    ) : v.contratoGerado ? (
+                      <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700">
+                        Contrato gerado
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500">
+                        Sem contrato
+                      </span>
+                    )}
+                    {v.dataVenda && (
+                      <span className="text-[10px] text-slate-400 font-semibold">{fmtData(v.dataVenda)}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-end justify-between gap-2">
+                  <p className={`font-display font-bold text-lg ${cancelada ? "text-red-400" : "text-primary-main"}`}>
+                    {brl(v.valorLote)}
+                  </p>
+                  {v.vendedor && (
+                    <p className="text-[11px] text-slate-400 font-semibold truncate">
+                      Vendedor: {v.vendedor}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    onClick={() => onRecibo(v)}
+                    className="flex flex-col items-center gap-1 p-3 bg-white text-emerald-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
+                  >
+                    <FileCheck size={18} />
+                    <span className="text-[9px] font-bold uppercase">Recibo</span>
+                  </button>
+                  <button
+                    onClick={() => { setCadastroVenda(v); setCopiado(false); }}
+                    className="flex flex-col items-center gap-1 p-3 bg-white text-slate-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
+                  >
+                    <Copy size={18} />
+                    <span className="text-[9px] font-bold uppercase">Cadastro</span>
+                  </button>
+                  <button
+                    onClick={() => onContrato(v)}
+                    className="flex flex-col items-center gap-1 p-3 bg-primary-main/10 text-primary-main rounded-xl shadow-sm border border-primary-main/20 transition-all active:scale-95"
+                  >
+                    <FileText size={18} />
+                    <span className="text-[9px] font-bold uppercase">Contrato</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Modal Ver Cadastro */}
+      {cadastroVenda && (
+        <div
+          className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setCadastroVenda(null)}
+        >
+          <div
+            className="bg-white w-full max-w-lg max-h-[88vh] rounded-[24px] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#1a4a1a] px-5 py-4 flex items-center justify-between shrink-0">
+              <div className="min-w-0">
+                <p className="text-white font-bold truncate">Cadastro da venda</p>
+                <p className="text-white/70 text-xs truncate">
+                  {nomeCliente(cadastroVenda)} · {nomeDev(cadastroVenda)} · Q{cadastroVenda.quadra} L{cadastroVenda.numeroLote}
+                </p>
+              </div>
+              <button
+                onClick={() => setCadastroVenda(null)}
+                className="w-10 h-10 shrink-0 flex items-center justify-center rounded-full bg-white/15 text-white active:scale-95"
+                aria-label="Fechar"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto p-4 sm:p-5 bg-slate-50">
+              <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-slate-800 bg-white border border-slate-200 rounded-2xl p-4">
+                {textoCadastro}
+              </pre>
+            </div>
+            <div className="p-4 flex gap-2 shrink-0 border-t border-slate-100">
+              <button
+                onClick={copiarCadastro}
+                className="flex-1 py-3 rounded-2xl bg-primary-main text-white font-bold text-sm active:scale-[0.98] transition-transform"
+              >
+                {copiado ? "Copiado!" : "Copiar cadastro"}
+              </button>
+              <button
+                onClick={() => setCadastroVenda(null)}
+                className="px-5 py-3 rounded-2xl bg-slate-100 text-slate-600 font-bold text-sm active:scale-[0.98] transition-transform"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ============================================================
 // ReciboModalPadrao — modal "Gerar Recibo" padrão do Rumo.
 // O modal vivia dentro da antiga ContratosSection; quando a seção
 // "contratos" passou a abrir o módulo Contratos (junção), aquela
@@ -28345,6 +28725,7 @@ const ConfigSection = ({
                   { id: "inicio", label: "Início" },
                   { id: "dashboard", label: "Dashboard" },
                   { id: "vendas", label: "Nova Venda" },
+                  { id: "historico-vendas", label: "Histórico de Vendas" },
                   { id: "contratos", label: "Contratos" },
                   { id: "empreendimentos", label: "Empreendimentos" },
                   { id: "clientes", label: "Clientes" },
@@ -30247,10 +30628,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       const saved = localStorage.getItem('lastSection') as Section;
       const modo = localStorage.getItem("tipo_visualizacao_modo");
       if (modo === "lite") {
-        const liteValid: Section[] = ["empreendimentos", "vendas", "clientes", "inicio", "contratos", "monitoramento"];
+        const liteValid: Section[] = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento"];
         return liteValid.includes(saved) ? saved : "empreendimentos";
       }
-      const valid: Section[] = ["dashboard","vendas","empreendimentos","contratos","monitoramento","clientes","aniversarios","proprietarios","usuarios","calculadora","config","historico"];
+      const valid: Section[] = ["dashboard","vendas","historico-vendas","empreendimentos","contratos","monitoramento","clientes","aniversarios","proprietarios","usuarios","calculadora","config","historico"];
       // Dados bancários serão preenchidos via useEffect após montar
       return valid.includes(saved) ? saved : "dashboard";
     } catch { return "dashboard"; }
@@ -31516,6 +31897,19 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             currentUserName={(appUsers.find((u) => (userId && u.id === userId) || (userEmail && u.email === userEmail))?.profile?.nome || userEmail || "").trim()}
           />
         );
+      case "historico-vendas":
+        // HISTÓRICO DE VENDAS (restaurado em 20/12/2026): lista de
+        // vendas com Recibo/Cadastro/Contrato por venda — existia
+        // dentro da antiga ContratosSection e sumiu na junção.
+        return (
+          <HistoricoVendasSection
+            sales={sales}
+            clients={clients}
+            developments={developments}
+            onRecibo={handleGoToContractsRecibo}
+            onContrato={handleGoToContracts}
+          />
+        );
       case "contratos":
         // JUNÇÃO (fase 1): a seção "contratos" abre o aplicativo Contratos
         // completo (módulo src/contratos), com login único do Rumo.
@@ -31615,6 +32009,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       empreendimentos: "Empreendimentos",
       proprietarios: "Proprietários",
       vendas: "Registro de Novas Vendas",
+      "historico-vendas": "Histórico de Vendas",
       contratos: "Contratos e Documentação",
       clientes: "Gestão de Clientes",
       aniversarios: "Calendário de Aniversariantes",
