@@ -147,6 +147,29 @@ export const geminiService = {
     return result;
   },
 
+  // Áudio: transcrição com Groq/Whisper (NÃO é Gemini — é a mesma solução do
+  // CRM Rafa Arts), via /api/transcrever-audio. Devolve SÓ o texto falado:
+  // quem chama coloca o texto na conversa como se o usuário tivesse digitado,
+  // e o fluxo normal da conversa extrai os campos a partir dele.
+  // Se a rota/chave (GROQ_API_KEY) não estiver disponível, apiFetch lança
+  // erro — quem chama deve mostrar o erro ao usuário (nunca fingir que ouviu).
+  async transcribeAudio(audioBlob: Blob): Promise<string> {
+    const base64 = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve((reader.result as string).split(',')[1]);
+      reader.readAsDataURL(audioBlob);
+    });
+    const result = await apiFetch('/api/transcrever-audio', {
+      base64,
+      mimeType: audioBlob.type || 'audio/webm',
+    });
+    const text = String(result?.text || '').trim();
+    if (!text) {
+      throw new Error('Não foi possível identificar fala neste áudio.');
+    }
+    return text;
+  },
+
   async extractSaleData(rawText: string) {
     try {
       const result = await apiFetch('/api/gemini/extract-sale', { rawText });

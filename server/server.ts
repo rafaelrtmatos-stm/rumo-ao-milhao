@@ -231,6 +231,117 @@ async function geminiMultipart(parts: any[]): Promise<string> {
   return response.text ?? "{}";
 }
 
+// --- Transcrição de áudio (Groq / Whisper) ---
+// Mesma solução do CRM Rafa Arts (api/_lib/groq-transcricao.js): a chave fica
+// SÓ no servidor (env GROQ_API_KEY) — nunca no navegador/bundle.
+// Sem dependência nova: fetch/FormData/Blob nativos do Node.
+const GROQ_TRANSCRICAO_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
+const GROQ_TRANSCRICAO_MODELO = "whisper-large-v3-turbo";
+const GROQ_TRANSCRICAO_MAX_BYTES = 25 * 1024 * 1024; // limite da Groq no plano gratuito
+const GROQ_TRANSCRICAO_TIMEOUT_MS = 20 * 1000;
+
+class ErroTranscricao extends Error {
+  status: number;
+  temporario: boolean;
+  constructor(status: number, message: string, temporario = false) {
+    super(message);
+    this.status = status;
+    this.temporario = temporario;
+  }
+}
+
+// A Groq descobre o formato pela extensão do nome do arquivo (flac, mp3, mp4,
+// mpeg, mpga, m4a, ogg, wav, webm). Gravação do navegador: OGG/Opus ou
+// WebM/Opus no Chrome/Android; MP4/AAC no Safari do iPhone — todos aceitos.
+function groqFormatoAudio(contentType: string): { ext: string; mime: string } {
+  const mime = String(contentType || "").split(";")[0].trim().toLowerCase();
+  if (/(ogg|opus|ogx)/.test(mime)) return { ext: "ogg", mime: "audio/ogg" };
+  if (/(mpeg|mp3|mpga)/.test(mime)) return { ext: "mp3", mime: "audio/mpeg" };
+  if (/(mp4|m4a|aac)/.test(mime)) return { ext: "m4a", mime: "audio/mp4" };
+  if (/(wav|wave)/.test(mime)) return { ext: "wav", mime: "audio/wav" };
+  if (/webm/.test(mime)) return { ext: "webm", mime: "audio/webm" };
+  if (/flac/.test(mime)) return { ext: "flac", mime: "audio/flac" };
+  return { ext: "ogg", mime: "audio/ogg" };
+}
+
+// O Whisper "inventa" texto quando o áudio é silêncio/ruído. Considera sem
+// fala só quando TODOS os trechos (segments do verbose_json) têm alta
+// probabilidade de não-fala e baixa confiança — critério conservador (o mesmo
+// do CRM), pra nunca descartar um áudio com fala real.
+function groqSemFala(segments: any[]): boolean {
+  if (!Array.isArray(segments) || segments.length === 0) return false;
+  return segments.every((s: any) => Number(s?.no_speech_prob) > 0.6 && Number(s?.avg_logprob) < -1);
+}
+
+// Traduz a resposta de erro da Groq. `temporario` = vale tentar de novo depois.
+function groqErroTranscricao(status: number, corpo: string): ErroTranscricao {
+  let mensagemGroq = "";
+  try { mensagemGroq = JSON.parse(corpo)?.error?.message || ""; } catch { /* corpo sem JSON */ }
+  console.error(`[transcricao][groq] HTTP ${status}: ${String(mensagemGroq || corpo || "").replace(/\s+/g, " ").slice(0, 300)}`);
+  if (status === 401) return new ErroTranscricao(502, "Chave GROQ_API_KEY inválida na Vercel. Verifique a chave criada no console da Groq.");
+  if (status === 403) return new ErroTranscricao(502, "Acesso negado pela API da Groq. Verifique as permissões da chave.");
+  if (status === 413) return new ErroTranscricao(413, "Áudio muito grande pra transcrever (limite de 25 MB).");
+  if (status === 429) return new ErroTranscricao(502, "Limite de uso da API da Groq atingido. Tente novamente em instantes.", true);
+  if (status >= 500) return new ErroTranscricao(502, "O serviço de transcrição da Groq está instável. Tente novamente em instantes.", true);
+  if (status === 400 && /format|file type|following types|invalid file|could not process|unsupported/i.test(mensagemGroq)) {
+    return new ErroTranscricao(422, "Formato de áudio não suportado para transcrição.");
+  }
+  return new ErroTranscricao(502, mensagemGroq ? `Groq: ${mensagemGroq}` : "O serviço de transcrição recusou esse áudio.");
+}
+
+// Manda o áudio pra Groq e devolve o texto em português. Lança ErroTranscricao.
+async function transcreverAudioGroq(buffer: Buffer, contentType: string): Promise<string> {
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey) {
+    throw new ErroTranscricao(500, "Transcrição não configurada — adicione a variável GROQ_API_KEY no painel da Vercel (Settings > Environment Variables).");
+  }
+  if (buffer.length > GROQ_TRANSCRICAO_MAX_BYTES) {
+    throw new ErroTranscricao(413, "Áudio muito grande pra transcrever (limite de 25 MB).");
+  }
+
+  const { ext, mime } = groqFormatoAudio(contentType);
+  const form = new FormData();
+  form.append("file", new Blob([new Uint8Array(buffer)], { type: mime }), `audio.${ext}`);
+  form.append("model", GROQ_TRANSCRICAO_MODELO);
+  // Fixar "pt" melhora precisão/velocidade e garante a transcrição em português.
+  form.append("language", "pt");
+  form.append("response_format", "verbose_json");
+  form.append("temperature", "0");
+
+  let resp: Response;
+  try {
+    resp = await fetch(GROQ_TRANSCRICAO_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` }, // sem Content-Type: o fetch monta o multipart com o boundary
+      body: form,
+      signal: AbortSignal.timeout(GROQ_TRANSCRICAO_TIMEOUT_MS),
+    });
+  } catch (err: any) {
+    const timeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+    console.error(`[transcricao][groq] ${timeout ? `timeout (${GROQ_TRANSCRICAO_TIMEOUT_MS / 1000}s)` : "falha de rede"}:`, err?.message || err);
+    throw new ErroTranscricao(timeout ? 504 : 502, timeout ? "O serviço de transcrição demorou demais para responder." : "Não foi possível falar com o serviço de transcrição.", true);
+  }
+
+  if (!resp.ok) {
+    throw groqErroTranscricao(resp.status, await resp.text().catch(() => ""));
+  }
+
+  let json: any;
+  try {
+    json = await resp.json();
+  } catch {
+    console.error("[transcricao][groq] resposta 200 sem JSON válido");
+    throw new ErroTranscricao(502, "Resposta inválida do serviço de transcrição.", true);
+  }
+
+  const texto = String(json?.text || "").trim();
+  if (!texto || groqSemFala(json?.segments)) {
+    console.warn(`[transcricao][groq] sem fala identificável (${buffer.length} bytes, ${ext})`);
+    throw new ErroTranscricao(422, "Não foi possível identificar fala neste áudio.");
+  }
+  return texto;
+}
+
 // --- JWT Auth helpers ---
 function signToken(payload: { id: string; email: string; isAdmin?: boolean }): string {
   return jwt.sign(payload, JWT_SECRET, { expiresIn: "7d" });
@@ -1246,6 +1357,28 @@ app.post("/api/gemini/extract-files", isAuthenticated, async (req, res) => {
   } catch (err: any) {
     console.error("Gemini extract-files error:", err?.message || err);
     res.status(500).json({ error: String(err?.message || err) });
+  }
+});
+
+// Transcrição de áudio (Groq/Whisper — mesma solução do CRM Rafa Arts).
+// Recebe a gravação em base64 e devolve SÓ o texto: { text }. A extração dos
+// campos do cadastro acontece no front, a partir do texto, como se o usuário
+// tivesse digitado. Sem GROQ_API_KEY no ambiente, responde o erro claro de
+// chave ausente — nunca finge uma transcrição.
+app.post("/api/transcrever-audio", isAuthenticated, async (req, res) => {
+  try {
+    const { base64, mimeType } = req.body || {};
+    if (!base64) return res.status(400).json({ error: "Nenhum áudio enviado" });
+    const buffer = Buffer.from(String(base64), "base64");
+    if (!buffer.length) return res.status(400).json({ error: "Nenhum áudio enviado" });
+    const text = await transcreverAudioGroq(buffer, mimeType || "audio/webm");
+    res.json({ text });
+  } catch (err: any) {
+    if (err instanceof ErroTranscricao) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error("Transcrever áudio error:", err?.message || err);
+    res.status(500).json({ error: "Erro interno ao transcrever o áudio." });
   }
 });
 
