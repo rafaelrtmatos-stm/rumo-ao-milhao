@@ -852,10 +852,13 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       mapaMarkerReferenceWidth,
       mapaImagemNaturalWidth,
       mapaImagemNaturalHeight,
+      mapaOriginalBackup,
     } = req.body;
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
     const existing = inMemoryEmpreendimentos.get(req.params.id) || {};
-    const isRecortado = mapaRecortado === true || (mapaCrop && mapaCrop.width > 0);
+    // CORTE NÃO-DESTRUTIVO: este endpoint NÃO apaga mais os campos do PDF quando o
+    // mapa é recortado (antes zerava mapaPdfOriginalBase64/mapaPdfUrl/nome/página,
+    // destruindo o original). O estado pré-corte viaja em mapaOriginalBackup.
     const updatedData = {
       ...existing,
       ...(mapaImagemUrl !== undefined ? { mapaImagemUrl } : {}),
@@ -870,7 +873,7 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       ...(mapaMarkerReferenceWidth !== undefined ? { mapaMarkerReferenceWidth } : {}),
       ...(mapaImagemNaturalWidth !== undefined ? { mapaImagemNaturalWidth } : {}),
       ...(mapaImagemNaturalHeight !== undefined ? { mapaImagemNaturalHeight } : {}),
-      ...(isRecortado ? { mapaPdfOriginalBase64: null, mapaPdfUrl: null, mapaPdfOriginalName: null, mapaPdfPagina: null } : {}),
+      ...(mapaOriginalBackup !== undefined ? { mapaOriginalBackup } : {}),
     };
     inMemoryEmpreendimentos.set(req.params.id, updatedData);
     saveEmpreendimentosToFile();

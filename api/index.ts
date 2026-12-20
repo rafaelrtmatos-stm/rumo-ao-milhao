@@ -779,10 +779,9 @@ app.put("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
         ...((!item.lotesInfo && prev.lotesInfo) ? { lotesInfo: prev.lotesInfo } : {}),
       };
       if (isRecortado) {
-        dataToSave.mapaPdfOriginalBase64 = null;
-        dataToSave.mapaPdfUrl = null;
-        dataToSave.mapaPdfOriginalName = null;
-        dataToSave.mapaPdfPagina = null;
+        // CORTE NÃO-DESTRUTIVO: NÃO apagar mais os campos do PDF ao recortar
+        // (antes zerava mapaPdfOriginalBase64/mapaPdfUrl/nome/página e o original
+        // se perdia). O estado pré-corte fica guardado em mapaOriginalBackup.
         dataToSave.mapaRecortado = true;
       }
     }
@@ -834,14 +833,46 @@ app.put("/api/empreendimentos/:id/lotes", isAuthenticated, async (req: any, res)
 app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { mapaImagemBase64 } = req.body;
+    const {
+      mapaImagemBase64,
+      mapaImagemUrl,
+      mapaPdfUrl,
+      mapaPdfOriginalBase64,
+      mapaPdfOriginalName,
+      mapaPdfPagina,
+      mapaRecortado,
+      mapaCrop,
+      mapaOrientacao,
+      mapaMarkerReferenceWidth,
+      mapaImagemNaturalWidth,
+      mapaImagemNaturalHeight,
+      mapaOriginalBackup,
+    } = req.body;
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
     const [existing] = await db
       .select()
       .from(empreendimentos)
       .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    const updatedData = { ...(existing.data as any), mapaImagemBase64: mapaImagemBase64 ?? null };
+    // CORTE NÃO-DESTRUTIVO: aplica só os campos enviados e NUNCA apaga os campos
+    // do PDF por causa de um recorte. mapaOriginalBackup guarda o estado pré-corte
+    // (imagem original + pontos originais) para reeditar/restaurar.
+    const updatedData = {
+      ...(existing.data as any),
+      ...(mapaImagemBase64 !== undefined ? { mapaImagemBase64: mapaImagemBase64 ?? null } : {}),
+      ...(mapaImagemUrl !== undefined ? { mapaImagemUrl } : {}),
+      ...(mapaPdfUrl !== undefined ? { mapaPdfUrl } : {}),
+      ...(mapaPdfOriginalBase64 !== undefined ? { mapaPdfOriginalBase64 } : {}),
+      ...(mapaPdfOriginalName !== undefined ? { mapaPdfOriginalName } : {}),
+      ...(mapaPdfPagina !== undefined ? { mapaPdfPagina } : {}),
+      ...(mapaRecortado !== undefined ? { mapaRecortado } : {}),
+      ...(mapaCrop !== undefined ? { mapaCrop } : {}),
+      ...(mapaOrientacao !== undefined ? { mapaOrientacao } : {}),
+      ...(mapaMarkerReferenceWidth !== undefined ? { mapaMarkerReferenceWidth } : {}),
+      ...(mapaImagemNaturalWidth !== undefined ? { mapaImagemNaturalWidth } : {}),
+      ...(mapaImagemNaturalHeight !== undefined ? { mapaImagemNaturalHeight } : {}),
+      ...(mapaOriginalBackup !== undefined ? { mapaOriginalBackup } : {}),
+    };
     await db.insert(empreendimentos).values({ id: req.params.id, userId: SHARED_USER, data: updatedData })
       .onConflictDoUpdate({ target: empreendimentos.id, set: { data: updatedData } });
     res.json({ ok: true });

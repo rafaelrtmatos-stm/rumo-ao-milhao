@@ -7,6 +7,12 @@ interface CropMapModalProps {
   onClose: () => void;
   imageUrl: string;
   existingPoints?: MapaPonto[];
+  // Quando o mapa já foi cortado e existe backup do original, o editor abre sobre a
+  // IMAGEM ORIGINAL com o corte atual pré-carregado (initialCrop), permitindo ampliar
+  // de volta até o tamanho original. Os pontos recebidos estão no espaço original.
+  initialCrop?: { x: number; y: number; width: number; height: number };
+  hasOriginalBackup?: boolean;
+  onRestoreOriginal?: () => Promise<void> | void;
   onConfirmCrop: (
     croppedBase64: string,
     updatedPoints: MapaPonto[],
@@ -20,18 +26,17 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
   onClose,
   imageUrl,
   existingPoints = [],
+  initialCrop,
+  hasOriginalBackup = false,
+  onRestoreOriginal,
   onConfirmCrop,
 }) => {
   // Margens de corte em porcentagem (0 a 100)
-  const [crop, setCrop] = useState<{ x: number; y: number; width: number; height: number }>({
-    x: 0,
-    y: 0,
-    width: 100,
-    height: 100,
-  });
+  const [crop, setCrop] = useState<{ x: number; y: number; width: number; height: number }>(
+    initialCrop || { x: 0, y: 0, width: 100, height: 100 }
+  );
 
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
-  const [adjustPoints, setAdjustPoints] = useState<boolean>(true);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [dragMode, setDragMode] = useState<string | null>(null);
 
@@ -85,8 +90,9 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
         const nw = img.naturalWidth || img.width || 1200;
         const nh = img.naturalHeight || img.height || 800;
         setNaturalSize({ width: nw, height: nh });
-        // Iniciar com área total
-        setCrop({ x: 0, y: 0, width: 100, height: 100 });
+        // Reeditar: pré-carrega o corte atual sobre a imagem original.
+        // Sem corte anterior: inicia com a área total.
+        setCrop(initialCrop || { x: 0, y: 0, width: 100, height: 100 });
       })
       .catch((err) => {
         console.warn("Erro ao carregar dimensões da imagem do mapa:", err);
@@ -95,7 +101,7 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [imageUrl, isOpen]);
+  }, [imageUrl, isOpen, initialCrop]);
 
   // Recalcular tamanho exato exibido da imagem no viewport para eliminar qualquer letterbox
   useEffect(() => {
@@ -232,20 +238,20 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
         canvas.toBlob((b) => resolve(b), "image/webp", 0.95);
       });
 
-      // Se solicitado, ajustar posições das bolinhas para o novo enquadramento
-      let updatedPoints = [...existingPoints];
-      if (adjustPoints && existingPoints.length > 0) {
-        updatedPoints = existingPoints.map((p) => {
-          const newXPct = ((p.xPercent - crop.x) / crop.width) * 100;
-          const newYPct = ((p.yPercent - crop.y) / crop.height) * 100;
-          return {
-            ...p,
-            xPercent: Number(newXPct.toFixed(4)),
-            yPercent: Number(newYPct.toFixed(4)),
-            atualizadoEm: new Date().toISOString(),
-          };
-        });
-      }
+      // Ajuste das bolinhas é OBRIGATÓRIO e sempre ativo: sem remapear, as bolinhas
+      // sairiam dos lotes na imagem cortada (era a causa da "desordem" relatada).
+      // novoX = (x − corteX) / corteLargura × 100 (idem no Y). Pontos fora da área
+      // cortada são mantidos com a coordenada remapeada (fora de 0–100), nunca apagados.
+      const updatedPoints = existingPoints.map((p) => {
+        const newXPct = ((p.xPercent - crop.x) / crop.width) * 100;
+        const newYPct = ((p.yPercent - crop.y) / crop.height) * 100;
+        return {
+          ...p,
+          xPercent: Number(newXPct.toFixed(4)),
+          yPercent: Number(newYPct.toFixed(4)),
+          atualizadoEm: new Date().toISOString(),
+        };
+      });
 
       await onConfirmCrop(croppedBase64, updatedPoints, crop, croppedBlob);
       onClose();
@@ -274,7 +280,9 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                 Recortar / Enquadrar Mapa
               </h3>
               <p className="text-[11px] text-slate-400 font-medium">
-                Selecione a área útil do mapa para remover bordas indesejadas
+                {initialCrop
+                  ? "Editando o corte sobre a imagem ORIGINAL — amplie a caixa para voltar ao tamanho que era"
+                  : "Selecione a área útil do mapa para remover bordas indesejadas"}
               </p>
             </div>
           </div>
@@ -461,21 +469,13 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                     {pointsOutside > 0 && (
                       <div className="flex items-start gap-1.5 p-2 bg-amber-50 rounded-xl text-amber-800 text-[11px] font-bold">
                         <AlertTriangle size={14} className="flex-shrink-0 text-amber-600 mt-0.5" />
-                        <span>{pointsOutside} marcador(es) ficarão fora da área recortada.</span>
+                        <span>{pointsOutside} marcador(es) ficarão fora da área recortada. Eles NÃO são apagados: continuam salvos e voltam ao lugar ao reeditar ou restaurar o corte.</span>
                       </div>
                     )}
 
-                    <label className="flex items-center gap-2 cursor-pointer pt-1 border-t border-slate-200/60">
-                      <input
-                        type="checkbox"
-                        checked={adjustPoints}
-                        onChange={(e) => setAdjustPoints(e.target.checked)}
-                        className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
-                      />
-                      <span className="text-[11px] font-bold text-slate-700 leading-tight">
-                        Ajustar posições das bolinhas para o novo enquadramento
-                      </span>
-                    </label>
+                    <p className="pt-1 border-t border-slate-200/60 text-[11px] font-bold text-slate-600 leading-tight">
+                      As bolinhas são ajustadas automaticamente para o novo enquadramento — cada uma continua no seu lote.
+                    </p>
                   </div>
                 </div>
               )}
@@ -602,6 +602,26 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
 
             {/* Ações */}
             <div className="space-y-2 pt-3 border-t border-slate-100">
+              {hasOriginalBackup && onRestoreOriginal && (
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={async () => {
+                    if (!window.confirm("Restaurar o mapa ao tamanho original? O corte atual será desfeito e as bolinhas voltam às posições originais.")) return;
+                    setIsProcessing(true);
+                    try {
+                      await onRestoreOriginal();
+                      onClose();
+                    } finally {
+                      setIsProcessing(false);
+                    }
+                  }}
+                  className="w-full py-2.5 px-4 bg-red-50 hover:bg-red-100 text-red-700 font-black text-xs rounded-2xl transition-all border border-red-200 flex items-center justify-center gap-2"
+                >
+                  <RotateCcw size={15} />
+                  <span>Restaurar tamanho original</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleConfirm}
