@@ -2030,9 +2030,11 @@ const Sidebar = ({
     const hidden = (typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('hiddenMenuItems') || '[]') : []) as string[];
     const order = (typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('menuOrder') || '[]') : []) as string[];
     let items = isAdmin ? allMenuItems : allMenuItems.filter(item => userPermissions?.[item.id] !== false);
-    // Modo Lite: oculta abas complexas e foca apenas no essencial (Empreendimentos/Mapa, Vendas, Clientes e Início)
+    // Modo Lite: oculta abas complexas e foca no essencial (Empreendimentos/Mapa,
+    // Vendas, Clientes e Início) + Contratos e Monitoramento SÓ no menu lateral
+    // (pedido do Rafael em 20/12/2026: sem cartões deles na tela inicial do lite).
     if (tipoVisualizacao === "lite") {
-      const liteAllowed = ["empreendimentos", "vendas", "clientes", "inicio"];
+      const liteAllowed = ["empreendimentos", "vendas", "clientes", "inicio", "contratos", "monitoramento"];
       items = items.filter(item => liteAllowed.includes(item.id));
     }
     // Remover ocultos
@@ -29293,6 +29295,20 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     dbService.upsertVenda(venda).catch(console.error);
   };
 
+  // Selo do Monitoramento na grade de atalhos do Início — mesma fonte do
+  // menu lateral (estado local do módulo, via localStorage + "mon-alertas").
+  const [monPendentesInicio, setMonPendentesInicio] = React.useState<number>(() => contarAlertasPendentes());
+  React.useEffect(() => {
+    const atualizar = () => setMonPendentesInicio(contarAlertasPendentes());
+    atualizar();
+    window.addEventListener("mon-alertas", atualizar);
+    window.addEventListener("storage", atualizar);
+    return () => {
+      window.removeEventListener("mon-alertas", atualizar);
+      window.removeEventListener("storage", atualizar);
+    };
+  }, [section]);
+
   // States do card PIX estático na aba Início — devem ficar no nível do componente
   const [pixStaticQR, setPixStaticQR] = React.useState<string>('');
   const [pixCarregando, setPixCarregando] = React.useState(false);
@@ -29321,19 +29337,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       case "inicio":
         return (
           <div className="p-6 sm:p-10 max-w-2xl mx-auto space-y-6">
-            {/* Logo */}
-            <div className="text-center space-y-3">
-              <div className="flex justify-center">
-                <div className="w-20 h-20 rounded-3xl bg-[#1a4a1a] flex items-center justify-center shadow-xl">
-                  <img src="/icon-192x192.png" alt="RA1M" className="w-14 h-14 rounded-2xl" />
-                </div>
-              </div>
-              <h1 className="text-3xl font-display font-bold text-[#1a4a1a] italic">Rumo ao Milhão</h1>
-              <p className="text-slate-400 text-sm">Sistema Imobiliário</p>
-            </div>
-
-            {/* Botões principais */}
-            <div className="grid grid-cols-3 gap-3">
+            {/* Grade única de atalhos — botões verdes padronizados */}
+            <div className="grid grid-cols-3 gap-3 [grid-auto-rows:1fr]">
               {[
                 {
                   label: "Dashboard", section: "dashboard",
@@ -29386,6 +29391,19 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                   )
                 },
                 {
+                  label: "Monitoramento", section: "monitoramento", badge: monPendentesInicio,
+                  icon: (
+                    <svg viewBox="0 0 48 48" fill="none" className="w-9 h-9">
+                      <circle cx="24" cy="24" r="19" stroke="white" strokeWidth="2.5" strokeOpacity=".45"/>
+                      <circle cx="24" cy="24" r="12.5" stroke="white" strokeWidth="2.5" strokeOpacity=".7"/>
+                      <circle cx="24" cy="24" r="6" stroke="white" strokeWidth="2.5" strokeOpacity=".9"/>
+                      <path d="M24 24L38 10" stroke="white" strokeWidth="3" strokeLinecap="round"/>
+                      <circle cx="24" cy="24" r="2.6" fill="white"/>
+                      <circle cx="33.5" cy="29.5" r="2.4" fill="white" fillOpacity=".95"/>
+                    </svg>
+                  )
+                },
+                {
                   label: "Clientes", section: "clientes",
                   icon: (
                     <svg viewBox="0 0 48 48" fill="none" className="w-9 h-9">
@@ -29417,12 +29435,28 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                     </svg>
                   )
                 },
+                {
+                  label: "Recibo", section: "recibo_avulso" as any,
+                  icon: (
+                    <svg viewBox="0 0 48 48" fill="none" className="w-9 h-9">
+                      <path d="M12 4h24v40l-4-2.7-4 2.7-4-2.7-4 2.7-4-2.7L12 44z" fill="white" fillOpacity=".2" stroke="white" strokeWidth="2.5" strokeLinejoin="round"/>
+                      <path d="M18 13h12M18 20h12M18 27h8" stroke="white" strokeWidth="2.5" strokeLinecap="round"/>
+                      <path d="M31.5 36.5l2.5 2.5 5-5.5" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
+                    </svg>
+                  )
+                },
               ].map(item => (
                 <button key={item.section} onClick={() => {
                   if (item.section === 'pix_modal') { setShowPixModal(true); return; }
+                  if (item.section === 'recibo_avulso') { setShowReciboAvulso(true); return; }
                   setSection(item.section as Section); try { localStorage.setItem('lastSection', item.section); } catch {};
                 }}
-                  className="flex flex-col items-center gap-2.5 p-4 rounded-3xl bg-[#1a4a1a] hover:bg-[#245424] active:scale-95 transition-all shadow-lg group">
+                  className="relative flex flex-col items-center gap-2.5 p-4 rounded-3xl bg-[#1a4a1a] hover:bg-[#245424] active:scale-95 transition-all shadow-lg group">
+                  {(item as any).badge > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-red-600 text-white text-[11px] font-black flex items-center justify-center shadow-md ring-2 ring-white z-10">
+                      {(item as any).badge}
+                    </span>
+                  )}
                   <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center group-hover:bg-white/15 transition-colors">
                     {item.icon}
                   </div>
@@ -29431,56 +29465,12 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               ))}
             </div>
 
-            {/* Cartões de atalho do modo Simples — Contratos e Monitoramento
-                não têm item de menu no lite; é por aqui que se entra neles. */}
-            <button
-              onClick={() => {
-                setSection("contratos");
-                try { localStorage.setItem('lastSection', 'contratos'); } catch {};
-              }}
-              className="w-full flex items-center gap-3 p-4 bg-white rounded-2xl shadow-sm border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/50 transition-all active:scale-95 text-left">
-              <div className="w-10 h-10 rounded-xl bg-[#1a4a1a] flex items-center justify-center flex-shrink-0">
-                <FileText size={18} color="white" />
-              </div>
-              <div className="min-w-0">
-                <p className="font-black text-slate-800 text-sm">
-                  Contratos
-                </p>
-                <p className="text-xs text-slate-400">
-                  Gerar, assinar e acompanhar os contratos das vendas
-                </p>
-              </div>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" className="ml-auto shrink-0"><path d="M9 18l6-6-6-6"/></svg>
-            </button>
-
-            {/* Cartão do Monitoramento — no modo Simples é por aqui que se
-                entra na aba (lá não há item de menu). */}
-            <button
-              onClick={() => {
-                setSection("monitoramento");
-                try { localStorage.setItem('lastSection', 'monitoramento'); } catch {};
-              }}
-              className="w-full flex items-center gap-3 p-4 bg-white rounded-2xl shadow-sm border border-slate-100 hover:border-red-200 hover:bg-red-50/50 transition-all active:scale-95 text-left">
-              <div className="w-10 h-10 rounded-xl bg-red-600 flex items-center justify-center flex-shrink-0">
-                <Radar size={18} color="white" />
-              </div>
-              <div className="min-w-0">
-                <p className="font-black text-slate-800 text-sm flex items-center gap-2">
-                  Monitoramento de lotes
-                  {contarAlertasPendentes() > 0 && (
-                    <span className="min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-black flex items-center justify-center">
-                      {contarAlertasPendentes()}
-                    </span>
-                  )}
-                </p>
-                <p className="text-xs text-slate-400">
-                  {contarAlertasPendentes() > 0
-                    ? `${contarAlertasPendentes()} alertas pendentes — duplicidades para conferir`
-                    : "Marcações dos grupos conferidas contra o mapa oficial"}
-                </p>
-              </div>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" className="ml-auto shrink-0"><path d="M9 18l6-6-6-6"/></svg>
-            </button>
+            {/* Área de atalhos padronizada (Rafael, 20/12/2026): TODOS os
+                atalhos do Início vivem na grade única de botões verdes acima —
+                Dashboard, Nova Venda, Mapa, Contratos, Monitoramento (com o
+                selo de alertas), Clientes, PIX e Recibo. Sem cartões grandes
+                duplicados. O menu lateral é outra coisa e não muda: no modo
+                Simples, Contratos e Monitoramento também estão lá. */}
 
             {/* Resumo */}
             <div className="grid grid-cols-3 gap-3">
@@ -29496,19 +29486,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               ))}
             </div>
 
-            {/* Botão Recibo Avulso */}
-            <button
-              onClick={() => setShowReciboAvulso(true)}
-              className="w-full flex items-center gap-3 p-4 bg-white rounded-2xl shadow-sm border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50 transition-all active:scale-95">
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center flex-shrink-0">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-              </div>
-              <div className="text-left">
-                <p className="font-black text-slate-800 text-sm">Gerar Recibo Avulso</p>
-                <p className="text-xs text-slate-400">Sem precisar de venda cadastrada</p>
-              </div>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" className="ml-auto"><path d="M9 18l6-6-6-6"/></svg>
-            </button>
+            {/* Gerar Recibo Avulso NÃO tem mais cartão grande nesta tela:
+                virou o botão "Recibo" na grade padronizada de atalhos acima
+                (padronização pedida pelo Rafael em 20/12/2026). */}
 
             {/* Card PIX da empresa */}
             {(config as any).chavePix && (() => {
