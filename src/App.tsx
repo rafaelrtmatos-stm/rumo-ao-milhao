@@ -19913,8 +19913,9 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
   };
 
-  // Normaliza a saída do Gemini (extract-files / extract-audio) para o
-  // formato do parseFicha, que é o que applyDataToState consome.
+  // Normaliza a saída do Gemini (extract-files, da foto) para o formato do
+  // parseFicha, que é o que applyDataToState consome. (O áudio não passa por
+  // aqui: ele é transcrito pra texto e segue o fluxo normal da conversa.)
   const normalizarDadosChat = (d: Record<string, any>): Record<string, any> => {
     const out: Record<string, any> = {};
     const put = (k: string, v: any) => { if (v !== undefined && v !== null && v !== "") out[k] = v; };
@@ -20074,9 +20075,9 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     return { parsed: parseFicha(t) };
   };
 
-  const enviarMensagemChat = (textoBruto?: string) => {
+  const enviarMensagemChat = (textoBruto?: string, forcar = false) => {
     const texto = (textoBruto ?? chatInput).trim();
-    if (!texto || chatProcessando) return;
+    if (!texto || (chatProcessando && !forcar)) return;
     chatPush("usuario", texto);
     if (textoBruto === undefined) setChatInput("");
     const res = interpretarTextoChat(texto, chatDados);
@@ -20148,20 +20149,23 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
   };
 
+  // Áudio = só transcrição (Groq/Whisper, igual ao CRM Rafa Arts): o texto
+  // transcrito entra na conversa como a mensagem do usuário — visível e
+  // corrigível — e o fluxo normal (interpretarTextoChat) extrai os campos
+  // dele, exatamente como se ele tivesse digitado. Nenhum "áudio" é enviado
+  // como mensagem e nenhuma extração acontece direto do som.
   const processarAudioChat = async (blob: Blob) => {
     setChatProcessando(true);
     try {
-      const r = await geminiService.extractFromAudio(blob);
-      if (r?.transcricao) chatPush("usuario", `🎤 "${r.transcricao}"`);
-      const { rotulos, next } = aplicarDadosChat(chatDados, normalizarDadosChat(r?.dados || {}));
-      if (rotulos.length > 0) {
-        chatPush("sistema", `Ouvi o áudio e preenchi: ${rotulos.join(", ")}.`);
-        perguntarProximoChat(next);
-      } else {
-        chatPush("sistema", "Ouvi o áudio, mas não identifiquei dados do cadastro nele. Pode repetir ou digitar a resposta.");
+      const texto = (await geminiService.transcribeAudio(blob)).trim();
+      if (!texto) {
+        chatPush("sistema", "Não consegui identificar fala nesse áudio. Pode repetir ou digitar a resposta.");
+        return;
       }
+      setChatProcessando(false);
+      enviarMensagemChat(texto, true);
     } catch (err: any) {
-      chatPush("sistema", `Não consegui processar o áudio (${err?.message || "serviço indisponível"}). Pode digitar a resposta aqui.`);
+      chatPush("sistema", `Não consegui transcrever o áudio (${err?.message || "serviço indisponível"}). Pode digitar a resposta aqui.`);
     } finally {
       setChatProcessando(false);
     }
@@ -20174,7 +20178,10 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const tipos = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
+      // Mesmos tipos preferidos do gravador do CRM: OGG/Opus onde o navegador
+      // deixa (Chrome/Android/Firefox); no Safari do iPhone sai MP4/AAC —
+      // a Groq aceita os dois.
+      const tipos = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/mp4", "audio/webm"];
       const mime = tipos.find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) || "";
       const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
       audioChunksRef.current = [];
