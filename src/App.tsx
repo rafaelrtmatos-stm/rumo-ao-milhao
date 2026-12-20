@@ -2030,9 +2030,11 @@ const Sidebar = ({
     const hidden = (typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('hiddenMenuItems') || '[]') : []) as string[];
     const order = (typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('menuOrder') || '[]') : []) as string[];
     let items = isAdmin ? allMenuItems : allMenuItems.filter(item => userPermissions?.[item.id] !== false);
-    // Modo Lite: oculta abas complexas e foca apenas no essencial (Empreendimentos/Mapa, Vendas, Clientes e Início)
+    // Modo Lite: oculta abas complexas e foca no essencial (Empreendimentos/Mapa,
+    // Vendas, Clientes e Início) + Contratos e Monitoramento SÓ no menu lateral
+    // (pedido do Rafael em 20/12/2026: sem cartões deles na tela inicial do lite).
     if (tipoVisualizacao === "lite") {
-      const liteAllowed = ["empreendimentos", "vendas", "clientes", "inicio"];
+      const liteAllowed = ["empreendimentos", "vendas", "clientes", "inicio", "contratos", "monitoramento"];
       items = items.filter(item => liteAllowed.includes(item.id));
     }
     // Remover ocultos
@@ -29431,56 +29433,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               ))}
             </div>
 
-            {/* Cartões de atalho do modo Simples — Contratos e Monitoramento
-                não têm item de menu no lite; é por aqui que se entra neles. */}
-            <button
-              onClick={() => {
-                setSection("contratos");
-                try { localStorage.setItem('lastSection', 'contratos'); } catch {};
-              }}
-              className="w-full flex items-center gap-3 p-4 bg-white rounded-2xl shadow-sm border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/50 transition-all active:scale-95 text-left">
-              <div className="w-10 h-10 rounded-xl bg-[#1a4a1a] flex items-center justify-center flex-shrink-0">
-                <FileText size={18} color="white" />
-              </div>
-              <div className="min-w-0">
-                <p className="font-black text-slate-800 text-sm">
-                  Contratos
-                </p>
-                <p className="text-xs text-slate-400">
-                  Gerar, assinar e acompanhar os contratos das vendas
-                </p>
-              </div>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" className="ml-auto shrink-0"><path d="M9 18l6-6-6-6"/></svg>
-            </button>
-
-            {/* Cartão do Monitoramento — no modo Simples é por aqui que se
-                entra na aba (lá não há item de menu). */}
-            <button
-              onClick={() => {
-                setSection("monitoramento");
-                try { localStorage.setItem('lastSection', 'monitoramento'); } catch {};
-              }}
-              className="w-full flex items-center gap-3 p-4 bg-white rounded-2xl shadow-sm border border-slate-100 hover:border-red-200 hover:bg-red-50/50 transition-all active:scale-95 text-left">
-              <div className="w-10 h-10 rounded-xl bg-red-600 flex items-center justify-center flex-shrink-0">
-                <Radar size={18} color="white" />
-              </div>
-              <div className="min-w-0">
-                <p className="font-black text-slate-800 text-sm flex items-center gap-2">
-                  Monitoramento de lotes
-                  {contarAlertasPendentes() > 0 && (
-                    <span className="min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-black flex items-center justify-center">
-                      {contarAlertasPendentes()}
-                    </span>
-                  )}
-                </p>
-                <p className="text-xs text-slate-400">
-                  {contarAlertasPendentes() > 0
-                    ? `${contarAlertasPendentes()} alertas pendentes — duplicidades para conferir`
-                    : "Marcações dos grupos conferidas contra o mapa oficial"}
-                </p>
-              </div>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" className="ml-auto shrink-0"><path d="M9 18l6-6-6-6"/></svg>
-            </button>
+            {/* Contratos e Monitoramento NÃO têm cartão nesta tela: no modo
+                Simples eles ficam só no menu lateral (pedido do Rafael em
+                20/12/2026, revertendo os cartões de atalho de 19/12). */}
 
             {/* Resumo */}
             <div className="grid grid-cols-3 gap-3">
