@@ -1,12 +1,18 @@
+import { authFetch } from "./lib/authFetch";
+
 async function apiFetch(path: string, body: object): Promise<any> {
-  const res = await fetch(path, {
+  // IMPORTANTE: usar authFetch (e não fetch puro). As rotas /api/gemini/* e
+  // /api/transcrever-audio exigem o JWT do login (Authorization: Bearer) —
+  // na Vercel não há sessão Express entre instâncias, então sem o header o
+  // servidor responde 401 "Unauthorized" mesmo com o usuário logado (era o
+  // "Erro 401" ao enviar foto no Cadastro por Conversa).
+  const res = await authFetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error || `Erro ${res.status}`);
+    throw new Error(err?.error || err?.message || `Erro ${res.status}`);
   }
   const data = await res.json();
   if (data?.error) throw new Error(data.error);
