@@ -147,6 +147,24 @@ export const geminiService = {
     return result;
   },
 
+  // Áudio: envia a gravação para /api/gemini/extract-audio, que transcreve e
+  // extrai os dados do cadastro. Retorna { transcricao, dados }.
+  // Se a rota/chave não estiver disponível, apiFetch lança erro — quem chama
+  // deve mostrar o erro ao usuário (nunca fingir que ouviu o áudio).
+  async extractFromAudio(audioBlob: Blob): Promise<{ transcricao?: string; dados?: Record<string, any> }> {
+    const base64 = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve((reader.result as string).split(',')[1]);
+      reader.readAsDataURL(audioBlob);
+    });
+    const result = await apiFetch('/api/gemini/extract-audio', {
+      base64,
+      mimeType: audioBlob.type || 'audio/webm',
+    });
+    console.log('Gemini extract-audio retornou:', result);
+    return result || {};
+  },
+
   async extractSaleData(rawText: string) {
     try {
       const result = await apiFetch('/api/gemini/extract-sale', { rawText });

@@ -89,6 +89,12 @@ import {
   ExternalLink,
   GitMerge,
   Maximize2,
+  MessageCircle,
+  Mic,
+  Camera,
+  Send,
+  Lock,
+  Square,
   Image as ImageIcon,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -128,7 +134,8 @@ import PickLocationMap from "./components/PickLocationMap";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY } from "./lib/mapaPaesTiles";
-import LoadingScreen from "./components/LoadingScreen";
+import { formatarTamanhoLote } from "./lib/tamanhoLote";
+// (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
 import ReservaPublica from "./components/ReservaPublica";
 import { CropMapModal } from "./components/CropMapModal";
 import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from "./components/MapaLeafletViewer";
@@ -4283,6 +4290,17 @@ const LotDashboard = ({
     if (globalFullscreen) { void entrarTelaCheiaPaisagem(chegarFsRef.current); }
     else { sairTelaCheiaPaisagem(chegarFsRef.current); }
   }, [globalFullscreen]);
+  // Enquanto uma camada própria de tela cheia está aberta (mapa do motor
+  // antigo ou aba Chegar), o chrome do app se esconde via classe no body
+  // (regra em index.css): essas camadas vivem dentro da árvore da seção,
+  // presas num contexto de empilhamento, e o cabeçalho/barra pintavam por
+  // cima delas cobrindo a barra do topo — o ✕ Fechar não era tocável
+  // (diagnóstico 20/12/2026). Com o chrome escondido, a camada é a tela.
+  useEffect(() => {
+    const ativo = mapFullscreen || globalFullscreen;
+    document.body.classList.toggle("app-mapa-fs-ativo", ativo);
+    return () => { document.body.classList.remove("app-mapa-fs-ativo"); };
+  }, [mapFullscreen, globalFullscreen]);
   const [abLoteQuadraFiltro, setAbLoteQuadraFiltro] = useState("todas");
   const [abLoteStatusFiltro, setAbLoteStatusFiltro] = useState<string[]>([]);
   const [abLoteOrdem, setAbLoteOrdem] = useState("numero");
@@ -5739,10 +5757,11 @@ const LotDashboard = ({
       size = diametroDerivadoMapa(mapaPontos, aspectoHW) * (mapWAtual || 794);
     }
     const font = Math.max(5, Math.round(size * 0.40));
-    // Anel = 25% do diâmetro, sempre: sem arredondamento, sem piso e sem
+    // Anel = 10% do diâmetro, sempre: sem arredondamento, sem piso e sem
     // fator solto por ponto de uso (era isso que fazia o contorno
-    // "ficar fino, ficar grosso" conforme o zoom).
-    const border = size * 0.25;
+    // "ficar fino, ficar grosso" conforme o zoom). Percentual escolhido
+    // pelo Rafael em 20/12/2026 (comparação 25/15/10; antes era 25%).
+    const border = size * 0.10;
     return { size, font, border };
   };
 
@@ -9775,7 +9794,7 @@ const LotDashboard = ({
           </div>
         {mapFullscreen && (
           <div ref={mapFsRootRef} className="fixed inset-0 z-[99999] bg-slate-950 overflow-hidden select-none">
-            <div className="absolute top-3 left-3 right-3 z-[100000] flex items-center justify-between gap-2 pointer-events-auto">
+            <div className="absolute top-3 left-3 right-3 z-[100000] flex items-center justify-between gap-2 pointer-events-auto" style={{ top: "calc(0.75rem + env(safe-area-inset-top, 0px))", left: "calc(0.75rem + env(safe-area-inset-left, 0px))", right: "calc(0.75rem + env(safe-area-inset-right, 0px))" }}>
               <div className="rounded-2xl bg-slate-900/85 backdrop-blur-md px-3.5 py-2 shadow-xl border border-white/10 text-white flex items-center gap-3">
                 <div>
                   <p className="text-[11px] font-black uppercase tracking-wider text-emerald-400 leading-tight">{localDev.nome || "Mapa do Empreendimento"}</p>
@@ -9958,7 +9977,7 @@ const LotDashboard = ({
 
               {/* Legenda de faixas de preço flutuante em tela cheia (quando em modo preços) */}
               {(mode === "precos" || downloadTipoAba === "precos") && faixasPrecoGlobal.length > 0 && (
-                <div className="absolute bottom-6 left-5 z-[100001] max-w-[calc(100vw-120px)] sm:max-w-xl bg-slate-900/90 backdrop-blur-md p-3 rounded-2xl border border-white/10 shadow-2xl pointer-events-auto flex flex-wrap gap-2 items-center">
+                <div className="absolute bottom-6 left-5 z-[100001] max-w-[calc(100vw-120px)] sm:max-w-xl bg-slate-900/90 backdrop-blur-md p-3 rounded-2xl border border-white/10 shadow-2xl pointer-events-auto flex flex-wrap gap-2 items-center" style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))", left: "calc(1.25rem + env(safe-area-inset-left, 0px))" }}>
                   <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-slate-300 mr-1">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
                     <span>Faixas de Preço:</span>
@@ -9973,7 +9992,7 @@ const LotDashboard = ({
               )}
 
               {/* Controles flutuantes de zoom e ajuste em tela cheia */}
-              <div className="absolute bottom-6 right-5 z-[100001] flex flex-col gap-2 pointer-events-auto">
+              <div className="absolute bottom-6 right-5 z-[100001] flex flex-col gap-2 pointer-events-auto" style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))", right: "calc(1.25rem + env(safe-area-inset-right, 0px))" }}>
                 <button
                   type="button"
                   onClick={(ev) => { ev.stopPropagation(); setDownloadModalAberto(true); }}
@@ -10098,6 +10117,7 @@ const LotDashboard = ({
     const ponto = selectedPoint;
     const venda = ponto.venda || vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
     const temVenda = !!(ponto.vendaId || venda);
+    const tamanhoLote = formatarTamanhoLote(localDev.lotesInfo?.[getLotInfoKey(ponto.quadra, ponto.lote)]);
     return (
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-slate-900/30 flex items-center justify-center p-4 z-[10050]">
         <div className="bg-white rounded-3xl shadow-2xl p-6 w-full max-w-sm space-y-4">
@@ -10114,6 +10134,11 @@ const LotDashboard = ({
           <div>
             <h4 className="font-display font-bold text-slate-800 text-lg">Quadra {ponto.quadra} · Lote {ponto.lote}</h4>
             <p className="text-sm text-slate-500">{getMapaStatusLabel(ponto.status, temVenda)}</p>
+            {tamanhoLote && (
+              <p className="text-sm text-slate-500 mt-1">
+                Tamanho: <strong className="text-slate-700">{tamanhoLote}</strong>
+              </p>
+            )}
             {ponto.observacao && <p className="text-sm text-slate-500 mt-1">Obs.: {ponto.observacao}</p>}
           </div>
 
@@ -10511,9 +10536,9 @@ const LotDashboard = ({
     const lngStr = lng ? `${Math.abs(lng).toFixed(4)}° ${lng < 0 ? 'W' : 'E'}` : '–';
 
     if (globalFullscreen) return (
-      <div ref={chegarFsRef} style={{position:'fixed', inset:0, zIndex:9999, background:'black', display:'flex', flexDirection:'column'}}>
+      <div ref={chegarFsRef} className="fixed inset-0" style={{position:'fixed', inset:0, zIndex:9999, background:'black', display:'flex', flexDirection:'column'}}>
         {/* Barra topo fullscreen */}
-        <div style={{position:'absolute', top:12, left:12, right:12, zIndex:10000, display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, pointerEvents:'auto'}}>
+        <div style={{position:'absolute', top:'calc(12px + env(safe-area-inset-top, 0px))', left:'calc(12px + env(safe-area-inset-left, 0px))', right:'calc(12px + env(safe-area-inset-right, 0px))', zIndex:10000, display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, pointerEvents:'auto'}}>
           <div style={{background:'rgba(255,255,255,0.92)', backdropFilter:'blur(8px)', borderRadius:14, padding:'8px 14px', boxShadow:'0 4px 20px rgba(0,0,0,0.2)'}}>
             <p style={{fontSize:11, fontWeight:900, color:'#1a4a1a', margin:0}}>{fmtEmp(String(localDev.nome||''))}</p>
             <p style={{fontSize:9, color:'#94a3b8', margin:0}}>{latStr}, {lngStr}</p>
@@ -11081,6 +11106,7 @@ const LotDashboard = ({
       const precoSel = selectedPoint ? getPrecoInfoDoLote(selectedPoint.quadra, selectedPoint.lote, selectedPoint) : null;
       const vendaSel = selectedPoint ? (selectedPoint.venda || vendaDoLote(selectedPoint.quadra, selectedPoint.lote)) : null;
       const statusSel = vendaSel ? "indisponivel" : (selectedPoint?.status || "disponivel");
+      const tamanhoSel = selectedPoint ? formatarTamanhoLote(localDev.lotesInfo?.[getLotInfoKey(selectedPoint.quadra, selectedPoint.lote)]) : null;
 
       return (
         <div className="app-map-overlay fixed inset-0 z-[500] flex flex-col overflow-hidden bg-slate-100 font-sans select-none">
@@ -11367,6 +11393,11 @@ const LotDashboard = ({
                       <span className="text-[11px] text-slate-400 italic">· {selectedPoint.observacao}</span>
                     )}
                   </div>
+                  {tamanhoSel && (
+                    <p className="text-[11px] font-semibold text-slate-600 mt-1">
+                      Tamanho: <strong className="text-slate-800">{tamanhoSel}</strong>
+                    </p>
+                  )}
                 </div>
 
                 <button
@@ -18876,6 +18907,7 @@ const VendasSection = ({
   onMergeClients,
   isOnline = true,
   appConfig = {},
+  currentUserName = "",
 }: {
   developments: Empreendimento[];
   sales?: Venda[];
@@ -18891,7 +18923,11 @@ const VendasSection = ({
   onMergeClients?: (masterId: string, duplicateIds: string[]) => void;
   appConfig?: any;
   isOnline?: boolean;
+  currentUserName?: string;
 }) => {
+  // Vendedor da venda = usuário logado (automático e travado) — desenho
+  // aprovado pelo Rafael em 20/12/2026 para a Nova Venda/conversa.
+  const vendedorLogado = (currentUserName || "").trim();
   const [clientData, setClientData] = useState<Partial<Cliente>>({
     nome: "",
     nacionalidade: "Brasileira",
@@ -18932,7 +18968,7 @@ const VendasSection = ({
     valorEntrada: undefined,
     quantidadeParcelas: undefined,
     dataVencimento: defaultVencimento(),
-    vendedor: "",
+    vendedor: currentUserName || "",
     valorParcela: 0,
     custo: 0,
     comissao: 0,
@@ -18957,10 +18993,8 @@ const VendasSection = ({
   const [showMergeModal, setShowMergeModal] = useState(false);
   const [mergeTargetId, setMergeTargetId] = useState<string>("");
   const [hasDraft, setHasDraft] = useState(() => !!localStorage.getItem('venda_rascunho'));
-  const [showColarFicha, setShowColarFicha] = useState(false);
-  const [fichaText, setFichaText] = useState("");
-  const [fichaFilled, setFichaFilled] = useState<string[]>([]);
-  const [fichaSuccess, setFichaSuccess] = useState(false);
+  // (Estados do antigo modal "Colar Ficha" removidos — substituído pelo
+  // Cadastro por Conversa, logo abaixo.)
 
   const handleSalvarNovoDev = () => {
     if (!novoDevData.nome) { alert("Informe o nome do empreendimento."); return; }
@@ -19266,9 +19300,10 @@ const VendasSection = ({
     setTimeout(() => runExtraction(pastedText), 80);
   };
 
-  const handleCopySummary = () => {
-    if (!lastSavedVenda) return;
-
+  // Monta o resumo no formato fixo do cadastro a partir de uma venda salva.
+  // Usado pelo botão "Copiar Resumo" e pela cópia automática ao concluir
+  // a venda pela conversa (desenho aprovado em 20/12/2026).
+  const buildResumoCadastro = (vendaResumo: Venda): string => {
     const brl = (v: number) =>
       new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
 
@@ -19290,8 +19325,8 @@ const VendasSection = ({
     };
 
     // Extract day from dataVencimento
-    const diaVenc = lastSavedVenda.dataVencimento
-      ? new Date(lastSavedVenda.dataVencimento + "T12:00:00").getDate()
+    const diaVenc = vendaResumo.dataVencimento
+      ? new Date(vendaResumo.dataVencimento + "T12:00:00").getDate()
       : "";
 
     // Build phone line
@@ -19313,20 +19348,53 @@ CIDADE: ${(clientData.cidade || "").toUpperCase()}
 ESTADO: ${(clientData.estado || "").toUpperCase()}
 CEP: ${clientData.cep || ""}
 ${phoneLabel}
-LOTE: ${lastSavedVenda.numeroLote}
-QUADRA: ${lastSavedVenda.quadra}
-EMPREENDIMENTO: ${lastSavedVenda.empreendimentoNome.toUpperCase()}
-VALOR TOTAL: ${brl(lastSavedVenda.valorLote)}
-ENTRADA: ${brl(lastSavedVenda.valorEntrada)}
-${isMararuOuBelaVista(lastSavedVenda.empreendimentoNome)
-  ? (lastSavedVenda.quantidadeParcelas > 0 ? (lastSavedVenda.valorParcela > 0 ? `PLANO: ${lastSavedVenda.quantidadeParcelas}x de ${brl(lastSavedVenda.valorParcela)}` : `PLANO: ${lastSavedVenda.quantidadeParcelas}x`) : 'PAGAMENTO: À VISTA')
-  : `QUANTIDADE DE PARCELAS: ${lastSavedVenda.quantidadeParcelas}x de ${brl(lastSavedVenda.valorParcela)}`}
+LOTE: ${vendaResumo.numeroLote}
+QUADRA: ${vendaResumo.quadra}
+EMPREENDIMENTO: ${vendaResumo.empreendimentoNome.toUpperCase()}
+VALOR TOTAL: ${brl(vendaResumo.valorLote)}
+ENTRADA: ${brl(vendaResumo.valorEntrada)}
+${isMararuOuBelaVista(vendaResumo.empreendimentoNome)
+  ? (vendaResumo.quantidadeParcelas > 0 ? (vendaResumo.valorParcela > 0 ? `PLANO: ${vendaResumo.quantidadeParcelas}x de ${brl(vendaResumo.valorParcela)}` : `PLANO: ${vendaResumo.quantidadeParcelas}x`) : 'PAGAMENTO: À VISTA')
+  : `QUANTIDADE DE PARCELAS: ${vendaResumo.quantidadeParcelas}x de ${brl(vendaResumo.valorParcela)}`}
 DATA DE VENCIMENTO: ${diaVenc}
-VENDEDOR: ${[(lastSavedVenda.vendedor || ""), ((lastSavedVenda as any).vendedor2 || "")].filter(Boolean).map(v => v.toUpperCase()).join("/ ")}`;
+VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || "")].filter(Boolean).map(v => v.toUpperCase()).join("/ ")}`;
 
-    navigator.clipboard.writeText(summary);
+    return summary;
+  };
+
+  const handleCopySummary = () => {
+    if (!lastSavedVenda) return;
+    navigator.clipboard.writeText(buildResumoCadastro(lastSavedVenda));
     alert("Resumo copiado para a área de transferência!");
   };
+
+  // Cópia automática do resumo quando a venda é concluída PELA CONVERSA:
+  // a conversa arma `autoCopyResumoRef` antes de submeter o formulário; quando
+  // a venda salva aparece (lastSavedVenda), o resumo é copiado e a tela de
+  // sucesso mostra a confirmação "Venda registrada e resumo copiado".
+  const autoCopyResumoRef = useRef(false);
+  const [resumoCopiadoAuto, setResumoCopiadoAuto] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!lastSavedVenda) {
+      setResumoCopiadoAuto(null);
+      return;
+    }
+    if (!autoCopyResumoRef.current) return;
+    autoCopyResumoRef.current = false;
+    let cancelado = false;
+    (async () => {
+      try {
+        await navigator.clipboard.writeText(buildResumoCadastro(lastSavedVenda));
+        if (!cancelado) setResumoCopiadoAuto(true);
+      } catch {
+        // Navegador pode bloquear a cópia fora do gesto do usuário: a venda
+        // está registrada e o botão "Copiar Resumo" continua disponível.
+        if (!cancelado) setResumoCopiadoAuto(false);
+      }
+    })();
+    return () => { cancelado = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastSavedVenda]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const chosen = Array.from(e.target.files || []);
@@ -19379,7 +19447,8 @@ VENDEDOR: ${[(lastSavedVenda.vendedor || ""), ((lastSavedVenda as any).vendedor2
       valorParcela: data.valorParcela || prev.valorParcela,
       quantidadeParcelas: data.quantidadeParcelas || prev.quantidadeParcelas,
       dataVencimento: data.dataVencimento || prev.dataVencimento,
-      vendedor: data.vendedor || prev.vendedor,
+      // Vendedor travado no usuário logado: extração de foto/documento nunca sobrescreve
+      vendedor: vendedorLogado && !editingEntry ? prev.vendedor : (data.vendedor || prev.vendedor),
     }));
   };
 
@@ -19557,6 +19626,13 @@ VENDEDOR: ${[(lastSavedVenda.vendedor || ""), ((lastSavedVenda as any).vendedor2
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // VENDEDOR = usuário logado, automático e travado (não vem de foto,
+    // texto colado ou seleção manual) — vale para formulário e conversa.
+    if (vendedorLogado && !editingEntry) {
+      (saleData as any).vendedor = vendedorLogado;
+      (saleData as any).corretores = [vendedorLogado];
+      setSaleData((prev) => ({ ...prev, vendedor: vendedorLogado, corretores: [vendedorLogado] } as any));
+    }
     if (!validateVendaFields()) {
       return;
     }
@@ -19754,6 +19830,449 @@ VENDEDOR: ${[(lastSavedVenda.vendedor || ""), ((lastSavedVenda as any).vendedor2
     }
   };
 
+  // ──────────────────────────────────────────────────────────────────────────
+  // CADASTRO POR CONVERSA (substitui o modal "Colar Ficha") — 20/12/2026
+  // O sistema pergunta os campos na ordem do formato fixo do cadastro; o
+  // usuário responde digitando, por áudio (transcrição+extração via Gemini),
+  // por foto do documento (leitura via Gemini) ou colando a ficha inteira.
+  // Tudo é aplicado ao MESMO formulário (applyDataToState). O VENDEDOR nunca
+  // é perguntado nem aceito de foto/texto: é o usuário logado (travado).
+  // Concluir = submeter o formulário pelo caminho normal (handleSubmit) e
+  // copiar o resumo automaticamente (efeito do autoCopyResumoRef).
+  // ──────────────────────────────────────────────────────────────────────────
+  type ChatCadastroMsg = { id: number; autor: "sistema" | "usuario"; texto: string };
+  type ChatCampoDef = { chave: string; rotulo: string; pergunta: string; ficha: string };
+
+  const CHAT_CAMPOS: ChatCampoDef[] = [
+    { chave: "nome", rotulo: "Nome", pergunta: "Qual o nome completo do comprador?", ficha: "NOME" },
+    { chave: "rg", rotulo: "RG", pergunta: "Qual o RG do comprador?", ficha: "RG" },
+    { chave: "cpf", rotulo: "CPF", pergunta: "Qual o CPF do comprador?", ficha: "CPF" },
+    { chave: "estadoCivil", rotulo: "Estado Civil", pergunta: "Qual o estado civil? (solteiro, casado, união estável, divorciado ou viúvo)", ficha: "ESTADO CIVIL" },
+    { chave: "nascimento", rotulo: "Data de Nascimento", pergunta: "Qual a data de nascimento? (ex.: 10/05/1990)", ficha: "DATA DE ANIVERSARIO" },
+    { chave: "endereco", rotulo: "Endereço", pergunta: "Qual o endereço? (rua, avenida, travessa...)", ficha: "ENDERECO" },
+    { chave: "numero", rotulo: "Nº", pergunta: "Qual o número da casa? (pode ser S/N)", ficha: "NUMERO" },
+    { chave: "bairro", rotulo: "Bairro", pergunta: "Qual o bairro?", ficha: "BAIRRO" },
+    { chave: "cep", rotulo: "CEP", pergunta: "Qual o CEP?", ficha: "CEP" },
+    { chave: "contato", rotulo: "Contato", pergunta: "Qual o telefone de contato? Pode mandar até 2 números separados por / .", ficha: "CONTATO" },
+    { chave: "lote", rotulo: "Lote", pergunta: "Qual o lote?", ficha: "LOTE" },
+    { chave: "quadra", rotulo: "Quadra", pergunta: "Qual a quadra?", ficha: "QUADRA" },
+    { chave: "empreendimento", rotulo: "Empreendimento", pergunta: "Qual o empreendimento?", ficha: "EMPREENDIMENTO" },
+    { chave: "valorTotal", rotulo: "Valor Total", pergunta: "Qual o valor total do lote? (ex.: R$ 46.600,00)", ficha: "VALOR TOTAL" },
+    { chave: "entrada", rotulo: "Entrada", pergunta: "Qual o valor da entrada? (ex.: R$ 600,00)", ficha: "ENTRADA" },
+    { chave: "parcelas", rotulo: "Parcelas", pergunta: "Quantas parcelas e de quanto? (ex.: 180x de R$ 255,56 — ou responda 'à vista')", ficha: "QUANTIDADE DE PARCELAS" },
+    { chave: "vencimento", rotulo: "Vencimento", pergunta: "Qual o dia do vencimento? (ex.: dia 10)", ficha: "DATA DE VENCIMENTO" },
+  ];
+
+  const [showChatCadastro, setShowChatCadastro] = useState(false);
+  const [chatMsgs, setChatMsgs] = useState<ChatCadastroMsg[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatDados, setChatDados] = useState<Record<string, any>>({});
+  const [chatCampoAtual, setChatCampoAtual] = useState<string>("nome");
+  const [chatAguardandoValorParcela, setChatAguardandoValorParcela] = useState(false);
+  const [chatProcessando, setChatProcessando] = useState(false);
+  const [gravandoAudio, setGravandoAudio] = useState(false);
+  const chatMsgIdRef = useRef(0);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatFileRef = useRef<HTMLInputElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  const chatPush = (autor: "sistema" | "usuario", texto: string) => {
+    chatMsgIdRef.current += 1;
+    const id = chatMsgIdRef.current;
+    setChatMsgs((prev) => [...prev, { id, autor, texto }]);
+  };
+
+  useEffect(() => {
+    if (showChatCadastro) {
+      const t = setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }), 60);
+      return () => clearTimeout(t);
+    }
+  }, [chatMsgs, showChatCadastro, chatProcessando]);
+
+  const chatCampoPreenchido = (dados: Record<string, any>, chave: string): boolean => {
+    switch (chave) {
+      case "nome": return !!String(dados.nome || "").trim();
+      case "rg": return !!String(dados.rg || "").trim();
+      case "cpf": return !!String(dados.cpf || "").trim();
+      case "estadoCivil": return !!String(dados.estadoCivil || "").trim();
+      case "nascimento": return !!String(dados.nascimento || "").trim();
+      case "endereco": return !!String(dados.endereco || "").trim();
+      case "numero": return !!String(dados.numero || "").trim();
+      case "bairro": return !!String(dados.bairro || "").trim();
+      case "cep": return !!String(dados.cep || "").trim();
+      case "contato": return !!String(dados.telefone1 || "").trim();
+      case "lote": return !!String(dados.lote || "").trim();
+      case "quadra": return !!String(dados.quadra || "").trim();
+      case "empreendimento": return !!dados.empreendimentoId;
+      case "valorTotal": return Number(dados.valorTotal) > 0;
+      case "entrada": return dados.entrada !== undefined && dados.entrada !== null && String(dados.entrada) !== "";
+      case "parcelas": return !!dados.avista || (Number(dados.numeroParcelas) > 0 && Number(dados.valorParcela) > 0);
+      case "vencimento": return !!String(dados.dataVencimento || dados.diaVencimento || "").trim();
+      default: return false;
+    }
+  };
+
+  // Normaliza a saída do Gemini (extract-files / extract-audio) para o
+  // formato do parseFicha, que é o que applyDataToState consome.
+  const normalizarDadosChat = (d: Record<string, any>): Record<string, any> => {
+    const out: Record<string, any> = {};
+    const put = (k: string, v: any) => { if (v !== undefined && v !== null && v !== "") out[k] = v; };
+    put("nome", d.nome || d.nomeComprador);
+    put("rg", d.rg);
+    put("cpf", d.cpf);
+    put("estadoCivil", d.estadoCivil);
+    put("profissao", d.profissao);
+    put("nacionalidade", d.nacionalidade);
+    put("nascimento", d.nascimento);
+    put("endereco", d.endereco);
+    put("numero", d.numero);
+    put("bairro", d.bairro);
+    put("cidade", d.cidade);
+    put("estado", d.estado);
+    put("cep", d.cep);
+    put("telefone1", d.telefone1);
+    put("telefone2", d.telefone2);
+    put("lote", d.lote || d.numeroLote);
+    put("quadra", d.quadra);
+    put("empreendimento", d.empreendimento || d.empreendimentoNome);
+    put("valorTotal", d.valorTotal ?? d.valorLote);
+    put("entrada", d.entrada ?? d.valorEntrada);
+    put("numeroParcelas", d.numeroParcelas ?? d.quantidadeParcelas);
+    put("valorParcela", d.valorParcela);
+    put("dataVencimento", d.dataVencimento);
+    put("diaVencimento", d.diaVencimento);
+    return out;
+  };
+
+  // Aplica dados ao formulário (applyDataToState) e mescla no estado da
+  // conversa. Retorna os rótulos preenchidos e o novo estado da conversa.
+  const aplicarDadosChat = (base: Record<string, any>, parsed: Record<string, any>) => {
+    const tem = (k: string) => parsed[k] !== undefined && parsed[k] !== null && parsed[k] !== "";
+    const rotulos: string[] = [];
+    const pares: [string, string][] = [
+      ["nome", "Nome"], ["rg", "RG"], ["cpf", "CPF"], ["estadoCivil", "Estado Civil"],
+      ["nascimento", "Nascimento"], ["endereco", "Endereço"], ["numero", "Nº"],
+      ["bairro", "Bairro"], ["cep", "CEP"], ["telefone1", "Telefone"], ["telefone2", "Telefone 2"],
+      ["lote", "Lote"], ["quadra", "Quadra"], ["valorTotal", "Valor Total"], ["entrada", "Entrada"],
+      ["numeroParcelas", "Parcelas"], ["valorParcela", "Valor da Parcela"],
+    ];
+    for (const [k, r] of pares) if (tem(k)) rotulos.push(r);
+    // Empreendimento só conta como preenchido se casar com um cadastrado
+    let empId: string | undefined;
+    const empNome = String(parsed.empreendimento || "").toLowerCase().trim();
+    if (empNome) {
+      const match = developments.find(
+        (dv) => String(dv.nome ?? "").toLowerCase().includes(empNome) || empNome.includes(String(dv.nome ?? "").toLowerCase())
+      );
+      if (match) { empId = match.id; rotulos.push("Empreendimento"); }
+    }
+    if (tem("dataVencimento") || tem("diaVencimento")) rotulos.push("Vencimento");
+    if (tem("lote") && parsed.lotesExtras && parsed.lotesExtras.length > 0) {
+      setLotesAdicionais([{ quadra: parsed.quadra || "", lotes: parsed.lotesExtras.join(", ") }]);
+    }
+    applyDataToState(parsed, developments);
+    const next = { ...base, ...parsed };
+    if (empId) next.empreendimentoId = empId;
+    setChatDados(next);
+    return { rotulos, next };
+  };
+
+  const perguntarProximoChat = (dados: Record<string, any>) => {
+    // Sub-pergunta: tem a quantidade de parcelas, mas falta o valor de cada uma
+    if (!dados.avista && Number(dados.numeroParcelas) > 0 && !(Number(dados.valorParcela) > 0)) {
+      setChatCampoAtual("parcelas");
+      setChatAguardandoValorParcela(true);
+      chatPush("sistema", `Anotei ${dados.numeroParcelas} parcelas. Qual o valor de cada parcela?`);
+      return;
+    }
+    setChatAguardandoValorParcela(false);
+    const prox = CHAT_CAMPOS.find((c) => !chatCampoPreenchido(dados, c.chave));
+    if (!prox) {
+      setChatCampoAtual("");
+      chatPush("sistema", "✅ Pronto! Todos os dados foram coletados e já estão no formulário. Confira e toque em \"Concluir e Registrar Venda\": a venda é registrada no sistema e o resumo é copiado automaticamente.");
+      return;
+    }
+    setChatCampoAtual(prox.chave);
+    chatPush("sistema", prox.pergunta);
+  };
+
+  // Interpreta a mensagem do usuário: ficha inteira colada, correção de um
+  // campo citado na frase ("trocar lote para 41") ou resposta ao campo atual.
+  const interpretarTextoChat = (texto: string, dados: Record<string, any>): { parsed?: Record<string, any>; pular?: boolean; irPara?: string; avista?: boolean } => {
+    const t = texto.trim();
+    const lower = t.toLowerCase();
+    if (/^(pular|próximo|proximo|pula)$/i.test(lower)) return { pular: true };
+    // "corrigir lote", "trocar quadra"... (frase curta, sem valor) → pula para o campo
+    const irMatch = lower.match(/(?:corrigir|trocar|mudar|alterar|editar)\s+(nome|rg|cpf|estado civil|nascimento|endereço|endereco|número|numero|bairro|cep|contato|telefone|lote|quadra|empreendimento|valor total|entrada|parcelas?|vencimento)\s*$/);
+    if (irMatch) {
+      const mapa: Record<string, string> = {
+        nome: "nome", rg: "rg", cpf: "cpf", "estado civil": "estadoCivil", nascimento: "nascimento",
+        endereço: "endereco", endereco: "endereco", número: "numero", numero: "numero", bairro: "bairro",
+        cep: "cep", contato: "contato", telefone: "contato", lote: "lote", quadra: "quadra",
+        empreendimento: "empreendimento", "valor total": "valorTotal", entrada: "entrada",
+        parcela: "parcelas", parcelas: "parcelas", vencimento: "vencimento",
+      };
+      const alvo = mapa[irMatch[1]];
+      if (alvo) return { irPara: alvo };
+    }
+    // Ficha inteira colada (várias linhas CHAVE: valor ou o título do cadastro)
+    const linhasChave = t.split(/\r?\n/).filter((l) => /^[A-Za-zÀ-Ú][^:\n]{1,30}:/.test(l.trim())).length;
+    if (linhasChave >= 2 || /cadastro do comprador/i.test(t)) {
+      return { parsed: parseFicha(t) };
+    }
+    // Campos citados na frase (correções e respostas nomeadas)
+    const sintetico: string[] = [];
+    let complex: Record<string, any> | null = null;
+    const regras: [RegExp, string][] = [
+      [/\bvalor\s+total\s*(?:é|eh|:|para|de)?\s*(?:R\$\s*)?([\d.,]+)/i, "VALOR TOTAL"],
+      [/\blote\s*(?:é|eh|:|para|pra|por)?\s*([0-9A-Za-z]+)/i, "LOTE"],
+      [/\bquadra\s*(?:é|eh|:|para|pra|por)?\s*([0-9A-Za-z]+)/i, "QUADRA"],
+      [/\bcpf\s*(?:é|eh|:)?\s*([\d.\-\s]{11,16})/i, "CPF"],
+      [/\brg\s*(?:é|eh|:)?\s*([\d.\-]{5,15})/i, "RG"],
+      [/\bcep\s*(?:é|eh|:)?\s*(\d{5}-?\d{3})/i, "CEP"],
+      [/\bentrada\s*(?:é|eh|:|de)?\s*(?:R\$\s*)?([\d.,]+)/i, "ENTRADA"],
+      [/\bvencimento\s*(?:é|eh|:)?\s*(?:dia\s*)?(\d{1,2})\b/i, "DATA DE VENCIMENTO"],
+      [/\bnascimento\s*(?:é|eh|:)?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})/i, "DATA DE ANIVERSARIO"],
+      [/\bbairro\s*(?:é|eh|:)?\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú0-9 ]{1,40})/i, "BAIRRO"],
+      [/\bnome\s*(?:é|eh|:)?\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú ]{2,60})/i, "NOME"],
+      [/\bempreendimento\s*(?:é|eh|:)?\s*([A-Za-zÀ-Ú0-9][A-Za-zÀ-Ú0-9 ]{1,60})/i, "EMPREENDIMENTO"],
+    ];
+    for (const [re, chave] of regras) {
+      const m = t.match(re);
+      if (m) sintetico.push(`${chave}: ${m[1].trim()}`);
+    }
+    const mComplex = t.match(/(\d+)\s*[xX]\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)/);
+    if (mComplex) {
+      complex = {
+        numeroParcelas: parseInt(mComplex[1]),
+        valorParcela: parseFloat(mComplex[2].replace(/\./g, "").replace(",", ".")) || 0,
+      };
+    }
+    if (sintetico.length > 0 || complex) {
+      const base = sintetico.length ? parseFicha(sintetico.join("\n")) : {};
+      return { parsed: { ...base, ...(complex || {}) } };
+    }
+    // Sub-resposta: valor da parcela (a quantidade já foi dada)
+    if (chatAguardandoValorParcela) {
+      const qtd = Number(dados.numeroParcelas) || 0;
+      return { parsed: parseFicha(`QUANTIDADE DE PARCELAS: ${qtd}x de ${t}`) };
+    }
+    // Resposta direta ao campo atual
+    const campo = CHAT_CAMPOS.find((c) => c.chave === chatCampoAtual);
+    if (campo?.chave === "parcelas") {
+      if (/à vista|a vista|avista/i.test(lower)) return { avista: true };
+      const m = t.match(/(\d+)\s*(?:x|parcelas)?\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)?/i);
+      if (m) {
+        const out: Record<string, any> = { numeroParcelas: parseInt(m[1]) };
+        if (m[2]) out.valorParcela = parseFloat(m[2].replace(/\./g, "").replace(",", ".")) || undefined;
+        return { parsed: out };
+      }
+      return { parsed: {} };
+    }
+    if (campo) return { parsed: parseFicha(`${campo.ficha}: ${t}`) };
+    return { parsed: parseFicha(t) };
+  };
+
+  const enviarMensagemChat = (textoBruto?: string) => {
+    const texto = (textoBruto ?? chatInput).trim();
+    if (!texto || chatProcessando) return;
+    chatPush("usuario", texto);
+    if (textoBruto === undefined) setChatInput("");
+    const res = interpretarTextoChat(texto, chatDados);
+    if (res.pular) {
+      const idx = CHAT_CAMPOS.findIndex((c) => c.chave === chatCampoAtual);
+      const ordem = [...CHAT_CAMPOS.slice(idx + 1), ...CHAT_CAMPOS.slice(0, idx + 1)];
+      const prox = ordem.find((c) => c.chave !== chatCampoAtual && !chatCampoPreenchido(chatDados, c.chave));
+      if (prox) {
+        setChatCampoAtual(prox.chave);
+        setChatAguardandoValorParcela(false);
+        chatPush("sistema", prox.pergunta);
+      } else {
+        perguntarProximoChat(chatDados);
+      }
+      return;
+    }
+    if (res.irPara) {
+      const campo = CHAT_CAMPOS.find((c) => c.chave === res.irPara);
+      if (campo) {
+        setChatCampoAtual(campo.chave);
+        setChatAguardandoValorParcela(false);
+        chatPush("sistema", `Vamos corrigir. ${campo.pergunta}`);
+      }
+      return;
+    }
+    if (res.avista) {
+      setTipoVenda("avista");
+      setSaleData((prev) => ({ ...prev, quantidadeParcelas: 0, valorParcela: 0 }));
+      const next = { ...chatDados, avista: true, numeroParcelas: 0, valorParcela: 0 };
+      setChatDados(next);
+      chatPush("sistema", "Anotei: pagamento à vista.");
+      perguntarProximoChat(next);
+      return;
+    }
+    const parsed = res.parsed || {};
+    if (parsed.numeroParcelas) setTipoVenda("parcelado");
+    const { rotulos, next } = aplicarDadosChat(chatDados, parsed);
+    if (parsed.empreendimento && !next.empreendimentoId) {
+      chatPush("sistema", `⚠️ Não encontrei o empreendimento "${parsed.empreendimento}" na lista de empreendimentos. Confira o nome — pode corrigir aqui na conversa ou escolher no formulário.`);
+    }
+    if (rotulos.length > 0) {
+      chatPush("sistema", `Preenchi: ${rotulos.join(", ")}.`);
+      perguntarProximoChat(next);
+    } else {
+      const campo = CHAT_CAMPOS.find((c) => c.chave === chatCampoAtual);
+      chatPush("sistema", campo ? `Não consegui identificar. ${campo.pergunta}` : "Não consegui identificar os dados. Pode repetir?");
+    }
+  };
+
+  const processarFotosChat = async (files: FileList | null) => {
+    const lista = Array.from(files || []).slice(0, 2);
+    if (chatFileRef.current) chatFileRef.current.value = "";
+    if (!lista.length || chatProcessando) return;
+    chatPush("usuario", lista.length === 1 ? "📷 Foto enviada" : `📷 ${lista.length} fotos enviadas`);
+    setChatProcessando(true);
+    try {
+      const data = await geminiService.extractFromFiles(lista);
+      const { rotulos, next } = aplicarDadosChat(chatDados, normalizarDadosChat(data || {}));
+      if (rotulos.length > 0) {
+        chatPush("sistema", `Li a foto e preenchi: ${rotulos.join(", ")}. Confira no formulário — qualquer campo pode ser corrigido aqui na conversa.`);
+        perguntarProximoChat(next);
+      } else {
+        chatPush("sistema", "Não consegui identificar dados nessa foto. Tente uma foto mais nítida ou digite as respostas aqui.");
+      }
+    } catch (err: any) {
+      chatPush("sistema", `Não consegui ler a foto (${err?.message || "erro na leitura"}). Você pode digitar as respostas aqui mesmo.`);
+    } finally {
+      setChatProcessando(false);
+    }
+  };
+
+  const processarAudioChat = async (blob: Blob) => {
+    setChatProcessando(true);
+    try {
+      const r = await geminiService.extractFromAudio(blob);
+      if (r?.transcricao) chatPush("usuario", `🎤 "${r.transcricao}"`);
+      const { rotulos, next } = aplicarDadosChat(chatDados, normalizarDadosChat(r?.dados || {}));
+      if (rotulos.length > 0) {
+        chatPush("sistema", `Ouvi o áudio e preenchi: ${rotulos.join(", ")}.`);
+        perguntarProximoChat(next);
+      } else {
+        chatPush("sistema", "Ouvi o áudio, mas não identifiquei dados do cadastro nele. Pode repetir ou digitar a resposta.");
+      }
+    } catch (err: any) {
+      chatPush("sistema", `Não consegui processar o áudio (${err?.message || "serviço indisponível"}). Pode digitar a resposta aqui.`);
+    } finally {
+      setChatProcessando(false);
+    }
+  };
+
+  const alternarGravacaoChat = async () => {
+    if (gravandoAudio) {
+      mediaRecorderRef.current?.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const tipos = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
+      const mime = tipos.find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) || "";
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data); };
+      rec.onstop = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        setGravandoAudio(false);
+        const blob = new Blob(audioChunksRef.current, { type: rec.mimeType || mime || "audio/webm" });
+        if (blob.size > 0) processarAudioChat(blob);
+      };
+      mediaRecorderRef.current = rec;
+      rec.start();
+      setGravandoAudio(true);
+    } catch {
+      chatPush("sistema", "Não consegui acessar o microfone. Verifique a permissão do navegador ou digite a resposta.");
+    }
+  };
+
+  const snapshotChatDoFormulario = (): Record<string, any> => ({
+    nome: clientData.nome || "",
+    rg: clientData.rg || "",
+    cpf: clientData.cpf || "",
+    // estadoCivil do formulário já nasce "solteiro": a conversa pergunta mesmo assim
+    estadoCivil: "",
+    nascimento: clientData.nascimento || "",
+    endereco: clientData.endereco || "",
+    numero: clientData.numero || "",
+    bairro: clientData.bairro || "",
+    cep: clientData.cep || "",
+    telefone1: clientData.telefone1 || "",
+    telefone2: clientData.telefone2 || "",
+    lote: saleData.numeroLote || "",
+    quadra: saleData.quadra || "",
+    empreendimentoId: saleData.empreendimentoId || undefined,
+    empreendimento: developments.find((d) => d.id === saleData.empreendimentoId)?.nome || "",
+    valorTotal: saleData.valorLote,
+    entrada: saleData.valorEntrada,
+    numeroParcelas: saleData.quantidadeParcelas,
+    valorParcela: saleData.valorParcela,
+    // vencimento: o formulário já tem uma data padrão; a conversa pergunta o dia
+    dataVencimento: "",
+    diaVencimento: "",
+    avista: tipoVenda === "avista",
+  });
+
+  const abrirChatCadastro = () => {
+    const snap = snapshotChatDoFormulario();
+    chatMsgIdRef.current = 0;
+    setChatMsgs([]);
+    setChatDados(snap);
+    setChatInput("");
+    setChatAguardandoValorParcela(false);
+    setShowChatCadastro(true);
+    setTimeout(() => {
+      chatPush("sistema", "Olá! Vou montar o cadastro com você. Pode responder digitando, por áudio (botão do microfone), enviando a foto do documento (botão da câmera) ou colando a ficha inteira de uma vez.");
+      if (vendedorLogado) {
+        chatPush("sistema", `O vendedor desta venda é você: ${vendedorLogado} (automático, pelo seu login — não precisa informar).`);
+      }
+      perguntarProximoChat(snap);
+    }, 60);
+  };
+
+  const concluirChatCadastro = () => {
+    const faltando: string[] = [];
+    if (!chatCampoPreenchido(chatDados, "nome")) faltando.push("Nome");
+    if (!chatCampoPreenchido(chatDados, "cpf")) faltando.push("CPF");
+    if (!chatCampoPreenchido(chatDados, "rg")) faltando.push("RG");
+    if (!chatCampoPreenchido(chatDados, "empreendimento")) faltando.push("Empreendimento");
+    if (!chatCampoPreenchido(chatDados, "lote")) faltando.push("Lote");
+    if (!chatCampoPreenchido(chatDados, "quadra")) faltando.push("Quadra");
+    if (!chatCampoPreenchido(chatDados, "valorTotal")) faltando.push("Valor Total");
+    if (!chatDados.avista) {
+      if (!chatCampoPreenchido(chatDados, "entrada")) faltando.push("Entrada");
+      if (!chatCampoPreenchido(chatDados, "parcelas")) faltando.push("Parcelas (quantidade e valor)");
+    }
+    if (faltando.length > 0) {
+      chatPush("sistema", `Ainda falta: ${faltando.join(", ")}. Vamos completar antes de registrar.`);
+      const primeiro = CHAT_CAMPOS.find((c) => !chatCampoPreenchido(chatDados, c.chave));
+      if (primeiro) {
+        setChatCampoAtual(primeiro.chave);
+        chatPush("sistema", primeiro.pergunta);
+      }
+      return;
+    }
+    // Arma a cópia automática do resumo e registra pelo MESMO caminho do
+    // formulário (handleSubmit): valida, salva cliente/venda/lote e, quando a
+    // venda salva aparece, o resumo é copiado (efeito do autoCopyResumoRef).
+    autoCopyResumoRef.current = true;
+    setResumoCopiadoAuto(null);
+    setShowChatCadastro(false);
+    setTimeout(() => { vendasFormRef.current?.requestSubmit(); }, 80);
+    // Se o registro não acontecer (ex.: validação do formulário), a cópia
+    // automática não fica armada indefinidamente.
+    setTimeout(() => { autoCopyResumoRef.current = false; }, 60000);
+  };
+
+  const chatPreenchidosCount = CHAT_CAMPOS.filter((c) => chatCampoPreenchido(chatDados, c.chave)).length;
+
   if (lastSavedVenda) {
     const wasEditing = !!editingEntry;
     return (
@@ -19773,6 +20292,19 @@ VENDEDOR: ${[(lastSavedVenda.vendedor || ""), ((lastSavedVenda as any).vendedor2
             {wasEditing ? "As alterações foram salvas com sucesso." : "O cadastro foi concluído e os dados estão salvos."}
           </p>
         </div>
+
+        {resumoCopiadoAuto === true && (
+          <div className="max-w-lg mx-auto flex items-center justify-center gap-2 text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 text-sm font-bold">
+            <CheckCircle2 size={18} />
+            Venda registrada e resumo copiado — é só colar onde precisar.
+          </div>
+        )}
+        {resumoCopiadoAuto === false && (
+          <div className="max-w-lg mx-auto flex items-center justify-center gap-2 text-amber-700 bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 text-sm font-bold">
+            <AlertTriangle size={18} />
+            A venda foi registrada, mas o navegador não liberou a cópia automática. Toque em "Copiar Resumo" abaixo.
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row gap-3 justify-center pt-8 flex-wrap">
           <button onClick={handleCopySummary} className="btn-ghost px-6">
@@ -20150,113 +20682,202 @@ VENDEDOR: ${[(lastSavedVenda.vendedor || ""), ((lastSavedVenda as any).vendedor2
         </div>
       </div>
 
-      {/* Colar Ficha Button */}
+      {/* Cadastro por Conversa Button (substitui o antigo "Colar Ficha") */}
       <div className="flex justify-end">
         <button
           type="button"
-          onClick={() => { setShowColarFicha(true); setFichaText(""); setFichaFilled([]); setFichaSuccess(false); }}
+          onClick={abrirChatCadastro}
           className="flex items-center gap-2 px-5 py-2.5 bg-slate-900 text-white rounded-xl font-bold text-xs uppercase tracking-widest hover:bg-primary-main transition-colors shadow-lg"
         >
-          <ClipboardPaste size={15} />
-          Colar Ficha
+          <MessageCircle size={15} />
+          Cadastro por Conversa
         </button>
       </div>
 
-      {/* Modal: Colar Ficha */}
+      {/* Modal: Cadastro por Conversa (substitui o antigo "Colar Ficha") */}
       <AnimatePresence>
-        {showColarFicha && (
+        {showChatCadastro && (
           <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white w-full max-w-xl rounded-[28px] shadow-2xl flex flex-col overflow-hidden max-h-[90vh]"
+              className="bg-white w-full max-w-xl rounded-[28px] shadow-2xl flex flex-col overflow-hidden max-h-[92vh]"
             >
-              <div className="p-6 border-b border-slate-100 flex justify-between items-center">
+              <div className="p-5 border-b border-slate-100 flex justify-between items-center shrink-0">
                 <div className="flex items-center gap-3">
                   <div className="p-2.5 bg-slate-900 rounded-xl text-white">
-                    <ClipboardPaste size={20} />
+                    <MessageCircle size={20} />
                   </div>
                   <div>
-                    <h3 className="text-lg font-display font-bold text-slate-800">Colar Ficha</h3>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Preenchimento automático por texto</p>
+                    <h3 className="text-lg font-display font-bold text-slate-800">Cadastro por Conversa</h3>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Digite, fale, envie foto ou cole a ficha</p>
                   </div>
                 </div>
-                <button onClick={() => setShowColarFicha(false)} className="p-2 hover:bg-slate-100 rounded-xl transition-colors">
-                  <X size={20} className="text-slate-500" />
+                <button onClick={() => setShowChatCadastro(false)} className="p-3 hover:bg-slate-100 rounded-xl transition-colors" aria-label="Fechar conversa">
+                  <X size={22} className="text-slate-500" />
                 </button>
               </div>
-              <div className="p-6 space-y-4 overflow-y-auto flex-1">
-                <div className="p-3 bg-slate-50 rounded-xl text-xs text-slate-600 border border-slate-200">
-                  <p className="font-bold text-slate-700 mb-1">Como usar</p>
-                  <p>Cole o texto da ficha no formato <span className="font-mono bg-white border border-slate-200 px-1 py-0.5 rounded">CHAVE: valor</span>, um por linha. Exemplos: <span className="font-mono bg-white border border-slate-200 px-1 py-0.5 rounded">Nome: João Silva</span>, <span className="font-mono bg-white border border-slate-200 px-1 py-0.5 rounded">Parcelas: 63x de R$ 600,00</span>, <span className="font-mono bg-white border border-slate-200 px-1 py-0.5 rounded">Contato: (11) 99999-0000 / (11) 88888-0000</span></p>
+
+              {/* Progresso dos campos */}
+              <div className="px-5 py-3 border-b border-slate-100 shrink-0">
+                <div className="flex items-center justify-between gap-3 text-[11px] font-black uppercase tracking-widest text-slate-400">
+                  <span>{chatPreenchidosCount} de {CHAT_CAMPOS.length} campos</span>
+                  <span className="flex items-center gap-1 text-emerald-700 normal-case tracking-normal font-bold text-[11px]">
+                    <Lock size={11} />
+                    Vendedor: {vendedorLogado || "usuário logado"}
+                  </span>
                 </div>
-                <textarea
-                  className="input-field min-h-[200px] resize-none font-mono text-xs"
-                  placeholder={"Nome: João da Silva\nCPF: 123.456.789-00\nRG: 1234567\nNascimento: 01/01/1990\nEstado Civil: Casado(a)\nProfissão: Comerciante\nEndereço: Rua das Flores\nBairro: Centro\nCidade: São Paulo\nCEP: 01001-000\nContato: (11) 99999-0000 / (11) 88888-0000\nEmpreendimento: Residencial Palmeiras\nQuadra: A\nLote: 05\nValor Total: R$ 50.000,00\nEntrada: R$ 5.000,00\nParcelas: 60x de R$ 750,00"}
-                  value={fichaText}
-                  onChange={(e) => setFichaText(e.target.value)}
-                  autoFocus
-                />
-                {fichaSuccess && fichaFilled.length > 0 && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="flex flex-col gap-1 text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3"
-                  >
-                    <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-widest">
-                      <CheckCircle2 size={15} />
-                      Campos preenchidos com sucesso!
-                    </div>
-                    <p className="text-[11px] text-emerald-600 ml-5">{fichaFilled.join(", ")}</p>
-                  </motion.div>
-                )}
+                <div className="h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                    style={{ width: `${(chatPreenchidosCount / CHAT_CAMPOS.length) * 100}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5 mt-3">
+                  {CHAT_CAMPOS.map((c) => {
+                    const ok = chatCampoPreenchido(chatDados, c.chave);
+                    const atual = chatCampoAtual === c.chave;
+                    return (
+                      <button
+                        key={c.chave}
+                        type="button"
+                        onClick={() => {
+                          setChatCampoAtual(c.chave);
+                          setChatAguardandoValorParcela(false);
+                          chatPush("sistema", c.pergunta);
+                        }}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors ${
+                          ok
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                            : atual
+                            ? "bg-slate-900 border-slate-900 text-white"
+                            : "bg-white border-slate-200 text-slate-500"
+                        }`}
+                      >
+                        {ok ? "✓ " : ""}{c.rotulo}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="p-5 border-t border-slate-100 flex justify-end gap-3">
-                <button onClick={() => setShowColarFicha(false)} className="btn-secondary px-6">Cancelar</button>
-                <button
-                  disabled={!fichaText.trim()}
-                  onClick={() => {
-                    const parsed = parseFicha(fichaText);
-                    const filled: string[] = [];
-                    applyDataToState(parsed, developments);
-                    if (parsed.nome) filled.push("Nome");
-                    if (parsed.cpf) filled.push("CPF");
-                    if (parsed.rg) filled.push("RG");
-                    if (parsed.nascimento) filled.push("Nascimento");
-                    if (parsed.estadoCivil) filled.push("Estado Civil");
-                    if (parsed.profissao) filled.push("Profissão");
-                    if (parsed.endereco) filled.push("Endereço");
-                    if (parsed.bairro) filled.push("Bairro");
-                    if (parsed.cidade) filled.push("Cidade");
-                    if (parsed.cep) filled.push("CEP");
-                    if (parsed.telefone1) filled.push("Telefone");
-                    if (parsed.telefone2) filled.push("Telefone 2");
-                    if (parsed.empreendimento) filled.push("Empreendimento");
-                    if (parsed.quadra) filled.push("Quadra");
-                    if (parsed.lote) filled.push("Lote");
-                    if (parsed.valorTotal) filled.push("Valor Total");
-                    if (parsed.entrada) filled.push("Entrada");
-                    if (parsed.numeroParcelas) filled.push("Parcelas");
-                    if (parsed.valorParcela) filled.push("Valor Parcela");
-                    setFichaFilled(filled);
-                    // Lotes adicionais da ficha
-                    if (parsed.lotesExtras && parsed.lotesExtras.length > 0) {
-                      setLotesAdicionais([{
-                        quadra: parsed.quadra || '',
-                        lotes: parsed.lotesExtras.join(', ')
-                      }]);
-                    }
-                    setFichaSuccess(true);
-                    if (filled.length > 0) {
-                      setTimeout(() => setShowColarFicha(false), 1800);
-                    }
-                  }}
-                  className={`px-8 h-11 rounded-xl font-bold text-sm flex items-center gap-2 transition-colors ${!fichaText.trim() ? "bg-slate-100 text-slate-400 cursor-not-allowed" : "bg-slate-900 hover:bg-primary-main text-white"}`}
-                >
-                  <ClipboardPaste size={15} />
-                  Preencher Campos
-                </button>
+
+              {/* Mensagens */}
+              <div className="flex-1 overflow-y-auto bg-slate-50 px-4 py-4 space-y-3 min-h-[220px]">
+                {chatMsgs.map((m) => (
+                  <div key={m.id} className={`flex ${m.autor === "usuario" ? "justify-end" : "justify-start"}`}>
+                    <div
+                      className={`max-w-[85%] px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
+                        m.autor === "usuario"
+                          ? "bg-emerald-700 text-white rounded-br-md"
+                          : "bg-white border border-slate-200 text-slate-700 rounded-bl-md shadow-sm"
+                      }`}
+                    >
+                      {m.texto}
+                    </div>
+                  </div>
+                ))}
+                {chatProcessando && (
+                  <div className="flex justify-start">
+                    <div className="bg-white border border-slate-200 text-slate-400 rounded-2xl rounded-bl-md shadow-sm px-4 py-3 text-sm font-bold">
+                      Processando…
+                    </div>
+                  </div>
+                )}
+                <div ref={chatEndRef} />
+              </div>
+
+              {/* Atalhos de empreendimento */}
+              {chatCampoAtual === "empreendimento" && developments.length > 0 && (
+                <div className="px-4 pt-3 flex flex-wrap gap-1.5 shrink-0 max-h-28 overflow-y-auto">
+                  {developments.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => enviarMensagemChat(String(d.nome || ""))}
+                      className="px-3 py-1.5 rounded-full text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:border-emerald-500 hover:text-emerald-700 transition-colors"
+                    >
+                      {d.nome}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Entrada: foto, áudio, texto */}
+              <div className="p-4 border-t border-slate-100 shrink-0 space-y-3">
+                {gravandoAudio && (
+                  <p className="text-xs font-bold text-red-600 flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                    Gravando… toque no botão vermelho para parar e enviar.
+                  </p>
+                )}
+                <div className="flex items-end gap-2">
+                  <input
+                    ref={chatFileRef}
+                    type="file"
+                    accept="image/*,application/pdf"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => processarFotosChat(e.target.files)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => chatFileRef.current?.click()}
+                    className="p-3 rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors shrink-0"
+                    title="Enviar foto do documento"
+                    aria-label="Enviar foto do documento"
+                  >
+                    <Camera size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={alternarGravacaoChat}
+                    className={`p-3 rounded-xl transition-colors shrink-0 ${gravandoAudio ? "bg-red-500 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
+                    title="Responder por áudio"
+                    aria-label="Responder por áudio"
+                  >
+                    {gravandoAudio ? <Square size={20} /> : <Mic size={20} />}
+                  </button>
+                  <textarea
+                    className="input-field flex-1 resize-none min-h-[48px] max-h-[120px] py-3"
+                    placeholder="Digite a resposta… (pode colar a ficha inteira)"
+                    value={chatInput}
+                    rows={1}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        enviarMensagemChat();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => enviarMensagemChat()}
+                    disabled={!chatInput.trim() || chatProcessando}
+                    className="p-3 rounded-xl bg-slate-900 text-white hover:bg-primary-main transition-colors shrink-0 disabled:opacity-40"
+                    title="Enviar"
+                    aria-label="Enviar mensagem"
+                  >
+                    <Send size={20} />
+                  </button>
+                </div>
+                <div className="flex gap-3">
+                  <button type="button" onClick={() => setShowChatCadastro(false)} className="btn-secondary flex-1 h-12">
+                    Ver formulário
+                  </button>
+                  <button
+                    type="button"
+                    onClick={concluirChatCadastro}
+                    className="flex-1 h-12 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors px-3"
+                  >
+                    <CheckCircle2 size={18} />
+                    Concluir e Registrar Venda
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-400 text-center">
+                  Ao concluir: a venda é registrada no sistema e o resumo é copiado automaticamente.
+                </p>
               </div>
             </motion.div>
           </div>
@@ -21232,7 +21853,13 @@ VENDEDOR: ${[(lastSavedVenda.vendedor || ""), ((lastSavedVenda as any).vendedor2
                 <div className="space-y-3">
                   <div>
                     <label className="label">Corretor(es) / Vendedor(es)</label>
-                    {vendedores.length > 0 ? (() => {
+                    {vendedorLogado && !editingEntry ? (
+                      <div className="flex items-center gap-3 border border-emerald-200 bg-emerald-50 rounded-2xl px-3 py-2.5">
+                        <Lock size={15} className="text-emerald-700 shrink-0" />
+                        <span className="text-sm font-semibold text-emerald-900 truncate">{vendedorLogado}</span>
+                        <span className="ml-auto text-[10px] font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full uppercase tracking-wider shrink-0">Usuário logado</span>
+                      </div>
+                    ) : vendedores.length > 0 ? (() => {
                       // Lista de corretores selecionados (suporte a múltiplos)
                       const corretoresSel: string[] = (saleData as any).corretores || (saleData.vendedor ? [saleData.vendedor] : []);
                       const toggleCorretor = (nome: string) => {
@@ -28475,7 +29102,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // Página pública de reserva — sem login necessário
   const _reservaId = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('reserva');
   if (_reservaId) return <ReservaPublica empreendimentoId={_reservaId} />;
-  // .ready é adicionado pelo LoadingScreen ao montar — evita FOUC
+  // .ready é adicionado pelo placeholder de carregamento ao montar — evita FOUC
   const [section, setSection] = useState<Section>(() => {
     try {
       const saved = localStorage.getItem('lastSection') as Section;
@@ -29730,6 +30357,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onMergeClients={handleMergeClients}
             isOnline={isOnline}
             appConfig={config}
+            currentUserName={(appUsers.find((u) => (userId && u.id === userId) || (userEmail && u.email === userEmail))?.profile?.nome || userEmail || "").trim()}
           />
         );
       case "contratos":
@@ -30253,7 +30881,15 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             className="w-full max-w-7xl mx-auto min-w-0"
           >
             {!isLoaded ? (
-              <LoadingScreen progress={loadProgress} />
+              // Abertura direta (pedido do Rafael, 20/12/2026): sem a animação
+              // de abertura (LoadingScreen). Placeholder estático e discreto
+              // só enquanto os dados iniciais carregam.
+              <div
+                ref={(el) => { if (el) document.getElementById("root")?.classList.add("ready"); }}
+                className="flex items-center justify-center py-24"
+              >
+                <p className="text-sm font-bold text-slate-400">Carregando…</p>
+              </div>
             ) : renderSection()}
           </motion.div>
         </AnimatePresence>

@@ -1249,6 +1249,23 @@ app.post("/api/gemini/extract-files", isAuthenticated, async (req, res) => {
   }
 });
 
+app.post("/api/gemini/extract-audio", isAuthenticated, async (req, res) => {
+  try {
+    const { base64, mimeType } = req.body;
+    if (!base64) return res.status(400).json({ error: "Nenhum áudio enviado" });
+    const parts: any[] = [
+      { inlineData: { mimeType: mimeType || "audio/webm", data: base64 } },
+      { text: `Você vai ouvir um áudio de um corretor de imóveis ditando dados de um cadastro de comprador de lote. Transcreva o áudio fielmente e extraia os dados. Responda SOMENTE em JSON puro, sem markdown, sem explicações, no formato: {"transcricao":"<transcrição completa e fiel do áudio>","dados":{"nomeComprador":"","cpf":"","rg":"","nascimento":"YYYY-MM-DD ou vazio","estadoCivil":"","profissao":"","nacionalidade":"","endereco":"","numero":"","bairro":"","cidade":"","estado":"","cep":"","telefone1":"","telefone2":"","numeroLote":"","quadra":"","empreendimentoNome":"","valorLote":null,"valorEntrada":null,"quantidadeParcelas":null,"valorParcela":null,"dataVencimento":"YYYY-MM-DD ou vazio","diaVencimento":""}}. IMPORTANTE: nascimento e dataVencimento devem estar no formato YYYY-MM-DD. Campos não encontrados retorne "" ou null. NÃO inclua vendedor nos dados.` },
+    ];
+    const raw = await geminiMultipart(parts);
+    const parsed = safeParseJson(raw.replace(/```json|```/g, "").trim());
+    res.json({ transcricao: parsed?.transcricao || "", dados: parsed?.dados || {} });
+  } catch (err: any) {
+    console.error("Gemini extract-audio error:", err?.message || err);
+    res.status(500).json({ error: String(err?.message || err) });
+  }
+});
+
 app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
   try {
     const { base64Data, mimeType } = req.body;
