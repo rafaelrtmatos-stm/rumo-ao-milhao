@@ -128,6 +128,7 @@ import PickLocationMap from "./components/PickLocationMap";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY } from "./lib/mapaPaesTiles";
+import { formatarTamanhoLote } from "./lib/tamanhoLote";
 import LoadingScreen from "./components/LoadingScreen";
 import ReservaPublica from "./components/ReservaPublica";
 import { CropMapModal } from "./components/CropMapModal";
@@ -10002,6 +10003,7 @@ const LotDashboard = ({
     const ponto = selectedPoint;
     const venda = ponto.venda || vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
     const temVenda = !!(ponto.vendaId || venda);
+    const tamanhoLote = formatarTamanhoLote(localDev.lotesInfo?.[getLotInfoKey(ponto.quadra, ponto.lote)]);
     return (
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-slate-900/30 flex items-center justify-center p-4 z-[10050]">
         <div className="bg-white rounded-3xl shadow-2xl p-6 w-full max-w-sm space-y-4">
@@ -10018,6 +10020,11 @@ const LotDashboard = ({
           <div>
             <h4 className="font-display font-bold text-slate-800 text-lg">Quadra {ponto.quadra} · Lote {ponto.lote}</h4>
             <p className="text-sm text-slate-500">{getMapaStatusLabel(ponto.status, temVenda)}</p>
+            {tamanhoLote && (
+              <p className="text-sm text-slate-500 mt-1">
+                Tamanho: <strong className="text-slate-700">{tamanhoLote}</strong>
+              </p>
+            )}
             {ponto.observacao && <p className="text-sm text-slate-500 mt-1">Obs.: {ponto.observacao}</p>}
           </div>
 
@@ -10985,6 +10992,7 @@ const LotDashboard = ({
       const precoSel = selectedPoint ? getPrecoInfoDoLote(selectedPoint.quadra, selectedPoint.lote, selectedPoint) : null;
       const vendaSel = selectedPoint ? (selectedPoint.venda || vendaDoLote(selectedPoint.quadra, selectedPoint.lote)) : null;
       const statusSel = vendaSel ? "indisponivel" : (selectedPoint?.status || "disponivel");
+      const tamanhoSel = selectedPoint ? formatarTamanhoLote(localDev.lotesInfo?.[getLotInfoKey(selectedPoint.quadra, selectedPoint.lote)]) : null;
 
       return (
         <div className="app-map-overlay fixed inset-0 z-[500] flex flex-col overflow-hidden bg-slate-100 font-sans select-none">
@@ -11271,6 +11279,11 @@ const LotDashboard = ({
                       <span className="text-[11px] text-slate-400 italic">· {selectedPoint.observacao}</span>
                     )}
                   </div>
+                  {tamanhoSel && (
+                    <p className="text-[11px] font-semibold text-slate-600 mt-1">
+                      Tamanho: <strong className="text-slate-800">{tamanhoSel}</strong>
+                    </p>
+                  )}
                 </div>
 
                 <button

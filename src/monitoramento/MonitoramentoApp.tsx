@@ -36,6 +36,7 @@ import {
   GRUPOS_MONITORADOS,
   MAPAS_MON,
   RANKING_BASE,
+  TAMANHOS_LOTES,
   ROTULOS_STATUS_ALERTA,
   aplicarPeriodoPersonalizado,
   aplicarRegraPrazo,
@@ -81,6 +82,7 @@ import {
 } from "./fichaCorretor";
 import { chaveLote } from "./motor";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "../lib/mapaPaesTiles";
+import { formatarTamanhoLote } from "../lib/tamanhoLote";
 import {
   avaliarMarcacaoMapa,
   criarMarcacaoMapa,
@@ -772,6 +774,14 @@ export function MonitoramentoApp() {
             <p className="text-xs text-slate-500 font-semibold">
               {ficha.mapa} · Situação no mapa: {rotuloStatus(ficha.status)}
             </p>
+            {(() => {
+              const tamanho = formatarTamanhoLote(TAMANHOS_LOTES[ficha.mapa]?.[chave]);
+              return tamanho ? (
+                <p className="text-xs text-slate-600 font-semibold mt-0.5">
+                  Tamanho: <strong className="text-slate-800">{tamanho}</strong>
+                </p>
+              ) : null;
+            })()}
           </div>
           <button
             onClick={() => setFicha(null)}
