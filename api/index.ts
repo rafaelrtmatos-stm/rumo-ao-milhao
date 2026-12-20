@@ -118,6 +118,28 @@ const GEMINI_KEY =
   process.env.AI_INTEGRATIONS_GEMINI_API_KEY;
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_KEY}`;
 
+// Lê a resposta da API do Gemini SEM repassar o status dela ao cliente.
+// Se a API externa recusar (ex.: 401/403 por chave inválida, 429, 5xx), o
+// problema é do serviço de leitura (IA) — nunca da autenticação do app.
+// Repassar o status cru já fez um erro de chave parecer "Erro 401" de login
+// no Cadastro por Conversa. Aqui: registra o detalhe no log do servidor e
+// devolve 502 com mensagem clara. Retorna null quando já respondeu o erro.
+async function lerRespostaGemini(response: Response, rota: string, res: any): Promise<any | null> {
+  const raw = await response.text().catch(() => "");
+  if (!response.ok) {
+    console.error(`[gemini] ${rota}: API externa respondeu HTTP ${response.status}: ${raw.slice(0, 300)}`);
+    res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
+    return null;
+  }
+  try {
+    return JSON.parse(raw || "{}");
+  } catch {
+    console.error(`[gemini] ${rota}: resposta 200 sem JSON válido: ${raw.slice(0, 200)}`);
+    res.status(502).json({ error: "O serviço de leitura (IA) devolveu uma resposta inválida. Tente novamente." });
+    return null;
+  }
+}
+
 // --- Transcrição de áudio (Groq / Whisper) ---
 // Mesma solução do CRM Rafa Arts (api/_lib/groq-transcricao.js): a chave fica
 // SÓ no servidor (env GROQ_API_KEY, na Vercel) — nunca no navegador/bundle.
@@ -1025,7 +1047,8 @@ app.post("/api/gemini/extract-sale", isAuthenticated, async (req, res) => {
         contents: [{ role: "user", parts: [{ text: `Extraia os dados do texto abaixo e responda SOMENTE em JSON puro, sem markdown, sem explicações, no formato: {"nomeComprador":"","cpf":"","rg":"","nascimento":"YYYY-MM-DD ou vazio","estadoCivil":"","profissao":"","nacionalidade":"","endereco":"","numero":"","bairro":"","cidade":"","estado":"","cep":"","telefone1":"","telefone2":"","numeroLote":"","quadra":"","valorLote":null,"valorEntrada":null,"quantidadeParcelas":null,"valorParcela":null,"dataVencimento":"YYYY-MM-DD ou vazio","vendedor":""}. IMPORTANTE: nascimento e dataVencimento devem estar no formato YYYY-MM-DD. Campos não encontrados retorne "" ou null.\n\nTexto:\n${rawText}` }] }],
       }),
     });
-    const data = (await response.json()) as any;
+    const data = await lerRespostaGemini(response, "extract-sale", res);
+    if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {
     res.status(500).json({ error: String(err?.message || err) });
@@ -1043,7 +1066,8 @@ app.post("/api/gemini/smart-paste", isAuthenticated, async (req, res) => {
         contents: [{ role: "user", parts: [{ text: `Extraia os dados do texto abaixo e retorne APENAS um JSON válido, sem markdown, sem explicação.\n\nTexto:\n${rawText}\n\nRetorne exatamente neste formato:\n{"nome":"","nacionalidade":"","rg":"","cpf":"","estadoCivil":"","profissao":"","nascimento":"YYYY-MM-DD","endereco":"","numero":"","bairro":"","cidade":"","estado":"","cep":"","telefone1":"","telefone2":"","lote":"","quadra":"","empreendimento":"","valorTotal":0,"entrada":0,"numeroParcelas":0,"valorParcela":0,"diaVencimento":""}` }] }],
       }),
     });
-    const data = (await response.json()) as any;
+    const data = await lerRespostaGemini(response, "smart-paste", res);
+    if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {
     res.status(500).json({ error: String(err?.message || err) });
@@ -1062,7 +1086,8 @@ app.post("/api/gemini/extract-files", isAuthenticated, async (req, res) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ contents: [{ role: "user", parts }] }),
     });
-    const data = (await response.json()) as any;
+    const data = await lerRespostaGemini(response, "extract-files", res);
+    if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {
     res.status(500).json({ error: String(err?.message || err) });
@@ -1104,7 +1129,8 @@ app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
         ]}],
       }),
     });
-    const data = (await response.json()) as any;
+    const data = await lerRespostaGemini(response, "analyze-map", res);
+    if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {
     res.status(500).json({ error: String(err?.message || err) });

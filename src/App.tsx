@@ -95,6 +95,7 @@ import {
   Send,
   Lock,
   Square,
+  History,
   Image as ImageIcon,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -19901,11 +19902,69 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
   const [chatAguardandoValorParcela, setChatAguardandoValorParcela] = useState(false);
   const [chatProcessando, setChatProcessando] = useState(false);
   const [gravandoAudio, setGravandoAudio] = useState(false);
+  const [chatMostrarCampos, setChatMostrarCampos] = useState(false);
   const chatMsgIdRef = useRef(0);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatFileRef = useRef<HTMLInputElement>(null);
+  const chatTextareaRef = useRef<HTMLTextAreaElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+
+  // ── Histórico das conversas de cadastro ─────────────────────────────────
+  // Cada nova venda começa com a conversa VAZIA (estilo WhatsApp). A
+  // conversa anterior — concluída ou interrompida — vai para este histórico
+  // local (localStorage, mesmo padrão dos rascunhos do app), acessível pelo
+  // botão "Histórico" no cabeçalho da conversa, em modo somente leitura.
+  type ChatHistoricoItem = {
+    id: string;
+    data: string; // ISO
+    titulo: string;
+    msgs: ChatCadastroMsg[];
+  };
+  const CHAT_HISTORICO_KEY = "chat_cadastro_historico_v1";
+  const [chatHistorico, setChatHistorico] = useState<ChatHistoricoItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(CHAT_HISTORICO_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [chatVerHistorico, setChatVerHistorico] = useState(false);
+  const [chatHistoricoAberto, setChatHistoricoAberto] = useState<ChatHistoricoItem | null>(null);
+  // true quando a conversa atual já foi arquivada (venda concluída) — evita
+  // arquivar de novo ao reabrir para a próxima venda.
+  const chatArquivadaRef = useRef(false);
+
+  const tituloConversaChat = (dados: Record<string, any>): string => {
+    const partes: string[] = [];
+    const nome = String(dados.nome || "").trim();
+    if (nome) partes.push(nome);
+    const loteQuadra = [dados.lote ? `Lote ${dados.lote}` : "", dados.quadra ? `Quadra ${dados.quadra}` : ""].filter(Boolean).join(" · ");
+    if (loteQuadra) partes.push(loteQuadra);
+    const emp = String(dados.empreendimento || developments.find((d) => d.id === dados.empreendimentoId)?.nome || "").trim();
+    if (emp) partes.push(emp);
+    return partes.length ? partes.join(" — ") : "Conversa de cadastro";
+  };
+
+  const arquivarConversaChat = (msgs: ChatCadastroMsg[], dados: Record<string, any>) => {
+    if (!msgs.some((m) => m.autor === "usuario")) return;
+    const item: ChatHistoricoItem = {
+      id: `chat-${Date.now()}`,
+      data: new Date().toISOString(),
+      titulo: tituloConversaChat(dados),
+      msgs: msgs.map((m) => ({ ...m })),
+    };
+    setChatHistorico((prev) => {
+      const next = [item, ...prev].slice(0, 30);
+      try {
+        localStorage.setItem(CHAT_HISTORICO_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    chatArquivadaRef.current = true;
+  };
 
   const chatPush = (autor: "sistema" | "usuario", texto: string) => {
     chatMsgIdRef.current += 1;
@@ -19919,6 +19978,15 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       return () => clearTimeout(t);
     }
   }, [chatMsgs, showChatCadastro, chatProcessando]);
+
+  // Compositor estilo WhatsApp: o campo de texto cresce com o conteúdo
+  // (até o teto do CSS) e volta ao tamanho mínimo quando esvazia.
+  useEffect(() => {
+    const el = chatTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [chatInput, showChatCadastro]);
 
   const chatCampoPreenchido = (dados: Record<string, any>, chave: string): boolean => {
     switch (chave) {
@@ -20021,7 +20089,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     const prox = CHAT_CAMPOS.find((c) => !chatCampoPreenchido(dados, c.chave));
     if (!prox) {
       setChatCampoAtual("");
-      chatPush("sistema", "✅ Pronto! Todos os dados foram coletados e já estão no formulário. Confira e toque em \"Concluir e Registrar Venda\": a venda é registrada no sistema e o resumo é copiado automaticamente.");
+      chatPush("sistema", "✅ Pronto! Já tenho tudo. Toque em \"Concluir e Registrar Venda\" — o resumo é copiado automaticamente.");
       return;
     }
     setChatCampoAtual(prox.chave);
@@ -20149,7 +20217,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       chatPush("sistema", `⚠️ Não encontrei o empreendimento "${parsed.empreendimento}" na lista de empreendimentos. Confira o nome — pode corrigir aqui na conversa ou escolher no formulário.`);
     }
     if (rotulos.length > 0) {
-      chatPush("sistema", `Preenchi: ${rotulos.join(", ")}.`);
+      chatPush("sistema", `✓ Anotei: ${rotulos.join(", ")}`);
       perguntarProximoChat(next);
     } else {
       const campo = CHAT_CAMPOS.find((c) => c.chave === chatCampoAtual);
@@ -20167,10 +20235,10 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       const data = await geminiService.extractFromFiles(lista);
       const { rotulos, next } = aplicarDadosChat(chatDados, normalizarDadosChat(data || {}));
       if (rotulos.length > 0) {
-        chatPush("sistema", `Li a foto e preenchi: ${rotulos.join(", ")}. Confira no formulário — qualquer campo pode ser corrigido aqui na conversa.`);
+        chatPush("sistema", `✓ Li a foto e anotei: ${rotulos.join(", ")}`);
         perguntarProximoChat(next);
       } else {
-        chatPush("sistema", "Não consegui identificar dados nessa foto. Tente uma foto mais nítida ou digite as respostas aqui.");
+        chatPush("sistema", "Não consegui identificar dados nessa foto. Tente uma foto mais nítida ou digite aqui.");
       }
     } catch (err: any) {
       chatPush("sistema", `Não consegui ler a foto (${err?.message || "erro na leitura"}). Você pode digitar as respostas aqui mesmo.`);
@@ -20258,18 +20326,26 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
   });
 
   const abrirChatCadastro = () => {
+    // Nova venda = conversa nova, do zero. Se a conversa anterior não foi
+    // concluída nem arquivada, ela vai para o histórico antes de zerar —
+    // nada se perde, mas a tela abre limpa, como uma conversa nova de
+    // WhatsApp. (O vendedor segue travado no login e aparece no cabeçalho.)
+    if (!chatArquivadaRef.current && chatMsgs.some((m) => m.autor === "usuario")) {
+      arquivarConversaChat(chatMsgs, chatDados);
+    }
     const snap = snapshotChatDoFormulario();
     chatMsgIdRef.current = 0;
+    chatArquivadaRef.current = false;
     setChatMsgs([]);
     setChatDados(snap);
     setChatInput("");
     setChatAguardandoValorParcela(false);
+    setChatMostrarCampos(false);
+    setChatVerHistorico(false);
+    setChatHistoricoAberto(null);
     setShowChatCadastro(true);
     setTimeout(() => {
-      chatPush("sistema", "Olá! Vou montar o cadastro com você. Pode responder digitando, por áudio (botão do microfone), enviando a foto do documento (botão da câmera) ou colando a ficha inteira de uma vez.");
-      if (vendedorLogado) {
-        chatPush("sistema", `O vendedor desta venda é você: ${vendedorLogado} (automático, pelo seu login — não precisa informar).`);
-      }
+      chatPush("sistema", "Olá! Pode ir mandando os dados da venda — digitando, por áudio, foto do documento ou a ficha colada. Vou preenchendo aqui; se faltar algo, eu pergunto.");
       perguntarProximoChat(snap);
     }, 60);
   };
@@ -20296,6 +20372,9 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       }
       return;
     }
+    // Venda concluída pela conversa: a conversa vai para o histórico (com
+    // data e resumo) e a próxima venda começa com a conversa zerada.
+    arquivarConversaChat(chatMsgs, chatDados);
     // Arma a cópia automática do resumo e registra pelo MESMO caminho do
     // formulário (handleSubmit): valida, salva cliente/venda/lote e, quando a
     // venda salva aparece, o resumo é copiado (efeito do autoCopyResumoRef).
@@ -20739,93 +20818,181 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white w-full max-w-xl rounded-[28px] shadow-2xl flex flex-col overflow-hidden max-h-[92vh]"
+              className="bg-white w-full max-w-xl rounded-[28px] shadow-2xl flex flex-col overflow-hidden h-[92dvh] sm:h-auto sm:max-h-[92vh]"
             >
-              <div className="p-5 border-b border-slate-100 flex justify-between items-center shrink-0">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-slate-900 rounded-xl text-white">
-                    <MessageCircle size={20} />
+              {/* Cabeçalho compacto: a conversa é a tela (estilo WhatsApp).
+                  Progresso vira só uma barrinha fina + "n de 17"; os chips de
+                  campos ficam atrás do botão "Campos"; o histórico de
+                  conversas anteriores, atrás do botão "Histórico". */}
+              <div className="px-4 pt-4 pb-3 border-b border-slate-100 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <div className="p-2 bg-slate-900 rounded-xl text-white shrink-0">
+                    <MessageCircle size={18} />
                   </div>
-                  <div>
-                    <h3 className="text-lg font-display font-bold text-slate-800">Cadastro por Conversa</h3>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Digite, fale, envie foto ou cole a ficha</p>
+                  <div className="flex-1 min-w-0 px-1">
+                    <h3 className="text-base font-display font-bold text-slate-800 leading-tight">Cadastro por Conversa</h3>
+                    <p className="text-[11px] text-slate-400 font-semibold flex items-center gap-1 truncate">
+                      <Lock size={10} className="shrink-0" />
+                      Vendedor: {vendedorLogado || "usuário logado"}
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => { setChatVerHistorico((v) => !v); setChatHistoricoAberto(null); }}
+                    className={`p-2.5 rounded-xl transition-colors relative ${chatVerHistorico || chatHistoricoAberto ? "bg-slate-100 text-slate-700" : "text-slate-500 hover:bg-slate-100"}`}
+                    title="Histórico de conversas"
+                    aria-label="Histórico de conversas"
+                  >
+                    <History size={19} />
+                    {chatHistorico.length > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center">
+                        {chatHistorico.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChatMostrarCampos((v) => !v)}
+                    className={`p-2.5 rounded-xl transition-colors ${chatMostrarCampos ? "bg-slate-100 text-slate-700" : "text-slate-500 hover:bg-slate-100"}`}
+                    title="Campos do cadastro"
+                    aria-label="Campos do cadastro"
+                  >
+                    <List size={19} />
+                  </button>
+                  <button type="button" onClick={() => setShowChatCadastro(false)} className="p-2.5 hover:bg-slate-100 rounded-xl transition-colors" aria-label="Fechar conversa">
+                    <X size={21} className="text-slate-500" />
+                  </button>
                 </div>
-                <button onClick={() => setShowChatCadastro(false)} className="p-3 hover:bg-slate-100 rounded-xl transition-colors" aria-label="Fechar conversa">
-                  <X size={22} className="text-slate-500" />
-                </button>
-              </div>
-
-              {/* Progresso dos campos */}
-              <div className="px-5 py-3 border-b border-slate-100 shrink-0">
-                <div className="flex items-center justify-between gap-3 text-[11px] font-black uppercase tracking-widest text-slate-400">
-                  <span>{chatPreenchidosCount} de {CHAT_CAMPOS.length} campos</span>
-                  <span className="flex items-center gap-1 text-emerald-700 normal-case tracking-normal font-bold text-[11px]">
-                    <Lock size={11} />
-                    Vendedor: {vendedorLogado || "usuário logado"}
+                <div className="flex items-center gap-3 mt-3">
+                  <div className="h-1 flex-1 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                      style={{ width: `${(chatPreenchidosCount / CHAT_CAMPOS.length) * 100}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-400 shrink-0">
+                    {chatPreenchidosCount} de {CHAT_CAMPOS.length}
                   </span>
                 </div>
-                <div className="h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-600 rounded-full transition-all duration-300"
-                    style={{ width: `${(chatPreenchidosCount / CHAT_CAMPOS.length) * 100}%` }}
-                  />
-                </div>
-                <div className="flex flex-wrap gap-1.5 mt-3">
-                  {CHAT_CAMPOS.map((c) => {
-                    const ok = chatCampoPreenchido(chatDados, c.chave);
-                    const atual = chatCampoAtual === c.chave;
-                    return (
-                      <button
-                        key={c.chave}
-                        type="button"
-                        onClick={() => {
-                          setChatCampoAtual(c.chave);
-                          setChatAguardandoValorParcela(false);
-                          chatPush("sistema", c.pergunta);
-                        }}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors ${
-                          ok
-                            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-                            : atual
-                            ? "bg-slate-900 border-slate-900 text-white"
-                            : "bg-white border-slate-200 text-slate-500"
-                        }`}
-                      >
-                        {ok ? "✓ " : ""}{c.rotulo}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Mensagens */}
-              <div className="flex-1 overflow-y-auto bg-slate-50 px-4 py-4 space-y-3 min-h-[220px]">
-                {chatMsgs.map((m) => (
-                  <div key={m.id} className={`flex ${m.autor === "usuario" ? "justify-end" : "justify-start"}`}>
-                    <div
-                      className={`max-w-[85%] px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
-                        m.autor === "usuario"
-                          ? "bg-emerald-700 text-white rounded-br-md"
-                          : "bg-white border border-slate-200 text-slate-700 rounded-bl-md shadow-sm"
-                      }`}
-                    >
-                      {m.texto}
-                    </div>
-                  </div>
-                ))}
-                {chatProcessando && (
-                  <div className="flex justify-start">
-                    <div className="bg-white border border-slate-200 text-slate-400 rounded-2xl rounded-bl-md shadow-sm px-4 py-3 text-sm font-bold">
-                      Processando…
-                    </div>
+                {chatMostrarCampos && (
+                  <div className="flex flex-wrap gap-1.5 mt-3">
+                    {CHAT_CAMPOS.map((c) => {
+                      const ok = chatCampoPreenchido(chatDados, c.chave);
+                      const atual = chatCampoAtual === c.chave;
+                      return (
+                        <button
+                          key={c.chave}
+                          type="button"
+                          onClick={() => {
+                            setChatCampoAtual(c.chave);
+                            setChatAguardandoValorParcela(false);
+                            setChatMostrarCampos(false);
+                            setChatVerHistorico(false);
+                            setChatHistoricoAberto(null);
+                            chatPush("sistema", c.pergunta);
+                          }}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors ${
+                            ok
+                              ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                              : atual
+                              ? "bg-slate-900 border-slate-900 text-white"
+                              : "bg-white border-slate-200 text-slate-500"
+                          }`}
+                        >
+                          {ok ? "✓ " : ""}{c.rotulo}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
-                <div ref={chatEndRef} />
               </div>
 
-              {/* Atalhos de empreendimento */}
-              {chatCampoAtual === "empreendimento" && developments.length > 0 && (
+              {/* Área principal: conversa atual, lista do histórico ou uma
+                  conversa anterior aberta (somente leitura) */}
+              {chatHistoricoAberto ? (
+                <>
+                  <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setChatHistoricoAberto(null)}
+                      className="flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 shrink-0"
+                    >
+                      <ArrowLeft size={15} />
+                      Voltar
+                    </button>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-700 truncate">{chatHistoricoAberto.titulo}</p>
+                      <p className="text-[11px] text-slate-400">
+                        {new Date(chatHistoricoAberto.data).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })} · somente leitura
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-y-auto bg-slate-50 px-4 py-4 space-y-3">
+                    {chatHistoricoAberto.msgs.map((m) => (
+                      <div key={m.id} className={`flex ${m.autor === "usuario" ? "justify-end" : "justify-start"}`}>
+                        <div
+                          className={`max-w-[85%] px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
+                            m.autor === "usuario"
+                              ? "bg-emerald-700 text-white rounded-br-md"
+                              : "bg-white border border-slate-200 text-slate-700 rounded-bl-md shadow-sm"
+                          }`}
+                        >
+                          {m.texto}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : chatVerHistorico ? (
+                <div className="flex-1 overflow-y-auto bg-slate-50 px-4 py-4 space-y-2">
+                  {chatHistorico.length === 0 ? (
+                    <p className="text-sm text-slate-400 text-center py-8">
+                      Nenhuma conversa anterior por aqui. As conversas de cadastro aparecem neste histórico.
+                    </p>
+                  ) : (
+                    chatHistorico.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setChatHistoricoAberto(item)}
+                        className="w-full text-left bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-sm hover:border-emerald-400 transition-colors"
+                      >
+                        <p className="text-sm font-bold text-slate-700 truncate">{item.titulo}</p>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          {new Date(item.data).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+                        </p>
+                      </button>
+                    ))
+                  )}
+                </div>
+              ) : (
+                <div className="flex-1 overflow-y-auto bg-slate-50 px-4 py-4 space-y-3 min-h-[220px]">
+                  {chatMsgs.map((m) => (
+                    <div key={m.id} className={`flex ${m.autor === "usuario" ? "justify-end" : "justify-start"}`}>
+                      <div
+                        className={`max-w-[85%] px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
+                          m.autor === "usuario"
+                            ? "bg-emerald-700 text-white rounded-br-md"
+                            : "bg-white border border-slate-200 text-slate-700 rounded-bl-md shadow-sm"
+                        }`}
+                      >
+                        {m.texto}
+                      </div>
+                    </div>
+                  ))}
+                  {chatProcessando && (
+                    <div className="flex justify-start">
+                      <div className="bg-white border border-slate-200 text-slate-400 rounded-2xl rounded-bl-md shadow-sm px-4 py-3 text-sm font-bold">
+                        Processando…
+                      </div>
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+              )}
+
+              {/* Atalhos de empreendimento (só na conversa atual) */}
+              {!chatVerHistorico && !chatHistoricoAberto && chatCampoAtual === "empreendimento" && developments.length > 0 && (
                 <div className="px-4 pt-3 flex flex-wrap gap-1.5 shrink-0 max-h-28 overflow-y-auto">
                   {developments.map((d) => (
                     <button
@@ -20840,82 +21007,120 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                 </div>
               )}
 
-              {/* Entrada: foto, áudio, texto */}
-              <div className="p-4 border-t border-slate-100 shrink-0 space-y-3">
-                {gravandoAudio && (
-                  <p className="text-xs font-bold text-red-600 flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                    Gravando… toque no botão vermelho para parar e enviar.
-                  </p>
-                )}
-                <div className="flex items-end gap-2">
-                  <input
-                    ref={chatFileRef}
-                    type="file"
-                    accept="image/*,application/pdf"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => processarFotosChat(e.target.files)}
-                  />
+              {/* Rodapé: no histórico, só o botão de voltar. Na conversa,
+                  o compositor estilo WhatsApp + ações da venda. */}
+              {chatVerHistorico || chatHistoricoAberto ? (
+                <div className="p-4 border-t border-slate-100 shrink-0">
                   <button
                     type="button"
-                    onClick={() => chatFileRef.current?.click()}
-                    className="p-3 rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors shrink-0"
-                    title="Enviar foto do documento"
-                    aria-label="Enviar foto do documento"
+                    onClick={() => { setChatVerHistorico(false); setChatHistoricoAberto(null); }}
+                    className="btn-secondary w-full h-12"
                   >
-                    <Camera size={20} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={alternarGravacaoChat}
-                    className={`p-3 rounded-xl transition-colors shrink-0 ${gravandoAudio ? "bg-red-500 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
-                    title="Responder por áudio"
-                    aria-label="Responder por áudio"
-                  >
-                    {gravandoAudio ? <Square size={20} /> : <Mic size={20} />}
-                  </button>
-                  <textarea
-                    className="input-field flex-1 resize-none min-h-[48px] max-h-[120px] py-3"
-                    placeholder="Digite a resposta… (pode colar a ficha inteira)"
-                    value={chatInput}
-                    rows={1}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        enviarMensagemChat();
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => enviarMensagemChat()}
-                    disabled={!chatInput.trim() || chatProcessando}
-                    className="p-3 rounded-xl bg-slate-900 text-white hover:bg-primary-main transition-colors shrink-0 disabled:opacity-40"
-                    title="Enviar"
-                    aria-label="Enviar mensagem"
-                  >
-                    <Send size={20} />
+                    Voltar para a conversa
                   </button>
                 </div>
-                <div className="flex gap-3">
-                  <button type="button" onClick={() => setShowChatCadastro(false)} className="btn-secondary flex-1 h-12">
-                    Ver formulário
-                  </button>
-                  <button
-                    type="button"
-                    onClick={concluirChatCadastro}
-                    className="flex-1 h-12 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors px-3"
-                  >
-                    <CheckCircle2 size={18} />
-                    Concluir e Registrar Venda
-                  </button>
+              ) : (
+                <div className="p-4 border-t border-slate-100 shrink-0 space-y-3">
+                  {gravandoAudio && (
+                    <p className="text-xs font-bold text-red-600 flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                      Gravando… toque no botão vermelho para parar e enviar.
+                    </p>
+                  )}
+                  {/* Compositor estilo WhatsApp: barra arredondada, campo de
+                      texto LARGO que cresce com o conteúdo, anexar (+) e
+                      câmera ao lado, microfone que vira Enviar ao digitar. */}
+                  <div className="flex items-end gap-2">
+                    <input
+                      ref={chatFileRef}
+                      type="file"
+                      accept="image/*,application/pdf"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => processarFotosChat(e.target.files)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => chatFileRef.current?.click()}
+                      className="w-11 h-11 rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors shrink-0 flex items-center justify-center"
+                      title="Anexar foto ou documento"
+                      aria-label="Anexar foto ou documento"
+                    >
+                      <Plus size={22} />
+                    </button>
+                    <div className="flex-1 flex items-end gap-1 bg-slate-100 rounded-[26px] pl-4 pr-1.5 py-1.5 focus-within:ring-2 focus-within:ring-emerald-600/40 transition-shadow">
+                      <textarea
+                        ref={chatTextareaRef}
+                        className="flex-1 bg-transparent outline-none resize-none text-[15px] leading-snug placeholder:text-slate-400 min-h-[52px] max-h-[140px] py-2"
+                        placeholder="Mensagem"
+                        value={chatInput}
+                        rows={2}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            enviarMensagemChat();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => chatFileRef.current?.click()}
+                        className="p-2.5 rounded-full text-slate-500 hover:bg-slate-200 transition-colors shrink-0"
+                        title="Enviar foto do documento"
+                        aria-label="Enviar foto do documento"
+                      >
+                        <Camera size={20} />
+                      </button>
+                    </div>
+                    {gravandoAudio ? (
+                      <button
+                        type="button"
+                        onClick={alternarGravacaoChat}
+                        className="w-11 h-11 rounded-full bg-red-500 text-white transition-colors shrink-0 flex items-center justify-center"
+                        title="Parar e enviar o áudio"
+                        aria-label="Parar e enviar o áudio"
+                      >
+                        <Square size={19} />
+                      </button>
+                    ) : chatInput.trim() ? (
+                      <button
+                        type="button"
+                        onClick={() => enviarMensagemChat()}
+                        disabled={chatProcessando}
+                        className="w-11 h-11 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white transition-colors shrink-0 disabled:opacity-40 flex items-center justify-center"
+                        title="Enviar"
+                        aria-label="Enviar mensagem"
+                      >
+                        <Send size={19} />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={alternarGravacaoChat}
+                        className="w-11 h-11 rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors shrink-0 flex items-center justify-center"
+                        title="Responder por áudio"
+                        aria-label="Responder por áudio"
+                      >
+                        <Mic size={20} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex gap-3">
+                    <button type="button" onClick={() => setShowChatCadastro(false)} className="btn-secondary flex-1 h-12">
+                      Ver formulário
+                    </button>
+                    <button
+                      type="button"
+                      onClick={concluirChatCadastro}
+                      className="flex-1 h-12 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors px-3"
+                    >
+                      <CheckCircle2 size={18} />
+                      Concluir e Registrar Venda
+                    </button>
+                  </div>
                 </div>
-                <p className="text-[11px] text-slate-400 text-center">
-                  Ao concluir: a venda é registrada no sistema e o resumo é copiado automaticamente.
-                </p>
-              </div>
+              )}
             </motion.div>
           </div>
         )}

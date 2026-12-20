@@ -1324,8 +1324,11 @@ app.post("/api/gemini/extract-sale", isAuthenticated, async (req, res) => {
     const raw = await geminiText(prompt);
     res.json(safeParseJson(raw.replace(/```json|```/g, "").trim()));
   } catch (err: any) {
+    // A causa real (inclusive status da API externa, ex.: chave inválida)
+    // fica SÓ no log do servidor. Ao cliente vai 502 com mensagem clara —
+    // nunca o status cru da IA, para não ser confundido com o 401 de login.
     console.error("Gemini extract-sale error:", err?.message || err);
-    res.status(500).json({ error: String(err?.message || err) });
+    res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
   }
 });
 
@@ -1339,8 +1342,11 @@ app.post("/api/gemini/smart-paste", isAuthenticated, async (req, res) => {
     const raw = await geminiText(prompt);
     res.json(safeParseJson(raw.replace(/```json|```/g, "").trim()));
   } catch (err: any) {
+    // A causa real (inclusive status da API externa, ex.: chave inválida)
+    // fica SÓ no log do servidor. Ao cliente vai 502 com mensagem clara —
+    // nunca o status cru da IA, para não ser confundido com o 401 de login.
     console.error("Gemini smart-paste error:", err?.message || err);
-    res.status(500).json({ error: String(err?.message || err) });
+    res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
   }
 });
 
@@ -1355,8 +1361,11 @@ app.post("/api/gemini/extract-files", isAuthenticated, async (req, res) => {
     const raw = await geminiMultipart(parts);
     res.json(safeParseJson(raw.replace(/```json|```/g, "").trim()));
   } catch (err: any) {
+    // A causa real (inclusive status da API externa, ex.: chave inválida)
+    // fica SÓ no log do servidor. Ao cliente vai 502 com mensagem clara —
+    // nunca o status cru da IA, para não ser confundido com o 401 de login.
     console.error("Gemini extract-files error:", err?.message || err);
-    res.status(500).json({ error: String(err?.message || err) });
+    res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
   }
 });
 
@@ -1392,8 +1401,11 @@ app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
     const raw = await geminiMultipart(parts);
     res.json(safeParseJson(raw.replace(/```json|```/g, "").trim()));
   } catch (err: any) {
+    // A causa real (inclusive status da API externa, ex.: chave inválida)
+    // fica SÓ no log do servidor. Ao cliente vai 502 com mensagem clara —
+    // nunca o status cru da IA, para não ser confundido com o 401 de login.
     console.error("Gemini analyze-map error:", err?.message || err);
-    res.status(500).json({ error: String(err?.message || err) });
+    res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
   }
 });
 
