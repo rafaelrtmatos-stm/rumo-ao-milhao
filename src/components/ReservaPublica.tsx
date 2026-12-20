@@ -43,6 +43,14 @@ function formatarCEP(v: string) {
 const CORES_FAIXA = ["#3b82f6","#22c55e","#f59e0b","#a855f7","#ef4444","#ec4899","#06b6d4"];
 
 export default function ReservaPublica({ empreendimentoId }: { empreendimentoId: string }) {
+  // Corretor que enviou o link (?corretor=Nome ou ?vendedor=Nome): vai gravado
+  // como vendedor da pré-venda. Link sem o parâmetro segue com vendedor vazio.
+  const [corretorLink] = useState(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      return (p.get("corretor") || p.get("vendedor") || "").replace(/[<>"']/g, "").trim().slice(0, 80);
+    } catch { return ""; }
+  });
   const [emp, setEmp] = useState<EmpData | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
@@ -148,6 +156,7 @@ export default function ReservaPublica({ empreendimentoId }: { empreendimentoId:
           clienteCep: form.cep, clienteRua: form.rua, clienteNumero: form.numero,
           clienteBairro: form.bairro, clienteCidade: form.cidade, clienteEstado: form.estado,
           clienteEstadoCivil: form.estadoCivil,
+          corretor: corretorLink || undefined,
           status: "rascunho", origemReserva: "site_publico", documentos,
         }),
       });
