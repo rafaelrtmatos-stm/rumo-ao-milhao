@@ -29,7 +29,11 @@ export interface MapaMonInfo {
   tilesUrl?: string;
   tilesW?: number;
   tilesH?: number;
-  /** Diâmetro da bolinha em % da largura do mapa (calibração por mapa). */
+  /**
+   * Diâmetro da bolinha em % da largura do mapa — hoje é só o ÚLTIMO
+   * RECURSO de raioFracaoBolinhaMapa(), para mapas sem cadastro vivo; o
+   * tamanho normal vem da calibração oficial do cadastro (ver abaixo).
+   */
   bolinhaPct: number;
 }
 
@@ -88,6 +92,11 @@ export interface EmpreendimentoAoVivoMon {
     status?: unknown;
   }> | null;
   lotesInfo?: Record<string, any> | null;
+  /** Calibração oficial do tamanho da bolinha (a mesma da aba Empreendimentos). */
+  mapaMarkerSizePercent?: unknown;
+  mapaMarkerReferenceWidth?: unknown;
+  mapaImagemNaturalWidth?: unknown;
+  mapaImagemNaturalHeight?: unknown;
 }
 
 /** Nome de mapa comparável: maiúsculas, sem acento, espaços enxutos. */
@@ -176,6 +185,91 @@ export function construirBolinhasDoCadastro(
     resultado[nome] = Array.from(mapa.values());
   }
   return resultado;
+}
+
+// ── Tamanho padrão da bolinha (a mesma regra da aba Empreendimentos) ────
+//
+// O Monitoramento desenhava as bolinhas pelo bolinhaPct da tabela
+// MAPAS_MON, ajustado à mão mapa a mapa — os tamanhos divergiam dos da aba
+// Empreendimentos (ex.: Bela Vista 1,1% aqui × 0,45% lá; Mararu Ville
+// 0,85% × 1,45%). Padronização de 20/12/2026: o raio sai da MESMA regra
+// que o LotDashboard usa, lida do cadastro vivo:
+//  1) com a calibração oficial salva (mapaMarkerSizePercent +
+//     mapaMarkerReferenceWidth): raio = 5 × (percentual ÷ 100) ÷ largura
+//     de referência — o padrão dos mapas do Mararu;
+//  2) sem calibração (ex.: Paes de Carvalho): diâmetro derivado dos
+//     próprios lotes (0,7 × distância mediana ao vizinho mais próximo,
+//     com o eixo y corrigido pelo aspecto da camada) ÷ 2 — a mesma
+//     fórmula do diametroDerivadoMapa do App.tsx;
+//  3) sem cadastro vivo do mapa (mapa só no retrato estático): o
+//     bolinhaPct histórico da tabela, como último recurso.
+// O anel branco de 10% do diâmetro é do motor (MapaLeafletViewer) e vale
+// igual nos dois lugares.
+
+/** Diâmetro derivado dos lotes — mesma fórmula do App.tsx (diametroDerivadoMapa). */
+function diametroDerivadoDosPontos(pontos: PontoBruto[], aspectoHW: number): number {
+  const pts = (pontos || []).filter(
+    (p) => Number.isFinite(Number(p?.[3])) && Number.isFinite(Number(p?.[4]))
+  );
+  if (pts.length < 2) return 0.005;
+  const nns: number[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const xi = Number(pts[i][3]);
+    const yi = Number(pts[i][4]);
+    let best = Infinity;
+    for (let j = 0; j < pts.length; j++) {
+      if (j === i) continue;
+      const dx = (xi - Number(pts[j][3])) / 100;
+      const dy = ((yi - Number(pts[j][4])) / 100) * aspectoHW;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < best) best = d;
+    }
+    if (Number.isFinite(best)) nns.push(best);
+  }
+  if (!nns.length) return 0.005;
+  nns.sort((a, b) => a - b);
+  const med = nns[Math.floor(nns.length / 2)];
+  return Math.max(0.001, 0.7 * med);
+}
+
+export function raioFracaoBolinhaMapa(
+  nomeMapa: string,
+  devs: EmpreendimentoAoVivoMon[] | undefined | null,
+  pontos: PontoBruto[] | undefined | null
+): number {
+  const info = MAPAS_MON[nomeMapa];
+  const reserva = (info?.bolinhaPct ?? 0.85) / 200;
+  const alvo = normalizarNomeMapa(nomeMapa);
+  const candidatos = (devs || []).filter(
+    (d) => d && normalizarNomeMapa(d.nome || "") === alvo
+  );
+
+  // 1) Calibração oficial do cadastro (qualquer registro do empreendimento).
+  for (const dev of candidatos) {
+    const pct = Number(dev.mapaMarkerSizePercent);
+    const refW = Number(dev.mapaMarkerReferenceWidth);
+    if (Number.isFinite(pct) && pct > 0 && Number.isFinite(refW) && refW > 0) {
+      const pctTam = Math.max(40, Math.min(220, pct)) / 100;
+      return (5 * pctTam) / Math.max(320, refW);
+    }
+  }
+
+  // 2) Diâmetro derivado dos lotes do próprio mapa.
+  const pts = pontos || [];
+  if (pts.length >= 2) {
+    let aspectoHW = 1;
+    if (info?.tilesUrl && info.tilesW && info.tilesH) {
+      aspectoHW = info.tilesH / info.tilesW;
+    } else {
+      const natW = Number(candidatos[0]?.mapaImagemNaturalWidth) || 0;
+      const natH = Number(candidatos[0]?.mapaImagemNaturalHeight) || 0;
+      if (natW > 0 && natH > 0) aspectoHW = natH / natW;
+    }
+    return diametroDerivadoDosPontos(pts, aspectoHW) / 2;
+  }
+
+  // 3) Último recurso: a tabela histórica.
+  return reserva;
 }
 
 // ── Alertas ──────────────────────────────────────────────────────────────────

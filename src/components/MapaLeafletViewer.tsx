@@ -56,7 +56,7 @@ interface MapaLeafletViewerProps {
   raioFracaoLargura: number;
   /**
    * @deprecated O contorno não é mais um traço em px de tela: o anel branco
-   * é SÓLIDO e vale sempre 25% do diâmetro da bolinha, desenhado no mesmo
+   * é SÓLIDO e vale sempre 10% do diâmetro da bolinha, desenhado no mesmo
    * espaço de coordenadas do mapa (dois círculos concêntricos). A prop é
    * mantida só por compatibilidade e é ignorada.
    */
@@ -117,6 +117,10 @@ export default function MapaLeafletViewer({
     tilesUrl ? { w: tilesW, h: tilesH } : natW > 0 && natH > 0 ? { w: natW, h: natH } : null
   );
   const [carregou, setCarregou] = useState(false);
+  // Tamanho da área disponível (o suporte do portal, medido abaixo): é a
+  // base da MOLDURA PADRÃO dos mapas — ver o cálculo de `moldura` antes da
+  // renderização.
+  const [caixa, setCaixa] = useState<{ w: number; h: number } | null>(null);
   const [telaCheia, setTelaCheia] = useState(false);
   // Tela cheia PRÓPRIA (fallback): no iPhone Safari a Fullscreen API não
   // existe para elementos — requestFullscreen é undefined e o botão morria
@@ -436,11 +440,34 @@ export default function MapaLeafletViewer({
   const btnCls =
     "w-9 h-9 bg-white rounded-xl shadow-md border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-50 active:scale-90 transition-all";
 
+  // ── MOLDURA PADRÃO DOS MAPAS (padronização 20/12/2026) ──────────────────
+  // Fora da tela cheia, TODOS os mapas abrem na mesma moldura: um quadro
+  // com a PROPORÇÃO DA PRÓPRIA IMAGEM, centralizado na área disponível e
+  // do maior tamanho que couber sem esticar nem cortar — o comportamento
+  // dos mapas do site e do motor antigo (imagem em largura total, altura
+  // pela proporção), tendo os mapas do Mararu como referência. Antes a
+  // moldura era o retângulo que sobrava de cada tela (flex-1) e o
+  // fitBounds só encaixava o mapa dentro dele: o mesmo mapa saía gigante
+  // numa tela e minúsculo noutra. Em tela cheia (nativa ou própria) o mapa
+  // continua ocupando a tela inteira, como já era.
+  const moldura = (() => {
+    if (!dims || emFs || !caixa || caixa.w <= 0 || caixa.h <= 0) return null;
+    const ar = dims.w / dims.h;
+    if (!Number.isFinite(ar) || ar <= 0) return null;
+    const fw = Math.min(caixa.w, caixa.h * ar);
+    let fh = fw / ar;
+    // Piso de altura (minAltura): mapa muito panorâmico em tela estreita
+    // não vira uma tirinha — a caixa fica um pouco mais alta e o Leaflet
+    // centraliza o mapa inteiro dentro dela, sem cortar nada.
+    if (fh < minAltura && minAltura <= caixa.h) fh = minAltura;
+    return { w: Math.round(fw), h: Math.round(fh) };
+  })();
+
   const conteudo = (
     <div
       ref={wrapRef}
-      className={`app-map-viewer relative flex-1 min-h-0 w-full bg-slate-100 overflow-hidden ${pseudoFs ? "app-map-pseudo-fs fixed inset-0" : "rounded-2xl"}`}
-      style={{ minHeight: minAltura }}
+      className={`app-map-viewer relative bg-slate-100 overflow-hidden ${pseudoFs ? "app-map-pseudo-fs fixed inset-0" : moldura ? "rounded-2xl shrink-0" : "flex-1 min-h-0 w-full rounded-2xl"}`}
+      style={moldura ? { width: moldura.w, height: moldura.h } : { minHeight: minAltura }}
       data-mapa-leaflet="true"
     >
       {fallbackUrl && !carregou && (
@@ -552,8 +579,27 @@ export default function MapaLeafletViewer({
   // recria os nós DOM do viewer (o DOM imperativo do Leaflet se perde),
   // e o efeito detector reconstrói o mapa no nó novo via mapEpoch.
   const [suporteEl, setSuporteEl] = useState<HTMLDivElement | null>(null);
+
+  // Mede a área disponível (o suporte) para a moldura padrão. Só atualiza
+  // quando o tamanho muda de verdade (arredondado), para não criar ciclo
+  // de renderização com o ResizeObserver.
+  useEffect(() => {
+    if (!suporteEl) return;
+    const ro = new ResizeObserver(() => {
+      const r = suporteEl.getBoundingClientRect();
+      const w = Math.round(r.width);
+      const h = Math.round(r.height);
+      setCaixa((atual) => (atual && atual.w === w && atual.h === h ? atual : { w, h }));
+    });
+    ro.observe(suporteEl);
+    return () => ro.disconnect();
+  }, [suporteEl]);
+
   return (
-    <div ref={setSuporteEl} className="relative flex-1 min-h-0 w-full flex flex-col">
+    <div
+      ref={setSuporteEl}
+      className={`relative flex-1 min-h-0 w-full flex flex-col ${moldura ? "items-center justify-center" : ""}`}
+    >
       {suporteEl && createPortal(conteudo, pseudoFs ? document.body : suporteEl)}
     </div>
   );

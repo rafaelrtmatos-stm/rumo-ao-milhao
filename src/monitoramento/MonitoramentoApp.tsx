@@ -41,6 +41,7 @@ import {
   aplicarPeriodoPersonalizado,
   aplicarRegraPrazo,
   construirBolinhasDoCadastro,
+  raioFracaoBolinhaMapa,
   rotuloStatus,
   salvarAlertas,
   type AlertaMon,
@@ -575,6 +576,14 @@ export function MonitoramentoApp({
   );
 
   const infoMapa = MAPAS_MON[mapaSel];
+
+  // Tamanho da bolinha pelo padrão único do cadastro (calibração oficial
+  // ou diâmetro derivado) — o mesmo da aba Empreendimentos. Antes era o
+  // bolinhaPct manual da tabela, que divergia de lá.
+  const raioBolinhaMapa = useMemo(
+    () => raioFracaoBolinhaMapa(mapaSel, empreendimentosAoVivo, pontosMapa),
+    [mapaSel, empreendimentosAoVivo, pontosMapa]
+  );
 
   const diasIntervalo = useMemo(() => {
     const a = new Date(`${dataInicio}T12:00:00`).getTime();
@@ -1453,7 +1462,7 @@ export function MonitoramentoApp({
                 tilesH={infoMapa.tilesH}
                 tilesMaxNativeZoom={6}
                 pontos={mostrarBolinhas ? viewerPontos : []}
-                raioFracaoLargura={infoMapa.bolinhaPct / 200}
+                raioFracaoLargura={raioBolinhaMapa}
                 foco={foco}
                 onSelect={(p) => {
                   if (p.raw) setFicha({ mapa: mapaSel, quadra: p.raw.quadra, lote: p.raw.lote, status: p.raw.status });
