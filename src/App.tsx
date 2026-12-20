@@ -127,6 +127,7 @@ import MapaGlobalDashboard, { MapaGlobalHandle } from "./components/MapaGlobalDa
 import PickLocationMap from "./components/PickLocationMap";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
+import { paesCadastroParaTilesX, paesCadastroParaTilesY } from "./lib/mapaPaesTiles";
 import LoadingScreen from "./components/LoadingScreen";
 import ReservaPublica from "./components/ReservaPublica";
 import { CropMapModal } from "./components/CropMapModal";
@@ -4418,6 +4419,18 @@ const LotDashboard = ({
     });
   };
 
+  // Tela cheia do mapa: nos mapas Leaflet a camada antiga (z-99999) NÃO
+  // existe — quem entra em tela cheia é o próprio viewer, pela API dele.
+  // No motor antigo, segue a camada de sempre. (Auditoria de navegação
+  // 20/12/2026: o botão de expandir dos mapas Leaflet não fazia nada.)
+  const abrirTelaCheiaMapa = () => {
+    if (leafletApiRef.current) {
+      leafletApiRef.current.toggleFullscreen();
+      return;
+    }
+    setMapFullscreen(true);
+  };
+
   // Encaixar o mapa inteiro na tela (contido sem cortes na largura nem na altura)
   const fitMapToScreen = (attempt = 0) => {
     if (leafletApiRef.current) {
@@ -8178,10 +8191,19 @@ const LotDashboard = ({
             ponto.status === "bloqueado" ||
             !!venda;
           const isReservado = !isVendido && ponto.status === "reservado";
+          // Paes: a camada é de TILES, cuja imagem tem origem/escala
+          // diferentes da webp onde as coordenadas do cadastro foram
+          // marcadas — sem a conversão afim (a mesma do site oficial), a
+          // bolinha cai na borda do lote ou na rua. Nos demais mapas a
+          // camada é a própria imagem do cadastro: % cru, sem conversão.
           return {
             id: String(ponto.id),
-            x: Number(ponto.xPercent),
-            y: Number(ponto.yPercent),
+            x: isPaesMapa
+              ? paesCadastroParaTilesX(Number(ponto.xPercent))
+              : Number(ponto.xPercent),
+            y: isPaesMapa
+              ? paesCadastroParaTilesY(Number(ponto.yPercent))
+              : Number(ponto.yPercent),
             fill: isVendido
               ? coresTabela.indisponivel
               : isReservado
@@ -10987,10 +11009,10 @@ const LotDashboard = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-all active:scale-95"
+                  className="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-all active:scale-95"
                   title="Fechar visualizador"
                 >
-                  <X size={15} />
+                  <X size={18} />
                 </button>
               </div>
             </div>
@@ -11119,7 +11141,7 @@ const LotDashboard = ({
               <button
                 type="button"
                 onClick={() => {
-                  setMapFullscreen(true);
+                  abrirTelaCheiaMapa();
                   scheduleMapScaleUpdate(true);
                 }}
                 className="w-9 h-9 bg-white text-slate-800 rounded-xl shadow-md border border-slate-200 flex items-center justify-center text-xs font-black active:scale-95"
@@ -11240,7 +11262,7 @@ const LotDashboard = ({
                 <button
                   type="button"
                   onClick={() => setSelectedPoint(null)}
-                  className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center text-xs font-bold transition-all"
+                  className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center text-sm font-bold transition-all"
                   title="Fechar detalhes do lote"
                 >
                   ✕
@@ -11400,8 +11422,8 @@ const LotDashboard = ({
           ) : (
             <div className="flex items-center gap-2">
               <button onClick={onClose}
-                className="w-9 h-9 rounded-2xl border border-slate-200 bg-white flex items-center justify-center active:scale-90 transition-all">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                className="w-11 h-11 rounded-2xl border border-slate-200 bg-white flex items-center justify-center active:scale-90 transition-all">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
             </div>
           )}
@@ -11584,7 +11606,7 @@ const LotDashboard = ({
               className="w-10 h-10 bg-white rounded-xl shadow-md flex items-center justify-center active:scale-90 transition-all border border-slate-100">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#475569" strokeWidth="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
             </button>
-            <button onClick={() => { setMapFullscreen(true); setMapActive(true); setTimeout(()=>fitMapToWidth(0),150); }}
+            <button onClick={() => { abrirTelaCheiaMapa(); setMapActive(true); setTimeout(()=>fitMapToWidth(0),150); }}
               title="Tela cheia na largura"
               className="w-10 h-10 bg-white rounded-xl shadow-md flex items-center justify-center active:scale-90 transition-all border border-slate-100">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#475569" strokeWidth="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
@@ -12821,7 +12843,7 @@ const LotDashboard = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setMapFullscreen(true);
+                      abrirTelaCheiaMapa();
                       scheduleMapScaleUpdate(true);
                     }}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-black uppercase tracking-wide transition-all active:scale-95 shadow-xs"
@@ -12836,7 +12858,7 @@ const LotDashboard = ({
                     onClick={() => {
                       setMode("precos");
                       setDownloadTipoAba("precos");
-                      setMapFullscreen(true);
+                      abrirTelaCheiaMapa();
                       scheduleMapScaleUpdate(true);
                     }}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-black uppercase tracking-wide transition-all active:scale-95 shadow-xs"
@@ -13044,7 +13066,7 @@ const LotDashboard = ({
               <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-4">
                 <p className="text-[9px] font-black uppercase tracking-widest text-slate-400 mb-3">Ações Rápidas</p>
                 <div className="grid grid-cols-2 gap-2 mb-2">
-                  <button onClick={()=>{setMapFullscreen(true);setMapActive(true);try{(screen as any).orientation?.lock?.("landscape")?.catch?.(()=>{})}catch{};setTimeout(()=>fitMapToWidth(0),150);}}
+                  <button onClick={()=>{abrirTelaCheiaMapa();setMapActive(true);try{(screen as any).orientation?.lock?.("landscape")?.catch?.(()=>{})}catch{};setTimeout(()=>fitMapToWidth(0),150);}}
                     className="flex flex-col items-center gap-1.5 py-3 rounded-xl border border-slate-100 hover:bg-slate-50 active:scale-95 transition-all text-slate-600">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
                     <span className="text-[9px] font-bold">Fullscreen</span>
@@ -13076,7 +13098,7 @@ const LotDashboard = ({
               <button
                 type="button"
                 onClick={() => {
-                  setMapFullscreen(true);
+                  abrirTelaCheiaMapa();
                   scheduleMapScaleUpdate(true);
                 }}
                 className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-100 active:bg-slate-200 text-slate-700 text-[11px] font-black uppercase tracking-wide transition-all active:scale-95"
@@ -13090,7 +13112,7 @@ const LotDashboard = ({
                 onClick={() => {
                   setMode("precos");
                   setDownloadTipoAba("precos");
-                  setMapFullscreen(true);
+                  abrirTelaCheiaMapa();
                   scheduleMapScaleUpdate(true);
                 }}
                 className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-amber-50 active:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-black uppercase tracking-wide transition-all active:scale-95"
@@ -24305,8 +24327,8 @@ VENDEDOR: ${vendedorLabel}`;
                 <p className="text-xs text-slate-500 mt-0.5">Entrada da venda</p>
               </div>
               <button onClick={() => { setPixVenda(null); setPixQRData(''); }}
-                className="w-9 h-9 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                className="w-11 h-11 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12"/></svg>
               </button>
             </div>
             <div className="bg-green-50 rounded-2xl p-3 mb-4 space-y-1">

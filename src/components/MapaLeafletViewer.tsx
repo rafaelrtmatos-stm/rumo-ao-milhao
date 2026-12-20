@@ -32,6 +32,7 @@ export interface MapaLeafletApi {
   zoomBy: (delta: number) => void;
   fit: () => void;
   focusOn: (x: number, y: number) => void;
+  toggleFullscreen: () => void;
 }
 
 interface MapaLeafletViewerProps {
@@ -215,6 +216,16 @@ export default function MapaLeafletViewer({
           if (!mapRef.current) return;
           const ll = L.latLng(-((y / 100) * H), (x / 100) * W);
           mapRef.current.flyTo(ll, Math.max(mapRef.current.getZoom(), fitZoomRef.current + 2), { duration: 0.6 });
+        },
+        // Mesma ação do botão "Tela cheia" do próprio viewer — exposta
+        // porque os botões de expandir do LotDashboard ficam FORA do
+        // viewer (que é renderizado com controles={false}).
+        toggleFullscreen: () => {
+          if (document.fullscreenElement) {
+            void document.exitFullscreen();
+          } else if (wrapRef.current) {
+            void wrapRef.current.requestFullscreen?.();
+          }
         },
       };
     }
