@@ -52,7 +52,12 @@ interface MapaLeafletViewerProps {
    * O raio em unidades é calculado com a largura real da camada (imagem/tiles).
    */
   raioFracaoLargura: number;
-  /** Espessura do contorno da bolinha em px de tela. */
+  /**
+   * @deprecated O contorno não é mais um traço em px de tela: o anel branco
+   * é SÓLIDO e vale sempre 25% do diâmetro da bolinha, desenhado no mesmo
+   * espaço de coordenadas do mapa (dois círculos concêntricos). A prop é
+   * mantida só por compatibilidade e é ignorada.
+   */
   bordaPx?: number;
   /** Imagem leve exibida por baixo enquanto a camada principal carrega. */
   fallbackUrl?: string;
@@ -264,19 +269,37 @@ export default function MapaLeafletViewer({
       if (p.x < 0 || p.x > 100 || p.y < 0 || p.y > 100) return;
       const ll = L.latLng(-((p.y / 100) * H), (p.x / 100) * W);
       const op = p.opacity == null ? 1 : p.opacity;
-      const c = L.circle(ll, {
+      // Bolinha = DOIS círculos concêntricos no espaço de coordenadas do
+      // mapa: externo BRANCO SÓLIDO de raio R e interno com a cor do status
+      // de raio R/2. O anel branco resultante tem espessura radial R/2 =
+      // 25% do diâmetro total (2R) em QUALQUER zoom — nada de traço
+      // (weight) em pixel de tela, que afinava ao aproximar e engrossava
+      // ao afastar. O diâmetro total (2R) é o diâmetro calibrado que os
+      // chamadores passam em raioFracaoLargura.
+      const externo = L.circle(ll, {
         renderer,
         radius: raioUnidades,
-        color: p.stroke,
-        weight: bordaPx,
+        stroke: false,
+        opacity: op,
+        fillColor: "#ffffff",
+        fillOpacity: op,
+      });
+      externo.on("click", () => {
+        if (onSelectRef.current) onSelectRef.current(p);
+      });
+      externo.addTo(layer);
+      const interno = L.circle(ll, {
+        renderer,
+        radius: raioUnidades / 2,
+        stroke: false,
         opacity: op,
         fillColor: p.fill,
         fillOpacity: op,
       });
-      c.on("click", () => {
+      interno.on("click", () => {
         if (onSelectRef.current) onSelectRef.current(p);
       });
-      c.addTo(layer);
+      interno.addTo(layer);
       if (p.destaque) {
         L.circle(ll, {
           renderer,
