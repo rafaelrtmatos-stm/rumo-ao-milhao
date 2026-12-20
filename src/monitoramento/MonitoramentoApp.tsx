@@ -40,10 +40,12 @@ import {
   ROTULOS_STATUS_ALERTA,
   aplicarPeriodoPersonalizado,
   aplicarRegraPrazo,
+  construirBolinhasDoCadastro,
   rotuloStatus,
   salvarAlertas,
   type AlertaMon,
   type BolinhasPorMapa,
+  type EmpreendimentoAoVivoMon,
   type FichaLote,
   type StatusAlerta,
 } from "./dados";
@@ -98,7 +100,9 @@ import {
 // ─────────────────────────────────────────────────────────────────────────────
 // Monitoramento — aba dentro do Rumo ao Milhão.
 // Painel · Mapa · Alertas · Relatórios · Monitor, conforme o protótipo
-// aprovado pelo Rafael. Mapas e bolinhas reais (Supabase, 18/12/2026).
+// aprovado pelo Rafael. Mapas e bolinhas reais: a situação base vem do
+// cadastro VIVO do Supabase (prop empreendimentosAoVivo, a mesma lista da
+// aba Empreendimentos); o bolinhas.json de 18/12/2026 é só último recurso.
 // As telas rodam o MOTOR de verdade em modo local (pipelineLocal.ts):
 // as mensagens de demonstração do grupo (casos reais de duplicidade do
 // Paes) passam por processarMensagens + cruzarComMapa, e a aba Relatórios
@@ -273,9 +277,16 @@ function fmt(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: v % 1 === 0 ? 0 : 2 });
 }
 
-export function MonitoramentoApp() {
+export function MonitoramentoApp({
+  empreendimentosAoVivo,
+}: {
+  /** Cadastro vivo (mapaPontos + lotesInfo) que o Rumo já carregou do
+   *  Supabase — a MESMA lista que a aba Empreendimentos exibe. É a fonte
+   *  da situação base dos lotes; o bolinhas.json estático é só reserva. */
+  empreendimentosAoVivo?: EmpreendimentoAoVivoMon[];
+} = {}) {
   const [aba, setAba] = useState<AbaMon>("painel");
-  const [dados, setDados] = useState<BolinhasPorMapa | null>(null);
+  const [dadosEstaticos, setDadosEstaticos] = useState<BolinhasPorMapa | null>(null);
   const [erroDados, setErroDados] = useState(false);
   const [mapaSel, setMapaSel] = useState("PAES DE CARVALHO");
   const [config, setConfig] = useState<ConfigLocalMon>(() => lerConfigLocal());
@@ -327,6 +338,10 @@ export function MonitoramentoApp() {
     lerMarcacoesMapa()
   );
 
+  // Retrato estático (18/12/2026): só ÚLTIMO RECURSO, para mapas que o
+  // cadastro vivo não trouxer. Ele não conhece o status "reservado" —
+  // lote reservado depois de 18/12 aparecia como vendido (divergência
+  // Empreendimentos × Monitoramento relatada pelo Rafael em 20/12).
   useEffect(() => {
     let vivo = true;
     fetch("/monitoramento/bolinhas.json")
@@ -335,7 +350,7 @@ export function MonitoramentoApp() {
         return r.json();
       })
       .then((j) => {
-        if (vivo) setDados(j as BolinhasPorMapa);
+        if (vivo) setDadosEstaticos(j as BolinhasPorMapa);
       })
       .catch(() => {
         if (vivo) setErroDados(true);
@@ -344,6 +359,23 @@ export function MonitoramentoApp() {
       vivo = false;
     };
   }, []);
+
+  // Situação base = cadastro VIVO (a mesma fonte da aba Empreendimentos).
+  // Por mapa, o cadastro vivo manda; o estático só preenche mapa que o
+  // vivo não trouxe. As camadas próprias do Monitoramento (marcações do
+  // grupo/demo, amarelo de aguardando etc.) seguem por cima, sem mudança.
+  const bolinhasAoVivo = useMemo(
+    () => construirBolinhasDoCadastro(empreendimentosAoVivo),
+    [empreendimentosAoVivo]
+  );
+  const dados = useMemo<BolinhasPorMapa | null>(() => {
+    if (!dadosEstaticos && Object.keys(bolinhasAoVivo).length === 0) return null;
+    const merged: BolinhasPorMapa = { ...(dadosEstaticos ?? {}) };
+    for (const [nome, pts] of Object.entries(bolinhasAoVivo)) {
+      if (pts.length > 0) merged[nome] = pts;
+    }
+    return merged;
+  }, [dadosEstaticos, bolinhasAoVivo]);
 
   useEffect(() => {
     salvarConfigLocal(config);
@@ -1223,7 +1255,7 @@ export function MonitoramentoApp() {
         })}
       </div>
 
-      {erroDados && (
+      {erroDados && !dados && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl p-4 text-sm font-semibold">
           Não foi possível carregar os mapas desta prévia. Confira a conexão e recarregue a página.
         </div>

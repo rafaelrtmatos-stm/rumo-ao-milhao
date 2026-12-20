@@ -1,13 +1,20 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Monitoramento — dados da interface (rodada sem backend).
 //
-// Mapas e bolinhas são REAIS: extraídos do Supabase em 18/12/2026 e servidos
-// de /monitoramento/bolinhas.json (2.481 bolinhas). Os alertas são os dois
-// casos reais conhecidos do Paes de Carvalho (Q16 L06 e Q33 L14); horários e
-// textos de mensagem são os do protótipo aprovado (exemplo). O ranking de
-// corretores é estimativa com números de exemplo, como o Rafael definiu.
-// A conexão com os grupos (Evolution API) entra na última etapa — aqui o
-// estado é "aguardando conexão".
+// Mapas e bolinhas são REAIS. Desde 20/12/2026 a situação base de cada lote
+// vem do CADASTRO VIVO (mapaPontos + lotesInfo que o Rumo já carrega do
+// Supabase e que a aba Empreendimentos exibe) — ver
+// construirBolinhasDoCadastro() abaixo. O arquivo estático
+// /monitoramento/bolinhas.json (extraído do Supabase em 18/12/2026, 2.481
+// bolinhas) ficou só como ÚLTIMO RECURSO, para mapas que o cadastro vivo
+// não trouxer: ele é um retrato antigo e NÃO tem o status "reservado"
+// (lote reservado depois de 18/12 aparecia como vendido aqui — foi a
+// divergência Empreendimentos × Monitoramento relatada pelo Rafael).
+// Os alertas são os dois casos reais conhecidos do Paes de Carvalho
+// (Q16 L06 e Q33 L14); horários e textos de mensagem são os do protótipo
+// aprovado (exemplo). O ranking de corretores é estimativa com números de
+// exemplo, como o Rafael definiu. A conexão com os grupos (Evolution API)
+// entra na última etapa — aqui o estado é "aguardando conexão".
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type PontoBruto = [quadra: string, lote: string, status: string, x: number, y: number];
@@ -60,6 +67,115 @@ export function rotuloStatus(status: string): string {
   if (status === "disponivel") return "Disponível";
   if (status === "reservado") return "Reservado";
   return "Vendido";
+}
+
+// ── Situação base a partir do cadastro VIVO ───────────────────────────────
+// A aba Empreendimentos lê mapaPontos + lotesInfo do registro do
+// empreendimento (Supabase, via dbService, com assinatura em tempo real).
+// O Monitoramento recebe ESSA MESMA lista por prop (App.tsx) e monta as
+// bolinhas aqui, para as duas abas nunca divergirem: a situação base de
+// cada lote é a do cadastro no momento da abertura — reservado continua
+// reservado (nunca é colapsado em vendido).
+
+/** Forma mínima do registro de empreendimento que o Monitoramento usa. */
+export interface EmpreendimentoAoVivoMon {
+  nome: string;
+  mapaPontos?: Array<{
+    quadra?: unknown;
+    lote?: unknown;
+    xPercent?: unknown;
+    yPercent?: unknown;
+    status?: unknown;
+  }> | null;
+  lotesInfo?: Record<string, any> | null;
+}
+
+/** Nome de mapa comparável: maiúsculas, sem acento, espaços enxutos. */
+function normalizarNomeMapa(nome: string): string {
+  return String(nome || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Parte de chave de lote comparável: "06" e "6" são a mesma parte. */
+function normalizarParteLote(parte: string): string {
+  const t = String(parte ?? "").trim().toUpperCase();
+  return /^\d+$/.test(t) ? String(parseInt(t, 10)) : t;
+}
+
+function chaveLoteNormalizada(quadra: unknown, lote: unknown): string {
+  return `${normalizarParteLote(String(quadra ?? ""))}|${normalizarParteLote(String(lote ?? ""))}`;
+}
+
+/**
+ * Monta as bolinhas (PontoBruto) a partir do cadastro vivo.
+ * - Só entram os empreendimentos que o Monitoramento sabe desenhar
+ *   (nome presente em MAPAS_MON); a chave de saída é a chave oficial de
+ *   MAPAS_MON, para mapaSel/legenda/imagem continuarem os mesmos.
+ * - Registros duplicados do mesmo empreendimento são unidos; no mesmo
+ *   quadra+lote, o último registro vence.
+ * - Status 1:1 do cadastro: lotesInfo["quadra-lote"].status quando existe
+ *   (é a fonte que o Empreendimentos usa para a situação do lote, com
+ *   histórico), senão o status do próprio ponto em mapaPontos, senão
+ *   "disponivel". NENHUM status é convertido: reservado segue reservado.
+ */
+export function construirBolinhasDoCadastro(
+  devs: EmpreendimentoAoVivoMon[] | undefined | null
+): BolinhasPorMapa {
+  const resultado: BolinhasPorMapa = {};
+  if (!devs || devs.length === 0) return resultado;
+
+  const chaveCanonicaPorNome = new Map<string, string>();
+  for (const nomeMapa of Object.keys(MAPAS_MON)) {
+    chaveCanonicaPorNome.set(normalizarNomeMapa(nomeMapa), nomeMapa);
+  }
+
+  // Agrupa os pontos por mapa canônico, deduplicando quadra+lote.
+  const porMapa = new Map<string, Map<string, PontoBruto>>();
+  for (const dev of devs) {
+    const canonico = chaveCanonicaPorNome.get(normalizarNomeMapa(dev?.nome || ""));
+    if (!canonico) continue;
+    const pontos = Array.isArray(dev.mapaPontos) ? dev.mapaPontos : [];
+    if (pontos.length === 0) continue;
+
+    // lotesInfo indexado por chave normalizada (a chave crua do cadastro
+    // é "quadra-lote", com as mesmas grafias dos pontos).
+    const infoPorChave = new Map<string, any>();
+    for (const [chave, info] of Object.entries(dev.lotesInfo || {})) {
+      const corte = chave.indexOf("-");
+      if (corte <= 0) continue;
+      infoPorChave.set(
+        chaveLoteNormalizada(chave.slice(0, corte), chave.slice(corte + 1)),
+        info
+      );
+    }
+
+    let mapa = porMapa.get(canonico);
+    if (!mapa) {
+      mapa = new Map<string, PontoBruto>();
+      porMapa.set(canonico, mapa);
+    }
+    for (const p of pontos) {
+      const quadra = String(p?.quadra ?? "").trim();
+      const lote = String(p?.lote ?? "").trim();
+      const x = Number(p?.xPercent);
+      const y = Number(p?.yPercent);
+      if (!quadra || !lote || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const info = infoPorChave.get(chaveLoteNormalizada(quadra, lote));
+      const statusInfo = typeof info?.status === "string" ? info.status.trim() : "";
+      const statusPonto = typeof p?.status === "string" ? String(p.status).trim() : "";
+      const status = statusInfo || statusPonto || "disponivel";
+      mapa.set(chaveLoteNormalizada(quadra, lote), [quadra, lote, status, x, y]);
+    }
+  }
+
+  for (const [nome, mapa] of porMapa) {
+    resultado[nome] = Array.from(mapa.values());
+  }
+  return resultado;
 }
 
 // ── Alertas ──────────────────────────────────────────────────────────────────
