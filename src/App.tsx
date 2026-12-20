@@ -29337,17 +29337,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       case "inicio":
         return (
           <div className="p-6 sm:p-10 max-w-2xl mx-auto space-y-6">
-            {/* Logo */}
-            <div className="text-center space-y-3">
-              <div className="flex justify-center">
-                <div className="w-20 h-20 rounded-3xl bg-[#1a4a1a] flex items-center justify-center shadow-xl">
-                  <img src="/icon-192x192.png" alt="RA1M" className="w-14 h-14 rounded-2xl" />
-                </div>
-              </div>
-              <h1 className="text-3xl font-display font-bold text-[#1a4a1a] italic">Rumo ao Milhão</h1>
-              <p className="text-slate-400 text-sm">Sistema Imobiliário</p>
-            </div>
-
             {/* Grade única de atalhos — botões verdes padronizados */}
             <div className="grid grid-cols-3 gap-3 [grid-auto-rows:1fr]">
               {[
