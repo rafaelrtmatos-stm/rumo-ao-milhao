@@ -3816,6 +3816,10 @@ const LotDashboard = ({
   // API do motor Leaflet do mapa (visualização). Quando presente, os botões
   // externos legados de zoom/encaixe delegam para o Leaflet.
   const leafletApiRef = useRef<MapaLeafletApi | null>(null);
+  // Camada de bolinhas do mapa do empreendimento (pedido do Rafael em
+  // 20/12/2026, igual à chave que já existia no Monitoramento): desligada,
+  // o mapa fica limpo, sem nenhuma bolinha; religar restaura tudo.
+  const [mostrarBolinhasMapa, setMostrarBolinhasMapa] = useState(true);
   const mapViewportRef = useRef<HTMLDivElement>(null);
   const mapViewportFullscreenRef = useRef<HTMLDivElement>(null);
   // Retorna o viewport ativo (fullscreen ou normal)
@@ -8265,6 +8269,28 @@ const LotDashboard = ({
     </div>
   );
 
+  // Barra "Camada de bolinhas" do mapa do empreendimento — mesmo visual e
+  // comportamento da chave do Monitoramento (pedido do Rafael, 20/12/2026).
+  // Respiro de 16px abaixo da barra (padrão de distâncias do app).
+  const barraBolinhasMapa = (
+    <div className="flex items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2.5 mb-4 shrink-0">
+      <span className="text-sm font-bold text-slate-700 flex items-center gap-2">
+        <Layers size={15} className="text-slate-400" /> Camada de bolinhas
+      </span>
+      <button
+        type="button"
+        onClick={() => setMostrarBolinhasMapa((v) => !v)}
+        className={`px-3 py-1.5 rounded-full text-xs font-black uppercase tracking-wide active:scale-95 transition-all ${
+          mostrarBolinhasMapa
+            ? "bg-primary-main text-primary-contrast"
+            : "bg-slate-100 text-slate-500"
+        }`}
+      >
+        {mostrarBolinhasMapa ? "Ligada" : "Desligada"}
+      </button>
+    </div>
+  );
+
   // ──────────────────────────────────────────────
   // RENDERIZAR MAPA
   // ──────────────────────────────────────────────
@@ -8348,6 +8374,7 @@ const LotDashboard = ({
         });
       return (
         <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
+          {barraBolinhasMapa}
           <MapaLeafletViewer
             key={devIdStr}
             imageUrl={isPaesMapa ? undefined : imagemAltaMapa}
@@ -8361,7 +8388,7 @@ const LotDashboard = ({
             tilesW={13995}
             tilesH={3375}
             tilesMaxNativeZoom={6}
-            pontos={pontosLeaflet}
+            pontos={mostrarBolinhasMapa ? pontosLeaflet : []}
             controles={false}
             raioFracaoLargura={raioFracaoMapa}
             fallbackUrl={(localDev as any).mapaImagemLeveBase64 || undefined}
@@ -8377,7 +8404,9 @@ const LotDashboard = ({
     return (
         <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
 
-        <div className="flex flex-col h-full w-full overflow-hidden">
+        {mode === "mapa" && !isEditingMap && barraBolinhasMapa}
+
+        <div className="flex flex-col flex-1 min-h-0 w-full overflow-hidden">
           {/* CANVAS DO MAPA */}
           <div className="relative bg-slate-100 rounded-2xl overflow-hidden flex-1 h-full">
 
@@ -8445,8 +8474,9 @@ const LotDashboard = ({
               {/* Preview bolinhas + linha para multi-lote */}
               {renderSeqPreviewBalls()}
 
-              {/* BOLINHAS */}
-              {mapaPontos.map((ponto) => {
+              {/* BOLINHAS — camada desligada (chave na barra acima) some
+                  com todas; na edição elas sempre aparecem (são a ferramenta). */}
+              {(mostrarBolinhasMapa || isEditingMap) && mapaPontos.map((ponto) => {
                 const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
                 const isVendido = ponto.status === "indisponivel" || ponto.status === "vendido" || ponto.status === "bloqueado" || !!venda;
                 const isReservado = !isVendido && ponto.status === "reservado";
@@ -30391,7 +30421,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         // (interface completa; a conexão com os grupos entra por último).
         return (
           <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm font-bold text-slate-400">Carregando Monitoramento…</div>}>
-            <MonitoramentoApp />
+            <MonitoramentoApp empreendimentosAoVivo={developments} />
           </React.Suspense>
         );
       case "clientes":
