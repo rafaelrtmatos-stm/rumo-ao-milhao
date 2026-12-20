@@ -22623,6 +22623,561 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
 };
 
 
+// ============================================================
+// ReciboModalPadrao — modal "Gerar Recibo" padrão do Rumo.
+// O modal vivia dentro da antiga ContratosSection; quando a seção
+// "contratos" passou a abrir o módulo Contratos (junção), aquela
+// seção deixou de ser renderizada e TODOS os botões "Gerar Recibo"
+// passaram a só navegar para a tela de contratos, sem abrir recibo
+// nenhum (reclamação do Rafael, 20/12/2026). Agora o modal é um
+// componente próprio, montado no nível do App, e abre DIRETO com os
+// dados da venda a partir de qualquer entrada: pós-venda (Nova
+// Venda/Cadastro por Conversa), recibo avulso e futuras entradas.
+// ============================================================
+const ReciboModalPadrao = ({
+  venda,
+  clients,
+  developments,
+  appConfig = {},
+  userProfile,
+  onUpdateVenda,
+  onEditar,
+  onClose,
+}: {
+  venda: Venda;
+  clients: Cliente[];
+  developments: Empreendimento[];
+  appConfig?: any;
+  userProfile?: { nome?: string; creci?: string; telefone?: string; assinaturaUrl?: string };
+  onUpdateVenda: (v: Venda) => void;
+  onEditar: (v: Venda) => void;
+  onClose: () => void;
+}) => {
+  // Mesma inicialização do antigo openReciboModalFor: carrega os
+  // dados de recibo já salvos nesta venda (carimbo PAGO, corretor,
+  // cidade e observação), sem resetar o que já foi preenchido.
+  const [vendaAtual, setVendaAtual] = useState<Venda>(venda);
+  const [reciboObservacao, setReciboObservacao] = useState((venda as any).reciboObservacao || "");
+  const [comCarimbo, setComCarimbo] = useState(Boolean((venda as any).reciboCarimboPago));
+  const [reciboCidade, setReciboCidade] = useState((venda as any).reciboCidade || "");
+  const [reciboCorretor, setReciboCorretor] = useState((venda as any).reciboCorretor || "");
+  const reciboRef = useRef<HTMLDivElement>(null);
+  const [reciboDownloading, setReciboDownloading] = useState<'img' | 'pdf' | 'docx' | null>(null);
+
+  const client = clients.find((c) => c.id === vendaAtual.clienteId) || null;
+
+  const persistir = (patch: Partial<Venda>) => {
+    const nova = { ...vendaAtual, ...patch } as Venda;
+    setVendaAtual(nova);
+    onUpdateVenda(nova);
+  };
+
+  const captureReciboCanvas = async (): Promise<HTMLCanvasElement> => {
+    if (!reciboRef.current) throw new Error('Elemento de recibo não encontrado. Certifique-se de que o recibo está visível na tela.');
+    const captureEl = reciboRef.current;
+    const html2canvas = (await import('html2canvas')).default;
+    const canvas = await html2canvas(captureEl, {
+      scale: 2,
+      backgroundColor: '#ffffff',
+      useCORS: true,
+      logging: false,
+      allowTaint: false,
+      width: captureEl.scrollWidth,
+      height: captureEl.scrollHeight,
+      windowWidth: captureEl.scrollWidth,
+      windowHeight: captureEl.scrollHeight,
+      onclone: (_clonedDoc: Document, clonedEl: HTMLElement) => {
+        // html2canvas não suporta oklch (Tailwind v4) — neutralizar antes da captura
+        const style = clonedEl.ownerDocument.createElement('style');
+        style.textContent = [
+          '* { color: revert-layer !important; background-color: revert-layer !important; border-color: revert-layer !important; }',
+          '[class*="bg-"] { background-color: white !important; }',
+          '[class*="text-"] { color: black !important; }',
+          '[class*="border-"] { border-color: #d1d5db !important; }',
+        ].join(String.fromCharCode(10));
+        clonedEl.ownerDocument.head.appendChild(style);
+      },
+    });
+    return canvas;
+  };
+
+  const handleDownloadImage = async () => {
+    if (!vendaAtual) {
+      alert('Nenhuma venda selecionada.');
+      return;
+    }
+    setReciboDownloading('img');
+    try {
+      const canvas = await captureReciboCanvas();
+      const nome = vendaAtual?.clienteNome?.replace(/\s+/g, '-') || 'recibo';
+      await new Promise<void>((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (!blob) { reject(new Error('Falha ao gerar blob da imagem.')); return; }
+          triggerDownload(blob, `recibo-${nome}.png`);
+          resolve();
+        }, 'image/png');
+      });
+    } catch (e: unknown) {
+      console.error('Erro ao gerar imagem:', e);
+      alert('Erro ao gerar imagem: ' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setReciboDownloading(null);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!vendaAtual) {
+      alert('Nenhuma venda selecionada.');
+      return;
+    }
+    setReciboDownloading('pdf');
+    try {
+      const canvas = await captureReciboCanvas();
+      const { jsPDF: JsPDF } = await import("jspdf");
+      const imgData = canvas.toDataURL('image/png');
+      const pdf = new JsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const pdfW = pdf.internal.pageSize.getWidth();
+      const pdfH = (canvas.height * pdfW) / canvas.width;
+      pdf.addImage(imgData, 'PNG', 0, 0, pdfW, pdfH);
+      const nomeCliente = (vendaAtual?.clienteNome || 'Cliente').replace(/[^a-zA-ZÀ-ÿ0-9\s]/g, '').replace(/\s+/g, '_').trim();
+      const nomeEmp = (vendaAtual?.empreendimentoNome || '').replace(/[^a-zA-ZÀ-ÿ0-9\s]/g, '').replace(/\s+/g, '_').trim();
+      const quadra = vendaAtual?.quadra || '';
+      const lote = vendaAtual?.numeroLote || '';
+      const partes = [nomeCliente, nomeEmp, quadra ? 'Q' + quadra : '', lote ? 'L' + lote : ''].filter(Boolean);
+      const nomeArquivo = partes.join('_') || 'recibo';
+      const blob = pdf.output('blob');
+      triggerDownload(blob, `${nomeArquivo}.pdf`);
+    } catch (e: unknown) {
+      console.error('Erro ao gerar PDF:', e);
+      alert('Erro ao gerar PDF: ' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setReciboDownloading(null);
+    }
+  };
+  return (
+    <>
+      {/* Modal: Gerar Recibo */}
+      <AnimatePresence>
+        {vendaAtual && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-0 lg:p-8 bg-slate-900/60 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.97 }}
+              className="bg-white w-full max-w-3xl h-full lg:h-auto lg:max-h-[90vh] rounded-none lg:rounded-[32px] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="p-4 sm:p-6 border-b border-slate-100">
+                <div className="flex items-start justify-between gap-3 mb-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2.5 bg-slate-900 rounded-xl text-white shrink-0">
+                      <FileCheck size={20} />
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="font-display font-bold text-slate-800">Gerar Recibo</h4>
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest truncate">{vendaAtual.clienteNome} — {vendaAtual.empreendimentoNome}</p>
+                    </div>
+                  </div>
+                  <button onClick={onClose} className="h-10 w-10 shrink-0 flex items-center justify-center text-slate-400 hover:bg-slate-100 rounded-xl transition-colors">
+                    <X size={22} />
+                  </button>
+                </div>
+                <label className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 cursor-pointer">
+                  <span>
+                    <span className="block text-[10px] font-black uppercase tracking-widest text-emerald-700">Carimbo PAGO</span>
+                    <span className="block text-xs text-emerald-700/80">Marque para sair com carimbo e data no recibo.</span>
+                  </span>
+                  <input type="checkbox" checked={comCarimbo} onChange={(e) => {
+                    const val = e.target.checked;
+                    setComCarimbo(val);
+                    persistir({ reciboCarimboPago: val });
+                  }} className="w-5 h-5 accent-emerald-600" />
+                </label>
+                <div className="grid grid-cols-2 gap-3 mb-3">
+                  <div>
+                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Corretor</label>
+                    <input className="input-field text-sm"
+                      placeholder="Nome do corretor"
+                      value={reciboCorretor}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setReciboCorretor(val);
+                        persistir({ reciboCorretor: val });
+                      }}/>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Cidade</label>
+                    <select className="input-field text-sm"
+                      value={reciboCidade}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setReciboCidade(val);
+                        persistir({ reciboCidade: val });
+                      }}>
+                      <option value="">Selecionar</option>
+                      <option value="Santarém">Santarém</option>
+                      <option value="Alenquer">Alenquer</option>
+                      <option value="Monte Alegre">Monte Alegre</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="mb-3">
+                  <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Observação no recibo <span className="font-normal text-slate-400">(opcional)</span></label>
+                  <textarea
+                    value={reciboObservacao}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setReciboObservacao(val);
+                      // Salvar automaticamente na venda
+                      persistir({ reciboObservacao: val });
+                    }}
+                    placeholder="Ex: Pago via Pix. Restam 2 parcelas. Documento entregue."
+                    rows={2}
+                    className="input-field text-sm resize-none"
+                  />
+                  {reciboObservacao && (
+                    <p className="text-[10px] text-emerald-600 font-bold flex items-center gap-1">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+                      Salvo automaticamente
+                    </p>
+                  )}
+                </div>
+                <div className="flex gap-2 flex-wrap">
+                  <button
+                    onClick={handleDownloadImage}
+                    disabled={reciboDownloading !== null}
+                    className="btn-secondary flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    {reciboDownloading === 'img' ? (
+                      <><span className="animate-spin h-4 w-4 border-2 border-current border-t-transparent rounded-full" />Gerando...</>
+                    ) : (
+                      <><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>Imagem</>
+                    )}
+                  </button>
+                  <button
+                    onClick={handleDownloadPdf}
+                    disabled={reciboDownloading !== null}
+                    className="btn-secondary flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    {reciboDownloading === 'pdf' ? (
+                      <><span className="animate-spin h-4 w-4 border-2 border-current border-t-transparent rounded-full" />Gerando...</>
+                    ) : (
+                      <><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14,2 14,8 20,8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>PDF</>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => onEditar(vendaAtual)}
+                    disabled={reciboDownloading !== null}
+                    className="btn-secondary flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    <Pencil size={17} />
+                    Editar
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-auto p-4 sm:p-8 bg-slate-100/50">
+                <div ref={reciboRef} style={{width:'900px',height:'1260px',flexShrink:0,margin:'0 auto',position:'relative',fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif'}} className="bg-white border border-slate-200 flex flex-col overflow-hidden rounded-[24px]">
+                  {/* CABEÇALHO */}
+                  <div style={{background:'#1a4a1a',padding:'36px 40px 32px',textAlign:'center',color:'white',flexShrink:0}}>
+                    <p style={{fontSize:'13px',fontWeight:800,letterSpacing:'3px',textTransform:'uppercase',opacity:0.65,marginBottom:'10px'}}>
+                      {(appConfig as any).nomeFantasia || 'Imobiliária'}
+                    </p>
+                    <h1 style={{fontSize:'28px',fontWeight:800,marginBottom:'6px',letterSpacing:'-0.5px'}}>Recibo de Venda</h1>
+                    <p style={{fontSize:'13px',opacity:0.6}}>
+                      {new Date().toLocaleDateString('pt-BR',{day:'2-digit',month:'long',year:'numeric'})}
+                    </p>
+                  </div>
+
+                  {/* VALOR EM DESTAQUE */}
+                  <div style={{background:'#f5fff5',borderBottom:'1px solid #e0f0e0',padding:'24px 40px',textAlign:'center',flexShrink:0}}>
+                    <p style={{fontSize:'11px',fontWeight:800,color:'#888',textTransform:'uppercase',letterSpacing:'1.5px',marginBottom:'8px'}}>Valor recebido</p>
+                    <p style={{fontSize:'40px',fontWeight:800,color:'#1a4a1a',letterSpacing:'-1.5px',lineHeight:1}}>
+                      {new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(
+                        vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada
+                      )}
+                    </p>
+                    <p style={{fontSize:'12px',color:'#888',marginTop:'6px'}}>
+                      {vendaAtual.quantidadeParcelas === 0 ? 'Pagamento à vista' : 'Entrada / Sinal'}
+                    </p>
+                  </div>
+
+                  {/* CORPO */}
+                  <div style={{flex:1,padding:'0 40px',overflowY:'hidden'}}>
+
+                    {/* SEÇÃO: IMÓVEL */}
+                    <div style={{paddingTop:'20px',paddingBottom:'4px'}}>
+                      <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Imóvel</p>
+                      {[
+                        ['Empreendimento', vendaAtual.empreendimentoNome],
+                        ['Cidade', reciboCidade || (() => { const d = developments.find(x => x.id === vendaAtual.empreendimentoId); return d?.cidade || 'Santarém'; })()],
+                      ].map(([label, valor]) => (
+                        <div key={label} style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                          <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>{label}</span>
+                          <span style={{fontSize:'13px',color:'#1a4a1a',fontWeight:700,textAlign:'right'}}>{valor}</span>
+                        </div>
+                      ))}
+                      {/* Lotes por extenso */}
+                      {(() => {
+                        const lotesArr = String(vendaAtual.numeroLote || '').split(',').map((x:string) => x.trim()).filter(Boolean);
+                        const txt = lotesArr.length > 1
+                          ? `Lotes ${lotesArr.join(', ')} da Quadra ${vendaAtual.quadra}`
+                          : `Lote ${lotesArr[0] || vendaAtual.numeroLote} da Quadra ${vendaAtual.quadra}`;
+                        return (
+                          <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                            <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Lote / Quadra</span>
+                            <span style={{fontSize:'13px',color:'#111',fontWeight:700,textAlign:'right'}}>{txt}</span>
+                          </div>
+                        );
+                      })()}
+                      {(vendaAtual as any)?.lotesAdicionais?.filter((l:any)=>l.quadra&&(l.lotes||l.lote)).map((l:any,li:number)=>{
+                        const lotesArr = String(l.lotes||l.lote||'').split(',').map((x:string)=>x.trim()).filter(Boolean);
+                        const txt = lotesArr.length>1?`Lotes ${lotesArr.join(', ')} da Quadra ${l.quadra}`:`Lote ${lotesArr[0]||''} da Quadra ${l.quadra}`;
+                        return (
+                          <div key={li} style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                            <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Lote adicional</span>
+                            <span style={{fontSize:'13px',color:'#111',fontWeight:700,textAlign:'right'}}>{txt}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* SEÇÃO: COMPRADOR */}
+                    <div style={{paddingTop:'16px',paddingBottom:'4px'}}>
+                      <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Comprador</p>
+                      {[
+                        ['Nome', vendaAtual.clienteNome],
+                        ['CPF', client?.cpf || '—'],
+                      ].map(([label, valor]) => (
+                        <div key={label} style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                          <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>{label}</span>
+                          <span style={{fontSize:'13px',color:'#111',fontWeight:700,textAlign:'right'}}>{valor}</span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* SEÇÃO: CONDIÇÕES */}
+                    <div style={{paddingTop:'16px',paddingBottom:'4px'}}>
+                      <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Condições de pagamento</p>
+                      {vendaAtual.valorLote > 0 && (
+                        <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                          <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Valor total</span>
+                          <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(vendaAtual.valorLote)}</span>
+                        </div>
+                      )}
+                      {vendaAtual.quantidadeParcelas > 0 && (
+                        <>
+                          <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                            <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Entrada</span>
+                            <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(vendaAtual.valorEntrada)}</span>
+                          </div>
+                          <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                            <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>
+                              {isMararuOuBelaVista(vendaAtual.empreendimentoNome) ? 'Plano' : 'Parcelas'}
+                            </span>
+                            <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>
+                              {isMararuOuBelaVista(vendaAtual.empreendimentoNome)
+                                ? `${vendaAtual.quantidadeParcelas}x`
+                                : `${vendaAtual.quantidadeParcelas}× ${new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(vendaAtual.valorParcela)}`
+                              }
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* SEÇÃO: CORRETOR */}
+                    <div style={{paddingTop:'16px'}}>
+                      <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Responsável</p>
+                      <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                        <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Corretor</span>
+                        <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{reciboCorretor || vendaAtual.vendedor || (appConfig as any).nomeBeneficiario || '—'}</span>
+                      </div>
+                      {(appConfig as any).creci && (
+                        <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
+                          <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>CRECI</span>
+                          <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{(appConfig as any).creci}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* OBSERVAÇÃO */}
+                    {reciboObservacao && (
+                      <div style={{marginTop:'16px',background:'#fffbeb',border:'1px solid #fde68a',borderRadius:'12px',padding:'12px 16px'}}>
+                        <p style={{fontSize:'10px',fontWeight:800,color:'#92400e',textTransform:'uppercase',letterSpacing:'1px',marginBottom:'4px'}}>Observação</p>
+                        <p style={{fontSize:'12px',color:'#78350f'}}>{reciboObservacao}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* RODAPÉ */}
+                  <div style={{background:'#f9fafb',borderTop:'1px solid #f0f0f0',padding:'16px 40px',textAlign:'center',flexShrink:0}}>
+                    <p style={{fontSize:'12px',fontWeight:700,color:'#374151',marginBottom:'3px'}}>{(appConfig as any).nomeFantasia || 'Imobiliária'}</p>
+                    <p style={{fontSize:'11px',color:'#9ca3af'}}>{(appConfig as any).razaoSocial || ''}{(appConfig as any).cnpj ? ` · CNPJ: ${(appConfig as any).cnpj}` : ''}</p>
+                    <div style={{marginTop:'12px',display:'inline-block',background:'#dcfce7',color:'#166534',fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'1px',padding:'4px 14px',borderRadius:'20px'}}>✓ Recibo confirmado</div>
+                    {comCarimbo && (
+                      <div style={{position:'absolute',top:'50%',left:'50%',transform:'translate(-50%,-50%) rotate(-25deg)',border:'6px solid #ef4444',borderRadius:'8px',padding:'8px 20px',opacity:0.18,pointerEvents:'none'}}>
+                        <p style={{fontSize:'60px',fontWeight:900,color:'#ef4444',letterSpacing:'4px',whiteSpace:'nowrap'}}>PAGO</p>
+                        <p style={{fontSize:'14px',fontWeight:700,color:'#ef4444',textAlign:'center'}}>{new Date().toLocaleDateString('pt-BR')}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                  <div className="flex justify-between items-start border-b-4 border-slate-900 pb-8 mb-10">
+                    <div>
+                      <h1 className="text-4xl font-black italic tracking-tighter text-slate-900">RECIBO</h1>
+                      <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">Instrumento de Quitação de Valores</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Valor do Recibo</p>
+                      <p className="text-3xl font-bold bg-slate-900 text-white px-4 py-1 rounded-xl">
+                        {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
+                          vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-8 text-lg leading-loose flex-1">
+                    <p className="text-justify">
+                      Recebemos de{" "}
+                      <span className="font-bold uppercase underline underline-offset-4">{vendaAtual.clienteNome}</span>
+                      , inscrito(a) no CPF nº{" "}
+                      <span className="font-bold">{client?.cpf || "___.___.___-__"}</span>
+                      , a importância supra de{" "}
+                      <span className="font-bold italic">
+                        ({new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
+                          vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada
+                        )})
+                      </span>
+                      , referente ao{" "}
+                      <span className="font-bold">
+                        {vendaAtual.quantidadeParcelas === 0
+                          ? "PAGAMENTO INTEGRAL À VISTA"
+                          : "SINAL E PRINCÍPIO DE PAGAMENTO (ENTRADA)"}
+                      </span>{" "}
+                      para aquisição do imóvel:
+                    </p>
+                    <div className="bg-slate-50 p-8 rounded-[32px] border-2 border-dashed border-slate-200 grid grid-cols-2 gap-6">
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Empreendimento</p>
+                        <p className="font-bold text-slate-800">{vendaAtual.empreendimentoNome}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Localização</p>
+                        <p className="font-bold text-slate-800">
+                          {(() => {
+                            const reciboDev2 = developments.find((d) => d.id === vendaAtual.empreendimentoId);
+                            const snap2 = vendaAtual.contratoSnapshot;
+                            const comunidade2 = snap2?.empreendimento?.comunidade || reciboDev2?.comunidade || '';
+                            const cidade2 = snap2?.empreendimento?.cidade || reciboDev2?.cidade || 'Santarém';
+                            const estado2 = snap2?.empreendimento?.estado || reciboDev2?.estado || 'PA';
+                            return comunidade2 ? `${comunidade2} - ${cidade2}/${estado2}` : `${cidade2}/${estado2}`;
+                          })()}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Localização</p>
+                        {(() => {
+                          const lotesArr = String(vendaAtual.numeroLote || '').split(',').map(x => x.trim()).filter(Boolean);
+                          const pDif = (vendaAtual as any)?.precosDiferentes;
+                          const pInd = (vendaAtual as any)?.precosIndividuais || {};
+                          if (!pDif || lotesArr.length <= 1) {
+                            const txt = lotesArr.length > 1
+                              ? `Lotes ${lotesArr.join(', ')} da Quadra ${vendaAtual.quadra}`
+                              : `Lote ${lotesArr[0] || vendaAtual.numeroLote} da Quadra ${vendaAtual.quadra}`;
+                            return <p className="font-bold text-slate-800">{txt}</p>;
+                          }
+                          return lotesArr.map((lNum) => {
+                            const e = pInd[`preco_${vendaAtual.quadra}_${lNum}_entrada`] || '';
+                            const p = pInd[`preco_${vendaAtual.quadra}_${lNum}_parcelas`] || '';
+                            const v = pInd[`preco_${vendaAtual.quadra}_${lNum}_valor`] || '';
+                            const isMararu = isMararuOuBelaVista(vendaAtual.empreendimentoNome);
+                            const preco = (e || p)
+                              ? ` · ${e ? `Entrada: R$${e} ` : ''}${isMararu ? (p ? `Plano ${p}x` : '') : (p && v ? `${p}×R$${v}` : '')}`
+                              : '';
+                            return (
+                              <p key={lNum} className="font-bold text-slate-800">
+                                Lote {lNum} da Quadra {vendaAtual.quadra}{preco}
+                              </p>
+                            );
+                          });
+                        })()}
+                        {(vendaAtual as any)?.lotesAdicionais?.filter((l: any) => l.quadra && (l.lotes || l.lote)).map((l: any, li: number) => {
+                          const pDif = (vendaAtual as any)?.precosDiferentes;
+                          const lotesArr = String(l.lotes || l.lote || '').split(',').map((x: string) => x.trim()).filter(Boolean);
+                          if (!pDif || lotesArr.length <= 1) {
+                            const txt = lotesArr.length > 1
+                              ? `Lotes ${lotesArr.join(', ')} da Quadra ${l.quadra}`
+                              : `Lote ${lotesArr[0] || ''} da Quadra ${l.quadra}`;
+                            return <p key={li} className="font-bold text-slate-800">{txt}</p>;
+                          }
+                          return lotesArr.map((lNum: string) => {
+                            const e = (l as any)[`entrada_${lNum}`] || '';
+                            const p = (l as any)[`parcelas_${lNum}`] || '';
+                            const v = (l as any)[`valor_${lNum}`] || '';
+                            const isMararu = isMararuOuBelaVista(vendaAtual.empreendimentoNome);
+                            const preco = (e || p)
+                              ? ` · ${e ? `Entrada: R$${e} ` : ''}${isMararu ? (p ? `Plano ${p}x` : '') : (p && v ? `${p}×R$${v}` : '')}`
+                              : '';
+                            return (
+                              <p key={`${li}-${lNum}`} className="font-bold text-slate-800">
+                                Lote {lNum} da Quadra {l.quadra}{preco}
+                              </p>
+                            );
+                          });
+                        })}
+                      </div>
+                      {vendaAtual.rua && (
+                        <div>
+                          <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Logradouro</p>
+                          <p className="font-bold text-slate-800">{vendaAtual.rua}</p>
+                        </div>
+                      )}
+                    </div>
+                    {reciboObservacao && (
+                      <div className="mb-6 pt-5 border-t border-slate-200">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Observações</p>
+                        <p className="text-sm text-slate-800 leading-relaxed">{reciboObservacao}</p>
+                      </div>
+                    )}
+                    <p className="text-sm font-medium italic text-slate-500">
+                      Pelo que damos plena, geral e irrevogável quitação do referido valor, para que nada mais se reclame.
+                    </p>
+                  </div>
+                  <div className="pt-10 border-t border-slate-100 flex justify-between items-end">
+                    <div>
+                      <p className="text-sm font-bold text-slate-800">
+                        Santarém/PA,{" "}
+                        {new Date(vendaAtual.dataVenda).toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" })}
+                      </p>
+                    </div>
+                    <div className="w-64 text-center">
+                      {userProfile?.assinaturaUrl && (
+                        <img src={userProfile.assinaturaUrl} alt="Assinatura" className="mx-auto max-h-24 max-w-[230px] object-contain -mb-2" />
+                      )}
+                      <div className="h-px bg-slate-900 mb-2" />
+                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                        {userProfile?.creci ? "Corretor de Imóveis" : "Angariador/Captador"}
+                      </p>
+                      {userProfile?.nome ? (
+                        <>
+                          <p className="font-bold text-slate-900">{userProfile.nome}</p>
+                          {userProfile.creci && (
+                            <p className="text-[10px] font-bold text-slate-400 mt-0.5">CRECI: {userProfile.creci}</p>
+                          )}
+                        </>
+                      ) : (
+                        <p className="font-bold text-slate-900">___________________________</p>
+                      )}
+                    </div>
+                  </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </>
+  );
+};
+
 const ContratosSection = ({
   sales,
   clients,
@@ -29562,6 +30117,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // nada é salvo até o usuário confirmar lá dentro).
   const [contratoPrefill, setContratoPrefill] = useState<ContractData | null>(null);
   const [contratoPrefillNonce, setContratoPrefillNonce] = useState(0);
+  // Modal "Gerar Recibo" padrão no nível do App: qualquer entrada
+  // "Gerar Recibo" (pós-venda, recibo avulso) abre o modal direto,
+  // sem navegar para a seção de contratos.
+  const [reciboVenda, setReciboVenda] = useState<Venda | null>(null);
   const [showPixModal, setShowPixModal] = useState(false);
   const [showReciboAvulso, setShowReciboAvulso] = useState(false);
   const [reciboAvulsoData, setReciboAvulsoData] = useState({
@@ -30062,9 +30621,13 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   };
 
   const handleGoToContractsRecibo = (v: Venda) => {
-    setSection("contratos");
-    setContractToOpen(v);
-    setContractInitialMode('recibo');
+    // CORREÇÃO (20/12/2026): antes isto só navegava para a seção
+    // "contratos" e setava contractInitialMode='recibo' — mas quem
+    // consumia esse estado era a antiga ContratosSection, que não é
+    // mais renderizada desde a junção com o módulo Contratos. O
+    // Rafael caía na tela de gerar CONTRATOS e o recibo nunca abria.
+    // Agora abre o modal de recibo padrão direto, com a venda.
+    setReciboVenda(v);
   };
 
   const handleUpdateProprietario = (p: Proprietario) => {
@@ -30270,6 +30833,15 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     const updated = sales.map((s) => (s.id === venda.id ? venda : s));
     setSales(updated);
     dbService.upsertVenda(venda).catch(console.error);
+  };
+
+  // Persistência dos campos do recibo (carimbo, corretor, cidade,
+  // observação) a partir do ReciboModalPadrao. O recibo avulso usa
+  // uma venda temporária (id "avulso-...") que NÃO existe em sales:
+  // nesse caso não persiste nada no banco.
+  const handleUpdateVendaRecibo = (v: Venda) => {
+    if (!sales.some((s) => s.id === v.id)) return;
+    updateVenda(v);
   };
 
   // Selo do Monitoramento na grade de atalhos do Início — mesma fonte do
@@ -31004,11 +31576,13 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                     reciboObservacao: reciboAvulsoData.observacao,
                   } as any;
                   vendaFake.lotesAdicionais = avulsoLotesAdicionais.filter(l => l.quadra && l.lotes);
-                  setSelectedVenda(vendaFake);
-                  setReciboObservacao(reciboAvulsoData.observacao);
+                  // CORREÇÃO (20/12/2026): isto chamava setSelectedVenda/
+                  // setShowReciboModal, estados da antiga ContratosSection
+                  // que não existem neste escopo (o clique quebrava em
+                  // silêncio). Agora abre o ReciboModalPadrao do App.
+                  setReciboVenda(vendaFake);
                   setShowReciboAvulso(false);
                   setAvulsoLotesAdicionais([]);
-                  setTimeout(() => setShowReciboModal(true), 200);
                 }}
                 className="w-full py-3.5 bg-[#1a4a1a] text-white rounded-2xl font-black text-sm active:scale-95 transition-all flex items-center justify-center gap-2">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
@@ -31017,6 +31591,24 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal "Gerar Recibo" padrão — abre direto a partir de
+          qualquer entrada (pós-venda, recibo avulso), com os dados
+          da venda carregados. O botão "Editar" do modal leva à
+          ponte de contrato pré-preenchido, como antes. */}
+      {reciboVenda && (
+        <ReciboModalPadrao
+          key={reciboVenda.id}
+          venda={reciboVenda}
+          clients={clients}
+          developments={developments}
+          appConfig={config}
+          userProfile={userProfile}
+          onUpdateVenda={handleUpdateVendaRecibo}
+          onEditar={(v) => { setReciboVenda(null); handleGoToContracts(v); }}
+          onClose={() => setReciboVenda(null)}
+        />
       )}
 
       {/* Modal PIX global */}
