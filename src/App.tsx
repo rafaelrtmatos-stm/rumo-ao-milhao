@@ -162,6 +162,40 @@ type OfflineVendaDraft = {
   observacao?: string;
 };
 
+/**
+ * Diâmetro da bolinha (fração da largura do mapa) DERIVADO dos próprios
+ * lotes: 0,7 × distância mediana ao vizinho mais próximo (distância em
+ * fração da largura; o eixo y é corrigido pelo aspecto altura/largura).
+ * Usado somente quando o empreendimento NÃO tem a calibração oficial
+ * (mapaMarkerSizePercent + mapaMarkerReferenceWidth) — nunca um valor
+ * fixo genérico, que era o que explodia as bolinhas do Paes (1,26% da
+ * largura = 1,8× o espaçamento entre lotes vizinhos).
+ */
+function diametroDerivadoMapa(pontos: any[], aspectoHW: number): number {
+  const pts = (pontos || []).filter(
+    (p: any) => Number.isFinite(Number(p?.xPercent)) && Number.isFinite(Number(p?.yPercent))
+  );
+  if (pts.length < 2) return 0.005;
+  const nns: number[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const xi = Number(pts[i].xPercent);
+    const yi = Number(pts[i].yPercent);
+    let best = Infinity;
+    for (let j = 0; j < pts.length; j++) {
+      if (j === i) continue;
+      const dx = (xi - Number(pts[j].xPercent)) / 100;
+      const dy = ((yi - Number(pts[j].yPercent)) / 100) * aspectoHW;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < best) best = d;
+    }
+    if (Number.isFinite(best)) nns.push(best);
+  }
+  if (!nns.length) return 0.005;
+  nns.sort((a, b) => a - b);
+  const med = nns[Math.floor(nns.length / 2)];
+  return Math.max(0.001, 0.7 * med);
+}
+
 function readOfflineVendaDrafts(): OfflineVendaDraft[] {
   try {
     const raw = localStorage.getItem(OFFLINE_DRAFTS_KEY);
@@ -1213,6 +1247,7 @@ function updateLoteStatusInEmpreendimento(
       novoStatus,
       data: new Date().toISOString(),
       origem: options.origem || "manual",
+      usuario: options.usuario || null,
       vendaId: options.venda?.id || options.vendaId || (existingInfo as any).vendaId || null,
       clienteId: options.venda?.clienteId || options.clienteId || (existingInfo as any).clienteId || null,
       clienteNome: options.venda?.clienteNome || options.clienteNome || (existingInfo as any).clienteNome || null,
@@ -2978,6 +3013,8 @@ const LotDashboard = ({
     indisponivel: (localDev as any)?.coresBolinhas?.indisponivel || "#ef4444",
   };
   const [cardPrecoVisivel, setCardPrecoVisivel] = useState<boolean>(true);
+  // Trava dos botões da área "Situação do lote" enquanto a troca de status salva
+  const [alterandoStatus, setAlterandoStatus] = useState<boolean>(false);
   const [cardPrecoMinimizado, setCardPrecoMinimizado] = useState<boolean>(false);
   const [showCropModal, setShowCropModal] = useState<boolean>(false);
   const [colorPickerConfig, setColorPickerConfig] = useState<{
@@ -5561,10 +5598,6 @@ const LotDashboard = ({
   const getBallPixelSize = () => {
     const pct = Math.max(40, Math.min(220, Number(markerSizePercent) || 100)) / 100;
 
-    // Usar sempre refWidth como base fixa — bolinhas proporcionais ao mapa
-    // independente da orientação ou tamanho atual na tela
-    const refWidth = Math.max(320, Number((localDev as any).mapaMarkerReferenceWidth || 794));
-
     // Largura atual da imagem na tela para calcular a escala
     const imgEl = mapImageRef.current;
     const imgTag = imgEl?.querySelector('img') as HTMLImageElement | null;
@@ -5572,32 +5605,37 @@ const LotDashboard = ({
       || imgTag?.getBoundingClientRect().width
       || imgEl?.offsetWidth
       || (mapRenderWidth > 0 ? mapRenderWidth : 0)
-      || refWidth;
+      || 0;
 
-    // fatorEscala: relação entre tela atual e refWidth
-    const fatorEscala = mapWAtual / refWidth;
-
-    // Tamanho base em % do refWidth — fixo e consistente
-    const BASE_SIZE_A4 = 10; // px no refWidth
-    const scaledSize = BASE_SIZE_A4 * fatorEscala * pct;
-
-    // No mobile com zoom baixo: escalar proporcionalmente ao zoom
-    // (mapa afastado = bolinhas menores para não poluir visualmente)
-    const currentZoom = mapZoomRef.current || 1;
-    const zoomCompensation = isMobile ? Math.max(0.5, Math.min(1.2, currentZoom)) : 1;
-
-    const safeSz = Math.max(6, Math.min(80, Math.round(scaledSize * zoomCompensation)));
-    const font = Math.max(5, Math.round(safeSz * 0.40));
-    
-    // Contorno: se manter proporção, escala proporcionalmente ao tamanho da bolinha
-    // se desmarcado, usa o tamanho do contorno escolhido pelo usuário
-    let border: number;
-    if (markerKeepRatio) {
-      border = Math.max(1, Math.round(safeSz * ((markerBorderWidth || 3) / 14)));
+    // Diâmetro SEMPRE proporcional à largura do mapa (padrão aprovado):
+    // • com a calibração oficial completa (mapaMarkerSizePercent +
+    //   mapaMarkerReferenceWidth): fórmula histórica (10px na largura de
+    //   referência × percentual);
+    // • sem calibração (ex.: Paes): diâmetro derivado dos lotes
+    //   (0,7 × vizinho mais próximo mediano) × largura exibida.
+    // Sem trava mínima/máxima em px de tela (a trava de 6px inflava a
+    // bolinha no zoom afastado) e sem compensação de zoom (as bolinhas já
+    // estão dentro do contêiner transformado — compensar contava 2×).
+    const temCalibracao =
+      Number((localDev as any).mapaMarkerSizePercent) > 0 &&
+      Number((localDev as any).mapaMarkerReferenceWidth) > 0;
+    let size: number;
+    if (temCalibracao) {
+      const refWidth = Math.max(320, Number((localDev as any).mapaMarkerReferenceWidth));
+      const fatorEscala = (mapWAtual || refWidth) / refWidth;
+      size = 10 * fatorEscala * pct;
     } else {
-      border = Math.max(1, Math.round((markerBorderWidth || 3) * (isMobile ? zoomCompensation : 1)));
+      const natWDev = Number((localDev as any).mapaImagemNaturalWidth) || 0;
+      const natHDev = Number((localDev as any).mapaImagemNaturalHeight) || 0;
+      const aspectoHW = natWDev > 0 && natHDev > 0 ? natHDev / natWDev : 1;
+      size = diametroDerivadoMapa(mapaPontos, aspectoHW) * (mapWAtual || 794);
     }
-    return { size: safeSz, font, border };
+    const font = Math.max(5, Math.round(size * 0.40));
+    // Anel = 25% do diâmetro, sempre: sem arredondamento, sem piso e sem
+    // fator solto por ponto de uso (era isso que fazia o contorno
+    // "ficar fino, ficar grosso" conforme o zoom).
+    const border = size * 0.25;
+    return { size, font, border };
   };
 
   const getBallBorderWidth = (size: number) => {
@@ -7070,26 +7108,98 @@ const LotDashboard = ({
   // ──────────────────────────────────────────────
   // AÇÕES NAS BOLINHAS (modo visualização)
   // ──────────────────────────────────────────────
-  const marcarPonto = (ponto: any, status: MapaLoteStatus) => {
-    const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
-    if (status === "disponivel" && venda) {
-      const ok = window.confirm(`Este lote está vinculado à venda de ${venda.clienteNome || ponto.clienteNome || "cliente não informado"}. Ao marcar como disponível, o lote será liberado para nova venda, mas o histórico será mantido. Deseja continuar?`);
-      if (!ok) return;
-    }
+  // Quem está logado (para registrar no histórico quem trocou a situação do lote)
+  const usuarioLogadoLabel = (): string => {
+    try {
+      const raw = localStorage.getItem("rumo_offline_user");
+      if (raw) {
+        const u = JSON.parse(raw);
+        if (u?.email) return String(u.email);
+      }
+    } catch {}
+    try {
+      const token = localStorage.getItem("rumo_auth_token");
+      if (token) {
+        const parts = token.split(".");
+        if (parts.length === 3) {
+          const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+          if (payload?.email) return String(payload.email);
+        }
+      }
+    } catch {}
+    return "usuário";
+  };
+
+  // Monta o mapaPontos com o novo status de UMA bolinha: muda só o status dela
+  // e registra no histórico do ponto a liberação anterior (se houver) e a troca
+  // de situação (de → para, quem trocou, quando).
+  const montarPontosComStatus = (ponto: any, status: MapaLoteStatus, venda: any) => {
+    const statusAnterior = normalizeMapaStatus(ponto.status);
     const historicoExtra = status === "disponivel" && (ponto.vendaId || ponto.clienteNome)
       ? [{ clienteAnterior: ponto.clienteNome || venda?.clienteNome || "Cliente não informado", vendaIdAnterior: ponto.vendaId || venda?.id || "", dataVenda: ponto.dataVenda || venda?.dataVenda || "", dataLiberacao: new Date().toISOString(), status: "liberado/desistiu" }]
       : [];
-    const nextPontos = mapaPontos.map((p) => {
+    const historicoTroca = statusAnterior !== status
+      ? [{ tipo: "alteracao_status", de: statusAnterior, para: status, usuario: usuarioLogadoLabel(), data: new Date().toISOString() }]
+      : [];
+    return mapaPontos.map((p) => {
       if (p.id !== ponto.id) return p;
-      const next: any = { ...p, status, atualizadoEm: new Date().toISOString(), historico: [...(p.historico || []), ...historicoExtra] };
+      const next: any = { ...p, status, atualizadoEm: new Date().toISOString(), historico: [...(p.historico || []), ...historicoExtra, ...historicoTroca] };
       if (status === "disponivel") { delete next.vendaId; delete next.clienteNome; delete next.dataVenda; }
       return next;
     });
-    let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, status, { origem: "mapa", venda, removerVinculoAtivo: status === "disponivel" });
+  };
+
+  const marcarPonto = (ponto: any, status: MapaLoteStatus, opts?: { confirmarVenda?: boolean }) => {
+    const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
+    if (status === "disponivel" && venda && opts?.confirmarVenda !== false) {
+      const ok = window.confirm(`Este lote está vinculado à venda de ${venda.clienteNome || ponto.clienteNome || "cliente não informado"}. Ao marcar como disponível, o lote será liberado para nova venda, mas o histórico será mantido. Deseja continuar?`);
+      if (!ok) return;
+    }
+    const nextPontos = montarPontosComStatus(ponto, status, venda);
+    let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, status, { origem: "mapa", venda, removerVinculoAtivo: status === "disponivel", usuario: usuarioLogadoLabel() });
     nextDev = { ...nextDev, mapaPontos: nextPontos } as Empreendimento;
     persistDev(nextDev);
     // Sync com Gerenciador de Lotes
     if (onMarkerSaved) onMarkerSaved(ponto.quadra, ponto.lote, status, ponto.observacao || "");
+    setSelectedPoint(null);
+  };
+
+  // Troca direta de situação pela ficha do lote (área "Situação do lote").
+  // Pede confirmação curta (o status novo aparece no site público em segundos)
+  // e grava os pontos na API ANTES de aplicar na tela: se a gravação falhar,
+  // mostra o erro e a bolinha NÃO muda de cor (nada de sucesso falso).
+  const alterarStatusPonto = async (ponto: any, novoStatus: MapaLoteStatus) => {
+    const statusAtual = normalizeMapaStatus(ponto.status);
+    if (novoStatus === statusAtual || alterandoStatus) return;
+    const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
+    const temVenda = !!(ponto.vendaId || venda);
+    const rotuloStatus = (s: MapaLoteStatus) => (s === "disponivel" ? "Disponível" : s === "reservado" ? "Reservado" : "Indisponível");
+    let msg = `${localDev.nome} — Quadra ${ponto.quadra} · Lote ${ponto.lote}\n${rotuloStatus(statusAtual)} → ${rotuloStatus(novoStatus)}\n\n⚠️ O novo status aparece no site público em segundos.`;
+    if (novoStatus === "disponivel" && temVenda) {
+      msg += `\n\nEste lote está vinculado à venda de ${venda?.clienteNome || ponto.clienteNome || "cliente não informado"}. Ao marcar como disponível, o lote será liberado para nova venda, mas o histórico será mantido.`;
+    }
+    msg += `\n\nConfirmar a alteração?`;
+    if (!window.confirm(msg)) return;
+    const nextPontos = montarPontosComStatus(ponto, novoStatus, venda);
+    setAlterandoStatus(true);
+    try {
+      const resp = await authFetch(`/api/empreendimentos/${localDev.id}/pontos`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mapaPontos: nextPontos }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    } catch (e) {
+      alert("Erro ao salvar a nova situação do lote. Nada foi alterado — a bolinha mantém a cor atual.\n\n" + (e instanceof Error ? e.message : String(e)));
+      setAlterandoStatus(false);
+      return;
+    }
+    let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, novoStatus, { origem: "mapa", venda, removerVinculoAtivo: novoStatus === "disponivel", usuario: usuarioLogadoLabel() });
+    nextDev = { ...nextDev, mapaPontos: nextPontos } as Empreendimento;
+    persistDev(nextDev);
+    // Sync com Gerenciador de Lotes
+    if (onMarkerSaved) onMarkerSaved(ponto.quadra, ponto.lote, novoStatus, ponto.observacao || "");
+    setAlterandoStatus(false);
     setSelectedPoint(null);
   };
 
@@ -8035,6 +8145,23 @@ const LotDashboard = ({
     if (!isEditingMap && mode === "mapa" && (isPaesMapa || imagemAltaMapa)) {
       const pctTam = Math.max(40, Math.min(220, Number(markerSizePercent) || 100)) / 100;
       const refW = Math.max(320, Number((localDev as any).mapaMarkerReferenceWidth || 794));
+      // Calibração oficial só vale com os DOIS campos gravados no cadastro.
+      // Sem eles (ex.: Paes), o antigo padrão genérico (fator 1,0 sobre
+      // refW 794) explodia o raio para 1,26% da largura — bolinha maior
+      // que o lote, invadindo os vizinhos. Sem calibração, o raio sai do
+      // diâmetro derivado dos lotes (0,7 × vizinho mais próximo mediano).
+      const temCalibracao =
+        Number((localDev as any).mapaMarkerSizePercent) > 0 &&
+        Number((localDev as any).mapaMarkerReferenceWidth) > 0;
+      let raioFracaoMapa: number;
+      if (temCalibracao) {
+        raioFracaoMapa = (5 * pctTam) / refW;
+      } else {
+        const natWDev = Number((localDev as any).mapaImagemNaturalWidth) || (isPaesMapa ? 13995 : 0);
+        const natHDev = Number((localDev as any).mapaImagemNaturalHeight) || (isPaesMapa ? 3375 : 0);
+        const aspectoHW = natWDev > 0 && natHDev > 0 ? natHDev / natWDev : 1;
+        raioFracaoMapa = diametroDerivadoMapa(mapaPontos, aspectoHW) / 2;
+      }
       const pontosLeaflet: PontoMapaLeaflet[] = mapaPontos
         .filter(
           (p: any) =>
@@ -8085,7 +8212,7 @@ const LotDashboard = ({
             tilesMaxNativeZoom={6}
             pontos={pontosLeaflet}
             controles={false}
-            raioFracaoLargura={(5 * pctTam) / refW}
+            raioFracaoLargura={raioFracaoMapa}
             fallbackUrl={(localDev as any).mapaImagemLeveBase64 || undefined}
             apiRef={leafletApiRef}
             onSelect={(p) => {
@@ -8193,7 +8320,7 @@ const LotDashboard = ({
                   // Bolinhas azul disponível, vermelho vendido, amarelo reservado com contorno clássico e SEM SOMBRA
                   ballBgColor = isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel;
                   ballBorderColor = "#ffffff";
-                  borderWidthCalc = Math.max(1.5, Math.round(ballSize.border * 0.75));
+                  borderWidthCalc = ballSize.border;
                   ballBoxShadow = "none";
                 }
                 const isMassaSel = massaSelIds.has(ponto.id);
@@ -9661,9 +9788,7 @@ const LotDashboard = ({
                   const ballBorderFS = isPrecosModeFS
                     ? (isVendidoFS ? "#dc2626" : isReservadoFS ? "#d97706" : "#2563eb")
                     : "#ffffff";
-                  const borderWidthFS = isPrecosModeFS
-                    ? (ballSize.border ?? Math.max(2.5, Math.round(ballSize.size * 0.22)))
-                    : Math.max(1.5, Math.round(ballSize.border * 0.75));
+                  const borderWidthFS = ballSize.border;
                     return (
                     <button
                       key={`fullscreen-${ponto.id}`}
@@ -9789,6 +9914,53 @@ const LotDashboard = ({
     persistDev(nextDev);
   };
 
+  // Área "Situação do lote" da ficha da bolinha (mapa de Empreendimentos):
+  // status atual em destaque + troca direta para reservado/disponível/
+  // indisponível, com confirmação. Compartilhada pelo modal (modo completo)
+  // e pela ficha do modo Simples.
+  const renderSituacaoLote = (ponto: any, temVenda: boolean) => {
+    const atual = normalizeMapaStatus(ponto.status);
+    const opcoes: { status: MapaLoteStatus; label: string; dotCls: string; btnCls: string }[] = [
+      { status: "disponivel", label: "Marcar como disponível", dotCls: "bg-blue-500", btnCls: "bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-200" },
+      { status: "reservado", label: "Marcar como reservado", dotCls: "bg-amber-500", btnCls: "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200" },
+      { status: "indisponivel", label: "Marcar como indisponível", dotCls: "bg-red-500", btnCls: "bg-red-50 hover:bg-red-100 text-red-800 border-red-200" },
+    ];
+    const pillCls = atual === "disponivel" ? "bg-blue-600" : atual === "reservado" ? "bg-amber-500" : "bg-red-500";
+    return (
+      <div className="border border-slate-200 rounded-2xl p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Situação do lote</span>
+          <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-lg text-white ${pillCls}`}>{getMapaStatusLabel(ponto.status, temVenda)}</span>
+        </div>
+        <div className="space-y-1.5">
+          {opcoes.map((op) => {
+            const isAtual = op.status === atual;
+            const bloqueadoPorVenda = temVenda && op.status === "reservado";
+            return (
+              <button
+                key={op.status}
+                type="button"
+                disabled={isAtual || bloqueadoPorVenda || alterandoStatus}
+                onClick={() => alterarStatusPonto(ponto, op.status)}
+                title={bloqueadoPorVenda ? "Lote com venda vinculada — marque como disponível para liberar antes de reservar" : undefined}
+                className={`w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center gap-2 transition-all disabled:cursor-not-allowed ${op.btnCls} ${isAtual ? "opacity-60 ring-2 ring-slate-300" : "disabled:opacity-50 active:scale-95"}`}
+              >
+                <span className={`w-2.5 h-2.5 rounded-full flex-none ${op.dotCls}`} />
+                <span className="flex-1 text-left">{alterandoStatus && !isAtual ? "Salvando…" : op.label}</span>
+                {isAtual && <span className="text-[9px] font-black uppercase">Atual</span>}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[10px] text-slate-400 leading-snug">
+          {temVenda
+            ? "Lote com venda vinculada: “Marcar como disponível” libera o lote mantendo o histórico da venda. A alteração aparece no site público em segundos."
+            : "A alteração aparece no site público em segundos."}
+        </p>
+      </div>
+    );
+  };
+
   const renderSelectedPointModal = () => {
     if (!selectedPoint) return null;
     const ponto = selectedPoint;
@@ -9837,7 +10009,11 @@ const LotDashboard = ({
             <div className="p-3 bg-slate-50 rounded-2xl text-xs text-slate-500 space-y-1">
               <p className="font-bold text-slate-600">Histórico</p>
               {ponto.historico.slice(-3).map((h: any, idx: number) => (
-                <p key={idx}>{h.clienteAnterior || h.clienteNome || "Cliente"} {h.dataVenda ? `comprou em ${formatDateBR(h.dataVenda)}` : "teve vínculo"}{h.dataLiberacao ? ` · liberado em ${formatDateBR(h.dataLiberacao)}` : ""}</p>
+                h.tipo === "alteracao_status" ? (
+                  <p key={idx}>Situação: {h.de === "disponivel" ? "Disponível" : h.de === "reservado" ? "Reservado" : "Indisponível"} → {h.para === "disponivel" ? "Disponível" : h.para === "reservado" ? "Reservado" : "Indisponível"}{h.usuario ? ` · por ${h.usuario}` : ""}{h.data ? ` · ${formatDateBR(h.data)}` : ""}</p>
+                ) : (
+                  <p key={idx}>{h.clienteAnterior || h.clienteNome || "Cliente"} {h.dataVenda ? `comprou em ${formatDateBR(h.dataVenda)}` : "teve vínculo"}{h.dataLiberacao ? ` · liberado em ${formatDateBR(h.dataLiberacao)}` : ""}</p>
+                )
               ))}
             </div>
           )}
@@ -10041,37 +10217,13 @@ const LotDashboard = ({
                   </button>
                 )}
 
-                {/* Bolinha azul/disponível */}
-                {ponto.status === "disponivel" && !temVenda && (
-                  <>
-                    <button className="btn-secondary w-full" onClick={() => marcarPonto(ponto, "reservado")}>Marcar como reservado</button>
-                    <button className="btn-secondary w-full" onClick={() => marcarPonto(ponto, "indisponivel")}>Marcar como indisponível</button>
-                  </>
-                )}
-
-                {/* Bolinha amarela/reservado */}
-                {ponto.status === "reservado" && !temVenda && (
-                  <>
-                    <button className="btn-secondary w-full" onClick={() => marcarPonto(ponto, "disponivel")}>Marcar como disponível</button>
-                    <button className="btn-secondary w-full" onClick={() => marcarPonto(ponto, "indisponivel")}>Marcar como indisponível</button>
-                  </>
-                )}
-
                 {/* Bolinha vermelha/indisponível — COM venda */}
                 {temVenda && (
-                  <>
-                    <button className="btn-primary w-full" onClick={() => { onViewContract(venda); onClose(); }}>Abrir contrato/venda</button>
-                    <button className="btn-secondary w-full" onClick={() => marcarPonto(ponto, "disponivel")}>Liberar lote e manter histórico</button>
-                  </>
+                  <button className="btn-primary w-full" onClick={() => { onViewContract(venda); onClose(); }}>Abrir contrato/venda</button>
                 )}
 
-                {/* Bolinha vermelha/indisponível — SEM venda */}
-                {ponto.status === "indisponivel" && !temVenda && (
-                  <>
-                    <button className="btn-secondary w-full" onClick={() => marcarPonto(ponto, "disponivel")}>Marcar como disponível</button>
-                    <button className="btn-secondary w-full" onClick={() => marcarPonto(ponto, "reservado")}>Marcar como reservado</button>
-                  </>
-                )}
+                {/* Situação do lote — troca direta de status */}
+                {renderSituacaoLote(ponto, temVenda)}
               </>
             )}
 
@@ -10177,7 +10329,7 @@ const LotDashboard = ({
               const isReservado = !isVendido && ponto.status === "reservado";
               const cor = getCorPorPreco(ponto.quadra, ponto.lote, ponto) || (isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel);
               const borderCor = isVendido ? "#dc2626" : isReservado ? "#d97706" : "#2563eb";
-              const borderWidthPx = ballSize.border ?? Math.max(2.5, Math.round(ballSize.size * 0.22));
+              const borderWidthPx = ballSize.border;
               return (
                 <div key={ponto.id || i} style={{
                   position: 'absolute',
@@ -11168,35 +11320,16 @@ const LotDashboard = ({
                   </button>
                 )}
 
-                <div className="flex gap-2">
-                  {statusSel === "disponivel" && (
-                    <button
-                      type="button"
-                      onClick={() => marcarPonto(selectedPoint, "reservado")}
-                      className="flex-1 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition-all active:scale-95 text-center"
-                    >
-                      Reservar Lote
-                    </button>
-                  )}
+                {/* Situação do lote — troca direta de status */}
+                {renderSituacaoLote(selectedPoint, !!vendaSel)}
 
-                  {statusSel === "reservado" && (
-                    <button
-                      type="button"
-                      onClick={() => marcarPonto(selectedPoint, "disponivel")}
-                      className="flex-1 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-bold transition-all active:scale-95 text-center"
-                    >
-                      Liberar Reserva
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPoint(null)}
-                    className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold transition-all active:scale-95 text-center"
-                  >
-                    Fechar
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPoint(null)}
+                  className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold transition-all active:scale-95 text-center"
+                >
+                  Fechar
+                </button>
               </div>
             </div>
           ) : null}
