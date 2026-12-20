@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   LayoutDashboard,
   Map as MapIcon,
@@ -80,6 +80,7 @@ import {
   type SituacaoHistorico,
 } from "./fichaCorretor";
 import { chaveLote } from "./motor";
+import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "../lib/mapaPaesTiles";
 import {
   avaliarMarcacaoMapa,
   criarMarcacaoMapa,
@@ -289,6 +290,16 @@ export function MonitoramentoApp() {
   const [mostrarBolinhas, setMostrarBolinhas] = useState(true);
   const [relEmp, setRelEmp] = useState("PAES DE CARVALHO");
   const [ficha, setFicha] = useState<{ mapa: string; quadra: string; lote: string; status: string } | null>(null);
+  const fichaRef = useRef<HTMLDivElement | null>(null);
+  // A ficha abre embaixo do mapa: rola até ela pra saída ficar visível
+  // sem o usuário precisar caçar a ficha rolando a página.
+  useEffect(() => {
+    if (!ficha) return;
+    const t = setTimeout(() => {
+      fichaRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 350);
+    return () => clearTimeout(t);
+  }, [ficha]);
   const [foco, setFoco] = useState<{ x: number; y: number; nonce: number } | null>(null);
   const [sheetDup, setSheetDup] = useState(false);
   const [msgAberta, setMsgAberta] = useState<string | null>(null);
@@ -505,10 +516,14 @@ export function MonitoramentoApp() {
           // Marcação dele direto no mapa: a bolinha fica AMARELA na hora
           // (aguardando confirmação), igual às marcações do grupo.
           const marcadoPorEle = !!marcacaoAtivaDoLote(marcacoesMapa, mapaSel, p[0], p[1]);
+          // Paes é exibido pela camada de TILES: as coordenadas do
+          // cadastro (webp) precisam da conversão afim — senão a bolinha
+          // fica deslocada pra borda do lote/rua, igual ao detalhe.
+          const ehPaesTiles = mapaSel === PAES_NOME_TILES;
           return {
             id: `${mapaSel}-${p[0]}-${p[1]}-${i}`,
-            x: p[3],
-            y: p[4],
+            x: ehPaesTiles ? paesCadastroParaTilesX(p[3]) : p[3],
+            y: ehPaesTiles ? paesCadastroParaTilesY(p[4]) : p[4],
             fill:
               marcadoPorEle && p[2] === "disponivel"
                 ? coresMapa.reservado
@@ -604,7 +619,12 @@ export function MonitoramentoApp() {
     const pts = (dados && dados[a.empreendimento]) || [];
     const alvo = pts.find((p) => mesmoLote(a.quadra, a.lote, p[0], p[1]));
     if (alvo) {
-      setFoco({ x: alvo[3], y: alvo[4], nonce: Date.now() });
+      const ehPaesTiles = a.empreendimento === PAES_NOME_TILES;
+      setFoco({
+        x: ehPaesTiles ? paesCadastroParaTilesX(alvo[3]) : alvo[3],
+        y: ehPaesTiles ? paesCadastroParaTilesY(alvo[4]) : alvo[4],
+        nonce: Date.now(),
+      });
       setFicha({ mapa: a.empreendimento, quadra: alvo[0], lote: alvo[1], status: alvo[2] });
     }
   };
@@ -743,7 +763,7 @@ export function MonitoramentoApp() {
       ...(fichasLocaisMapa[ficha.mapa] || {}),
     }[chave];
     return (
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+      <div ref={fichaRef} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-sm font-black text-slate-900">
@@ -755,10 +775,10 @@ export function MonitoramentoApp() {
           </div>
           <button
             onClick={() => setFicha(null)}
-            className="p-1.5 rounded-lg bg-slate-100 text-slate-500 active:scale-95"
+            className="p-2.5 rounded-lg bg-slate-100 text-slate-500 active:scale-95"
             aria-label="Fechar ficha"
           >
-            <X size={15} />
+            <X size={18} />
           </button>
         </div>
 

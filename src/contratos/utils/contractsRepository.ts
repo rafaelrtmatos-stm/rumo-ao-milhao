@@ -63,7 +63,9 @@ export interface TrashedContract {
 
 export async function fetchTrashedContracts(): Promise<TrashedContract[]> {
   const { trashed } = await apiFetch<{ trashed: TrashedContract[] }>('contracts/trash');
-  return trashed;
+  // Sem o fallback, uma resposta fora do formato derruba o app inteiro
+  // na tela de erro (sem saída) ao abrir a Lixeira.
+  return trashed ?? [];
 }
 
 export async function restoreContract(contractId: string): Promise<void> {
