@@ -14,6 +14,7 @@ import {
 import { appendAuditManifestPage } from './auditManifestPage';
 import { generateContractPdfBlob } from './contractGenerators';
 import { processarBlocoTestemunhas } from './witnessBlockProcessor';
+import { garantirDocxSemPlaceholders, ehErroDePlaceholders } from './placeholderGuard';
 
 /**
  * Fonte única de verdade para qualquer exibição do contrato fora do
@@ -186,9 +187,18 @@ export async function buildFilledDocx(contract: ContractData): Promise<ArrayBuff
     docxBuffer = await processSignatureTags(docxBuffer, tagsConfig);
   }
 
-  // 2) Substituir tags de DADOS do contrato
+  // 2) Substituir tags de DADOS do contrato (substituirTagsNoDocx já
+  // bloqueia nomeando qualquer tag do modelo sem campo correspondente)
   const tagsContrato = generateContractTags(contract);
-  return substituirTagsNoDocx(docxBuffer, tagsContrato);
+  const docxPreenchido = await substituirTagsNoDocx(docxBuffer, tagsContrato);
+
+  // 3) TRAVA FINAL (regra do Rafael, 21/12/2026): relê o texto do .docx
+  // pronto e bloqueia se sobrar QUALQUER {...} — pega o que a
+  // substituição não alcança (selo de assinatura não processado, tag em
+  // parte do arquivo fora da substituição, marcador de bloco etc.).
+  // Nenhum contrato sai com placeholder cru ou faltando em silêncio.
+  await garantirDocxSemPlaceholders(docxPreenchido);
+  return docxPreenchido;
 }
 
 export async function renderContractDocumentHtml(contract: ContractData): Promise<string> {
@@ -274,6 +284,13 @@ export async function renderContractDocumentPdf(contract: ContractData): Promise
       'Acionando gerador client-side jsPDF integrado...'
     );
   } catch (edgeErr) {
+    // A TRAVA de placeholders NÃO pode cair no fallback: se o documento
+    // principal foi bloqueado por campo sem preencher, gerar o PDF pelo
+    // gerador alternativo entregaria um contrato por outro caminho e a
+    // regra (nenhum contrato sai com {...} sem preencher) seria furada.
+    if (ehErroDePlaceholders(edgeErr)) {
+      throw edgeErr;
+    }
     console.warn(
       'Erro ao executar Edge Function convert-docx-to-pdf:',
       edgeErr,

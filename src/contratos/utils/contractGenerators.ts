@@ -10,6 +10,7 @@ import {
   ContractLocacaoTagsMapping,
 } from '../types/contract';
 import { numeroPorExtensoReais, numeroPorExtensoInteiro, percentualPorExtenso } from './numberToWords';
+import { garantirTextoSemPlaceholders } from './placeholderGuard';
 import jsPDF from 'jspdf';
 import { drawDigitalSignatureStamp, STAMP_HEIGHT } from './pdfSignatureStamp';
 import { buildDocFileName, buildPdfFileName } from './pdfFileName';
@@ -1751,9 +1752,31 @@ ${exclTags.VENDEDOR_NOME}, inscrito(a) no CPF/CNPJ sob o nº ${exclTags.VENDEDOR
   };
 }
 
+// TRAVA DE PLACEHOLDERS (regra do Rafael, 21/12/2026): antes de entregar
+// qualquer documento do gerador embutido (PDF via jsPDF ou .doc), confere
+// se nenhuma tag {{...}}/{...} dos templates de texto ficou sem
+// substituir — replaceContractTags mantém crua a tag que não tem chave
+// correspondente no mapa, e ela iria impressa no documento final.
+// Só entram as partes que os documentos entregues realmente imprimem
+// (titulo, preambulo, clausulas, foro, dataLocal). O campo
+// textoCompletoRenderizado NÃO é conferido porque nenhum consumidor o
+// imprime (é um resíduo dos templates antigos, com as tags de
+// testemunha em aberto; nos documentos entregues as testemunhas são
+// desenhadas direto de contract.testemunha1/2).
+function travarSeSobrarPlaceholder(legal: ReturnType<typeof generateContractLegalText>): void {
+  garantirTextoSemPlaceholders([
+    legal.titulo,
+    legal.preambulo,
+    legal.foro,
+    legal.dataLocal,
+    ...legal.clausulas.map((c) => c.conteudo),
+  ]);
+}
+
 // Exportação para DOC (.doc) compatível com Word e Google Docs
 export function exportToDoc(contract: ContractData): void {
   const legal = generateContractLegalText(contract);
+  travarSeSobrarPlaceholder(legal);
   const tags = legal.tagsMapping as unknown as Record<string, string>;
 
   let signaturesHtml = '';
@@ -1899,6 +1922,7 @@ function buildValidationUrl(numeroContrato: string, signatureId: string): string
 // Gerador de PDF em formato Blob via jsPDF
 export async function generateContractPdfBlob(contract: ContractData): Promise<Blob> {
   const legal = generateContractLegalText(contract);
+  travarSeSobrarPlaceholder(legal);
   const tags = legal.tagsMapping;
 
   const doc = new jsPDF({

@@ -4,6 +4,7 @@ import { useAuth } from '../utils/authContext';
 import { supabase } from '../utils/supabaseClient';
 import { createAuditStamp, getClientIpAddress, AuditStamp } from '../utils/signatureOtpUtils';
 import { renderContractDocumentPdf, renderContractDocumentPlainText } from '../utils/renderContractFromDocx';
+import { ehErroDePlaceholders } from '../utils/placeholderGuard';
 import { buildPdfFileName } from '../utils/pdfFileName';
 import { GenerateSignatureCodeModal } from './GenerateSignatureCodeModal';
 import { Lock, CheckCircle2, AlertCircle, Loader, X, FileDown, KeyRound } from 'lucide-react';
@@ -103,6 +104,10 @@ export const DigitalSignatureFlowModal: React.FC<DigitalSignatureFlowModalProps>
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Erro ao gerar PDF:', err);
+      // Trava de placeholders: mostrar quais campos faltam preencher.
+      if (ehErroDePlaceholders(err)) {
+        alert((err as Error).message);
+      }
     } finally {
       setDownloading(false);
     }

@@ -13,6 +13,7 @@ import { resolveTemplate } from '../utils/templateResolver';
 import { downloadTemplateWithCache, sanitizarErroDeTemplate } from '../utils/supabaseTemplateStorage';
 import { getTratamento } from '../utils/tratamento';
 import { renderContractDocumentHtml, renderContractDocumentPdf, renderContractDocumentPlainText } from '../utils/renderContractFromDocx';
+import { ehErroDePlaceholders } from '../utils/placeholderGuard';
 import { 
   processSignatureTags,
   findSignatureTags,
@@ -252,6 +253,11 @@ export const ContractViewer: React.FC<ContractViewerProps> = ({
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Erro ao gerar PDF:', err);
+      // Trava de placeholders: o bloqueio precisa aparecer pro usuário
+      // (quais campos faltam), não falhar calado.
+      if (ehErroDePlaceholders(err)) {
+        alert((err as Error).message);
+      }
     } finally {
       cancelarProgresso();
       setIsDownloadingPdf(false);

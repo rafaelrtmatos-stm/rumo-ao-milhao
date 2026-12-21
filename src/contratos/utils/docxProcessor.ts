@@ -14,6 +14,12 @@ import {
 import { supabase } from './supabaseClient';
 import { buildFilledDocx } from './renderContractFromDocx';
 import { buildDocxFileName } from './pdfFileName';
+import {
+  PlaceholdersNaoPreenchidosError,
+  extrairTextoDoDocx,
+  extrairPlaceholdersNaoResolvidos,
+  rotuloLegivelPlaceholder,
+} from './placeholderGuard';
 
 // Chaves de armazenamento de templates Word personalizados por modalidade de contrato
 export type CustomTemplateKey =
@@ -306,7 +312,10 @@ export function buildUnifiedContractTags(contract: ContractData): Record<string,
 }
 
 // Substituição direta em strings XML OpenXML preservando nós <w:t> e toda a formatação
-export function replaceTagsInOpenXmlString(xmlContent: string, tags: Record<string, string>): string {
+// `naoResolvidos` (opcional): recebe os nomes das tags do modelo que não
+// tinham valor no dicionário — a TRAVA de placeholders usa essa lista
+// para bloquear a geração nomeando os campos (ver processDocxDirectly).
+export function replaceTagsInOpenXmlString(xmlContent: string, tags: Record<string, string>, naoResolvidos?: Set<string>): string {
   let result = xmlContent;
 
   // Primeiro passo: unir TAGs que o Word pode ter fragmentado em múltiplos <w:t>
@@ -335,6 +344,21 @@ export function replaceTagsInOpenXmlString(xmlContent: string, tags: Record<stri
     result = result.replace(regexSingle, xmlSafeVal);
   });
 
+  // TRAVA DE PLACEHOLDERS (regra do Rafael, 21/12/2026): antes da limpeza,
+  // registra TODA tag que sobrou sem valor — ela representa um campo do
+  // modelo sem dado correspondente, e quem gera o documento
+  // (processDocxDirectly) bloqueia nomeando esses campos em vez de o
+  // contrato sair com o dado faltando em silêncio.
+  if (naoResolvidos) {
+    for (const nome of extrairPlaceholdersNaoResolvidos(result)) {
+      // Selos de assinatura não são campos de dados deste processador;
+      // nomes longos demais são texto comum entre chaves, não tag.
+      if (nome.length > 60) continue;
+      if (rotuloLegivelPlaceholder(nome).startsWith('selo de assinatura')) continue;
+      naoResolvidos.add(nome);
+    }
+  }
+
   // Limpeza de TAGs não preenchidas: remove {{QUALQUER_TAG}} e {qualquer_tag} restantes sem deixar rastros
   result = result.replace(/\{\{\s*[A-Za-z0-9_À-ÿ]+\s*\}\}/g, '');
   // Apenas remover tags simples que pareçam identificadores de tags válidas (não quebrar código/fórmulas se houver)
@@ -360,13 +384,22 @@ export async function processDocxDirectly(
       !name.endsWith('fontTable.xml')
   );
 
+  // TRAVA DE PLACEHOLDERS (regra do Rafael, 21/12/2026): se qualquer tag
+  // do modelo ficar sem valor correspondente, bloqueia a geração
+  // nomeando os campos — nunca entrega o documento faltando dado.
+  const naoResolvidos = new Set<string>();
+
   for (const fileName of xmlFiles) {
     const file = zip.file(fileName);
     if (file) {
       const originalXml = await file.async('string');
-      const updatedXml = replaceTagsInOpenXmlString(originalXml, tags);
+      const updatedXml = replaceTagsInOpenXmlString(originalXml, tags, naoResolvidos);
       zip.file(fileName, updatedXml);
     }
+  }
+
+  if (naoResolvidos.size > 0) {
+    throw new PlaceholdersNaoPreenchidosError(Array.from(naoResolvidos));
   }
 
   return await zip.generateAsync({
@@ -408,7 +441,7 @@ export function processDocxWithTemplater(
 export async function generateFilledDocx(contract: ContractData): Promise<Uint8Array> {
   const tags = buildUnifiedContractTags(contract);
   const templateKey = resolveTemplateKey(contract.tipo, contract.subcategoria);
-  
+
   // Buscar template customizado salvo pelo usuário
   let templateBuffer = await getCustomWordTemplate(templateKey);
 
@@ -416,6 +449,31 @@ export async function generateFilledDocx(contract: ContractData): Promise<Uint8A
     throw new Error(
       `Template não encontrado para ${templateKey}. Por favor, envie um documento DOCX formatado com as tags para substituição.`
     );
+  }
+
+  // TRAVA DE PLACEHOLDERS (regra do Rafael, 21/12/2026): confere ANTES de
+  // processar se toda tag do modelo tem preenchimento neste caminho —
+  // o Docxtemplater apaga em silêncio a {{TAG}} sem valor (nullGetter) e
+  // nem enxerga tag de chave simples {tag}, que vazaria crua. Qualquer
+  // uma das duas situações bloqueia a geração nomeando os campos.
+  const textoModelo = await extrairTextoDoDocx(templateBuffer);
+  const chavesDisponiveis = new Set(Object.keys(tags).map((k) => k.toUpperCase()));
+  const bloqueadas = new Set<string>();
+  for (const nome of extrairPlaceholdersNaoResolvidos(textoModelo)) {
+    if (rotuloLegivelPlaceholder(nome).startsWith('selo de assinatura')) continue;
+    if (!chavesDisponiveis.has(nome.toUpperCase())) {
+      bloqueadas.add(nome);
+    }
+  }
+  // Tags de chave simples presentes no modelo: este motor só substitui
+  // {{TAG}} (chave dupla), então uma {tag} simples ficaria crua no final.
+  const semDuplas = textoModelo.replace(/\{\{[^{}]*\}\}/g, ' ');
+  for (const nome of extrairPlaceholdersNaoResolvidos(semDuplas)) {
+    if (rotuloLegivelPlaceholder(nome).startsWith('selo de assinatura')) continue;
+    bloqueadas.add(nome);
+  }
+  if (bloqueadas.size > 0) {
+    throw new PlaceholdersNaoPreenchidosError(Array.from(bloqueadas));
   }
 
   // Processar o template usando Docxtemplater para substituir tags {{}}

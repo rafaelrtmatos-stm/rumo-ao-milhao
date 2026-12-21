@@ -9,6 +9,7 @@ import {
   signContractViaLink,
 } from '../utils/signatureLinksRepository';
 import { renderContractDocumentHtml, renderContractDocumentPdf, renderContractDocumentPlainText } from '../utils/renderContractFromDocx';
+import { ehErroDePlaceholders } from '../utils/placeholderGuard';
 import { sanitizarErroDeTemplate } from '../utils/supabaseTemplateStorage';
 import { getSignedDocumentUrl, saveClientSignedPdfToSupabase } from '../utils/contractDocumentsStorage';
 import { buildPdfFileName } from '../utils/pdfFileName';
@@ -231,6 +232,10 @@ export const SignatureLink: React.FC = () => {
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Erro ao baixar contrato:', err);
+      // Trava de placeholders: mostrar quais campos faltam preencher.
+      if (ehErroDePlaceholders(err)) {
+        alert((err as Error).message);
+      }
     } finally {
       setDownloading(false);
       setDownloadProgress(0);

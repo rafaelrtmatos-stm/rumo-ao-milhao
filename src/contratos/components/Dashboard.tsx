@@ -6,6 +6,7 @@ import {
   getExclusivityStatus,
 } from '../utils/contractGenerators';
 import { renderContractDocumentPdf } from '../utils/renderContractFromDocx';
+import { ehErroDePlaceholders } from '../utils/placeholderGuard';
 import { buildPdfFileName } from '../utils/pdfFileName';
 import { startSimulatedPdfProgress } from '../utils/pdfProgressSimulator';
 import { fetchSignatures } from '../utils/contractsRepository';
@@ -451,6 +452,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Erro ao gerar PDF:', err);
+      // Trava de placeholders: mostrar quais campos faltam preencher.
+      if (ehErroDePlaceholders(err)) {
+        alert((err as Error).message);
+      }
     } finally {
       cancelarProgresso();
       setDownloadingPdfId(null);
@@ -485,6 +490,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
       await new Promise((r) => setTimeout(r, 300));
     } catch (err) {
       console.error('Erro ao gerar Word:', err);
+      // Trava de placeholders: mostrar quais campos faltam preencher.
+      if (ehErroDePlaceholders(err)) {
+        alert((err as Error).message);
+      }
     } finally {
       cancelarProgresso();
       setDownloadingDocxId(null);

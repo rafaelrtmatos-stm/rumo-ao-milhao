@@ -7,6 +7,7 @@ import { ContractData } from '../types/contract';
 import { getContractExclusividadeTags, getContractLocacaoTags, linhasMetragensTemplate } from './contractGenerators';
 import { numeroPorExtensoReais } from './numberToWords';
 import { getTratamento } from './tratamento';
+import { PlaceholdersNaoPreenchidosError } from './placeholderGuard';
 import JSZip from 'jszip';
 
 interface TagMapping {
@@ -257,6 +258,14 @@ export function generateContractTags(contract: ContractData): TagMapping {
       empreendimento: im?.nomeEmpreendimento || '',
       lote: im?.numeroLote || '',
       quadra: im?.numeroQuadra || '',
+      // O mestre venda_parcelada_master.docx usa {artigo_pessoa} em dois
+      // pontos SEMPRE sobre o vendedor ("domiciliad{artigo_pessoa}" na
+      // qualificação e "pel{artigo_pessoa} {VENDEDOR}" na cláusula LGPD) e
+      // essa tag não existia no dicionário — vazava crua "{artigo_pessoa}"
+      // em todo contrato parcelado gerado. É o artigo minúsculo do
+      // vendedor (o/a conforme o gênero), distinto de {artigo_vendedor}
+      // (O/A, usado no início das frases de qualificação).
+      artigo_pessoa: v.genero === 'F' ? 'a' : 'o',
       localizacao_imovel: im?.localizacaoImovel || '',
       cidade_imovel: im?.cidadeImovel || '',
       estado_imovel: im?.ufImovel || '',
@@ -449,7 +458,7 @@ function isSignatureStampTag(cleanTag: string): boolean {
  * apenas o conteúdo textual dentro dos nós <w:t> é trocado, os runs e estilos
  * ao redor permanecem intactos.
  */
-function replaceTagsPreservingFormat(xml: string, tags: TagMapping): string {
+function replaceTagsPreservingFormat(xml: string, tags: TagMapping, naoResolvidos?: Set<string>): string {
   // Normaliza uma tag "crua" (ainda com marcação XML de runs quebrados e
   // possíveis caracteres invisíveis) pro nome de tag limpo que deve bater
   // com as chaves do dicionário. Criado depois de um caso real: um modelo
@@ -492,7 +501,12 @@ function replaceTagsPreservingFormat(xml: string, tags: TagMapping): string {
     const matchKey = matchingKeys.length > 0 ? matchingKeys[matchingKeys.length - 1] : undefined;
 
     if (matchKey === undefined) {
-      // Tag desconhecida: remove para não deixar {{...}} residual no documento final
+      // Tag desconhecida (sem campo correspondente neste contrato):
+      // registra para a TRAVA de placeholders bloquear a geração nomeando
+      // o campo — antes ela era removida em silêncio e o contrato saía
+      // com o dado faltando sem ninguém perceber (regra do Rafael,
+      // 21/12/2026: nenhum contrato sai com {...} sem preencher).
+      naoResolvidos?.add(cleanTag);
       return '';
     }
 
@@ -518,7 +532,13 @@ function replaceTagsPreservingFormat(xml: string, tags: TagMapping): string {
     const matchKey = matchingKeys.length > 0 ? matchingKeys[matchingKeys.length - 1] : undefined;
 
     if (matchKey === undefined) {
-      // Tag simples desconhecida: deixa como está (pode ser texto legítimo entre chaves)
+      // Tag simples desconhecida: registra para a TRAVA de placeholders
+      // bloquear a geração nomeando o campo — antes ela ficava crua no
+      // documento final (foi assim que "{artigo_pessoa}" vazou no mestre
+      // parcelado). O retorno segue sendo o fullMatch porque quem chama
+      // (substituirTagsNoDocx) lança o erro da trava antes de entregar
+      // qualquer arquivo; a renderização em si não muda.
+      naoResolvidos?.add(cleanTag);
       return fullMatch;
     }
 
@@ -545,12 +565,22 @@ export async function substituirTagsNoDocx(
     ...[1, 2, 3, 4, 5].map((i) => `word/footer${i}.xml`),
   ];
 
+  // TRAVA DE PLACEHOLDERS (regra do Rafael, 21/12/2026): coleta toda tag
+  // do modelo que não tem campo correspondente neste contrato. Se sobrar
+  // qualquer uma, a geração é bloqueada aqui — nenhum chamador (prévia,
+  // PDF, Word) recebe o documento com {...} sem preencher.
+  const naoResolvidos = new Set<string>();
+
   for (const partName of partsToProcess) {
     const originalXml = await zip.file(partName)?.async('string');
     if (originalXml) {
-      const processedXml = replaceTagsPreservingFormat(originalXml, tags);
+      const processedXml = replaceTagsPreservingFormat(originalXml, tags, naoResolvidos);
       zip.file(partName, processedXml);
     }
+  }
+
+  if (naoResolvidos.size > 0) {
+    throw new PlaceholdersNaoPreenchidosError(Array.from(naoResolvidos));
   }
 
   return await zip.generateAsync({ type: 'arraybuffer' });
