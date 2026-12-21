@@ -302,6 +302,21 @@ body.app-mapa-fs-ativo .app-fab {
 .app-map-overlay {
   top: calc(var(--chrome-header-h) + env(safe-area-inset-top, 0px));
 }
+
+/* ── Folhas/modais centralizados (levantamento completo de telas,
+   21/12/2026): os contêineres `fixed inset-0 ... p-4` dos modais
+   centrais (gerenciador de lotes, conversa, confirmações etc.) só
+   tinham 16px de respiro — com o cartão em max-h-90vh o topo podia
+   encostar na área da barra de status/Dynamic Island no iPhone
+   (modo standalone, viewport-fit=cover). Esta classe impõe o piso
+   da área segura nos quatro lados, no mesmo padrão do modal do
+   recibo (max(16px, env(safe-area-inset-*))). */
+.app-sheet-safe {
+  padding-top: max(1rem, env(safe-area-inset-top, 0px));
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
 @media (min-width: 1024px) {
   .app-map-overlay {
     top: calc(6rem + env(safe-area-inset-top, 0px));

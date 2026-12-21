@@ -2260,6 +2260,7 @@ const Sidebar = ({
 
       <div
         className={`w-72 bg-surface-card flex flex-col fixed left-0 top-0 bottom-0 border-r border-border-subtle shadow-xl z-[60] transition-transform duration-300 transform ${forceDesktop || isOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}
+        style={{ paddingTop: "env(safe-area-inset-top, 0px)", paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
       >
         <div className="p-5 sm:p-8 flex justify-between items-center bg-surface-card border-b border-border-subtle">
           <div>
@@ -15902,7 +15903,7 @@ const EmpreendimentosSection = ({
                               </div>
 
                               {/* Toggle: Faixa / Específicos */}
-                              <div className="flex rounded-lg overflow-hidden border border-slate-200 text-[9px] font-bold">
+                              <div className="flex rounded-lg overflow-hidden border border-slate-200 text-[10px] font-bold">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -15910,7 +15911,7 @@ const EmpreendimentosSection = ({
                                     const updated = { ...(formData.lotesPorQuadra || {}), [q]: rest };
                                     recalc(updated);
                                   }}
-                                  className={`flex-1 py-1 transition-colors ${!isEspecificos ? "bg-primary-main text-white" : "text-slate-400 hover:bg-slate-100"}`}
+                                  className={`flex-1 py-2 transition-colors ${!isEspecificos ? "bg-primary-main text-white" : "text-slate-400 hover:bg-slate-100"}`}
                                 >
                                   Faixa
                                 </button>
@@ -15920,7 +15921,7 @@ const EmpreendimentosSection = ({
                                     const updated = { ...(formData.lotesPorQuadra || {}), [q]: { especificos: entry.especificos ?? "" } };
                                     recalc(updated);
                                   }}
-                                  className={`flex-1 py-1 transition-colors ${isEspecificos ? "bg-primary-main text-white" : "text-slate-400 hover:bg-slate-100"}`}
+                                  className={`flex-1 py-2 transition-colors ${isEspecificos ? "bg-primary-main text-white" : "text-slate-400 hover:bg-slate-100"}`}
                                 >
                                   Específicos
                                 </button>
@@ -16470,7 +16471,7 @@ const EmpreendimentosSection = ({
           })();
 
           return (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -19154,7 +19155,7 @@ const EmpreendimentosSection = ({
       {/* Modal: Gerenciar Disponibilidade em Massa */}
       <AnimatePresence>
         {bulkAvailDev && (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -21028,7 +21029,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     <div className="space-y-8 pb-32 lg:pb-0">
       <AnimatePresence>
         {pendingMissingLotSale && (
-          <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+          <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -21092,7 +21093,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       {/* Merge Modal */}
       <AnimatePresence>
         {showMergeModal && (
-          <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+          <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -21375,7 +21376,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       {/* Modal: Cadastro por Conversa (substitui o antigo "Colar Ficha") */}
       <AnimatePresence>
         {showChatCadastro && (
-          <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+          <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -22378,7 +22379,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
               {/* Mini modal: cadastrar empreendimento inline */}
               <AnimatePresence>
                 {showNovoDev && (
-                  <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+                  <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
                     <motion.div
                       initial={{ opacity: 0, scale: 0.95 }}
                       animate={{ opacity: 1, scale: 1 }}
@@ -23489,11 +23490,11 @@ const HistoricoVendasSection = ({
                 </div>
 
                 <div className="flex items-end justify-between gap-2">
-                  <p className={`font-display font-bold text-lg ${cancelada ? "text-red-400" : "text-primary-main"}`}>
+                  <p className={`font-display font-bold text-lg whitespace-nowrap shrink-0 ${cancelada ? "text-red-400" : "text-primary-main"}`}>
                     {brl(v.valorLote)}
                   </p>
                   {v.vendedor && (
-                    <p className="text-[11px] text-slate-400 font-semibold truncate">
+                    <p className="text-[11px] text-slate-400 font-semibold truncate min-w-0">
                       Vendedor: {v.vendedor}
                     </p>
                   )}
@@ -23531,7 +23532,7 @@ const HistoricoVendasSection = ({
       {/* Modal Ver Cadastro */}
       {cadastroVenda && (
         <div
-          className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 app-sheet-safe"
           onClick={() => setCadastroVenda(null)}
         >
           <div
@@ -26073,7 +26074,7 @@ VENDEDOR: ${vendedorLabel}`;
       {/* Modal: Novo Contrato */}
       <AnimatePresence>
         {showNovoContrato && (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -26345,7 +26346,7 @@ VENDEDOR: ${vendedorLabel}`;
       {/* Modal: Editar Contrato */}
       <AnimatePresence>
         {editingVenda && (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -31446,7 +31447,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         .table-wrapper, .overflow-x-auto { max-width: 100%; -webkit-overflow-scrolling: touch; }
         input, select, textarea { font-size: 16px; }
         .grid { min-width: 0; }
-        .break-mobile, p, span { overflow-wrap: anywhere; }
+        .break-mobile { overflow-wrap: anywhere; }
+        p, span { overflow-wrap: break-word; }
         .map-marker-label, .map-marker-label * { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
       }
     `;

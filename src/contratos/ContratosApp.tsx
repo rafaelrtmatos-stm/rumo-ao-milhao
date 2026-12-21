@@ -84,6 +84,21 @@ export function ContratosApp(props: RumoUserForContratos & ContratosPrefillProps
   );
 }
 
+// LEVANTAMENTO 21/12/2026: as regras de "comportamento de app" do
+// contratos.css (padding de área segura no body, height 100dvh,
+// overscroll) foram escopadas pra body.contratos-public — elas só
+// fazem sentido nas páginas públicas standalone (assinar/cadastro/
+// validar), que não têm o chrome do Rumo. Este efeito liga a classe
+// enquanto as rotas públicas estão montadas (o main.tsx renderiza
+// ContratosPublicRoutes NO LUGAR do app nessas rotas).
+function PublicBodyClass() {
+  useEffect(() => {
+    document.body.classList.add('contratos-public');
+    return () => document.body.classList.remove('contratos-public');
+  }, []);
+  return null;
+}
+
 export function ContratosPublicRoutes() {
   return (
     <BrowserRouter
@@ -92,6 +107,7 @@ export function ContratosPublicRoutes() {
         v7_relativeSplatPath: true,
       }}
     >
+      <PublicBodyClass />
       <Routes>
         {/* Rota pública: auto-cadastro do cliente e envio no WhatsApp */}
         <Route path="/cadastro-cliente" element={<ClientRegistrationPage />} />
