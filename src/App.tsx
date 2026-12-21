@@ -2443,11 +2443,13 @@ const Header = ({
   toggleSidebar,
   forceDesktop,
   onGoDashboard,
+  onOpenConfig,
 }: {
   title: string;
   toggleSidebar: () => void;
   forceDesktop: boolean;
   onGoDashboard?: () => void;
+  onOpenConfig?: () => void;
 }) => (
   <header className={`app-header h-20 lg:h-24 bg-surface-card/80 backdrop-blur-md border-b border-border-subtle flex items-center px-6 lg:px-10 fixed top-0 right-0 z-40 ${forceDesktop ? "left-72" : "left-0 lg:left-72"}`}>
     <button
@@ -2471,6 +2473,24 @@ const Header = ({
       )}
       <span className="truncate">{title}</span>
     </h2>
+    {onOpenConfig && (
+      // Configurações no CANTO superior (padrão universal) — correção do
+      // Rafael em 21/12/2026 13:45: "configurações padrão é sempre nos
+      // cantos!". Engrenagem fixa no canto direito do header, visível em
+      // todos os modos (Simples/Completo/PC), abrindo a MESMA tela de
+      // Configurações. Alvo de toque 44px, dentro da safe-area (o
+      // .app-header já aplica os insets) e sem sobrepor o título (que
+      // trunca) nem o botão de menu.
+      <button
+        type="button"
+        onClick={onOpenConfig}
+        aria-label="Abrir Configurações"
+        title="Configurações"
+        className="ml-auto shrink-0 w-11 h-11 rounded-2xl bg-primary-main/10 text-primary-main flex items-center justify-center shadow-sm transition-all duration-150 cursor-pointer hover:bg-primary-main/15 hover:shadow-md active:scale-95 active:bg-primary-main/20 active:shadow-inner focus:outline-none focus:ring-2 focus:ring-primary-main/30"
+      >
+        <Settings size={22} className="stroke-[2.2]" />
+      </button>
+    )}
   </header>
 );
 
@@ -32461,20 +32481,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                     </svg>
                   )
                 },
-                {
-                  // Configurações no Início do Simples (pedido do Rafael em
-                  // 21/12/2026): a grade fecha 3×3 e abre a MESMA tela de
-                  // Configurações dos outros modos (perfil, logo/assinatura
-                  // do recibo etc.). Na gaveta lateral ela segue oculta no
-                  // lite — o acesso do Simples é por este botão.
-                  label: "Configurações", section: "config",
-                  icon: (
-                    <svg viewBox="0 0 48 48" fill="none" className="w-9 h-9">
-                      <circle cx="24" cy="24" r="7" stroke="white" strokeWidth="3"/>
-                      <path d="M24 4v8M24 36v8M4 24h8M36 24h8M9.9 9.9l5.6 5.6M32.5 32.5l5.6 5.6M38.1 9.9l-5.6 5.6M15.5 32.5l-5.6 5.6" stroke="white" strokeWidth="3" strokeLinecap="round"/>
-                    </svg>
-                  )
-                },
+                // Configurações NÃO fica mais nesta grade (correção do
+                // Rafael em 21/12/2026 13:45: "configurações padrão é
+                // sempre nos cantos!"): o acesso é a engrenagem fixa no
+                // canto superior do header, em todos os modos. A grade
+                // volta aos 8 botões originais.
               ].map(item => (
                 <button key={item.section} onClick={() => {
                   if (item.section === 'pix_modal') { setShowPixModal(true); return; }
@@ -32498,9 +32509,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             {/* Área de atalhos padronizada (Rafael, 20/12/2026): TODOS os
                 atalhos do Início vivem na grade única de botões verdes acima —
                 Dashboard, Nova Venda, Mapa, Contratos, Monitoramento (com o
-                selo de alertas), Clientes, PIX, Recibo e Configurações
-                (esta última entrou em 21/12/2026, a pedido do Rafael, pra o
-                Simples ter acesso visível às Configurações). Sem cartões grandes
+                selo de alertas), Clientes, PIX e Recibo (8 botões).
+                Configurações NÃO entra na grade: por correção do Rafael em
+                21/12/2026 13:45, ela vive no padrão universal — engrenagem
+                fixa no canto superior do header. Sem cartões grandes
                 duplicados. O menu lateral é outra coisa e não muda: no modo
                 Simples, Contratos e Monitoramento também estão lá. */}
 
@@ -33177,6 +33189,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           toggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
           forceDesktop={forceDesktop}
           onGoDashboard={() => setSection("dashboard")}
+          onOpenConfig={() => {
+            setSection("config");
+            try { localStorage.setItem('lastSection', 'config'); } catch {}
+          }}
         />
 
         <div className="w-full max-w-7xl mx-auto mb-4 space-y-2">
