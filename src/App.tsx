@@ -33124,6 +33124,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               onPrefillConsumed={() => setContratoPrefill(null)}
               developments={developments}
               proprietarios={config.proprietarios || []}
+              onIniciarVenda={() => setSection("vendas")}
             />
           </React.Suspense>
         );

@@ -58,6 +58,7 @@ import {
   UserPlus,
   ClipboardPaste,
   ListChecks,
+  ShoppingCart,
   CheckCheck,
   RotateCcw,
   Download,
@@ -76,6 +77,11 @@ interface DashboardProps {
   // Pasta de Contratos (21/12/2026): abre a tela INTERNA da pasta
   // (gerenciador do próprio sistema, por cidade e empreendimento).
   onOpenPasta?: () => void;
+  // Iniciar Venda (21/12/2026, noite): leva pra Nova Venda do Rumo,
+  // que é quem registra a venda de verdade. A navegação vem do
+  // hospedeiro (App do Rumo via ContratosApp); sem ela, o cartão
+  // "Iniciar Venda" nem é exibido.
+  onIniciarVenda?: () => void;
   canDeleteContracts?: boolean;
   canViewFinanceiro?: boolean;
 }
@@ -372,6 +378,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenWordTemplates,
   onPasteCadastro,
   onOpenPasta,
+  onIniciarVenda,
   canDeleteContracts = true,
   canViewFinanceiro = true,
 }) => {
@@ -813,8 +820,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
             {/* ETAPA 1 DA UNIFICAÇÃO (21/12/2026): entrada única
                 "Iniciar contrato" — abre o formulário SEM tipo
                 pré-escolhido; o tipo é escolhido dentro, na etapa
-                Financeiro. Os 4 cartões de tipo abaixo FICAM por
-                enquanto (aposentar é a etapa 6 do desenho). */}
+                Financeiro (seletor "Tipo de contrato:" com os 4 tipos).
+                ETAPA 6 (21/12/2026, noite, pedido do Rafael): os 4
+                cartões de tipo que ficavam abaixo foram APOSENTADOS —
+                nada se perde, os 4 tipos seguem criáveis pelo seletor
+                dentro do "Iniciar contrato". No lugar deles entra um
+                único cartão "Iniciar Venda", logo após este. */}
             <div
               onClick={() => onNewContract()}
               className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-emerald-800 via-emerald-700 to-emerald-800 text-white shadow-md shadow-emerald-900/25 hover:shadow-lg hover:shadow-emerald-900/35 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-emerald-900"
@@ -845,137 +856,45 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
 
-            {/* Card 1: Venda à Vista - Amarelo Ouro com Efeito Dourado */}
-            <div
-              onClick={() => onNewContract('venda_vista')}
-              className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-yellow-300 via-yellow-400 to-yellow-500 text-slate-950 shadow-md shadow-yellow-500/20 hover:shadow-lg hover:shadow-yellow-500/30 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-yellow-400"
-              role="button"
-              title="Criar Contrato de Venda à Vista"
-            >
-              <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                {/* Ícone dentro de círculo grafite/preto */}
-                <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-slate-950 text-yellow-400 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
-                  <Home className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-                </div>
-                <div className="min-w-0 text-left">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-950 leading-snug">
-                      Iniciar Venda à Vista
-                    </h2>
-                    <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-slate-950 text-yellow-400 text-[10px] font-bold">
-                      Quitação Imediata
-                    </span>
+            {/* INICIAR VENDA (21/12/2026, noite — pedido do Rafael:
+                "esses itens não era para ter, apenas o iniciar venda...
+                igual esse", apontando o botão Nova Venda do módulo de
+                Vendas). Cartão único no mesmo padrão do "Iniciar
+                contrato", verde do Rumo (#2d5016, o do botão Nova
+                Venda), que navega pra Nova Venda — o fluxo que registra
+                a venda de verdade. Só aparece quando o hospedeiro
+                passa a navegação (onIniciarVenda). */}
+            {onIniciarVenda && (
+              <div
+                onClick={onIniciarVenda}
+                className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-[#2d5016] via-[#3a6b1e] to-[#2d5016] text-white shadow-md shadow-green-900/25 hover:shadow-lg hover:shadow-green-900/35 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-[#22400e]"
+                role="button"
+                title="Iniciar Venda — abre a Nova Venda do Rumo"
+              >
+                <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+                  <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-white text-[#2d5016] flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
+                    <ShoppingCart className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
                   </div>
-                  <p className="text-slate-900/90 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
-                    Contratos à vista para Imóveis e Outros Bens (veículos, embarcações, etc.)
-                  </p>
-                </div>
-              </div>
-
-              {/* Botão de seta redonda à direita */}
-              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-slate-950 text-yellow-400 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
-                <ChevronRight className="w-5 h-5 stroke-[2.8]" />
-              </div>
-            </div>
-
-            {/* Card 2: Venda Parcelada - Cinza Grafite Escuro */}
-            <div
-              onClick={() => onNewContract('venda_parcelada')}
-              className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white shadow-md shadow-slate-900/20 hover:shadow-lg hover:shadow-slate-900/30 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-slate-800"
-              role="button"
-              title="Criar Contrato de Venda Parcelada"
-            >
-              <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                {/* Ícone dentro de círculo branco */}
-                <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-white text-slate-950 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
-                  <CalendarDays className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-                </div>
-                <div className="min-w-0 text-left">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
-                      Iniciar Venda Parcelada
-                    </h2>
-                    <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px] font-bold border border-slate-700">
-                      Reserva de Domínio
-                    </span>
+                  <div className="min-w-0 text-left">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
+                        Iniciar Venda
+                      </h2>
+                      <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-white/15 text-green-100 text-[10px] font-bold border border-white/25">
+                        Nova Venda
+                      </span>
+                    </div>
+                    <p className="text-green-100/90 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
+                      Registra a venda de verdade — lote, cliente e valores, direto na Nova Venda
+                    </p>
                   </div>
-                  <p className="text-slate-300 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
-                    Contratos parcelados com reserva de domínio e cronograma de parcelas
-                  </p>
+                </div>
+
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-[#2d5016] flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
+                  <ChevronRight className="w-5 h-5 stroke-[2.8]" />
                 </div>
               </div>
-
-              {/* Botão de seta redonda à direita */}
-              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-slate-950 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
-                <ChevronRight className="w-5 h-5 stroke-[2.8]" />
-              </div>
-            </div>
-
-            {/* Card 3: Exclusividade - Preto / Grafite com Ouro */}
-            <div
-              onClick={() => onNewContract('exclusividade')}
-              className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 text-white shadow-md shadow-slate-950/25 hover:shadow-lg hover:shadow-slate-950/35 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-slate-800"
-              role="button"
-              title="Criar Contrato de Exclusividade com Monitor de Prazos"
-            >
-              <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                {/* Ícone dentro de círculo amarelo ouro com efeito dourado */}
-                <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-gradient-to-br from-yellow-300 via-yellow-400 to-yellow-500 text-slate-950 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform font-bold">
-                  <ShieldCheck className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-                </div>
-                <div className="min-w-0 text-left">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
-                      Contrato de Exclusividade
-                    </h2>
-                    <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-yellow-400/20 text-yellow-300 text-[10px] font-bold border border-yellow-400/40">
-                      Venda & Locação
-                    </span>
-                  </div>
-                  <p className="text-slate-300 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
-                    Autorização de venda ou locação com prospecção e controle de vigência.
-                  </p>
-                </div>
-              </div>
-
-              {/* Botão de seta redonda à direita */}
-              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-yellow-400 text-slate-950 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
-                <ChevronRight className="w-5 h-5 stroke-[2.8]" />
-              </div>
-            </div>
-
-            {/* Card 4: Locação / Aluguel - Esmeralda / Grafite */}
-            <div
-              onClick={() => onNewContract('locacao')}
-              className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-teal-950 via-teal-900 to-slate-950 text-white shadow-md shadow-teal-950/20 hover:shadow-lg hover:shadow-teal-950/30 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-teal-800"
-              role="button"
-              title="Criar Contrato de Locação / Aluguel"
-            >
-              <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                {/* Ícone dentro de círculo esmeralda */}
-                <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-teal-500 text-slate-950 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform font-bold">
-                  <Building2 className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-                </div>
-                <div className="min-w-0 text-left">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
-                      Contrato de Locação / Aluguel
-                    </h2>
-                    <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-teal-400/20 text-teal-300 text-[10px] font-bold border border-teal-400/40">
-                      Casas & Galpões
-                    </span>
-                  </div>
-                  <p className="text-slate-300 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
-                    Locação residencial e comercial com garantias, vistorias e reajustes.
-                  </p>
-                </div>
-              </div>
-
-              {/* Botão de seta redonda à direita */}
-              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-teal-400 text-slate-950 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
-                <ChevronRight className="w-5 h-5 stroke-[2.8]" />
-              </div>
-            </div>
+            )}
 
             {/* Card 5: Auto-Cadastro do Cliente (Link WhatsApp com Busca CEP) */}
             <div
@@ -2112,7 +2031,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </div>
                 <div>
                   <h3 className="font-extrabold text-slate-950 text-base">Novo Contrato</h3>
-                  <p className="text-xs text-slate-500">Escolha a modalidade jurídica</p>
+                  <p className="text-xs text-slate-500">Iniciar contrato ou registrar uma venda</p>
                 </div>
               </div>
               <button
@@ -2145,62 +2064,26 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <ChevronRight className="w-5 h-5 text-emerald-100" />
               </button>
 
-              <button
-                onClick={() => {
-                  setIsMobileNewModalOpen(false);
-                  onNewContract('venda_vista');
-                }}
-                className="w-full p-3.5 rounded-2xl bg-yellow-50 hover:bg-yellow-100 border border-yellow-200 flex items-center justify-between text-left transition-colors cursor-pointer"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-yellow-300 via-yellow-400 to-yellow-500 text-slate-950 flex items-center justify-center shrink-0">
-                    <Home className="w-5 h-5" />
+              {onIniciarVenda && (
+                <button
+                  onClick={() => {
+                    setIsMobileNewModalOpen(false);
+                    onIniciarVenda();
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-[#2d5016] hover:bg-[#24420f] text-white border border-[#22400e] flex items-center justify-between text-left transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-white text-[#2d5016] flex items-center justify-center shrink-0">
+                      <ShoppingCart className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="font-extrabold text-white text-sm">Iniciar Venda</div>
+                      <div className="text-[11px] text-green-100">Registra a venda na Nova Venda</div>
+                    </div>
                   </div>
-                  <div>
-                    <div className="font-extrabold text-slate-950 text-sm">Venda à Vista</div>
-                    <div className="text-[11px] text-slate-600">Quitação integral imediata</div>
-                  </div>
-                </div>
-                <ChevronRight className="w-5 h-5 text-yellow-600" />
-              </button>
-
-              <button
-                onClick={() => {
-                  setIsMobileNewModalOpen(false);
-                  onNewContract('venda_parcelada');
-                }}
-                className="w-full p-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 border border-slate-200 flex items-center justify-between text-left transition-colors cursor-pointer"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
-                    <CalendarDays className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="font-extrabold text-slate-950 text-sm">Venda Parcelada</div>
-                    <div className="text-[11px] text-slate-600">Entrada + parcelas mensais</div>
-                  </div>
-                </div>
-                <ChevronRight className="w-5 h-5 text-slate-600" />
-              </button>
-
-              <button
-                onClick={() => {
-                  setIsMobileNewModalOpen(false);
-                  onNewContract('exclusividade');
-                }}
-                className="w-full p-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white border border-slate-800 flex items-center justify-between text-left transition-colors cursor-pointer"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-yellow-300 via-yellow-400 to-yellow-500 text-slate-950 flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="font-extrabold text-white text-sm">Exclusividade</div>
-                    <div className="text-[11px] text-slate-300">Corretagem com monitor de prazos</div>
-                  </div>
-                </div>
-                <ChevronRight className="w-5 h-5 text-yellow-400" />
-              </button>
+                  <ChevronRight className="w-5 h-5 text-green-100" />
+                </button>
+              )}
             </div>
           </div>
         </div>
