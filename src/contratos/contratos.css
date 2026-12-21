@@ -172,3 +172,51 @@ body {
 }
 
 
+
+/* ============================================================
+   Fileira de ações do cartão de contrato (Dashboard) — correção
+   de 21/12/2026: no celular o botão "Ver" colapsava pra ~32px e o
+   texto empilhava letra a letra (V/e/r na vertical), e a lixeira
+   ficava espremida na ponta. Causa: o CSS global injetado pelo App
+   (style#mobile-responsive-fit-fix) zera o min-width de tudo
+   (* { min-width: 0 }) e libera overflow-wrap:anywhere em span —
+   os botões encolhiam abaixo do conteúdo em vez de a fileira
+   quebrar de linha. Correção na raiz, no padrão das classes
+   .app-map-tab: largura mínima REAL com !important, botões que
+   não encolhem (a fileira quebra em 2 linhas) e alvo de toque
+   mínimo de 40px. Vale até o lg, que é onde o cartão vira coluna;
+   no desktop (lg+) o layout original fica intacto.
+   ============================================================ */
+@media (max-width: 1023px) {
+  .contract-actions {
+    flex-wrap: wrap !important;
+  }
+  .contract-actions > button {
+    flex-shrink: 0 !important;
+    min-height: 40px;
+  }
+  .contract-actions > .contract-actions-ver {
+    flex: 1 1 84px !important;
+    min-width: 84px !important;
+    white-space: nowrap;
+  }
+  .contract-actions > .contract-actions-ver span {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+}
+@media (min-width: 1024px) {
+  .contract-actions > button {
+    min-height: 40px;
+  }
+}
+
+/* Corpo rolável da Central de Modelos Word: respiro no fim do
+   conteúdo pra nada ficar sob o botão flutuante "+" do app
+   (ele fica no canto inferior direito, por cima da folha). */
+@media (max-width: 1023px) {
+  .word-template-body {
+    padding-bottom: 9rem !important;
+  }
+}

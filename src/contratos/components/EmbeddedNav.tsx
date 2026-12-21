@@ -63,7 +63,7 @@ export const EmbeddedNav: React.FC<EmbeddedNavProps> = ({
 
   return (
     <nav aria-label="Navegação dos Contratos" className="mb-4">
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-1 px-1 py-0.5">
+      <div className="flex flex-wrap items-center gap-2 px-1 py-0.5">
         {/* Painel / voltar ao Painel */}
         <button
           type="button"

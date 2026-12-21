@@ -595,7 +595,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   return (
-    <div className="space-y-5 sm:space-y-6 pb-12 max-w-7xl mx-auto">
+    <div className="space-y-5 sm:space-y-6 pb-40 lg:pb-12 max-w-7xl mx-auto">
       {/* 1. CARD PRINCIPAL (PAINEL PRINCIPAL) */}
       <section className="bg-white rounded-[2rem] p-5 sm:p-7 border border-slate-200 shadow-sm relative overflow-hidden transition-all">
         {/* Barra de controle / Header com Botão de Recolher */}
@@ -1162,7 +1162,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </section>
 
       {/* 5. LISTA COMPLETA DE CONTRATOS REGISTRADOS (REDESIGN MODERNO & MOBILE-FIRST) */}
-      <section id="contracts-list-section" className="bg-white rounded-[1.75rem] border border-slate-200 shadow-sm p-4 sm:p-6 space-y-4 transition-all">
+      <section id="contracts-list-section" className="bg-white rounded-[1.75rem] border border-slate-200 shadow-sm p-2.5 sm:p-6 space-y-4 transition-all">
         {/* Cabeçalho da Seção */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div className="space-y-1">
@@ -1496,11 +1496,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
 
                     {/* Bloco 3: Barra de Ações (Todos os Ícones 100% Visíveis Sem Rolagem Lateral) */}
-                    <div className="flex items-center gap-1.5 pt-2.5 lg:pt-0 border-t lg:border-t-0 border-slate-100 justify-end flex-wrap sm:flex-nowrap shrink-0">
+                    <div className="contract-actions flex items-center gap-1.5 pt-2.5 lg:pt-0 border-t lg:border-t-0 border-slate-100 justify-end flex-wrap lg:flex-nowrap shrink-0">
                       {/* 1. Botão Ver / Visualizar */}
                       <button
                         onClick={() => onSelectContract(contract)}
-                        className="flex-1 sm:flex-initial px-3.5 py-2.5 rounded-xl btn-gold text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                        className="contract-actions-ver flex-1 lg:flex-initial px-3.5 py-2.5 rounded-xl btn-gold text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
                         title="Visualizar Contrato Completo"
                       >
                         <Eye className="w-4 h-4 text-slate-950 stroke-[2.5]" />

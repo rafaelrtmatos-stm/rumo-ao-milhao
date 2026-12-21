@@ -730,7 +730,15 @@ export const WordTemplateModal: React.FC<WordTemplateModalProps> = ({
   const currentSlots = TEMPLATE_SLOTS[activeCategory] || [];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto"
+      style={{
+        paddingTop: 'max(0.5rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+        paddingLeft: 'max(0.5rem, env(safe-area-inset-left))',
+        paddingRight: 'max(0.5rem, env(safe-area-inset-right))',
+      }}
+    >
       {/* Input oculto para upload direto no slot */}
       <input
         ref={directSlotInputRef}
@@ -740,7 +748,7 @@ export const WordTemplateModal: React.FC<WordTemplateModalProps> = ({
         className="hidden"
       />
 
-      <div className="bg-white w-full max-w-5xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-2 sm:my-6 flex flex-col max-h-[94vh] animate-in fade-in zoom-in-95">
+      <div className="bg-white w-full max-w-5xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-full animate-in fade-in zoom-in-95">
         
         {/* ========================================================
             HEADER PRINCIPAL: PADRÃO DARK LUXURY COM DETALHES OURO
@@ -983,7 +991,7 @@ export const WordTemplateModal: React.FC<WordTemplateModalProps> = ({
           {/* ========================================================
               SUB-NAVEGAÇÃO (TABS ULTRA-RESPONSIVAS)
              ======================================================== */}
-          <div className="flex items-center gap-1.5 pt-2.5 mt-2.5 border-t border-slate-200 overflow-x-auto no-scrollbar">
+          <div className="flex flex-wrap items-center gap-1.5 pt-2.5 mt-2.5 border-t border-slate-200">
             <button
               onClick={() => setActiveSubTab('matrizes')}
               className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
@@ -1042,7 +1050,7 @@ export const WordTemplateModal: React.FC<WordTemplateModalProps> = ({
         {/* ========================================================
             CORPO DO MODAL (CONTEÚDO DAS ABAS)
            ======================================================== */}
-        <div className="p-3 sm:p-6 overflow-y-auto space-y-4 flex-1 bg-slate-50/50">
+        <div className="word-template-body p-3 sm:p-6 overflow-y-auto space-y-4 flex-1 bg-slate-50/50">
           
           {/* Mensagens de Sucesso & Erro */}
           {successMessage && (
