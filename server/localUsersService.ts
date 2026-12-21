@@ -66,9 +66,12 @@ function ensureDefaultAdmin() {
   const adminPassword = process.env.ADMIN_PASSWORD || "Geper3tp@";
   const passwordHash = bcrypt.hashSync(adminPassword, 10);
 
+  // Semente de emergência APENAS pro fallback sem banco: só o e-mail real
+  // do admin (o mesmo da linha lu-admin-1 no banco). As variantes antigas
+  // ("rafaelrtamatos@..." com erro de digitação e a ".com.br") criavam
+  // admins duplicados na base de arquivo e foram removidas em 21/12/2026,
+  // quando a base verdadeira (banco) virou a fonte oficial dos usuários.
   const defaultEmails = [
-    "rafaelrtamatos@gmail.com.br",
-    "rafaelrtmatos@gmail.com.br",
     "rafaelrtmatos@gmail.com",
     process.env.ADMIN_EMAIL,
   ].filter(Boolean) as string[];

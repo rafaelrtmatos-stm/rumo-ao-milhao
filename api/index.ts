@@ -7,7 +7,7 @@ import type { RequestHandler } from "express";
 import jwt from "jsonwebtoken";
 import { join } from "path";
 import { existsSync } from "fs";
-import { db } from "../server/db.js";
+import { db, initDatabaseTables } from "../server/db.js";
 import {
   empreendimentos,
   clientes,
@@ -111,6 +111,34 @@ app.use(
     },
   })
 );
+
+// ============================================================
+// BANCO DE DADOS — liga as tabelas e a flag isDbAvailable.
+// É o MESMO passo que o servidor standalone faz no startServer()
+// (server/server.ts: await initDatabaseTables()). A entrada da
+// Vercel nunca chamava esta função, então a flag ficava desligada
+// pra sempre e os serviços de usuários (login, perfil, painel de
+// usuários e select de vendedores) caíam TODOS pra base de
+// arquivo/memória (data/local_users.json + admins-semente), em vez
+// da base verdadeira do banco (tabela local_users, com o perfil
+// real do Rafael e o usuário Daniel Andrade). A inicialização
+// roda uma única vez por processo e cada requisição aguarda ela
+// antes de seguir, pra nenhuma rota enxergar a flag desligada
+// durante o cold start. Se o banco estiver fora, o init resolve
+// com a flag desligada e o app segue no fallback de arquivo.
+// ============================================================
+let dbInitPromise: Promise<void> | null = null;
+app.use((_req: any, _res: any, next: any) => {
+  if (!dbInitPromise) {
+    dbInitPromise = initDatabaseTables().catch((e: any) => {
+      console.error("[DB] initDatabaseTables falhou:", e?.message);
+    });
+  }
+  dbInitPromise.then(
+    () => next(),
+    () => next()
+  );
+});
 
 const GEMINI_KEY =
   process.env.GEMINI_API_KEY ||
