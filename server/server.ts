@@ -458,8 +458,11 @@ app.get("/api/admin/users", isAuthenticated, isAdminUser, async (_req, res) => {
 app.patch("/api/admin/users/:id/profile", isAuthenticated, isAdminUser, async (req: any, res) => {
   try {
     const { id } = req.params;
-    const { nome, creci, telefone } = req.body;
-    await localUsersService.updateProfile(id, { nome, creci, telefone });
+    const { nome, creci, telefone, assinaturaUrl, logoUrl } = req.body;
+    const upd: Record<string, unknown> = { nome, creci, telefone };
+    if (assinaturaUrl !== undefined) upd.assinaturaUrl = assinaturaUrl;
+    if (logoUrl !== undefined) upd.logoUrl = logoUrl;
+    await localUsersService.updateProfile(id, upd as any);
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Erro ao salvar perfil." });
@@ -510,8 +513,11 @@ app.get("/api/auth/profile", isAuthenticated, async (req: any, res) => {
 app.patch("/api/auth/profile", isAuthenticated, async (req: any, res) => {
   try {
     const reqUser = getRequestUser(req);
-    const { nome, creci, telefone } = req.body;
-    await localUsersService.updateProfile(reqUser?.id || "", { nome, creci, telefone });
+    const { nome, creci, telefone, assinaturaUrl, logoUrl } = req.body;
+    const upd: Record<string, unknown> = { nome, creci, telefone };
+    if (assinaturaUrl !== undefined) upd.assinaturaUrl = assinaturaUrl;
+    if (logoUrl !== undefined) upd.logoUrl = logoUrl;
+    await localUsersService.updateProfile(reqUser?.id || "", upd as any);
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Erro ao salvar perfil." });

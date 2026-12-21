@@ -9,6 +9,8 @@ export interface UserProfile {
   nome?: string;
   creci?: string;
   telefone?: string;
+  assinaturaUrl?: string;
+  logoUrl?: string;
 }
 
 export interface LocalUser {
