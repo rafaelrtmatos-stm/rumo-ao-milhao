@@ -19644,6 +19644,15 @@ const VendasSection = ({
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [lastSavedVenda, setLastSavedVenda] = useState<Venda | null>(null);
   const [pendingMissingLotSale, setPendingMissingLotSale] = useState<{ venda: Venda; cliente: Cliente } | null>(null);
+  // Confirmação "lote já vendido/vinculado" (pedido do Rafael, 21/12/2026):
+  // em vez de bloquear a venda com um alerta seco de OK, o sistema mostra de
+  // qual venda o lote é e deixa o usuário decidir (caso típico: revenda).
+  // "Sim, continuar mesmo assim" segue o fluxo normal de salvar a venda.
+  type SoldLotPendente = { quadra: string; lote: string; vendaExistente?: Venda };
+  const [pendingSoldLotSale, setPendingSoldLotSale] = useState<{
+    lotes: SoldLotPendente[];
+    onConfirm: () => void;
+  } | null>(null);
 
   const requiredSaleFieldClass = (field: string) =>
     invalidSaleFields[field] ? " border-red-500 ring-2 ring-red-200 focus:ring-red-400 bg-red-50/60" : "";
@@ -20373,7 +20382,20 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       };
       const lotSituation = getLotStatusForSale(dev, quadra, lote, sales, editingEntry?.venda?.id);
       if (lotSituation.status === "vendido") {
-        alert("Este lote já está vendido/vinculado a uma venda. Verifique a quadra e o lote antes de continuar.");
+        // Não bloqueia mais: mostra de qual venda o lote é e pede confirmação
+        // (revenda). "Sim" continua exatamente como um lote livre continuaria.
+        const vendaExistente = dev ? findVendaAtivaDoLote(sales, dev.id, quadra, lote) : undefined;
+        setPendingSoldLotSale({
+          lotes: [{ quadra, lote, vendaExistente }],
+          onConfirm: () => {
+            setPendingSoldLotSale(null);
+            if (!lotSituation.exists) {
+              setPendingMissingLotSale({ venda, cliente });
+              return;
+            }
+            finalizeVenda(venda, cliente);
+          },
+        });
         return;
       }
       if (lotSituation.status === "indisponivel") {
@@ -20394,13 +20416,20 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       return;
     }
 
-    // Múltiplos lotes: validar cada um individualmente antes de salvar
+    // Múltiplos lotes: validar cada um individualmente antes de salvar.
+    // Lote VENDIDO/vinculado não bloqueia mais: entra na confirmação (revenda).
+    // Lote INDISPONÍVEL continua bloqueando, como hoje (trava distinta).
     const erros: string[] = [];
+    const vendidos: SoldLotPendente[] = [];
     const naoExistem: string[] = [];
     for (const { quadra, lote } of pares) {
       const sit = getLotStatusForSale(dev, quadra, lote, sales);
       if (sit.status === "vendido") {
-        erros.push(`Quadra ${quadra} / Lote ${lote} já está vendido.`);
+        vendidos.push({
+          quadra,
+          lote,
+          vendaExistente: dev ? findVendaAtivaDoLote(sales, dev.id, quadra, lote) : undefined,
+        });
       } else if (sit.status === "indisponivel") {
         erros.push(`Quadra ${quadra} / Lote ${lote} está indisponível.`);
       } else if (!sit.exists) {
@@ -20411,46 +20440,63 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       alert("Problemas encontrados:\n\n" + erros.join("\n"));
       return;
     }
-    // Se algum lote não existe, perguntar se deseja adicionar (como no lote único)
-    if (naoExistem.length > 0) {
-      const confirmar = window.confirm(
-        `Os seguintes lotes não estão cadastrados no empreendimento:\n\n${naoExistem.join("\n")}\n\nDeseja adicionar ao empreendimento e continuar a venda?`
-      );
-      if (!confirmar) return;
-    }
 
     // Salvar uma venda por lote
-    const clienteBase: Cliente = normalizarNomeObrigatorio({
-      ...(clientData as Cliente),
-      estado: (clientData.estado || "").toUpperCase(),
-      id: Date.now().toString(),
-      dataCadastro: new Date().toISOString(),
-    } as Cliente);
+    const salvarTodosOsLotes = () => {
+      const clienteBase: Cliente = normalizarNomeObrigatorio({
+        ...(clientData as Cliente),
+        estado: (clientData.estado || "").toUpperCase(),
+        id: Date.now().toString(),
+        dataCadastro: new Date().toISOString(),
+      } as Cliente);
 
-    let lastVenda: Venda | null = null;
-    pares.forEach(({ quadra, lote }, idx) => {
-      const ts = Date.now() + idx * 2;
-      const venda: Venda = {
-        ...(saleData as Venda),
-        id: (ts + 1).toString(),
-        numeroContrato: `CONT-${ts}`,
-        clienteId: clienteBase.id,
-        clienteNome: clienteBase.nome,
-        empreendimentoNome: dev?.nome || "",
-        valorParcela: saleData.valorParcela || 0,
-        dataVenda: new Date().toISOString(),
-        status: "pendente",
-        quadra,
-        numeroLote: lote,
-        comprador2: hasSecondBuyer ? secondBuyerData : undefined,
-      };
-      const saved = onSaveVenda(venda, clienteBase);
-      lastVenda = saved;
-    });
-    if (lastVenda) {
-      setPendingMissingLotSale(null);
-      setLastSavedVenda(lastVenda);
+      let lastVenda: Venda | null = null;
+      pares.forEach(({ quadra, lote }, idx) => {
+        const ts = Date.now() + idx * 2;
+        const venda: Venda = {
+          ...(saleData as Venda),
+          id: (ts + 1).toString(),
+          numeroContrato: `CONT-${ts}`,
+          clienteId: clienteBase.id,
+          clienteNome: clienteBase.nome,
+          empreendimentoNome: dev?.nome || "",
+          valorParcela: saleData.valorParcela || 0,
+          dataVenda: new Date().toISOString(),
+          status: "pendente",
+          quadra,
+          numeroLote: lote,
+          comprador2: hasSecondBuyer ? secondBuyerData : undefined,
+        };
+        const saved = onSaveVenda(venda, clienteBase);
+        lastVenda = saved;
+      });
+      if (lastVenda) {
+        setPendingMissingLotSale(null);
+        setLastSavedVenda(lastVenda);
+      }
+    };
+
+    const continuarAposVendidos = () => {
+      // Se algum lote não existe, perguntar se deseja adicionar (como no lote único).
+      // O modal de vendidos só fecha DEPOIS desta confirmação, junto com o
+      // salvamento, no mesmo lote de atualizações: fechar antes (com a troca
+      // de tela do pós-salvar) faz a animação de saída disputar o DOM com a
+      // desmontagem da seção (erro removeChild intermitente).
+      if (naoExistem.length > 0) {
+        const confirmar = window.confirm(
+          `Os seguintes lotes não estão cadastrados no empreendimento:\n\n${naoExistem.join("\n")}\n\nDeseja adicionar ao empreendimento e continuar a venda?`
+        );
+        if (!confirmar) return;
+      }
+      setPendingSoldLotSale(null);
+      salvarTodosOsLotes();
+    };
+
+    if (vendidos.length > 0) {
+      setPendingSoldLotSale({ lotes: vendidos, onConfirm: continuarAposVendidos });
+      return;
     }
+    continuarAposVendidos();
   };
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -21124,6 +21170,75 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           </div>
         )}
       </AnimatePresence>
+
+      {/* Sem AnimatePresence de propósito: ao confirmar, a venda salva e a
+          seção inteira é desmontada (pós-salvar vai pro Início) — a saída
+          animada com desmontagem adiada disputava o DOM com essa troca e
+          gerava erro intermitente de removeChild. Fechamento é imediato. */}
+      {pendingSoldLotSale && (
+          <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="bg-white w-full max-w-md rounded-[28px] shadow-2xl overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-start gap-3">
+                <div className="p-2 bg-red-100 text-red-700 rounded-xl flex-shrink-0">
+                  <AlertTriangle size={20} />
+                </div>
+                <div>
+                  <h4 className="font-display font-bold text-slate-800">
+                    {pendingSoldLotSale.lotes.length > 1 ? "Lotes já vendidos" : "Lote já vendido"}
+                  </h4>
+                  <p className="text-sm text-slate-500 mt-2">
+                    {pendingSoldLotSale.lotes.length > 1
+                      ? "Estes lotes já estão vendidos/vinculados a uma venda:"
+                      : "Este lote já está vendido/vinculado a uma venda:"}
+                  </p>
+                  <div className="mt-3 space-y-2">
+                    {pendingSoldLotSale.lotes.map((item, idx) => (
+                      <div key={idx} className="text-sm">
+                        <p className="text-xs text-slate-500 font-bold uppercase tracking-widest">
+                          Quadra {item.quadra} · Lote {item.lote}
+                        </p>
+                        {item.vendaExistente ? (
+                          <p className="text-slate-600 mt-0.5">
+                            Vendido para <strong>{item.vendaExistente.clienteNome || "cliente não identificado"}</strong>
+                            {" em "}{formatDateBR(item.vendaExistente.dataVenda)}
+                            {item.vendaExistente.vendedor ? ` · Vendedor: ${item.vendaExistente.vendedor}` : ""}
+                          </p>
+                        ) : (
+                          <p className="text-slate-600 mt-0.5">
+                            Marcado como vendido no empreendimento.
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-sm text-slate-500 mt-3">
+                    Deseja registrar esta venda mesmo assim?
+                  </p>
+                </div>
+              </div>
+              <div className="p-5 flex flex-col sm:flex-row justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPendingSoldLotSale(null)}
+                  className="px-5 h-11 rounded-xl font-bold text-sm bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors"
+                >
+                  Não, voltar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => pendingSoldLotSale.onConfirm()}
+                  className="px-5 h-11 rounded-xl font-bold text-sm bg-primary-main text-white hover:opacity-90 transition-opacity"
+                >
+                  Sim, continuar mesmo assim
+                </button>
+              </div>
+            </motion.div>
+          </div>
+      )}
 
       {/* Edit mode banner */}
       {editingEntry && (
