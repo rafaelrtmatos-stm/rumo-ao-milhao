@@ -2181,7 +2181,10 @@ const Sidebar = ({
     { id: "clientes", label: "Clientes", icon: Users },
     { id: "aniversarios", label: "Aniversários", icon: Cake },
     { id: "proprietarios", label: "Proprietários", icon: UserCheck },
-    { id: "usuarios", label: "Usuários", icon: User },
+    // "Usuários" NÃO é mais destino separado do menu (decisão do Rafael em
+    // 21/12/2026): o painel de Usuários vive DENTRO de Configurações, como
+    // aba interna. A seção "usuarios" continua válida só como atalho que
+    // abre Configurações já nessa aba (compat. com lastSection salvo).
     { id: "calculadora", label: "Calculadora", icon: Calculator },
   ];
 
@@ -29030,6 +29033,10 @@ const ConfigSection = ({
   setMenuOrder,
   hiddenMenuItems,
   setHiddenMenuItems,
+  userId,
+  userEmail,
+  canSeeUsuarios,
+  initialTab,
 }: {
   config: AppConfig;
   onSave: (c: AppConfig) => void;
@@ -29042,7 +29049,16 @@ const ConfigSection = ({
   setMenuOrder: (o: string[]) => void;
   hiddenMenuItems: string[];
   setHiddenMenuItems: (h: string[]) => void;
+  userId?: string;
+  userEmail?: string;
+  // Painel de Usuários como aba interna de Configurações (decisão do
+  // Rafael em 21/12/2026 — nada de destino separado no menu).
+  canSeeUsuarios?: boolean;
+  initialTab?: "geral" | "usuarios";
 }) => {
+  const [abaConfig, setAbaConfig] = useState<"geral" | "usuarios">(
+    initialTab === "usuarios" && canSeeUsuarios ? "usuarios" : "geral"
+  );
   const [formData, setFormData] = useState({ ...config, vendedores: config.vendedores || [] });
   // Sincronizar formData quando config carregar do banco (pode chegar depois do mount)
   React.useEffect(() => {
@@ -29255,10 +29271,33 @@ const ConfigSection = ({
           <Settings size={24} />
         </div>
         <h3 className="text-xl font-display font-bold text-slate-800 tracking-tight">
-          Configurações Gerais
+          Configurações
         </h3>
       </div>
 
+      {canSeeUsuarios && (
+        <div className="flex gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/70">
+          <button
+            type="button"
+            onClick={() => setAbaConfig("geral")}
+            className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold transition-all active:scale-[0.98] ${abaConfig === "geral" ? "bg-slate-900 text-white shadow" : "text-slate-500 hover:text-slate-700"}`}
+          >
+            <Settings size={16} /> Gerais
+          </button>
+          <button
+            type="button"
+            onClick={() => setAbaConfig("usuarios")}
+            className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold transition-all active:scale-[0.98] ${abaConfig === "usuarios" ? "bg-slate-900 text-white shadow" : "text-slate-500 hover:text-slate-700"}`}
+          >
+            <Users size={16} /> Usuários
+          </button>
+        </div>
+      )}
+
+      {abaConfig === "usuarios" && canSeeUsuarios ? (
+        <UsuariosSection isAdmin={isAdmin} userId={userId} userEmail={userEmail} />
+      ) : (
+      <>
       <div className="card-premium space-y-8">
 
         {/* PAGAMENTO PIX — resumo + entrada para a tela dedicada */}
@@ -29342,7 +29381,6 @@ const ConfigSection = ({
                   { id: "clientes", label: "Clientes" },
                   { id: "aniversarios", label: "Aniversários" },
                   { id: "proprietarios", label: "Proprietários" },
-                  { id: "usuarios", label: "Usuários" },
                   { id: "calculadora", label: "Calculadora" },
                 ];
                 const order = menuOrder.length > 0 ? menuOrder : allItems.map(i => i.id);
@@ -29497,6 +29535,8 @@ const ConfigSection = ({
           </div>
         )}
       </div>
+      </>
+      )}
 
       {showPixScreen && (
         <PixConfigScreen
@@ -31331,7 +31371,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       const saved = localStorage.getItem('lastSection') as Section;
       const modo = localStorage.getItem("tipo_visualizacao_modo");
       if (modo === "lite") {
-        const liteValid: Section[] = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento"];
+        const liteValid: Section[] = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento", "config"];
         return liteValid.includes(saved) ? saved : "empreendimentos";
       }
       const valid: Section[] = ["dashboard","vendas","historico-vendas","empreendimentos","contratos","monitoramento","clientes","aniversarios","proprietarios","usuarios","calculadora","config","historico"];
@@ -32421,13 +32461,27 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                     </svg>
                   )
                 },
+                {
+                  // Configurações no Início do Simples (pedido do Rafael em
+                  // 21/12/2026): a grade fecha 3×3 e abre a MESMA tela de
+                  // Configurações dos outros modos (perfil, logo/assinatura
+                  // do recibo etc.). Na gaveta lateral ela segue oculta no
+                  // lite — o acesso do Simples é por este botão.
+                  label: "Configurações", section: "config",
+                  icon: (
+                    <svg viewBox="0 0 48 48" fill="none" className="w-9 h-9">
+                      <circle cx="24" cy="24" r="7" stroke="white" strokeWidth="3"/>
+                      <path d="M24 4v8M24 36v8M4 24h8M36 24h8M9.9 9.9l5.6 5.6M32.5 32.5l5.6 5.6M38.1 9.9l-5.6 5.6M15.5 32.5l-5.6 5.6" stroke="white" strokeWidth="3" strokeLinecap="round"/>
+                    </svg>
+                  )
+                },
               ].map(item => (
                 <button key={item.section} onClick={() => {
                   if (item.section === 'pix_modal') { setShowPixModal(true); return; }
                   if (item.section === 'recibo_avulso') { setShowReciboAvulso(true); return; }
                   setSection(item.section as Section); try { localStorage.setItem('lastSection', item.section); } catch {};
                 }}
-                  className="relative flex flex-col items-center gap-2.5 p-4 rounded-3xl bg-[#1a4a1a] hover:bg-[#245424] active:scale-95 transition-all shadow-lg group">
+                  className="relative flex flex-col items-center gap-2.5 px-2 py-4 rounded-3xl bg-[#1a4a1a] hover:bg-[#245424] active:scale-95 transition-all shadow-lg group">
                   {(item as any).badge > 0 && (
                     <span className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-red-600 text-white text-[11px] font-black flex items-center justify-center shadow-md ring-2 ring-white z-10">
                       {(item as any).badge}
@@ -32436,7 +32490,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                   <div className="w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center group-hover:bg-white/15 transition-colors">
                     {item.icon}
                   </div>
-                  <span className="text-xs font-black text-white tracking-wide">{item.label}</span>
+                  <span className="text-[11px] font-black text-white whitespace-nowrap">{item.label}</span>
                 </button>
               ))}
             </div>
@@ -32444,7 +32498,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             {/* Área de atalhos padronizada (Rafael, 20/12/2026): TODOS os
                 atalhos do Início vivem na grade única de botões verdes acima —
                 Dashboard, Nova Venda, Mapa, Contratos, Monitoramento (com o
-                selo de alertas), Clientes, PIX e Recibo. Sem cartões grandes
+                selo de alertas), Clientes, PIX, Recibo e Configurações
+                (esta última entrou em 21/12/2026, a pedido do Rafael, pra o
+                Simples ter acesso visível às Configurações). Sem cartões grandes
                 duplicados. O menu lateral é outra coisa e não muda: no modo
                 Simples, Contratos e Monitoramento também estão lá. */}
 
@@ -32672,6 +32728,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       case "calculadora":
         return <CalculatorSection />;
       case "config":
+      case "usuarios":
+        // Usuários mora DENTRO de Configurações (aba interna) — decisão do
+        // Rafael em 21/12/2026. A seção "usuarios" segue existindo só como
+        // atalho: abre Configurações já na aba Usuários.
         return (
           <ConfigSection
             config={config}
@@ -32685,14 +32745,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             setMenuOrder={(o) => { setMenuOrder(o); localStorage.setItem('menuOrder', JSON.stringify(o)); }}
             hiddenMenuItems={hiddenMenuItems}
             setHiddenMenuItems={(h) => { setHiddenMenuItems(h); localStorage.setItem('hiddenMenuItems', JSON.stringify(h)); }}
-          />
-        );
-      case "usuarios":
-        return (
-          <UsuariosSection
-            isAdmin={isAdmin}
             userId={userId}
             userEmail={userEmail}
+            canSeeUsuarios={!!isAdmin || userPermissions?.["usuarios"] !== false}
+            initialTab={section === "usuarios" ? "usuarios" : "geral"}
           />
         );
       case "historico":
