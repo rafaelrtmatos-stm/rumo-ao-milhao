@@ -57,6 +57,10 @@ import {
   CalendarRange,
   UserPlus,
   ClipboardPaste,
+  ListChecks,
+  CheckCheck,
+  RotateCcw,
+  Download,
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -397,6 +401,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [contractToDelete, setContractToDelete] = useState<ContractData | null>(null);
   const [isDeletingContract, setIsDeletingContract] = useState(false);
 
+  // Modo de Seleção Múltipla da lista de contratos (21/12/2026): o Rafael
+  // pediu pra poder selecionar VÁRIOS contratos de uma vez na lista.
+  // As ações em lote reusam EXATAMENTE os fluxos individuais que já
+  // existem: baixar = handleDownloadPdfDashboard (botão "PDF Oficial com
+  // Selos" do cartão — o Word fica desabilitado em contrato 100%
+  // assinado, o PDF não) e excluir = onDeleteContract (soft-delete pra
+  // Lixeira, restaurável por 30 dias), um por vez, em sequência.
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [showBatchDeleteConfirm, setShowBatchDeleteConfirm] = useState(false);
+  const [isBatchDeleting, setIsBatchDeleting] = useState(false);
+  const [isBatchDownloading, setIsBatchDownloading] = useState(false);
+  const [batchDownloadLabel, setBatchDownloadLabel] = useState('');
+
   // Baixar PDF direto da lista/card do contrato - gerado a partir do
   // .docx real (mesma fonte do botão Word), não mais um texto à parte.
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
@@ -575,6 +593,87 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return result;
   }, [contracts, selectedCategory, statusFilter, searchTerm, sortBy]);
 
+  // Seleção múltipla: vale só pros contratos VISÍVEIS (busca/filtros
+  // atuais). "Selecionar todos" = todos os visíveis; se todos os
+  // visíveis já estiverem marcados, o mesmo botão desmarca os visíveis.
+  const selectedVisible = useMemo(
+    () => filteredContracts.filter((c) => selectedIds.has(c.id)),
+    [filteredContracts, selectedIds]
+  );
+  const allVisibleSelected =
+    filteredContracts.length > 0 && selectedVisible.length === filteredContracts.length;
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setShowBatchDeleteConfirm(false);
+  };
+
+  const toggleSelectContract = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        filteredContracts.forEach((c) => next.delete(c.id));
+      } else {
+        filteredContracts.forEach((c) => next.add(c.id));
+      }
+      return next;
+    });
+  };
+
+  const handleClearSelection = () => setSelectedIds(new Set());
+
+  // Baixar selecionados: roda o MESMO fluxo do botão PDF individual
+  // (handleDownloadPdfDashboard, com o nome de arquivo padrão), um
+  // contrato por vez, com um respiro entre os downloads.
+  const handleBatchDownload = async () => {
+    if (isBatchDownloading || selectedVisible.length === 0) return;
+    const alvo = [...selectedVisible];
+    setIsBatchDownloading(true);
+    try {
+      for (let i = 0; i < alvo.length; i++) {
+        setBatchDownloadLabel(`${i + 1} de ${alvo.length}`);
+        await handleDownloadPdfDashboard(alvo[i]);
+        if (i < alvo.length - 1) {
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+    } finally {
+      setIsBatchDownloading(false);
+      setBatchDownloadLabel('');
+    }
+  };
+
+  // Excluir selecionados: mesmo caminho da exclusão individual
+  // (onDeleteContract → Lixeira), um por vez, em sequência.
+  const handleBatchDelete = async () => {
+    if (isBatchDeleting || selectedVisible.length === 0) return;
+    const alvo = [...selectedVisible];
+    setIsBatchDeleting(true);
+    try {
+      for (const c of alvo) {
+        await onDeleteContract(c.id);
+      }
+      exitSelectionMode();
+    } catch (err) {
+      console.error('Erro ao excluir contratos em lote:', err);
+    } finally {
+      setIsBatchDeleting(false);
+    }
+  };
+
   const timeFilterLabels: Record<string, string> = {
     este_mes: 'Este mês',
     ultimos_30: 'Últimos 30 dias',
@@ -599,7 +698,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   return (
-    <div className="space-y-5 sm:space-y-6 pb-40 lg:pb-12 max-w-7xl mx-auto">
+    <div className={`space-y-5 sm:space-y-6 max-w-7xl mx-auto ${selectionMode ? 'pb-80 lg:pb-44' : 'pb-40 lg:pb-12'}`}>
       {/* 1. CARD PRINCIPAL (PAINEL PRINCIPAL) */}
       <section className="bg-white rounded-[2rem] p-5 sm:p-7 border border-slate-200 shadow-sm relative overflow-hidden transition-all">
         {/* Barra de controle / Header com Botão de Recolher */}
@@ -1280,6 +1379,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <ChevronUp className="w-3.5 h-3.5 stroke-[2.5]" />
               )}
             </button>
+
+            {/* Botão Selecionar (modo de seleção múltipla da lista) */}
+            {contracts.length > 0 && (
+              <button
+                onClick={() => (selectionMode ? exitSelectionMode() : setSelectionMode(true))}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-2xs shrink-0 ${
+                  selectionMode
+                    ? 'bg-slate-950 hover:bg-slate-800 text-white'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                }`}
+                title={selectionMode ? 'Sair do modo de seleção' : 'Selecionar vários contratos'}
+              >
+                <ListChecks className={`w-3.5 h-3.5 stroke-[2.5] ${selectionMode ? 'text-yellow-400' : ''}`} />
+                <span className="hidden xs:inline">{selectionMode ? 'Selecionando' : 'Selecionar'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1471,11 +1586,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
               const isFullySigned = contract.status === 'assinado_total' || (contract.tipo === 'venda_vista' && (contract.assinaturas?.length || 0) >= 2);
               const isVendaVista = contract.tipo === 'venda_vista';
               const isParcelada = contract.tipo === 'venda_parcelada';
+              const isSelected = selectionMode && selectedIds.has(contract.id);
 
               return (
                 <div
                   key={contract.id}
-                  className="rounded-2xl sm:rounded-3xl border border-slate-200/90 bg-white shadow-xs hover:shadow-md transition-all overflow-hidden flex flex-col relative"
+                  onClick={selectionMode ? () => toggleSelectContract(contract.id) : undefined}
+                  role={selectionMode ? 'checkbox' : undefined}
+                  aria-checked={selectionMode ? isSelected : undefined}
+                  className={`rounded-2xl sm:rounded-3xl border bg-white shadow-xs hover:shadow-md transition-all overflow-hidden flex flex-col relative ${
+                    selectionMode ? 'cursor-pointer' : ''
+                  } ${
+                    isSelected
+                      ? 'border-yellow-400 ring-2 ring-yellow-400/70 bg-yellow-50/40'
+                      : 'border-slate-200/90'
+                  }`}
                 >
                   {/* Linha de Destaque Superior Colorida por Tipo */}
                   <div
@@ -1488,11 +1613,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     }`}
                   />
 
-                  <div className="p-3.5 sm:p-4 lg:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4">
+                  <div className={`p-3.5 sm:p-4 lg:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 ${selectionMode ? 'pointer-events-none' : ''}`}>
                     {/* Bloco 1: Informações do Contrato (Badges, Título, Identificador, Data) */}
                     <div className="space-y-2 flex-1 min-w-0">
                       {/* Badges e Identificadores */}
                       <div className="flex items-center gap-2 flex-wrap">
+                        {selectionMode && (
+                          <span
+                            className={`w-7 h-7 rounded-lg border-2 flex items-center justify-center shrink-0 transition-all ${
+                              isSelected
+                                ? 'bg-yellow-400 border-yellow-500 text-slate-950'
+                                : 'bg-white border-slate-300 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-4 h-4 stroke-[3.5]" />
+                          </span>
+                        )}
                         <ModernModalidadeBadge contract={contract} />
                         <ModernAssinaturaBadge contract={contract} />
                         <span className="font-mono bg-slate-900 text-white px-2 py-0.5 rounded-lg font-bold text-[10px] tracking-tight">
@@ -1642,6 +1778,122 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         )}
       </section>
+
+      {/* BARRA DE SELEÇÃO MÚLTIPLA (fixa, dentro da área segura) */}
+      {selectionMode && (
+        <div className="fixed z-40 left-3 right-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:left-1/2 lg:right-auto lg:bottom-6 lg:-translate-x-1/2 lg:w-[min(46rem,calc(100vw-3rem))]">
+          <div className="bg-white border border-slate-200 shadow-[0_20px_40px_rgba(15,23,42,0.22)] rounded-3xl p-3 pr-[5.25rem] lg:pr-3 space-y-2.5 animate-in slide-in-from-bottom-4 fade-in duration-200">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-extrabold text-slate-900">
+                {selectedVisible.length} selecionado{selectedVisible.length === 1 ? '' : 's'}
+              </span>
+              <button
+                onClick={exitSelectionMode}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 text-xs font-bold transition-all cursor-pointer"
+                title="Sair do modo de seleção"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancelar</span>
+              </button>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                onClick={handleSelectAllVisible}
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-all cursor-pointer min-h-[40px]"
+              >
+                <CheckCheck className="w-4 h-4" />
+                <span>{allVisibleSelected ? 'Desmarcar todos' : 'Selecionar todos'}</span>
+              </button>
+              <button
+                onClick={handleClearSelection}
+                disabled={selectedVisible.length === 0}
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-all cursor-pointer min-h-[40px] disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Limpar</span>
+              </button>
+              <button
+                onClick={handleBatchDownload}
+                disabled={selectedVisible.length === 0 || isBatchDownloading}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-extrabold transition-all cursor-pointer min-h-[40px] disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Baixar os selecionados em PDF (mesmo botão PDF do cartão)"
+              >
+                {isBatchDownloading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Baixando {batchDownloadLabel}</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    <span>Baixar (PDF)</span>
+                  </>
+                )}
+              </button>
+              {canDeleteContracts && (
+                <button
+                  onClick={() => setShowBatchDeleteConfirm(true)}
+                  disabled={selectedVisible.length === 0 || isBatchDeleting}
+                  className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold transition-all cursor-pointer min-h-[40px] disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Excluir</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE CONFIRMAÇÃO DE EXCLUSÃO EM LOTE */}
+      {showBatchDeleteConfirm && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full border border-slate-200 shadow-2xl space-y-5 animate-in zoom-in-95 duration-150">
+            <div className="flex items-start gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center shrink-0 text-rose-600">
+                <Trash2 className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-lg font-black text-slate-900 leading-snug">
+                  Excluir {selectedVisible.length} contrato{selectedVisible.length === 1 ? '' : 's'}?
+                </h3>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Eles vão pra Lixeira e ficam guardados por 30 dias, podendo ser restaurados a qualquer momento.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={isBatchDeleting}
+                onClick={() => setShowBatchDeleteConfirm(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isBatchDeleting}
+                onClick={handleBatchDelete}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-bold shadow-md shadow-rose-600/20 transition-all cursor-pointer flex items-center gap-2 disabled:opacity-60"
+              >
+                {isBatchDeleting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Excluindo...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    <span>Excluir contratos</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAIS COMPLEMENTARES DE AÇÕES RÁPIDAS */}
 
