@@ -1466,6 +1466,63 @@ app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
   }
 });
 
+// ─── Nome de arquivo padrão dos contratos (regra do Rafael, 21/12/2026) ───
+// Parcelado: C_<parcelas>_L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAAAA>.docx
+// À vista:   R__L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAA>.docx
+const MESES_ABREV_ARQ = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"];
+function slugArquivoContrato(valor: any): string {
+  return String(valor ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "_");
+}
+function slugLoteQuadraArq(valor: any, rotulo: "lote" | "quadra"): string {
+  const bruto = String(valor ?? "").trim();
+  if (!bruto) return "";
+  const semPrefixo = bruto
+    .replace(rotulo === "lote" ? /^lote\s*[:#-]?\s*/i : /^quadra\s*[:#-]?\s*/i, "")
+    .replace(rotulo === "lote" ? /^l\s*[:#-]?\s*/i : /^q\s*[:#-]?\s*/i, "")
+    .trim();
+  return slugArquivoContrato(semPrefixo || bruto);
+}
+function nomeArquivoContratoPadrao(opts: {
+  parcelado: boolean;
+  quantidadeParcelas?: any;
+  lote?: any;
+  quadra?: any;
+  nomeCliente?: any;
+  ext: string;
+}): string {
+  const partes = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "numeric",
+    month: "numeric",
+    year: "numeric",
+  }).formatToParts(new Date());
+  const parte = (t: string) => Number(partes.find((p) => p.type === t)?.value || 0);
+  const dd = String(parte("day")).padStart(2, "0");
+  const mes = MESES_ABREV_ARQ[parte("month") - 1] || "";
+  const ano = parte("year");
+  const dataStr = opts.parcelado ? `${dd}${mes}${ano}` : `${dd}${mes}${String(ano).slice(-2)}`;
+  const nomeSlug =
+    slugArquivoContrato(opts.nomeCliente).split("_").filter(Boolean).slice(0, 2).join("_") || "CONTRATO";
+  const lotePart = `L${slugLoteQuadraArq(opts.lote, "lote")}`;
+  const quadraPart = `Q${slugLoteQuadraArq(opts.quadra, "quadra")}`;
+  const ext = String(opts.ext).replace(/^\./, "").toLowerCase();
+  if (opts.parcelado) {
+    const qtdNum = Number(opts.quantidadeParcelas);
+    const qtd =
+      opts.quantidadeParcelas != null && opts.quantidadeParcelas !== "" && Number.isFinite(qtdNum)
+        ? String(qtdNum)
+        : "";
+    return `C_${qtd}_${lotePart}_${quadraPart}_${nomeSlug}_${dataStr}.${ext}`;
+  }
+  return `R__${lotePart}_${quadraPart}_${nomeSlug}_${dataStr}.${ext}`;
+}
+
 // --- Contrato Parcelado Padrão ---
 app.post("/api/contrato/parcelado-padrao", isAuthenticated, async (req: any, res) => {
   try {
@@ -1476,9 +1533,14 @@ app.post("/api/contrato/parcelado-padrao", isAuthenticated, async (req: any, res
     const userRow = await localUsersService.findById(getRequestUser(req)?.id || "");
     const corretor = { nome: userRow?.profile?.nome, creci: userRow?.profile?.creci, telefone: userRow?.profile?.telefone };
     const buffer = await gerarContratoParceladoPadrao({ corretor, vendedor, cliente, empreendimento, venda });
-    const nomeCliente = (cliente.nome as string).replace(/\s+/g, "_");
-    const nomeEmp = (empreendimento.nome as string).replace(/\s+/g, "_").toUpperCase();
-    const filename = `contrato_-_${nomeCliente}_-_${nomeEmp}_-_Lote_${(venda as any).numeroLote}_-_Quadra__${(venda as any).quadra}_.docx`;
+    const filename = nomeArquivoContratoPadrao({
+      parcelado: true,
+      quantidadeParcelas: (venda as any).quantidadeParcelas,
+      lote: (venda as any).numeroLote,
+      quadra: (venda as any).quadra,
+      nomeCliente: cliente.nome,
+      ext: "docx",
+    });
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
     res.send(buffer);
@@ -1498,9 +1560,13 @@ app.post("/api/contrato/avista-padrao", isAuthenticated, async (req: any, res) =
     const userRow = await localUsersService.findById(getRequestUser(req)?.id || "");
     const corretor = { nome: userRow?.profile?.nome, creci: userRow?.profile?.creci, telefone: userRow?.profile?.telefone };
     const buffer = await gerarReciboAVistaPadrao({ corretor, vendedor, cliente, empreendimento, venda });
-    const nomeCliente = (cliente.nome as string).replace(/\s+/g, "_");
-    const nomeEmp = (empreendimento.nome as string).replace(/\s+/g, "_").toUpperCase();
-    const filename = `recibo_avista_-_${nomeCliente}_-_${nomeEmp}_-_Lote_${(venda as any).numeroLote}_-_Quadra__${(venda as any).quadra}_.docx`;
+    const filename = nomeArquivoContratoPadrao({
+      parcelado: false,
+      lote: (venda as any).numeroLote,
+      quadra: (venda as any).quadra,
+      nomeCliente: cliente.nome,
+      ext: "docx",
+    });
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
     res.send(buffer);

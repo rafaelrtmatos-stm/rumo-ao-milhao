@@ -127,6 +127,7 @@ import {
 import { dbService, setCurrentUser } from "./dbService";
 import { authFetch } from "./lib/authFetch";
 import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
+import { buildNomeArquivoContratoPadrao } from "./contratos/utils/pdfFileName";
 import { LOGO_RT_DATA_URL } from "./lib/logoRt";
 import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF } from "./lib/masks";
 import { geminiService } from "./geminiService";
@@ -24793,10 +24794,17 @@ const ContratosSection = ({
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
-      const nomeCliente = cliente.nome.replace(/\s+/g, "_");
-      const nomeEmp = desenvolvimento.nome.replace(/\s+/g, "_").toUpperCase();
       a.href = url;
-      a.download = `contrato_-_${nomeCliente}_-_${nomeEmp}_-_Lote_${selectedVenda.numeroLote}_-_Quadra__${selectedVenda.quadra}_.docx`;
+      a.download = buildNomeArquivoContratoPadrao(
+        {
+          parcelado: !isAvista,
+          quantidadeParcelas: selectedVenda.quantidadeParcelas,
+          lote: selectedVenda.numeroLote,
+          quadra: selectedVenda.quadra,
+          nomeCliente: cliente.nome,
+        },
+        "docx"
+      );
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -25021,11 +25029,17 @@ const ContratosSection = ({
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
-      const nomeCliente = cliente.nome.replace(/\s+/g, "_");
-      const nomeEmp = desenvolvimento.nome.replace(/\s+/g, "_").toUpperCase();
-      const prefix = isAvista ? "contrato_avista" : "contrato";
       a.href = url;
-      a.download = `${prefix}_-_${nomeCliente}_-_${nomeEmp}_-_Lote_${selectedVenda.numeroLote}_-_Quadra__${selectedVenda.quadra}_.pdf`;
+      a.download = buildNomeArquivoContratoPadrao(
+        {
+          parcelado: !isAvista,
+          quantidadeParcelas: selectedVenda.quantidadeParcelas,
+          lote: selectedVenda.numeroLote,
+          quadra: selectedVenda.quadra,
+          nomeCliente: cliente.nome,
+        },
+        "pdf"
+      );
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
