@@ -412,7 +412,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
   return (
     <div className="min-h-screen bg-white text-slate-900 font-sans flex flex-col antialiased">
       {/* Conteúdo Principal */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-2 sm:px-6 lg:px-8 pt-4 sm:pt-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-1 sm:px-6 lg:px-8 pt-4 sm:pt-6">
         {/* Navegação secundária do módulo no padrão do Rumo (chips claros).
             Substitui a antiga barra escura do app Contratos standalone:
             o Rumo já tem cabeçalho e menu próprios, então aqui dentro o

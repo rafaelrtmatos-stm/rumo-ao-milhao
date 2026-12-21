@@ -921,7 +921,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     <div className="max-w-5xl mx-auto pb-20">
       <form onSubmit={handleSubmit} className="space-y-6">
         {/* Cabeçalho do Formulário com Visual Executivo */}
-        <div className="bg-white p-5 sm:p-7 rounded-3xl border border-slate-200/90 shadow-xs space-y-5">
+        <div className="bg-white p-3.5 sm:p-7 rounded-3xl border border-slate-200/90 shadow-xs space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
@@ -1200,7 +1200,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
 
         {/* ABA: DADOS DO IMÓVEL OU DO BEM */}
         {activeTab === 'imovel' && (
-          <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-xs space-y-6">
+          <div className="bg-white p-3 sm:p-6 rounded-lg border border-slate-200 shadow-xs space-y-6">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -1953,7 +1953,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
         {activeTab === 'vendedor' && (
           <div className="space-y-6">
             {/* 1. PROMITENTE VENDEDOR(A) / LOCADOR */}
-            <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-xs space-y-4">
+            <div className="bg-white p-3 sm:p-6 rounded-lg border border-slate-200 shadow-xs space-y-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <span className="w-6 h-6 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold flex items-center justify-center">1</span>
@@ -2150,7 +2150,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
         {activeTab === 'comprador' && (
           <div className="space-y-6">
             {/* 2. PROMITENTE COMPRADOR(A) / LOCATÁRIO */}
-            <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-xs space-y-4">
+            <div className="bg-white p-3 sm:p-6 rounded-lg border border-slate-200 shadow-xs space-y-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <span className="w-6 h-6 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold flex items-center justify-center">2</span>
@@ -2382,7 +2382,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
 
         {/* ABA: FINANCEIRO & PAGAMENTO / CONDIÇÕES DA LOCAÇÃO */}
         {activeTab === 'financeiro' && (
-          <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-xs space-y-6">
+          <div className="bg-white p-3 sm:p-6 rounded-lg border border-slate-200 shadow-xs space-y-6">
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Banknote className="w-5 h-5 text-amber-600" />
@@ -2972,7 +2972,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
 
                 {/* Condições Específicas: Exclusividade */}
                 {tipo === 'exclusividade' && (
-                  <div className="p-5 bg-amber-50/50 border border-amber-200/80 rounded-2xl space-y-4">
+                  <div className="p-3.5 sm:p-5 bg-amber-50/50 border border-amber-200/80 rounded-2xl space-y-4">
                     <div className="flex items-center justify-between">
                       <h3 className="text-xs font-bold text-amber-950 uppercase tracking-wider">
                         {finalidadeExclusividade === 'locacao'
@@ -3198,7 +3198,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
 
         {/* ABA: FORO & DATA DE ASSINATURA */}
         {activeTab === 'foro' && (
-          <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-xs space-y-6">
+          <div className="bg-white p-3 sm:p-6 rounded-lg border border-slate-200 shadow-xs space-y-6">
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Scale className="w-5 h-5 text-amber-600" />
@@ -3358,7 +3358,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
 
         {/* ABA: RESUMO E EMISSÃO */}
         {activeTab === 'revisao' && (
-          <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-xs space-y-6">
+          <div className="bg-white p-3 sm:p-6 rounded-lg border border-slate-200 shadow-xs space-y-6">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -3492,7 +3492,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
         )}
 
         {/* Barra Fixa / Inferior de Ação Executiva */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 sm:p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
           <div className="flex items-center gap-2">
             <button
               type="button"
