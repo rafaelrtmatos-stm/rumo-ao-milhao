@@ -1467,7 +1467,7 @@ app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
 });
 
 // ─── Nome de arquivo padrão dos contratos (regra do Rafael, 21/12/2026) ───
-// Parcelado: C_<parcelas>_L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAAAA>.docx
+// Parcelado: C_<parcelas>_L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAA>.docx
 // À vista:   R__L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAA>.docx
 const MESES_ABREV_ARQ = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"];
 function slugArquivoContrato(valor: any): string {
@@ -1506,7 +1506,7 @@ function nomeArquivoContratoPadrao(opts: {
   const dd = String(parte("day")).padStart(2, "0");
   const mes = MESES_ABREV_ARQ[parte("month") - 1] || "";
   const ano = parte("year");
-  const dataStr = opts.parcelado ? `${dd}${mes}${ano}` : `${dd}${mes}${String(ano).slice(-2)}`;
+  const dataStr = `${dd}${mes}${String(ano).slice(-2)}`;
   const nomeSlug =
     slugArquivoContrato(opts.nomeCliente).split("_").filter(Boolean).slice(0, 2).join("_") || "CONTRATO";
   const lotePart = `L${slugLoteQuadraArq(opts.lote, "lote")}`;

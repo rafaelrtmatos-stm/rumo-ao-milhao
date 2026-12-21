@@ -156,8 +156,8 @@ export function buildContractFileName(
 
 /* ==========================================================================
  * PADRÃO DE NOME DO RAFAEL (21/12/2026) — venda à vista e venda parcelada
- * Parcelado: C_<qtdParcelas>_L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAAAA>.ext
- *   Ex.: C_14_L5_QRUA_DO_CAJUEIRO_MARIA_OLIVEIRA_21SET2025.docx
+ * Parcelado: C_<qtdParcelas>_L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAA>.ext
+ *   Ex.: C_14_L5_QRUA_DO_CAJUEIRO_MARIA_OLIVEIRA_21SET25.docx
  * À vista:   R__L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAA>.ext
  *   Ex.: R__L_Q_MARIA_APARECIDA_21SET25.docx (sem parcelas, o campo fica vazio)
  * ========================================================================== */
@@ -254,7 +254,7 @@ export function montarNomeContratoPadrao(p: NomeContratoPadraoParams, extension:
   const cleanExt = extension.replace(/^\./, '').toLowerCase();
   const dd = String(p.data.dia).padStart(2, '0');
   const mesAbrev = MESES_ABREV_PT[p.data.mes - 1] || '';
-  const anoStr = p.parcelado ? String(p.data.ano) : String(p.data.ano).slice(-2);
+  const anoStr = String(p.data.ano).slice(-2);
   const dataStr = `${dd}${mesAbrev}${anoStr}`;
   const nomeSlug = primeirosNomesSlug(p.nomeCliente) || 'CONTRATO';
   const lotePart = `L${slugLoteQuadraSemPrefixo(p.lote, 'lote')}`;
