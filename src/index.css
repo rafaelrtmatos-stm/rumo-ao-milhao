@@ -197,6 +197,20 @@ html, body {
   overflow-x: clip;
 }
 
+/* ── Trava de zoom do app (regra do Rafael, 21/12/2026): a interface
+   se comporta como aplicativo nativo — o toque duplo NÃO amplia a
+   tela (touch-action: manipulation em tudo). O gesto de pinça só
+   continua existindo dentro dos mapas Leaflet, que tratam o próprio
+   toque: na árvore do mapa vale touch-action: none, pro navegador
+   não roubar o gesto do Leaflet. */
+* {
+  touch-action: manipulation;
+}
+.leaflet-container,
+.leaflet-container * {
+  touch-action: none !important;
+}
+
 #root {
   max-width: 100%;
   overflow-x: hidden;

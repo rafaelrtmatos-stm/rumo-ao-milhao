@@ -18,6 +18,32 @@ import { initSyncListeners } from "./syncService";
 // Inicializa listeners de sync offline/online ao carregar o app
 initSyncListeners();
 
+// ── Trava de zoom do app (regra do Rafael, 21/12/2026) ───────────────────────
+// Igual a um aplicativo nativo: pinça e toque duplo NÃO ampliam a
+// interface. O zoom só existe dentro dos mapas (Leaflet), que cuidam do
+// próprio gesto — eventos nascidos dentro de .leaflet-container ficam
+// fora das guardas. (O iOS Safari ignora user-scalable=no da meta tag;
+// quem trava de verdade são estas guardas + o touch-action no CSS.)
+const nasceuNoMapa = (e: Event) =>
+  !!(e.target as HTMLElement | null)?.closest?.(".leaflet-container");
+document.addEventListener(
+  "gesturestart",
+  (e) => {
+    if (!nasceuNoMapa(e)) e.preventDefault();
+  },
+  { passive: false }
+);
+let ultimoTouchEnd = 0;
+document.addEventListener(
+  "touchend",
+  (e) => {
+    const agora = Date.now();
+    if (agora - ultimoTouchEnd < 300 && !nasceuNoMapa(e)) e.preventDefault();
+    ultimoTouchEnd = agora;
+  },
+  { passive: false }
+);
+
 // Seções disponíveis no sistema
 export const ALL_SECTIONS = [
   "dashboard",
