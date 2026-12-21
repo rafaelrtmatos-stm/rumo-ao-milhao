@@ -23887,12 +23887,16 @@ const ReciboModalPadrao = ({
                           é a assinatura DEDICADA do recibo (Configurações →
                           perfil → "Assinatura do Recibo"), separada da dos
                           contratos — a imagem pura, SEM legenda nenhuma.
+                          É a assinatura DE CANETA dele (foto que ele sobe):
+                          mix-blend-mode multiply faz o fundo branco da
+                          foto sumir sobre a folha, assentando como tinta
+                          no papel, sem caixa nem cinza ao redor.
                           E só aparece quando o recibo está marcado como
                           PAGO (comCarimbo): pago = carimbo + assinatura;
                           sem marcar, sai sem os dois. */}
                       {comCarimbo && userProfile?.assinaturaReciboUrl && (
                         <div style={{marginLeft:'auto',textAlign:'center',flexShrink:0,paddingLeft:'24px'}}>
-                          <img src={userProfile.assinaturaReciboUrl} alt="Assinatura" style={{height:'58px',maxWidth:'210px',objectFit:'contain',display:'block',margin:'0 auto'}} />
+                          <img src={userProfile.assinaturaReciboUrl} alt="Assinatura" style={{height:'58px',maxWidth:'210px',objectFit:'contain',display:'block',margin:'0 auto',mixBlendMode:'multiply'}} />
                         </div>
                       )}
                     </div>
