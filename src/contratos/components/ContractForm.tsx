@@ -190,13 +190,14 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     initialData?.dataCriacao ? new Date(initialData.dataCriacao) : new Date()
   );
 
-  // Foro e Assinatura - contrato novo já nasce com Santarém/PA e a data
-  // atual preenchidos (evita ter que digitar isso toda vez); em edição
-  // de contrato existente, respeita o que já estava salvo.
-  const [cidadeForo, setCidadeForo] = useState(initialData?.cidadeForo || 'Santarém');
-  const [ufForo, setUfForo] = useState(initialData?.ufForo || 'PA');
-  const [cidadeAssinatura, setCidadeAssinatura] = useState(initialData?.cidadeAssinatura || 'Santarém');
-  const [ufAssinatura, setUfAssinatura] = useState(initialData?.ufAssinatura || 'PA');
+  // Foro e Assinatura - campos de cidade/UF nascem VAZIOS em contrato
+  // novo (regra do Rafael, 21/12/2026: nada de cidade/estado de exemplo
+  // pré-preenchido em nenhum campo); em edição de contrato existente,
+  // respeita o que já estava salvo. A data atual segue preenchida.
+  const [cidadeForo, setCidadeForo] = useState(initialData?.cidadeForo || '');
+  const [ufForo, setUfForo] = useState(initialData?.ufForo || '');
+  const [cidadeAssinatura, setCidadeAssinatura] = useState(initialData?.cidadeAssinatura || '');
+  const [ufAssinatura, setUfAssinatura] = useState(initialData?.ufAssinatura || '');
 
   // Data de Assinatura desmembrada - default é a data de hoje por extenso
   const MESES_EXTENSO = [
@@ -1350,7 +1351,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={imovel.cidadeImovel}
                       onChange={(e) => setImovel({ ...imovel, cidadeImovel: e.target.value })}
-                      placeholder="Ex: Santarém"
+                      placeholder="Cidade"
                       className={`w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:outline-hidden ${errCls('Cidade do Imóvel')}`}
                     />
                   </div>
@@ -1363,7 +1364,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={imovel.ufImovel}
                       onChange={(e) => setImovel({ ...imovel, ufImovel: e.target.value.toUpperCase() })}
-                      placeholder="Ex: PA"
+                      placeholder="UF"
                       maxLength={2}
                       className={`w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:outline-hidden uppercase ${errCls('UF do Imóvel')}`}
                     />
@@ -1710,7 +1711,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={imovel.cidadeImovel || cidadeForo}
                       onChange={(e) => setImovel({ ...imovel, cidadeImovel: e.target.value })}
-                      placeholder="Ex: Santarém"
+                      placeholder="Cidade"
                       className={`w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-yellow-400 focus:outline-hidden ${errCls('Cidade do Imóvel Locado')}`}
                     />
                   </div>
@@ -1723,7 +1724,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={imovel.ufImovel || ufForo}
                       onChange={(e) => setImovel({ ...imovel, ufImovel: e.target.value.toUpperCase() })}
-                      placeholder="PA"
+                      placeholder="UF"
                       maxLength={2}
                       className={`w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-yellow-400 focus:outline-hidden uppercase ${errCls('UF do Imóvel Locado')}`}
                     />
@@ -1791,7 +1792,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={imovel.cidadeImovel}
                       onChange={(e) => setImovel({ ...imovel, cidadeImovel: e.target.value })}
-                      placeholder="Ex: Santarém"
+                      placeholder="Cidade"
                       className={`w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:outline-hidden ${errCls('Cidade do Imóvel')}`}
                     />
                   </div>
@@ -1804,7 +1805,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={imovel.ufImovel}
                       onChange={(e) => setImovel({ ...imovel, ufImovel: e.target.value.toUpperCase() })}
-                      placeholder="Ex: PA"
+                      placeholder="UF"
                       maxLength={2}
                       className={`w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:outline-hidden uppercase ${errCls('UF do Imóvel')}`}
                     />
@@ -2138,14 +2139,14 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={vendedor.cidade}
                       onChange={(e) => setVendedor({ ...vendedor, cidade: e.target.value })}
-                      placeholder="Santarém"
+                      placeholder="Cidade"
                       className={`w-2/3 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 ${errCls(`${vLabelUI}: Cidade`)}`}
                     />
                     <input
                       type="text"
                       value={vendedor.uf}
                       onChange={(e) => setVendedor({ ...vendedor, uf: e.target.value.toUpperCase() })}
-                      placeholder="PA"
+                      placeholder="UF"
                       maxLength={2}
                       className={`w-1/3 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 uppercase ${errCls(`${vLabelUI}: UF`)}`}
                     />
@@ -2363,14 +2364,14 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={comprador.cidade}
                       onChange={(e) => setComprador({ ...comprador, cidade: e.target.value })}
-                      placeholder="Santarém"
+                      placeholder="Cidade"
                       className={`w-2/3 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 ${errCls(`${cLabelUI}: Cidade`)}`}
                     />
                     <input
                       type="text"
                       value={comprador.uf}
                       onChange={(e) => setComprador({ ...comprador, uf: e.target.value.toUpperCase() })}
-                      placeholder="PA"
+                      placeholder="UF"
                       maxLength={2}
                       className={`w-1/3 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 uppercase ${errCls(`${cLabelUI}: UF`)}`}
                     />
@@ -2692,7 +2693,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                               const parts = e.target.value.split('/');
                               setFiadorLocacao({ ...fiadorLocacao, cidade: parts[0] || '', uf: parts[1] || '' });
                             }}
-                            placeholder="Santarém/PA"
+                            placeholder="Cidade/UF"
                             className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
                           />
                         </div>
@@ -3242,7 +3243,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={cidadeForo}
                       onChange={(e) => setCidadeForo(e.target.value)}
-                      placeholder="Santarém"
+                      placeholder="Cidade"
                       className={`w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-yellow-400 ${errCls('Cidade do Foro')}`}
                     />
                   </div>
@@ -3252,7 +3253,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={ufForo}
                       onChange={(e) => setUfForo(e.target.value.toUpperCase())}
-                      placeholder="PA"
+                      placeholder="UF"
                       maxLength={2}
                       className={`w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-yellow-400 uppercase ${errCls('UF do Foro')}`}
                     />
@@ -3277,7 +3278,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={cidadeAssinatura}
                       onChange={(e) => setCidadeAssinatura(e.target.value)}
-                      placeholder="Santarém"
+                      placeholder="Cidade"
                       className={`w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-yellow-400 ${errCls('Cidade da Assinatura')}`}
                     />
                   </div>
@@ -3289,7 +3290,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       type="text"
                       value={ufAssinatura}
                       onChange={(e) => setUfAssinatura(e.target.value.toUpperCase())}
-                      placeholder="PA"
+                      placeholder="UF"
                       maxLength={2}
                       className={`w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-yellow-400 uppercase ${errCls('UF da Assinatura')}`}
                     />

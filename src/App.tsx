@@ -1600,7 +1600,7 @@ type CepResultado = {
 
 const BuscarCEPPorRua = ({
   onSelect,
-  estadoPadrao = "PA",
+  estadoPadrao = "",
   cidadePadrao = "",
 }: {
   onSelect: (r: CepResultado) => void;
@@ -1679,7 +1679,7 @@ const BuscarCEPPorRua = ({
             maxLength={2}
             value={uf}
             onChange={(e) => setUf(e.target.value.toUpperCase())}
-            placeholder="PA"
+            placeholder="UF"
           />
         </div>
         <div className="col-span-2">
@@ -1688,7 +1688,7 @@ const BuscarCEPPorRua = ({
             className="input-field"
             value={cidade}
             onChange={(e) => setCidade(e.target.value)}
-            placeholder="Ex: Santarém"
+            placeholder="Cidade"
           />
         </div>
       </div>
@@ -15725,7 +15725,6 @@ const EmpreendimentosSection = ({
                   className="input-field font-bold bg-slate-50 text-slate-500"
                   value="Pará"
                   readOnly
-                  placeholder="Pará"
                 />
               </div>
 
@@ -22187,7 +22186,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                 placeholder="00000-000"
               />
               <BuscarCEPPorRua
-                estadoPadrao={clientData.estado || "PA"}
+                estadoPadrao={clientData.estado || ""}
                 cidadePadrao={clientData.cidade || ""}
                 onSelect={(r) => setClientData((prev) => ({
                   ...prev,
@@ -22251,7 +22250,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                 maxLength={2}
                 value={clientData.estado}
                 onChange={(e) => setClientData({ ...clientData, estado: e.target.value.toUpperCase() })}
-                placeholder="PA"
+                placeholder="UF"
               />
             </div>
             <div>
@@ -26314,7 +26313,7 @@ VENDEDOR: ${vendedorLabel}`;
                           />
                           {field === "cep" && (
                             <BuscarCEPPorRua
-                              estadoPadrao={(novoCliente as any).estado || "PA"}
+                              estadoPadrao={(novoCliente as any).estado || ""}
                               cidadePadrao={(novoCliente as any).cidade || ""}
                               onSelect={(r) => setNovoCliente((prev) => ({
                                 ...prev,
@@ -28028,7 +28027,7 @@ VENDEDOR: ${vendedorLabel}`;
                           <label className="label">CEP {fetchingCep && <span className="text-[9px] text-primary-main font-bold ml-1">buscando...</span>}</label>
                           <input className="input-field" placeholder="00000-000" value={gerarVendedor.cep} onChange={(e) => { const val = maskCEP(e.target.value); setGerarVendedor({ ...gerarVendedor, cep: val }); if (val.replace(/\D/g, "").length === 8) fetchCepGerar(val); }} />
                           <BuscarCEPPorRua
-                            estadoPadrao={gerarVendedor.estado || "PA"}
+                            estadoPadrao={gerarVendedor.estado || ""}
                             cidadePadrao={gerarVendedor.cidade || ""}
                             onSelect={(r) => setGerarVendedor((prev) => ({
                               ...prev,
@@ -28621,7 +28620,7 @@ const ClientesSection = ({
                     />
                     {field === "cep" && (
                       <BuscarCEPPorRua
-                        estadoPadrao={editForm.estado || "PA"}
+                        estadoPadrao={editForm.estado || ""}
                         cidadePadrao={editForm.cidade || ""}
                         onSelect={(r) => setEditForm((prev) => ({
                           ...prev,
@@ -29900,7 +29899,7 @@ const PixConfigScreen = ({
             </div>
             <div>
               <label className="label">Cidade</label>
-              <input className="input" placeholder="Ex: SANTAREM" maxLength={15}
+              <input className="input" placeholder="Cidade" maxLength={15}
                 value={pix.cidadeBeneficiario}
                 onChange={e => set('cidadeBeneficiario', e.target.value.toUpperCase())} />
             </div>
@@ -30250,7 +30249,7 @@ const ProprietariosSection = ({
   const proprietarios = config.proprietarios || [];
   const emptyProp: Omit<Proprietario, "id"> = {
     nome: "", genero: "M", nacionalidade: "brasileiro", estadoCivil: "Solteiro",
-    rg: "", cpf: "", endereco: "", numero: "", bairro: "", cidade: "Santarém", estado: "PA", cep: "",
+    rg: "", cpf: "", endereco: "", numero: "", bairro: "", cidade: "", estado: "", cep: "",
   };
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -30466,7 +30465,7 @@ const ProprietariosSection = ({
                     }}
                   />
                   <BuscarCEPPorRua
-                    estadoPadrao={form.estado || "PA"}
+                    estadoPadrao={form.estado || ""}
                     cidadePadrao={form.cidade || ""}
                     onSelect={(r) => setForm((prev) => ({
                       ...prev,

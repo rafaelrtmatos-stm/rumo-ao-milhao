@@ -440,7 +440,7 @@ export default function ReservaPublica({ empreendimentoId }: { empreendimentoId:
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-white/50 mb-1">Estado</label>
-                  <input className={inpClass("estado")} placeholder="PA" maxLength={2}
+                  <input className={inpClass("estado")} placeholder="UF" maxLength={2}
                     value={form.estado} onChange={e => setForm(p=>({...p,estado:e.target.value.toUpperCase()}))}/>
                 </div>
               </div>
