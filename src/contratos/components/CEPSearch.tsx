@@ -18,7 +18,6 @@ interface CEPSearchProps {
 
 export const CEPSearch: React.FC<CEPSearchProps> = ({ cep, onCEPChange, onAddressChange, label = 'CEP' }) => {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const lastSearchedCEP = useRef<string | null>(null);
 
@@ -53,24 +52,24 @@ export const CEPSearch: React.FC<CEPSearchProps> = ({ cep, onCEPChange, onAddres
     }
     lastSearchedCEP.current = cleanCEP;
 
-    setError(null);
     setSuccess(false);
     setLoading(true);
     try {
-      console.log('🔍 Buscando CEP:', cleanCEP);
       const result = await fetchAddressByCEP(cleanCEP);
 
+      // O CEP mudou enquanto a consulta rodava: descarta a resposta
+      // atrasada pra não preencher a cidade/UF de outro CEP.
+      if (lastSearchedCEP.current !== cleanCEP) return;
+
       if (result) {
-        console.log('✅ CEP encontrado:', result);
         emitAddress(result);
         setSuccess(true);
         setTimeout(() => setSuccess(false), 2000);
-      } else {
-        setError('CEP não encontrado');
       }
-    } catch (err: any) {
-      console.error('❌ Erro ao buscar CEP:', err);
-      setError(err.message || 'Erro ao buscar CEP');
+      // CEP inexistente/sem internet: SILÊNCIO (regra do Rafael,
+      // 21/12/2026) — os campos ficam manuais, sem erro na tela.
+    } catch {
+      // Silêncio também no erro de rede — nada trava, nada aparece.
     } finally {
       setLoading(false);
     }
@@ -164,14 +163,7 @@ export const CEPSearch: React.FC<CEPSearchProps> = ({ cep, onCEPChange, onAddres
         Não sei o CEP, buscar pelo nome da rua
       </button>
 
-      {/* Mensagens de feedback */}
-      {error && (
-        <div className="p-2 bg-red-50 border border-red-200 rounded-lg flex items-start gap-2">
-          <AlertCircle className="w-4 h-4 text-red-600 mt-0.5 flex-shrink-0" />
-          <p className="text-xs text-red-700">{error}</p>
-        </div>
-      )}
-
+      {/* Feedback só de sucesso — erro de CEP fica em silêncio */}
       {success && (
         <div className="p-2 bg-green-50 border border-green-200 rounded-lg flex items-start gap-2">
           <CheckCircle2 className="w-4 h-4 text-green-600 mt-0.5 flex-shrink-0" />

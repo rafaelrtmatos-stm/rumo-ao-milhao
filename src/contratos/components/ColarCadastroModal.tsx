@@ -19,6 +19,7 @@ import {
   buildContratoPrefillFromCadastro,
   matchEmpreendimentoPorNome,
 } from '../utils/vendaPrefill';
+import { fetchAddressByCEP } from '../utils/validators';
 
 // ============================================================
 // CONTRATO POR CADASTRO COLADO (21/12/2026) — pedido do Rafael:
@@ -79,6 +80,29 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
     }
     setErro(null);
     setParsed(p);
+
+    // Cadastro com CEP mas sem cidade/UF (o formato fixo não traz
+    // esses campos): resolve pelo CEP (ViaCEP) pra prévia e pro
+    // formulário do contrato já abrirem com cidade/UF do comprador
+    // preenchidos (pedido do Rafael, 21/12/2026). CEP inválido ou
+    // sem internet: silêncio — nada muda e nada trava.
+    const cepDigitos = String(p.cep || '').replace(/\D/g, '');
+    if (cepDigitos.length === 8 && (!p.cidade || !p.estado)) {
+      fetchAddressByCEP(cepDigitos)
+        .then((addr) => {
+          if (!addr) return;
+          setParsed((prev) => {
+            if (!prev) return prev;
+            if (String(prev.cep || '').replace(/\D/g, '') !== cepDigitos) return prev;
+            return {
+              ...prev,
+              cidade: prev.cidade || addr.localidade || '',
+              estado: prev.estado || addr.uf || '',
+            };
+          });
+        })
+        .catch(() => {});
+    }
   };
 
   const lerTexto = () => {

@@ -140,6 +140,24 @@ const emptyGoods: VehicleOrGoodsDetails = {
   documentacaoSituacao: '',
 };
 
+// Mescla o resultado do ViaCEP (CEPSearch) nos dados de uma parte:
+// cidade/UF derivam do CEP e SEMPRE seguem a consulta (preenchem se
+// vazios e atualizam quando o CEP muda pra outro válido);
+// logradouro e bairro só preenchem se estiverem VAZIOS — nunca
+// sobrescrevem o que foi digitado ou veio do cadastro colado
+// (pedido do Rafael, 21/12/2026: "com o CEP deve colocar a cidade
+// e estado também do endereço do comprador").
+const mesclarEnderecoCep = (
+  prev: PartyDetailedInfo,
+  addr: { endereco: string; bairro: string; cidade: string; uf: string }
+): PartyDetailedInfo => ({
+  ...prev,
+  cidade: addr.cidade || prev.cidade,
+  uf: addr.uf || prev.uf,
+  endereco: prev.endereco?.trim() ? prev.endereco : addr.endereco || prev.endereco,
+  bairro: prev.bairro?.trim() ? prev.bairro : addr.bairro || prev.bairro,
+});
+
 export const ContractForm: React.FC<ContractFormProps> = ({
   initialData,
   defaultType = 'venda_vista',
@@ -2106,7 +2124,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                   <CEPSearch
                     cep={vendedor.cep}
                     onCEPChange={(val) => setVendedor({ ...vendedor, cep: val })}
-                    onAddressChange={(addr) => setVendedor({ ...vendedor, ...addr })}
+                    onAddressChange={(addr) => setVendedor((prev) => mesclarEnderecoCep(prev, addr))}
                     label="CEP"
                   />
                 </div>
@@ -2331,7 +2349,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                   <CEPSearch
                     cep={comprador.cep}
                     onCEPChange={(val) => setComprador({ ...comprador, cep: val })}
-                    onAddressChange={(addr) => setComprador({ ...comprador, ...addr })}
+                    onAddressChange={(addr) => setComprador((prev) => mesclarEnderecoCep(prev, addr))}
                     label="CEP"
                   />
                 </div>

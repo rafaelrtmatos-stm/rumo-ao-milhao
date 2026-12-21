@@ -19825,6 +19825,14 @@ const VendasSection = ({
       ...(data.numeroParcelas || data.quantidadeParcelas ? { quantidadeParcelas: Number(data.numeroParcelas || data.quantidadeParcelas) } : {}),
       ...(dataVencimento ? { dataVencimento } : {}),
     }));
+
+    // Cadastro com CEP mas sem cidade/UF (o formato fixo não traz
+    // esses campos): resolve pelo CEP pra o formulário não abrir
+    // com cidade/UF vazios à toa (pedido do Rafael, 21/12/2026).
+    const cepSemCidade = String(data.cep || "").replace(/\D/g, "");
+    if (cepSemCidade.length === 8 && (!data.cidade || !data.estado)) {
+      buscarCEP(cepSemCidade);
+    }
   };
 
   const runExtraction = async (text: string) => {
@@ -20043,6 +20051,13 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       // Vendedor travado no usuário logado: extração de foto/documento nunca sobrescreve
       vendedor: vendedorLogado && !editingEntry ? prev.vendedor : (data.vendedor || prev.vendedor),
     }));
+
+    // Documento com CEP mas sem cidade/UF: resolve pelo CEP
+    // (mesma regra do cadastro colado — cidade/UF derivam do CEP).
+    const cepDocSemCidade = String(data.cep || "").replace(/\D/g, "");
+    if (cepDocSemCidade.length === 8 && (!data.cidade || !data.estado)) {
+      buscarCEP(cepDocSemCidade);
+    }
   };
 
   const handleExtractFromFiles = async () => {
@@ -20103,21 +20118,36 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     developments,
   ]);
 
+  // Último CEP consultado no ViaCEP: descarta resposta atrasada
+  // quando o CEP muda enquanto a consulta está no ar.
+  const cepConsultaRef = useRef("");
+
+  // Cidade/UF do comprador derivam do CEP (pedido do Rafael,
+  // 21/12/2026): ao completar o CEP, a consulta preenche cidade e
+  // estado automaticamente. Logradouro/bairro só preenchem se
+  // estiverem vazios — NUNCA sobrescrevem o que foi digitado ou
+  // veio do cadastro colado. CEP inválido/sem internet: silêncio.
   const buscarCEP = async (cep: string) => {
     const cleanCEP = cep.replace(/\D/g, "");
     if (cleanCEP.length !== 8) return;
+    cepConsultaRef.current = cleanCEP;
     try {
       const response = await fetch(
         `https://viacep.com.br/ws/${cleanCEP}/json/`,
       );
       const data = await response.json();
+      if (cepConsultaRef.current !== cleanCEP) return;
       if (!data.erro) {
         setClientData((prev) => ({
           ...prev,
-          endereco: data.logradouro,
-          bairro: data.bairro,
-          cidade: data.localidade,
-          estado: data.uf,
+          cidade: data.localidade || prev.cidade,
+          estado: data.uf || prev.estado,
+          endereco: prev.endereco?.trim()
+            ? prev.endereco
+            : data.logradouro || prev.endereco,
+          bairro: prev.bairro?.trim()
+            ? prev.bairro
+            : data.bairro || prev.bairro,
         }));
       }
     } catch (error) {}
@@ -30125,10 +30155,15 @@ const ProprietariosSection = ({
       if (!data.erro) {
         setForm((prev) => ({
           ...prev,
-          endereco: data.logradouro || prev.endereco,
-          bairro: data.bairro || prev.bairro,
+          // Cidade/UF derivam do CEP; logradouro/bairro só se vazios
           cidade: data.localidade || prev.cidade,
           estado: data.uf || prev.estado,
+          endereco: prev.endereco?.trim()
+            ? prev.endereco
+            : data.logradouro || prev.endereco,
+          bairro: prev.bairro?.trim()
+            ? prev.bairro
+            : data.bairro || prev.bairro,
         }));
       }
     } catch {}

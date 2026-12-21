@@ -173,8 +173,11 @@ export const ClientRegistrationPage: React.FC = () => {
   };
 
   const handleCepSearchData = (data: { endereco: string; bairro: string; cidade: string; uf: string }) => {
-    if (data.endereco) setEndereco(data.endereco);
-    if (data.bairro) setBairro(data.bairro);
+    // Cidade/UF derivam do CEP: sempre seguem a consulta.
+    // Logradouro/bairro só preenchem se estiverem vazios — nunca
+    // sobrescrevem o que a pessoa já digitou (regra do Rafael, 21/12/2026).
+    if (data.endereco && !endereco.trim()) setEndereco(data.endereco);
+    if (data.bairro && !bairro.trim()) setBairro(data.bairro);
     if (data.cidade) setCidade(data.cidade);
     if (data.uf) setUf(data.uf);
   };
