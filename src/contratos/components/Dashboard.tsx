@@ -6,7 +6,6 @@ import {
   getExclusivityStatus,
 } from '../utils/contractGenerators';
 import { renderContractDocumentPdf } from '../utils/renderContractFromDocx';
-import { ehErroDePlaceholders } from '../utils/placeholderGuard';
 import { buildPdfFileName } from '../utils/pdfFileName';
 import { startSimulatedPdfProgress } from '../utils/pdfProgressSimulator';
 import { fetchSignatures } from '../utils/contractsRepository';
@@ -452,10 +451,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Erro ao gerar PDF:', err);
-      // Trava de placeholders: mostrar quais campos faltam preencher.
-      if (ehErroDePlaceholders(err)) {
-        alert((err as Error).message);
-      }
     } finally {
       cancelarProgresso();
       setDownloadingPdfId(null);
@@ -490,10 +485,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
       await new Promise((r) => setTimeout(r, 300));
     } catch (err) {
       console.error('Erro ao gerar Word:', err);
-      // Trava de placeholders: mostrar quais campos faltam preencher.
-      if (ehErroDePlaceholders(err)) {
-        alert((err as Error).message);
-      }
     } finally {
       cancelarProgresso();
       setDownloadingDocxId(null);
@@ -1657,9 +1648,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     }`}
                   />
 
-                  <div className={`p-3.5 sm:p-4 lg:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 ${selectionMode ? 'pointer-events-none' : ''}`}>
+                  {/* CORREÇÃO 21/12/2026 (PC): no desktop a fileira NÃO pode
+                      espremer o Bloco 1 — Partes+Valor (399px) e Ações (488px)
+                      são shrink-0 e somam ~919px com os gaps; embutido no Rumo
+                      (menu lateral de 288px), a fileira tem ~796-956px nas
+                      janelas de 1280-1440px e o flex-1 min-w-0 do Bloco 1
+                      colapsava pra 0px, com selos/título quebrando letra por
+                      letra na vertical. Agora a fileira quebra de linha
+                      (lg:flex-wrap), o Bloco 1 tem largura mínima real
+                      (lg:min-w-[320px]) e as Ações vão pra linha de baixo
+                      alinhadas à direita (lg:ml-auto). No celular (flex-col)
+                      e em telas bem largas (tudo cabe numa fileira) o layout
+                      fica idêntico ao original. */}
+                  <div className={`p-3.5 sm:p-4 lg:p-5 flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-3.5 sm:gap-4 ${selectionMode ? 'pointer-events-none' : ''}`}>
                     {/* Bloco 1: Informações do Contrato (Badges, Título, Identificador, Data) */}
-                    <div className="space-y-2 flex-1 min-w-0">
+                    <div className="space-y-2 flex-1 min-w-0 lg:min-w-[320px]">
                       {/* Badges e Identificadores */}
                       <div className="flex items-center gap-2 flex-wrap">
                         {selectionMode && (
@@ -1719,7 +1722,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
 
                     {/* Bloco 3: Barra de Ações (Todos os Ícones 100% Visíveis Sem Rolagem Lateral) */}
-                    <div className="contract-actions flex items-center gap-1.5 pt-2.5 lg:pt-0 border-t lg:border-t-0 border-slate-100 justify-end flex-wrap lg:flex-nowrap shrink-0">
+                    <div className="contract-actions flex items-center gap-1.5 pt-2.5 lg:pt-0 border-t lg:border-t-0 border-slate-100 justify-end flex-wrap lg:flex-nowrap shrink-0 lg:ml-auto">
                       {/* 1. Botão Ver / Visualizar */}
                       <button
                         onClick={() => onSelectContract(contract)}
