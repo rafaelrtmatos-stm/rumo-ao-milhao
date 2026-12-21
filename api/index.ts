@@ -144,28 +144,81 @@ const GEMINI_KEY =
   process.env.GEMINI_API_KEY ||
   process.env.GOOGLE_API_KEY ||
   process.env.AI_INTEGRATIONS_GEMINI_API_KEY;
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_KEY}`;
 
-// Lê a resposta da API do Gemini SEM repassar o status dela ao cliente.
-// Se a API externa recusar (ex.: 401/403 por chave inválida, 429, 5xx), o
-// problema é do serviço de leitura (IA) — nunca da autenticação do app.
-// Repassar o status cru já fez um erro de chave parecer "Erro 401" de login
-// no Cadastro por Conversa. Aqui: registra o detalhe no log do servidor e
-// devolve 502 com mensagem clara. Retorna null quando já respondeu o erro.
-async function lerRespostaGemini(response: Response, rota: string, res: any): Promise<any | null> {
-  const raw = await response.text().catch(() => "");
-  if (!response.ok) {
-    console.error(`[gemini] ${rota}: API externa respondeu HTTP ${response.status}: ${raw.slice(0, 300)}`);
+// Modelos tentados, em ordem. O gemini-2.0-flash foi DESLIGADO pelo Google
+// em 01/06/2026: toda chamada a ele volta 404 "model is no longer
+// available" — era esse o "serviço indisponível" da leitura de foto/
+// documento (a chave estava certa; o modelo é que não existia mais). O
+// primeiro da fila é o substituto recomendado pelo Google na página de
+// depreciações; se um modelo sair do ar de novo (404), a chamada tenta o
+// próximo automaticamente. GEMINI_MODEL no ambiente, se existir, entra na
+// frente da fila.
+const GEMINI_MODELOS: string[] = Array.from(
+  new Set(
+    [
+      process.env.GEMINI_MODEL,
+      "gemini-3.6-flash",
+      "gemini-3.5-flash",
+      "gemini-flash-latest",
+    ].filter(Boolean) as string[]
+  )
+);
+
+function geminiUrl(modelo: string): string {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${GEMINI_KEY}`;
+}
+
+// Chama o Gemini SEM repassar o status da API externa ao cliente. Se a API
+// recusar (ex.: 401/403 por chave inválida, 429, 5xx), o problema é do
+// serviço de leitura (IA) — nunca da autenticação do app. Repassar o
+// status cru já fez um erro de chave parecer "Erro 401" de login no
+// Cadastro por Conversa. Aqui: registra o detalhe no log do servidor e
+// devolve 502 com mensagem clara. Retorna o JSON da resposta, ou null
+// quando já respondeu o erro.
+async function chamarGemini(body: any, rota: string, res: any): Promise<any | null> {
+  if (!GEMINI_KEY) {
+    console.error(`[gemini] ${rota}: nenhuma chave configurada (GEMINI_API_KEY/GOOGLE_API_KEY ausentes no ambiente)`);
     res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
     return null;
   }
-  try {
-    return JSON.parse(raw || "{}");
-  } catch {
-    console.error(`[gemini] ${rota}: resposta 200 sem JSON válido: ${raw.slice(0, 200)}`);
-    res.status(502).json({ error: "O serviço de leitura (IA) devolveu uma resposta inválida. Tente novamente." });
+  for (let i = 0; i < GEMINI_MODELOS.length; i++) {
+    const modelo = GEMINI_MODELOS[i];
+    let response: Response;
+    try {
+      response = await fetch(geminiUrl(modelo), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (e: any) {
+      console.error(`[gemini] ${rota}: falha de rede chamando o modelo ${modelo}: ${e?.message || e}`);
+      res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
+      return null;
+    }
+    const raw = await response.text().catch(() => "");
+    if (response.ok) {
+      try {
+        return JSON.parse(raw || "{}");
+      } catch {
+        console.error(`[gemini] ${rota}: resposta 200 sem JSON válido (${modelo}): ${raw.slice(0, 200)}`);
+        res.status(502).json({ error: "O serviço de leitura (IA) devolveu uma resposta inválida. Tente novamente." });
+        return null;
+      }
+    }
+    // 404 = modelo inexistente/aposentado: tenta o próximo da fila.
+    if (response.status === 404 && i < GEMINI_MODELOS.length - 1) {
+      console.error(`[gemini] ${rota}: modelo ${modelo} indisponível (HTTP 404) — tentando o próximo da fila`);
+      continue;
+    }
+    console.error(`[gemini] ${rota}: API externa respondeu HTTP ${response.status} (${modelo}): ${raw.slice(0, 300)}`);
+    if (response.status === 429) {
+      res.status(502).json({ error: "O serviço de leitura (IA) está com muitas solicitações no momento. Aguarde alguns instantes e tente novamente." });
+    } else {
+      res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
+    }
     return null;
   }
+  return null;
 }
 
 // --- Transcrição de áudio (Groq / Whisper) ---
@@ -1110,14 +1163,9 @@ app.post("/api/recibo/proximo-numero", isAuthenticated, async (_req: any, res) =
 app.post("/api/gemini/extract-sale", isAuthenticated, async (req, res) => {
   try {
     const { rawText } = req.body;
-    const response = await fetch(GEMINI_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const data = await chamarGemini({
         contents: [{ role: "user", parts: [{ text: `Extraia os dados do texto abaixo e responda SOMENTE em JSON puro, sem markdown, sem explicações, no formato: {"nomeComprador":"","cpf":"","rg":"","nascimento":"YYYY-MM-DD ou vazio","estadoCivil":"","profissao":"","nacionalidade":"","endereco":"","numero":"","bairro":"","cidade":"","estado":"","cep":"","telefone1":"","telefone2":"","numeroLote":"","quadra":"","valorLote":null,"valorEntrada":null,"quantidadeParcelas":null,"valorParcela":null,"dataVencimento":"YYYY-MM-DD ou vazio","vendedor":""}. IMPORTANTE: nascimento e dataVencimento devem estar no formato YYYY-MM-DD. Campos não encontrados retorne "" ou null.\n\nTexto:\n${rawText}` }] }],
-      }),
-    });
-    const data = await lerRespostaGemini(response, "extract-sale", res);
+      }, "extract-sale", res);
     if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {
@@ -1129,14 +1177,9 @@ app.post("/api/gemini/smart-paste", isAuthenticated, async (req, res) => {
   try {
     const { rawText } = req.body;
     if (!rawText?.trim()) return res.status(400).json({ error: "Texto vazio." });
-    const response = await fetch(GEMINI_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const data = await chamarGemini({
         contents: [{ role: "user", parts: [{ text: `Extraia os dados do texto abaixo e retorne APENAS um JSON válido, sem markdown, sem explicação.\n\nTexto:\n${rawText}\n\nRetorne exatamente neste formato:\n{"nome":"","nacionalidade":"","rg":"","cpf":"","estadoCivil":"","profissao":"","nascimento":"YYYY-MM-DD","endereco":"","numero":"","bairro":"","cidade":"","estado":"","cep":"","telefone1":"","telefone2":"","lote":"","quadra":"","empreendimento":"","valorTotal":0,"entrada":0,"numeroParcelas":0,"valorParcela":0,"diaVencimento":""}` }] }],
-      }),
-    });
-    const data = await lerRespostaGemini(response, "smart-paste", res);
+      }, "smart-paste", res);
     if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {
@@ -1151,12 +1194,7 @@ app.post("/api/gemini/extract-files", isAuthenticated, async (req, res) => {
       return res.status(400).json({ error: "Nenhum arquivo enviado" });
     const parts: any[] = files.map((f: any) => ({ inlineData: { mimeType: f.mimeType, data: f.base64 } }));
     parts.push({ text: `Extraia os dados dos documentos e responda SOMENTE em JSON puro, sem markdown, no formato: {"nomeComprador":"","cpf":"","rg":"","nascimento":"YYYY-MM-DD ou vazio","estadoCivil":"","profissao":"","nacionalidade":"","endereco":"","numero":"","bairro":"","cidade":"","estado":"","cep":"","telefone1":"","telefone2":"","numeroLote":"","quadra":"","valorLote":null,"valorEntrada":null,"quantidadeParcelas":null,"valorParcela":null,"dataVencimento":"YYYY-MM-DD ou vazio","vendedor":""}. Campos não encontrados: "" ou null.` });
-    const response = await fetch(GEMINI_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts }] }),
-    });
-    const data = await lerRespostaGemini(response, "extract-files", res);
+    const data = await chamarGemini({ contents: [{ role: "user", parts }] }, "extract-files", res);
     if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {
@@ -1189,17 +1227,12 @@ app.post("/api/transcrever-audio", isAuthenticated, async (req, res) => {
 app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
   try {
     const { base64Data, mimeType } = req.body;
-    const response = await fetch(GEMINI_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const data = await chamarGemini({
         contents: [{ role: "user", parts: [
           { inlineData: { mimeType, data: base64Data } },
           { text: `Analise este mapa de loteamento e extraia as informações de lotes, quadras e ruas. Retorne APENAS JSON puro (sem markdown): {"lotes":[{"quadra":"A","lote":"01","rua":"Nome da Rua"}],"totalLotes":0,"ruasEncontradas":["Rua 1"]}` },
         ]}],
-      }),
-    });
-    const data = await lerRespostaGemini(response, "analyze-map", res);
+      }, "analyze-map", res);
     if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {

@@ -10,6 +10,12 @@ async function apiFetch(path: string, body: object): Promise<any> {
     method: 'POST',
     body: JSON.stringify(body),
   });
+  if (res.status === 413) {
+    // A Vercel recusa o corpo antes de a função rodar (limite de 4,5 MB) e
+    // a resposta nem é o JSON do app — sem este ramo, o usuário via um
+    // genérico "Erro 413". Mensagem própria: é tamanho, não "indisponível".
+    throw new Error('O arquivo ficou muito grande pra enviar. Tente uma foto mais leve.');
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err?.error || err?.message || `Erro ${res.status}`);
@@ -118,6 +124,47 @@ function extractLocallyFromText(rawText: string) {
   return { nomeComprador, cpf, rg, nascimento, cep, estadoCivil, telefone1, telefone2, endereco, numero, bairro, cidade, estado, numeroLote, quadra, empreendimentoNome, valorEntrada, valorParcela, quantidadeParcelas, valorLote, dataVencimento, vendedor, nacionalidade, profissao };
 }
 
+// Prepara o arquivo pra envio à leitura (IA). Foto de celular sai com
+// 3–6 MB e o base64 infla ~33%: sem reduzir, o corpo passava do limite da
+// Vercel (4,5 MB) e a leitura morria antes de chegar no servidor. Foto
+// grande é reduzida pro lado maior de 1600px em JPEG 0,85 — documento
+// continua legível e o envio fica bem abaixo do limite. Se qualquer passo
+// falhar (ou a redução não valer a pena), vai o arquivo original. Arquivo
+// que não é imagem (ex.: PDF) vai como está.
+async function arquivoParaBase64(file: File): Promise<{ base64: string; mimeType: string }> {
+  const lerComoBase64 = (blob: Blob, mimeType: string) =>
+    new Promise<{ base64: string; mimeType: string }>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ base64: (reader.result as string).split(',')[1], mimeType });
+      reader.readAsDataURL(blob);
+    });
+  if (!file.type.startsWith('image/')) return lerComoBase64(file, file.type);
+  try {
+    const bmp = await createImageBitmap(file);
+    const maior = Math.max(bmp.width, bmp.height);
+    if (maior <= 1600) {
+      bmp.close?.();
+      return lerComoBase64(file, file.type);
+    }
+    const escala = 1600 / maior;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bmp.width * escala);
+    canvas.height = Math.round(bmp.height * escala);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bmp.close?.();
+      return lerComoBase64(file, file.type);
+    }
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close?.();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+    if (!blob || blob.size >= file.size) return lerComoBase64(file, file.type);
+    return lerComoBase64(blob, 'image/jpeg');
+  } catch {
+    return lerComoBase64(file, file.type);
+  }
+}
+
 export const geminiService = {
 
   async analyzeMap(file: File) {
@@ -137,14 +184,7 @@ export const geminiService = {
   },
 
   async extractFromFiles(files: File[]) {
-    const fileData = await Promise.all(files.map(async (file) => {
-      const base64 = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve((reader.result as string).split(',')[1]);
-        reader.readAsDataURL(file);
-      });
-      return { base64, mimeType: file.type };
-    }));
+    const fileData = await Promise.all(files.map((file) => arquivoParaBase64(file)));
     const result = await apiFetch('/api/gemini/extract-files', { files: fileData });
     console.log('Gemini extract-files retornou:', result);
     if (!result || Object.keys(result).length === 0) {
