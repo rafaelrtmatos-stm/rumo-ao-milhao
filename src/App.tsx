@@ -8713,6 +8713,7 @@ const LotDashboard = ({
             onSelect={(p) => {
               if (p.raw) setSelectedPoint({ ...p.raw.ponto, venda: p.raw.venda });
             }}
+            fsChildren={selectedPoint ? renderSelectedPointModal() : null}
           />
         </div>
       );
@@ -11387,7 +11388,7 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                 ? "indisponivel"
                 : (lotInfo?.status === "reservado" || pontoDoMapa?.status === "reservado")
                 ? "reservado"
-                : (lotInfo?.status === "indisponivel" || pontoDoMapa?.status === "indisponivel")
+                : (lotInfo?.status === "indisponivel" || pontoDoMapa?.status === "indisponivel" || lotInfo?.status === "vendido" || pontoDoMapa?.status === "vendido")
                 ? "indisponivel"
                 : "disponivel";
               todosLotes.push({ quadra:q, lote:l, status, venda, lotInfo });
@@ -16541,14 +16542,28 @@ const EmpreendimentosSection = ({
           })();
 
           return (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
+          <div
+            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md"
+            style={{
+              // SAFE-AREA: o respiro do contêiner nunca é menor que a área
+              // segura do aparelho — no iPhone o max-h-[92vh] antigo era
+              // calculado sobre a viewport MAIOR (vh ignora barra de
+              // endereço/notch) e a folha subia pra baixo da barra de
+              // status/Dynamic Island, com título, X e abas inalcançáveis
+              // ("a tela de cima sobe muito, não consigo clicar").
+              paddingTop: "max(1rem, env(safe-area-inset-top))",
+              paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+              paddingLeft: "max(1rem, env(safe-area-inset-left))",
+              paddingRight: "max(1rem, env(safe-area-inset-right))",
+            }}
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
               className={`bg-white w-full ${
                 lotRegTab === "precos" ? "max-w-5xl" : "max-w-lg"
-              } rounded-[28px] shadow-2xl flex flex-col overflow-hidden max-h-[92vh] transition-all duration-200`}
+              } rounded-[28px] shadow-2xl flex flex-col overflow-hidden max-h-full transition-all duration-200`}
             >
               {/* Header */}
               <div className="p-5 sm:p-6 border-b border-slate-100 flex justify-between items-center">
@@ -16911,9 +16926,17 @@ const EmpreendimentosSection = ({
                     normalizeLotKeyPart(p.lote) === normalizeLotKeyPart(lote)
                   );
                   const venda = findVendaAtivaDoLote(sales, lotRegDev.id, quadra, lote);
+                  // SINCRONIA COM O MAPA: lote marcado "vendido" direto no mapa
+                  // (mapaPontos) ou no lotesInfo — sem venda cadastrada — é
+                  // VENDIDO na lista também. Antes esta derivação só olhava
+                  // "indisponivel"/"reservado" e todo lote vendido no mapa
+                  // caía em "disponivel" (Paes: 206 vermelhos no mapa e a
+                  // lista inteira "Disponível"). Comprador continua vindo só
+                  // de venda real (venda acima) — nunca do status do mapa.
+                  const isVendidoMapa = !venda && (info.status === "vendido" || pontoNoMapa?.status === "vendido");
                   const isIndisponivel = venda ? false : (info.status === "indisponivel" || pontoNoMapa?.status === "indisponivel");
                   const isReservado = venda ? false : (info.status === "reservado" || pontoNoMapa?.status === "reservado");
-                  const status = venda ? "vendido" : isReservado ? "reservado" : isIndisponivel ? "indisponivel" : "disponivel";
+                  const status = venda || isVendidoMapa ? "vendido" : isReservado ? "reservado" : isIndisponivel ? "indisponivel" : "disponivel";
                   return {
                     key,
                     quadra,
@@ -16923,6 +16946,7 @@ const EmpreendimentosSection = ({
                     venda,
                     status,
                     isIndisponivel,
+                    isVendidoMapa,
                     isReservado,
                     temDesistente: !!(info as any).desistente,
                     temBolinha: !!pontoNoMapa,
@@ -17023,7 +17047,7 @@ const EmpreendimentosSection = ({
                             </thead>
                             <tbody>
                               {filteredLots.map((item) => {
-                                const { key, quadra, lote, info, venda, status, isIndisponivel, temDesistente, temBolinha } = item;
+                                const { key, quadra, lote, info, venda, status, isIndisponivel, isVendidoMapa, temDesistente, temBolinha } = item;
                                 return (
                                   <tr key={key} className={`border-t border-slate-50 transition-colors ${isIndisponivel ? "bg-slate-50/60" : "hover:bg-slate-50/50"}`}>
                                     <td className="px-2 py-2">
@@ -17187,7 +17211,7 @@ const EmpreendimentosSection = ({
                                         {!venda && (
                                           <button
                                             onClick={() => {
-                                              const novoStatus = isIndisponivel ? "disponivel" : "indisponivel";
+                                              const novoStatus = isIndisponivel || isVendidoMapa ? "disponivel" : "indisponivel";
                                               const newInfo = { ...(info as any), status: novoStatus };
                                               onUpdateLotesInfo(lotRegDev.id, { [key]: newInfo });
                                               const nextPontos = ((lotRegDev as any).mapaPontos || []).map((p: any) => {
@@ -17204,10 +17228,10 @@ const EmpreendimentosSection = ({
                                               setLotRegDev(updatedDev);
                                               onSave(updatedDev);
                                             }}
-                                            className={`p-1.5 rounded-lg transition-colors ${isIndisponivel ? "hover:bg-emerald-50 text-emerald-500" : "hover:bg-slate-100 text-slate-400"}`}
-                                            title={isIndisponivel ? "Marcar como disponível" : "Marcar como indisponível"}
+                                            className={`p-1.5 rounded-lg transition-colors ${isIndisponivel || isVendidoMapa ? "hover:bg-emerald-50 text-emerald-500" : "hover:bg-slate-100 text-slate-400"}`}
+                                            title={isIndisponivel || isVendidoMapa ? "Marcar como disponível" : "Marcar como indisponível"}
                                           >
-                                            {isIndisponivel ? <Check size={13} /> : <X size={13} />}
+                                            {isIndisponivel || isVendidoMapa ? <Check size={13} /> : <X size={13} />}
                                           </button>
                                         )}
                                         {/* Botão liberar lote vendido — mantém histórico simples */}
@@ -18923,12 +18947,20 @@ const EmpreendimentosSection = ({
       {/* Modal: Edição Rápida de Preço Manual do Lote */}
       <AnimatePresence>
         {quickPriceLot && lotRegDev && (
-          <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md">
+          <div
+            className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md"
+            style={{
+              paddingTop: "max(1rem, env(safe-area-inset-top))",
+              paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+              paddingLeft: "max(1rem, env(safe-area-inset-left))",
+              paddingRight: "max(1rem, env(safe-area-inset-right))",
+            }}
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white w-full max-w-md rounded-[24px] shadow-2xl flex flex-col overflow-hidden"
+              className="bg-white w-full max-w-md rounded-[24px] shadow-2xl flex flex-col overflow-hidden max-h-full overflow-y-auto"
             >
               {/* Header */}
               <div className="p-5 border-b border-slate-100 flex justify-between items-center bg-emerald-50/60">

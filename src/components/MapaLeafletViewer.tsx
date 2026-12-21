@@ -74,6 +74,14 @@ interface MapaLeafletViewerProps {
    *  papel (delegando para este viewer) — lá usa-se controles={false}
    *  para não duplicar a coluna de botões. */
   controles?: boolean;
+  /** Conteúdo exibido DENTRO da camada de tela cheia (ex.: a ficha do
+   *  lote tocado, com as ações de status). Precisa viver dentro do
+   *  contêiner do viewer: em tela cheia (nativa ou própria) tudo que
+   *  está fora dele fica invisível/inalcançável — a ficha renderizada
+   *  na árvore da página abre ATRÁS do mapa portado pro <body>
+   *  (z 9990 × contexto do modal do app z 100). Só é renderizado
+   *  enquanto a tela cheia está ativa. */
+  fsChildren?: React.ReactNode;
 }
 
 export default function MapaLeafletViewer({
@@ -93,6 +101,7 @@ export default function MapaLeafletViewer({
   foco,
   minAltura = 320,
   controles = true,
+  fsChildren,
 }: MapaLeafletViewerProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const elRef = useRef<HTMLDivElement>(null);
@@ -596,6 +605,12 @@ export default function MapaLeafletViewer({
           <p className="font-bold text-sm text-slate-700">Carregando mapa…</p>
         </div>
       )}
+
+      {/* Ficha do lote em tela cheia: renderizada DENTRO do contêiner do
+          viewer pra ficar visível e tocável nos dois modos de tela cheia
+          (nativa = só o elemento em FS aparece; própria = portal no
+          <body> acima da árvore do app). */}
+      {emFs && fsChildren}
     </div>
   );
 
