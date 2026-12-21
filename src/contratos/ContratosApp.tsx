@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { ContractData, ContractType } from './types/contract';
 import { EmbeddedNav } from './components/EmbeddedNav';
 import { Dashboard } from './components/Dashboard';
+import { PastaContratos } from './components/PastaContratos';
 import { ContractForm } from './components/ContractForm';
 import { ContractViewer } from './components/ContractViewer';
 import { DigitalSignatureFlowModal } from './components/DigitalSignatureFlowModal';
@@ -128,7 +129,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [currentView, setCurrentView] = useState<'dashboard' | 'form' | 'viewer'>('dashboard');
+  const [currentView, setCurrentView] = useState<'dashboard' | 'form' | 'viewer' | 'pasta'>('dashboard');
   const [selectedContract, setSelectedContract] = useState<ContractData | null>(null);
   const [formDefaultType, setFormDefaultType] = useState<ContractType>('venda_vista');
   
@@ -418,7 +419,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
             o Rumo já tem cabeçalho e menu próprios, então aqui dentro o
             módulo se comporta como uma aba nativa. */}
         <EmbeddedNav
-          currentView={currentView}
+          currentView={currentView === 'pasta' ? 'dashboard' : currentView}
           onNavigateDashboard={() => {
             setCurrentView('dashboard');
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -457,7 +458,28 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
             }}
             onOpenWordTemplates={() => setIsWordTemplateModalOpen(true)}
             onPasteCadastro={() => setIsColarCadastroOpen(true)}
+            onOpenPasta={() => {
+              setCurrentView('pasta');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             canDeleteContracts={hasPermission(profile, 'excluir_contratos')}
+            canViewFinanceiro={hasPermission(profile, 'ver_financeiro')}
+          />
+        )}
+
+        {/* PASTA DE CONTRATOS (21/12/2026): gerenciador interno por
+            cidade → empreendimento → contratos. Tocar num contrato
+            reusa o handleSelectContractToView (a mesma tela de
+            visualização do Painel, com ver/imprimir/baixar). */}
+        {!isLoading && !loadError && currentView === 'pasta' && (
+          <PastaContratos
+            contracts={contracts}
+            developments={developments || []}
+            onSelectContract={handleSelectContractToView}
+            onBack={() => {
+              setCurrentView('dashboard');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             canViewFinanceiro={hasPermission(profile, 'ver_financeiro')}
           />
         )}

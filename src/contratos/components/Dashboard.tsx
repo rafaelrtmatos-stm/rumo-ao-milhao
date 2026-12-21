@@ -57,7 +57,6 @@ import {
   CalendarRange,
   UserPlus,
   ClipboardPaste,
-  ExternalLink,
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -70,6 +69,9 @@ interface DashboardProps {
   // Contrato por Cadastro Colado (21/12/2026): abre o modal que
   // gera contrato AVULSO a partir do cadastro colado, sem venda.
   onPasteCadastro?: () => void;
+  // Pasta de Contratos (21/12/2026): abre a tela INTERNA da pasta
+  // (gerenciador do próprio sistema, por cidade e empreendimento).
+  onOpenPasta?: () => void;
   canDeleteContracts?: boolean;
   canViewFinanceiro?: boolean;
 }
@@ -365,6 +367,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onSignContractDirect,
   onOpenWordTemplates,
   onPasteCadastro,
+  onOpenPasta,
   canDeleteContracts = true,
   canViewFinanceiro = true,
 }) => {
@@ -910,40 +913,44 @@ export const Dashboard: React.FC<DashboardProps> = ({
         )}
       </section>
 
-      {/* 2.1 PASTA DE CONTRATOS NO DRIVE (21/12/2026): acesso à pasta do
-          Google Drive onde ficam guardados os PDFs dos contratos */}
-      <section>
-        <a
-          href="https://drive.google.com/drive/folders/1Fhl5z0NK5X8mZa7QHUAPVcfyHt1Zp8XJ"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-sky-700 via-blue-700 to-blue-800 text-white shadow-md shadow-blue-800/20 hover:shadow-lg hover:shadow-blue-800/30 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-blue-700"
-          title="Abrir a pasta de Contratos no Google Drive"
-        >
-          <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-            <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-white text-blue-700 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
-              <Folder className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-            </div>
-            <div className="min-w-0 text-left">
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
-                  Pasta de Contratos no Drive
-                </h2>
-                <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-blue-900 text-sky-200 text-[10px] font-bold border border-sky-400/40">
-                  Google Drive
-                </span>
+      {/* 2.1 PASTA DE CONTRATOS (21/12/2026): entrada da tela INTERNA da
+          pasta — gerenciador do próprio sistema, contratos separados
+          por cidade e empreendimento. Substitui o antigo cartão que
+          abria o Google Drive por fora: o Rafael pediu a pasta abrindo
+          normal dentro do sistema, sem marca de Google. */}
+      {onOpenPasta && (
+        <section>
+          <div
+            onClick={onOpenPasta}
+            className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-sky-700 via-blue-700 to-blue-800 text-white shadow-md shadow-blue-800/20 hover:shadow-lg hover:shadow-blue-800/30 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-blue-700"
+            role="button"
+            title="Abrir a Pasta de Contratos"
+          >
+            <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+              <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-white text-blue-700 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
+                <Folder className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
               </div>
-              <p className="text-sky-100 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
-                Abre a pasta no Google Drive onde ficam guardados os PDFs dos contratos
-              </p>
+              <div className="min-w-0 text-left">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
+                    Pasta de Contratos
+                  </h2>
+                  <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-blue-900 text-sky-200 text-[10px] font-bold border border-sky-400/40">
+                    Por cidade e empreendimento
+                  </span>
+                </div>
+                <p className="text-sky-100 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
+                  Todos os contratos organizados por cidade e empreendimento
+                </p>
+              </div>
+            </div>
+
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-blue-700 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
+              <ChevronRight className="w-5 h-5 stroke-[2.8]" />
             </div>
           </div>
-
-          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-blue-700 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
-            <ExternalLink className="w-5 h-5 stroke-[2.8]" />
-          </div>
-        </a>
-      </section>
+        </section>
+      )}
 
       {/* 3. RESUMO GERAL */}
       <section className="bg-white rounded-[1.75rem] p-5 sm:p-6 border border-slate-200 shadow-sm space-y-4 transition-all">
