@@ -158,7 +158,11 @@ const ContratosApp = React.lazy(() =>
   import("./contratos/ContratosApp").then((m) => ({ default: m.ContratosApp }))
 );
 import type { ContractData } from "./contratos/types/contract";
-import { buildContratoPrefillFromVenda } from "./contratos/utils/vendaPrefill";
+import {
+  buildContratoPrefillFromVenda,
+  buildContratoPrefillUnificado,
+  type OrigemLoteContrato,
+} from "./contratos/utils/vendaPrefill";
 import { ColarCadastroModal } from "./contratos/components/ColarCadastroModal";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
@@ -10609,7 +10613,9 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
             <div className="p-3 bg-slate-50 rounded-2xl text-xs text-slate-500 space-y-1">
               <p className="font-bold text-slate-600">Histórico</p>
               {ponto.historico.slice(-3).map((h: any, idx: number) => (
-                h.tipo === "alteracao_status" ? (
+                h.tipo === "contrato_gerado" ? (
+                  <p key={idx}>📄 Contrato gerado: <strong>{h.numeroContrato || "—"}</strong> ({h.tipoContrato === "venda_vista" ? "terreno à vista" : h.tipoContrato === "venda_parcelada" ? "terreno parcelado" : h.tipoContrato === "exclusividade" ? "exclusividade" : h.tipoContrato === "locacao" ? "aluguel" : h.tipoContrato || "contrato"}){h.clienteNome ? ` · ${h.clienteNome}` : ""}{h.usuario ? ` · por ${h.usuario}` : ""}{h.data ? ` · ${formatDateBR(h.data)}` : ""} — lote segue livre (contrato não marca venda)</p>
+                ) : h.tipo === "alteracao_status" ? (
                   <p key={idx}>Situação: {h.de === "disponivel" ? "Disponível" : h.de === "reservado" ? "Reservado" : "Indisponível"} → {h.para === "disponivel" ? "Disponível" : h.para === "reservado" ? "Reservado" : "Indisponível"}{h.usuario ? ` · por ${h.usuario}` : ""}{h.data ? ` · ${formatDateBR(h.data)}` : ""}</p>
                 ) : (
                   <p key={idx}>{h.clienteAnterior || h.clienteNome || "Cliente"} {h.dataVenda ? `comprou em ${formatDateBR(h.dataVenda)}` : "teve vínculo"}{h.dataLiberacao ? ` · liberado em ${formatDateBR(h.dataLiberacao)}` : ""}</p>
@@ -19523,6 +19529,7 @@ const VendasSection = ({
   sales = [],
   onSaveVenda,
   onGoToContracts,
+  onGerarContratoUnificado,
   onGoToContractsRecibo,
   initialSaleData,
   onSaveDev,
@@ -19539,6 +19546,10 @@ const VendasSection = ({
   sales?: Venda[];
   onSaveVenda: (v: Venda, c: Cliente) => Venda;
   onGoToContracts: (v: Venda) => void;
+  onGerarContratoUnificado?: (
+    prefill: ContractData,
+    origemLote: OrigemLoteContrato | null
+  ) => void;
   onGoToContractsRecibo?: (v: Venda) => void;
   initialSaleData?: Partial<Venda>;
   onSaveDev: (d: Empreendimento) => void;
@@ -19604,6 +19615,199 @@ const VendasSection = ({
   const [tipoVenda, setTipoVenda] = useState<'avista' | 'parcelado'>(
     initialSaleData?.quantidadeParcelas === 0 ? 'avista' : 'parcelado'
   );
+  // ==========================================================
+  // UNIFICAÇÃO VENDA × CONTRATO (Etapas 2 e 4, 21/12/2026):
+  // o MESMO cartão roda em dois modos. 'venda' = comportamento de
+  // sempre (registra a venda). 'contrato' = gera SÓ o contrato
+  // pela ponte com o módulo de Contratos — NUNCA chama o registro
+  // de venda e o lote fica 100% livre (sem reserva, sem virar
+  // vendido); o único rastro é a linha "Contrato gerado" no
+  // histórico do lote. Edição de venda existente é sempre 'venda'.
+  // ==========================================================
+  type TipoUnificadoUI =
+    | "terreno_vista"
+    | "terreno_parcelado"
+    | "objeto_vista"
+    | "objeto_parcelado"
+    | "exclusividade"
+    | "locacao";
+  const [modoFormulario, setModoFormulario] = useState<"venda" | "contrato">("venda");
+  const [tipoUnificado, setTipoUnificado] = useState<TipoUnificadoUI>("terreno_vista");
+  const modoContratoAtivo = modoFormulario === "contrato" && !editingEntry;
+  const ehObjetoUI = modoContratoAtivo && (tipoUnificado === "objeto_vista" || tipoUnificado === "objeto_parcelado");
+  const ehExclusividadeUI = modoContratoAtivo && tipoUnificado === "exclusividade";
+  const ehLocacaoUI = modoContratoAtivo && tipoUnificado === "locacao";
+  const ehTerrenoUI = !modoContratoAtivo || tipoUnificado === "terreno_vista" || tipoUnificado === "terreno_parcelado";
+  // Objeto (bem móvel) — espelha VehicleOrGoodsDetails do Contratos
+  const [bemData, setBemData] = useState({
+    tipoBem: "carro",
+    descricao: "",
+    marca: "",
+    modelo: "",
+    anoFabricacao: "",
+    anoModelo: "",
+    cor: "",
+    placa: "",
+    chassi: "",
+    renavam: "",
+    numeroSerie: "",
+    quilometragemOuUso: "",
+    estadoConservacao: "Bom",
+    acessoriosInclusos: "",
+    documentacaoSituacao: "",
+  });
+  // Exclusividade
+  const [exclData, setExclData] = useState({
+    finalidade: "venda" as "venda" | "locacao" | "ambos",
+    prazoValor: 6,
+    unidadePrazo: "meses" as "dias" | "meses",
+    percentualComissao: 5,
+    condicoesPagamento: "À vista ou parcelado",
+    valorLocacaoSugerido: 0,
+    comissaoLocacao: 100,
+  });
+  // Locação (aluguel)
+  const [locData, setLocData] = useState({
+    tipoImovel: "casa" as "casa" | "apartamento" | "galpao" | "sala_comercial" | "predio" | "terreno" | "outro",
+    finalidade: "residencial" as "residencial" | "comercial" | "industrial_galpao" | "temporada",
+    valorAluguel: 0,
+    diaVencimento: 10,
+    formaPagamento: "PIX",
+    prazoMeses: 12,
+    dataInicio: new Date().toISOString().split("T")[0],
+    garantiaTipo: "caucao" as "caucao" | "fiador" | "seguro_fianca" | "sem_garantia",
+    numeroMesesCaucao: 1,
+    indiceReajuste: "IGP-M",
+  });
+  // Imóvel avulso (exclusividade/locação fora de empreendimento)
+  const [imovelAvulso, setImovelAvulso] = useState({
+    endereco: "",
+    cidade: "",
+    uf: "",
+    areaTotalM2: 0,
+  });
+  // Etapa "Outra parte e Foro": recolhida e pré-preenchida no modo
+  // venda; aberta no modo contrato (default 1 do desenho aprovado).
+  const [outraParteNome, setOutraParteNome] = useState("");
+  const [foroCidade, setForoCidade] = useState("");
+  const [foroUf, setForoUf] = useState("");
+  const [outraParteAberta, setOutraParteAberta] = useState(false);
+
+  const trocarTipoUnificado = (t: TipoUnificadoUI) => {
+    setTipoUnificado(t);
+    if (t === "terreno_vista" || t === "objeto_vista") {
+      setTipoVenda("avista");
+      setSaleData((prev: any) => ({ ...prev, quantidadeParcelas: 0, valorParcela: 0, dataVencimento: "" }));
+    } else if (t === "terreno_parcelado" || t === "objeto_parcelado") {
+      setTipoVenda("parcelado");
+      setSaleData((prev: any) => ({ ...prev, quantidadeParcelas: prev.quantidadeParcelas || undefined, dataVencimento: prev.dataVencimento || defaultVencimento() }));
+    }
+  };
+
+  // Submit do MODO CONTRATO: monta o prefill pelo builder
+  // unificado e abre o módulo de Contratos. NÃO registra venda,
+  // NÃO mexe em lote — o contrato só nasce quando o usuário
+  // salvar dentro do módulo (e aí o histórico do lote é anotado).
+  const handleSubmitContrato = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onGerarContratoUnificado) {
+      alert("Gerar contrato por aqui ainda não está ligado neste aparelho.");
+      return;
+    }
+    if (!isOnline) {
+      alert("Você está offline. Gerar contrato precisa de internet — conecte e tente de novo. Nenhuma venda foi registrada.");
+      return;
+    }
+    const nomePrincipal = (clientData.nome || "").trim();
+    if (!nomePrincipal) {
+      alert(tipoUnificado === "locacao" ? "Preencha o nome do locatário (Cartão 1)." : tipoUnificado === "exclusividade" ? "Preencha o nome do contratante/proprietário (Cartão 1)." : "Preencha o nome do comprador (Cartão 1).");
+      return;
+    }
+    const ehTerreno = tipoUnificado === "terreno_vista" || tipoUnificado === "terreno_parcelado";
+    const ehObjeto = tipoUnificado === "objeto_vista" || tipoUnificado === "objeto_parcelado";
+    if (ehTerreno) {
+      if (!saleData.empreendimentoId || !(saleData.quadra || "").trim() || !(saleData.numeroLote || "").trim()) {
+        alert("No contrato de terreno, escolha o empreendimento e informe quadra e lote.");
+        return;
+      }
+      if (!((saleData.valorLote || 0) > 0)) {
+        alert("Informe o valor total do terreno.");
+        return;
+      }
+    }
+    if (ehObjeto) {
+      if (!(bemData.descricao || "").trim() && !(bemData.marca || "").trim() && !(bemData.modelo || "").trim()) {
+        alert("Descreva o objeto (descrição, marca ou modelo) pra gerar o contrato.");
+        return;
+      }
+      if (!((saleData.valorLote || 0) > 0)) {
+        alert("Informe o valor total do objeto.");
+        return;
+      }
+    }
+    if (tipoUnificado === "exclusividade") {
+      if (!(exclData.prazoValor > 0)) { alert("Informe o prazo da exclusividade."); return; }
+      if (exclData.finalidade !== "locacao" && !((saleData.valorLote || 0) > 0)) {
+        alert("Informe o valor do imóvel (preço de venda sugerido).");
+        return;
+      }
+      if (exclData.finalidade !== "locacao" && !(exclData.percentualComissao > 0)) {
+        alert("Informe o percentual de comissão da exclusividade.");
+        return;
+      }
+    }
+    if (tipoUnificado === "locacao") {
+      if (!(locData.valorAluguel > 0)) { alert("Informe o valor do aluguel."); return; }
+      if (!(locData.prazoMeses > 0)) { alert("Informe o prazo da locação (meses)."); return; }
+    }
+    const devSel = developments.find((d) => d.id === saleData.empreendimentoId) || null;
+    const clienteSintetico = {
+      ...clientData,
+      id: (clientData as any).id || `unificado-${Date.now()}`,
+      nome: nomePrincipal,
+    } as Cliente;
+    const outraParte = (outraParteNome || "").trim() || vendedorLogado;
+    const prefill = buildContratoPrefillUnificado({
+      tipo: tipoUnificado,
+      cliente: clienteSintetico,
+      comprador2: hasSecondBuyer && (ehTerreno || ehObjeto) ? (secondBuyerData as any) : null,
+      dev: devSel,
+      proprietarios: (appConfig as any)?.proprietarios || [],
+      outraParteNome: outraParte,
+      foroCidade,
+      foroUf,
+      quadra: saleData.quadra || "",
+      numeroLote: saleData.numeroLote || "",
+      rua: saleData.rua || "",
+      valorTotal: saleData.valorLote || 0,
+      valorEntrada: saleData.valorEntrada || 0,
+      quantidadeParcelas: saleData.quantidadeParcelas || 0,
+      valorParcela: saleData.valorParcela || 0,
+      dataVencimento: saleData.dataVencimento || "",
+      modoAvista: (saleData as any).modoAvista || "",
+      descricaoAvista: (saleData as any).descricaoAvista || "",
+      medidaFrente: (saleData as any).medidaFrente || "",
+      medidaFundos: (saleData as any).medidaFundos || "",
+      medidaLateralDir: (saleData as any).medidaLateralDir || "",
+      medidaLateralEsq: (saleData as any).medidaLateralEsq || "",
+      areaTotal: (saleData as any).areaTotal || "",
+      bem: ehObjeto ? ({ ...bemData } as any) : null,
+      imovelAvulso: tipoUnificado === "exclusividade" || tipoUnificado === "locacao" ? imovelAvulso : null,
+      exclusividade: tipoUnificado === "exclusividade" ? exclData : null,
+      locacao: tipoUnificado === "locacao" ? locData : null,
+    });
+    const temLoteIdentificado =
+      !!saleData.empreendimentoId && !!(saleData.quadra || "").trim() && !!(saleData.numeroLote || "").trim();
+    const origemLote: OrigemLoteContrato | null =
+      (ehTerreno || tipoUnificado === "exclusividade" || tipoUnificado === "locacao") && temLoteIdentificado
+        ? {
+            empreendimentoId: saleData.empreendimentoId as string,
+            quadra: (saleData.quadra || "").trim(),
+            numeroLote: (saleData.numeroLote || "").trim(),
+          }
+        : null;
+    onGerarContratoUnificado(prefill, origemLote);
+  };
   const vendasFormRef = useRef<HTMLFormElement>(null);
   const [showNovoDev, setShowNovoDev] = useState(false);
   const [novoDevData, setNovoDevData] = useState({ nome: "", comunidade: "", quadras: "", totalLotes: 0 });
@@ -21998,7 +22202,39 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         )}
       </AnimatePresence>
 
-      <form ref={vendasFormRef} onSubmit={handleSubmit} noValidate className="space-y-8">
+      <form ref={vendasFormRef} onSubmit={modoContratoAtivo ? handleSubmitContrato : handleSubmit} noValidate className="space-y-8">
+        {/* UNIFICAÇÃO (Etapa 2): seletor de MODO do cartão — Venda
+            (registra a venda, como sempre) × Contrato (gera SÓ o
+            contrato; nenhuma venda é registrada e o lote NÃO é
+            marcado como vendido). Some na edição de venda. */}
+        {!editingEntry && (
+          <div className="space-y-3">
+            <div className="flex rounded-2xl overflow-hidden border border-slate-200 w-fit text-sm font-black shadow-sm">
+              <button
+                type="button"
+                onClick={() => { setModoFormulario("venda"); setOutraParteAberta(false); }}
+                className={`px-6 py-3 transition-colors ${modoFormulario === "venda" ? "bg-primary-main text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}
+              >
+                🛒 Venda
+              </button>
+              <button
+                type="button"
+                onClick={() => { setModoFormulario("contrato"); setOutraParteAberta(true); }}
+                className={`px-6 py-3 transition-colors ${modoFormulario === "contrato" ? "bg-primary-main text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}
+              >
+                📄 Contrato
+              </button>
+            </div>
+            {modoContratoAtivo && (
+              <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-2xl p-4">
+                <AlertCircle size={18} className="text-amber-500 mt-0.5 shrink-0" />
+                <p className="text-xs text-amber-800 font-semibold leading-relaxed">
+                  <strong>Modo contrato:</strong> ao finalizar, abre o módulo de Contratos já preenchido e gera <strong>somente o contrato</strong> — <strong>nenhuma venda é registrada</strong> e o lote <strong>não</strong> é marcado como vendido nem reservado (fica só a anotação “Contrato gerado” no histórico do lote).
+                </p>
+              </div>
+            )}
+          </div>
+        )}
         {!isOnline && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-800 flex items-start gap-3">
             <AlertTriangle size={20} className="mt-0.5 shrink-0" />
@@ -22033,7 +22269,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="md:col-span-2 flex flex-col sm:flex-row gap-4">
               <div className="flex-1">
-                <label className="label">Nome Completo do Comprador</label>
+                <label className="label">{modoContratoAtivo && tipoUnificado === "locacao" ? "Nome Completo do Locatário" : modoContratoAtivo && tipoUnificado === "exclusividade" ? "Nome Completo do Contratante (proprietário)" : "Nome Completo do Comprador"}</label>
                 <div className="relative">
                   <input
                     required
@@ -22625,8 +22861,340 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
             </div>
           </div>
 
+          {/* UNIFICAÇÃO (Etapa 4): seletor COMPLETO do tipo — só no
+              modo contrato. No modo venda o seletor NÃO aparece: o
+              tipo fica travado em terreno (comportamento atual,
+              toggle À Vista/Parcelado mais abaixo). */}
+          {modoContratoAtivo && (
+            <div className="mb-6">
+              <label className="label">Tipo de contrato</label>
+              <div className="flex flex-wrap gap-2">
+                {([
+                  ["terreno_vista", "🌱 Terreno à Vista"],
+                  ["terreno_parcelado", "🌱 Terreno Parcelado"],
+                  ["objeto_vista", "🚗 Objeto à Vista"],
+                  ["objeto_parcelado", "🚗 Objeto Parcelado"],
+                  ["exclusividade", "⭐ Exclusividade"],
+                  ["locacao", "🔑 Aluguel"],
+                ] as [TipoUnificadoUI, string][]).map(([valor, rotulo]) => (
+                  <button
+                    key={valor}
+                    type="button"
+                    onClick={() => trocarTipoUnificado(valor)}
+                    className={`px-4 py-2.5 rounded-xl text-sm font-bold transition-all ${tipoUnificado === valor ? "bg-primary-main text-white shadow-lg shadow-primary-main/30" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
+                  >
+                    {rotulo}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            <div className="sm:col-span-2 space-y-4">
+            {/* UNIFICAÇÃO (Etapa 4) — bloco do OBJETO (bem móvel):
+                substitui empreendimento/quadra/lote no modo contrato
+                tipo objeto. Os valores financeiros seguem no bloco
+                financeiro ao lado (Valor Total/Entrada/Parcelas). */}
+            {ehObjetoUI && (
+              <div className="sm:col-span-2 lg:col-span-4 border border-slate-200 rounded-2xl p-4 bg-white space-y-3">
+                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Dados do objeto (bem móvel)</p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="label">Tipo de bem</label>
+                    <select className="input-field" value={bemData.tipoBem} onChange={(e) => setBemData({ ...bemData, tipoBem: e.target.value })}>
+                      <option value="carro">Carro</option>
+                      <option value="moto">Moto</option>
+                      <option value="caminhao">Caminhão</option>
+                      <option value="embarcacao">Embarcação</option>
+                      <option value="maquinario">Maquinário</option>
+                      <option value="eletronico">Eletrônico</option>
+                      <option value="veiculo">Veículo (outro)</option>
+                      <option value="outro">Outro</option>
+                    </select>
+                  </div>
+                  <div className="col-span-2 sm:col-span-3">
+                    <label className="label">Descrição do bem *</label>
+                    <input className="input-field" placeholder="Ex: Carro Gol 1.0 2015 completo" value={bemData.descricao} onChange={(e) => setBemData({ ...bemData, descricao: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Marca</label>
+                    <input className="input-field" value={bemData.marca} onChange={(e) => setBemData({ ...bemData, marca: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Modelo</label>
+                    <input className="input-field" value={bemData.modelo} onChange={(e) => setBemData({ ...bemData, modelo: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Ano fabricação</label>
+                    <input className="input-field" placeholder="2015" value={bemData.anoFabricacao} onChange={(e) => setBemData({ ...bemData, anoFabricacao: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Ano modelo</label>
+                    <input className="input-field" placeholder="2016" value={bemData.anoModelo} onChange={(e) => setBemData({ ...bemData, anoModelo: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Cor</label>
+                    <input className="input-field" value={bemData.cor} onChange={(e) => setBemData({ ...bemData, cor: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Placa</label>
+                    <input className="input-field" value={bemData.placa} onChange={(e) => setBemData({ ...bemData, placa: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Chassi</label>
+                    <input className="input-field" value={bemData.chassi} onChange={(e) => setBemData({ ...bemData, chassi: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Renavam</label>
+                    <input className="input-field" value={bemData.renavam} onChange={(e) => setBemData({ ...bemData, renavam: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Nº de série</label>
+                    <input className="input-field" value={bemData.numeroSerie} onChange={(e) => setBemData({ ...bemData, numeroSerie: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Km / uso</label>
+                    <input className="input-field" placeholder="Ex: 85000 km" value={bemData.quilometragemOuUso} onChange={(e) => setBemData({ ...bemData, quilometragemOuUso: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="label">Estado de conservação</label>
+                    <input className="input-field" value={bemData.estadoConservacao} onChange={(e) => setBemData({ ...bemData, estadoConservacao: e.target.value })} />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="label">Acessórios inclusos</label>
+                    <input className="input-field" value={bemData.acessoriosInclusos} onChange={(e) => setBemData({ ...bemData, acessoriosInclusos: e.target.value })} />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="label">Documentação</label>
+                    <input className="input-field" placeholder="Ex: CRLV em dia, sem débitos" value={bemData.documentacaoSituacao} onChange={(e) => setBemData({ ...bemData, documentacaoSituacao: e.target.value })} />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* UNIFICAÇÃO (Etapa 4) — bloco EXCLUSIVIDADE: imóvel
+                (avulso ou lote de empreendimento) + condições da
+                exclusividade. Valor do imóvel = campo Valor Total
+                do bloco financeiro. */}
+            {ehExclusividadeUI && (
+              <div className="sm:col-span-2 lg:col-span-4 border border-slate-200 rounded-2xl p-4 bg-white space-y-4">
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Imóvel da exclusividade</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="col-span-2">
+                      <label className="label">Endereço / localização do imóvel</label>
+                      <input className="input-field" placeholder="Rua, número, bairro" value={imovelAvulso.endereco} onChange={(e) => setImovelAvulso({ ...imovelAvulso, endereco: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="label">Cidade</label>
+                      <input className="input-field" value={imovelAvulso.cidade} onChange={(e) => setImovelAvulso({ ...imovelAvulso, cidade: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="label">UF</label>
+                      <input className="input-field" maxLength={2} value={imovelAvulso.uf} onChange={(e) => setImovelAvulso({ ...imovelAvulso, uf: e.target.value.toUpperCase() })} />
+                    </div>
+                    <div>
+                      <label className="label">Área total (m²)</label>
+                      <input type="number" className="input-field" value={imovelAvulso.areaTotalM2 || ""} onChange={(e) => setImovelAvulso({ ...imovelAvulso, areaTotalM2: Number(e.target.value) || 0 })} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+                    <div className="col-span-2">
+                      <label className="label">Vincular a um lote (opcional)</label>
+                      <select className="input-field" value={saleData.empreendimentoId || ""} onChange={(e) => setSaleData({ ...saleData, empreendimentoId: e.target.value })}>
+                        <option value="">Sem vínculo — imóvel avulso</option>
+                        {developments.map((d) => (
+                          <option key={d.id} value={d.id}>{d.nome}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="label">Quadra</label>
+                      <input className="input-field font-mono font-bold" value={saleData.quadra || ""} onChange={(e) => setSaleData({ ...saleData, quadra: e.target.value.toUpperCase() })} />
+                    </div>
+                    <div>
+                      <label className="label">Lote</label>
+                      <input className="input-field font-mono font-bold" value={saleData.numeroLote || ""} onChange={(e) => setSaleData({ ...saleData, numeroLote: e.target.value })} />
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-slate-400 font-bold mt-1">Com o vínculo preenchido, o contrato salvo entra no histórico do lote (sem marcar venda).</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Condições da exclusividade</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="label">Finalidade</label>
+                      <select className="input-field" value={exclData.finalidade} onChange={(e) => setExclData({ ...exclData, finalidade: e.target.value as any })}>
+                        <option value="venda">Venda</option>
+                        <option value="locacao">Locação</option>
+                        <option value="ambos">Venda e locação</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="label">Prazo *</label>
+                      <input type="number" className="input-field font-bold" value={exclData.prazoValor || ""} onChange={(e) => setExclData({ ...exclData, prazoValor: Number(e.target.value) || 0 })} />
+                    </div>
+                    <div>
+                      <label className="label">Unidade do prazo</label>
+                      <select className="input-field" value={exclData.unidadePrazo} onChange={(e) => setExclData({ ...exclData, unidadePrazo: e.target.value as any })}>
+                        <option value="meses">Meses</option>
+                        <option value="dias">Dias</option>
+                      </select>
+                    </div>
+                    {exclData.finalidade !== "locacao" && (
+                      <div>
+                        <label className="label">Comissão (%)*</label>
+                        <input type="number" step="0.01" className="input-field font-bold" value={exclData.percentualComissao || ""} onChange={(e) => setExclData({ ...exclData, percentualComissao: Number(e.target.value) || 0 })} />
+                      </div>
+                    )}
+                    {exclData.finalidade !== "locacao" && (
+                      <div className="col-span-2">
+                        <label className="label">Condições de pagamento</label>
+                        <input className="input-field" value={exclData.condicoesPagamento} onChange={(e) => setExclData({ ...exclData, condicoesPagamento: e.target.value })} />
+                      </div>
+                    )}
+                    {exclData.finalidade !== "venda" && (
+                      <div>
+                        <label className="label">Aluguel sugerido (R$)</label>
+                        <input type="number" step="0.01" className="input-field" value={exclData.valorLocacaoSugerido || ""} onChange={(e) => setExclData({ ...exclData, valorLocacaoSugerido: Number(e.target.value) || 0 })} />
+                      </div>
+                    )}
+                    {exclData.finalidade !== "venda" && (
+                      <div>
+                        <label className="label">Comissão da locação (%)</label>
+                        <input type="number" step="0.01" className="input-field" value={exclData.comissaoLocacao || ""} onChange={(e) => setExclData({ ...exclData, comissaoLocacao: Number(e.target.value) || 0 })} />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* UNIFICAÇÃO (Etapa 4) — bloco ALUGUEL (locação):
+                imóvel + condições da locação. */}
+            {ehLocacaoUI && (
+              <div className="sm:col-span-2 lg:col-span-4 border border-slate-200 rounded-2xl p-4 bg-white space-y-4">
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Imóvel do aluguel</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="col-span-2">
+                      <label className="label">Endereço / localização do imóvel</label>
+                      <input className="input-field" placeholder="Rua, número, bairro" value={imovelAvulso.endereco} onChange={(e) => setImovelAvulso({ ...imovelAvulso, endereco: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="label">Cidade</label>
+                      <input className="input-field" value={imovelAvulso.cidade} onChange={(e) => setImovelAvulso({ ...imovelAvulso, cidade: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="label">UF</label>
+                      <input className="input-field" maxLength={2} value={imovelAvulso.uf} onChange={(e) => setImovelAvulso({ ...imovelAvulso, uf: e.target.value.toUpperCase() })} />
+                    </div>
+                    <div>
+                      <label className="label">Área total (m²)</label>
+                      <input type="number" className="input-field" value={imovelAvulso.areaTotalM2 || ""} onChange={(e) => setImovelAvulso({ ...imovelAvulso, areaTotalM2: Number(e.target.value) || 0 })} />
+                    </div>
+                    <div>
+                      <label className="label">Tipo de imóvel</label>
+                      <select className="input-field" value={locData.tipoImovel} onChange={(e) => setLocData({ ...locData, tipoImovel: e.target.value as any })}>
+                        <option value="casa">Casa Residencial</option>
+                        <option value="apartamento">Apartamento</option>
+                        <option value="sala_comercial">Sala Comercial / Escritório</option>
+                        <option value="galpao">Galpão</option>
+                        <option value="predio">Prédio</option>
+                        <option value="terreno">Terreno</option>
+                        <option value="outro">Outro</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="label">Finalidade</label>
+                      <select className="input-field" value={locData.finalidade} onChange={(e) => setLocData({ ...locData, finalidade: e.target.value as any })}>
+                        <option value="residencial">Residencial</option>
+                        <option value="comercial">Comercial</option>
+                        <option value="industrial_galpao">Industrial / Galpão</option>
+                        <option value="temporada">Temporada</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+                    <div className="col-span-2">
+                      <label className="label">Vincular a um lote (opcional)</label>
+                      <select className="input-field" value={saleData.empreendimentoId || ""} onChange={(e) => setSaleData({ ...saleData, empreendimentoId: e.target.value })}>
+                        <option value="">Sem vínculo — imóvel avulso</option>
+                        {developments.map((d) => (
+                          <option key={d.id} value={d.id}>{d.nome}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="label">Quadra</label>
+                      <input className="input-field font-mono font-bold" value={saleData.quadra || ""} onChange={(e) => setSaleData({ ...saleData, quadra: e.target.value.toUpperCase() })} />
+                    </div>
+                    <div>
+                      <label className="label">Lote</label>
+                      <input className="input-field font-mono font-bold" value={saleData.numeroLote || ""} onChange={(e) => setSaleData({ ...saleData, numeroLote: e.target.value })} />
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-slate-400 font-bold mt-1">Com o vínculo preenchido, o contrato salvo entra no histórico do lote (sem marcar venda).</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Condições do aluguel</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="label">Valor do aluguel (R$) *</label>
+                      <input type="number" step="0.01" className="input-field font-bold" value={locData.valorAluguel || ""} onChange={(e) => setLocData({ ...locData, valorAluguel: Number(e.target.value) || 0 })} />
+                    </div>
+                    <div>
+                      <label className="label">Dia de vencimento</label>
+                      <input type="number" min={1} max={31} className="input-field" value={locData.diaVencimento || ""} onChange={(e) => setLocData({ ...locData, diaVencimento: Number(e.target.value) || 10 })} />
+                    </div>
+                    <div>
+                      <label className="label">Forma de pagamento</label>
+                      <select className="input-field" value={locData.formaPagamento} onChange={(e) => setLocData({ ...locData, formaPagamento: e.target.value })}>
+                        <option value="PIX">PIX</option>
+                        <option value="Boleto Bancário">Boleto Bancário</option>
+                        <option value="Transferência Bancária">Transferência Bancária</option>
+                        <option value="Dinheiro">Dinheiro</option>
+                        <option value="Depósito">Depósito</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="label">Prazo (meses) *</label>
+                      <input type="number" className="input-field font-bold" value={locData.prazoMeses || ""} onChange={(e) => setLocData({ ...locData, prazoMeses: Number(e.target.value) || 0 })} />
+                    </div>
+                    <div>
+                      <label className="label">Data de início</label>
+                      <input type="date" className="input-field" value={locData.dataInicio} onChange={(e) => setLocData({ ...locData, dataInicio: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="label">Garantia</label>
+                      <select className="input-field" value={locData.garantiaTipo} onChange={(e) => setLocData({ ...locData, garantiaTipo: e.target.value as any })}>
+                        <option value="caucao">Caução</option>
+                        <option value="fiador">Fiador</option>
+                        <option value="seguro_fianca">Seguro fiança</option>
+                        <option value="sem_garantia">Sem garantia</option>
+                      </select>
+                    </div>
+                    {locData.garantiaTipo === "caucao" && (
+                      <div>
+                        <label className="label">Meses de caução</label>
+                        <input type="number" min={1} max={3} className="input-field" value={locData.numeroMesesCaucao || ""} onChange={(e) => setLocData({ ...locData, numeroMesesCaucao: Number(e.target.value) || 1 })} />
+                      </div>
+                    )}
+                    <div>
+                      <label className="label">Índice de reajuste</label>
+                      <select className="input-field" value={locData.indiceReajuste} onChange={(e) => setLocData({ ...locData, indiceReajuste: e.target.value })}>
+                        <option value="IGP-M">IGP-M</option>
+                        <option value="IPCA">IPCA</option>
+                        <option value="INPC">INPC</option>
+                        <option value="Sem reajuste">Sem reajuste</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className={`sm:col-span-2 space-y-4 ${!ehTerrenoUI ? "hidden" : ""}`}>
               <div className="flex items-center justify-between">
                 <label className="label">Empreendimento Alvo</label>
                 <button
@@ -22780,19 +23348,19 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
               )}
             </div>
             {/* Quadras e Lotes — principal + adicionais */}
-            <div className="sm:col-span-2 space-y-2">
+            <div className={`sm:col-span-2 space-y-2 ${!ehTerrenoUI ? "hidden" : ""}`}>
               <div className="flex items-center justify-between mb-1">
                 <label className="label mb-0">Quadras e Lotes</label>
                 <div className="flex items-center gap-2">
                   {/* Toggle preços diferentes */}
                   <button type="button"
                     onClick={() => setPrecosDiferentes(p => !p)}
-                    className={`text-[10px] font-black px-2.5 py-1.5 rounded-xl border transition-all ${precosDiferentes ? 'bg-amber-50 border-amber-300 text-amber-700' : 'bg-slate-50 border-slate-200 text-slate-400 hover:border-slate-300'}`}>
+                    className={`text-[10px] font-black px-2.5 py-1.5 rounded-xl border transition-all ${modoContratoAtivo ? 'hidden' : ''} ${precosDiferentes ? 'bg-amber-50 border-amber-300 text-amber-700' : 'bg-slate-50 border-slate-200 text-slate-400 hover:border-slate-300'}`}>
                     💰 Preços por lote
                   </button>
                   <button type="button"
                     onClick={() => setLotesAdicionais(prev => [...prev, {quadra: '', lotes: ''}])}
-                    className="flex items-center gap-1 text-[11px] font-black text-white bg-primary-main px-3 py-1.5 rounded-xl hover:bg-primary-dark transition-all active:scale-95">
+                    className={`flex items-center gap-1 text-[11px] font-black text-white bg-primary-main px-3 py-1.5 rounded-xl hover:bg-primary-dark transition-all active:scale-95 ${modoContratoAtivo ? 'hidden' : ''}`}>
                     <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                     Quadra
                   </button>
@@ -22825,7 +23393,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   </div>
                 </div>
                 {/* Preços individuais por lote — principal */}
-                {precosDiferentes && saleData.numeroLote && (
+                {!modoContratoAtivo && precosDiferentes && saleData.numeroLote && (
                   <div className="pt-2 border-t border-slate-100 space-y-2">
                     <p className="text-[9px] font-black uppercase text-amber-600">💰 Preços individuais — Quadra {saleData.quadra}</p>
                     {saleData.numeroLote.split(',').map((l:string) => l.trim()).filter(Boolean).map((loteNum:string) => (
@@ -22857,8 +23425,8 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                 )}
               </div>
 
-              {/* Quadras/Lotes adicionais */}
-              {lotesAdicionais.map((lot, idx) => (
+              {/* Quadras/Lotes adicionais (só venda — contrato é de um lote só) */}
+              {!modoContratoAtivo && lotesAdicionais.map((lot, idx) => (
                 <div key={idx} className="border border-slate-200 rounded-2xl p-3 space-y-2 bg-white">
                   <div className="grid grid-cols-2 gap-2">
                     <div>
@@ -22913,8 +23481,9 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
               ))}
             </div>
 
-            {/* Aviso: lote já vendido */}
-            {(() => {
+            {/* Aviso: lote já vendido (só venda — no modo contrato o
+                lote vendido NÃO bloqueia: o contrato não marca venda) */}
+            {!modoContratoAtivo && (() => {
               if (!saleData.empreendimentoId || !saleData.quadra || !saleData.numeroLote) return null;
               const vendaExistente = sales.find(v =>
                 v.id !== editingEntry?.venda?.id &&
@@ -22943,11 +23512,11 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
               );
             })()}
 
-            <div className="space-y-6 lg:col-span-2">
+            <div className={`space-y-6 lg:col-span-2 ${ehLocacaoUI ? "hidden" : ""}`}>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                 <div>
                   <label className="label font-bold text-primary-main">
-                    Valor Total
+                    {ehExclusividadeUI ? "Valor do Imóvel (preço sugerido)" : ehObjetoUI ? "Valor Total do Objeto" : "Valor Total"}
                   </label>
                   <input
                     type="number"
@@ -22965,7 +23534,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   />
                 </div>
                 <div className="space-y-3">
-                  <div>
+                  <div className={modoContratoAtivo ? "hidden" : ""}>
                     <label className="label">Corretor(es) / Vendedor(es)</label>
                     {vendedorLogado && !editingEntry ? (
                       <div className="flex items-center gap-3 border border-emerald-200 bg-emerald-50 rounded-2xl px-3 py-2.5">
@@ -23025,8 +23594,9 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   </p>
                 </div>
 
-                {/* ── DOCUMENTOS DO CLIENTE (OPCIONAL) ── */}
-                {(() => {
+                {/* ── DOCUMENTOS DO CLIENTE (OPCIONAL) ── só venda:
+                    no modo contrato os arquivos não são enviados */}
+                {!modoContratoAtivo && (() => {
                   const docTipoVenda = (saleData as any).docTipoVenda as 'CNH'|'RG'|'' || '';
                   const docEtapaVenda = (saleData as any).docEtapaVenda as string || 'tipo';
                   const docFrenteVenda = (saleData as any).docFrenteVenda as File|null || null;
@@ -23116,7 +23686,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   );
                 })()}
 
-                <div id="section-pagamento" className={tipoVenda === 'avista' ? 'hidden' : ''}>
+                <div id="section-pagamento" className={(tipoVenda === 'avista' || ehExclusividadeUI) ? 'hidden' : ''}>
                   <label className="label">Entrada</label>
                   <input
                     type="number"
@@ -23133,8 +23703,10 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                     }}
                   />
                 </div>
-                {/* Toggle À Vista / Parcelado */}
-                <div className="sm:col-span-2">
+                {/* Toggle À Vista / Parcelado — no modo contrato o
+                    tipo já foi escolhido no seletor da Etapa 4 (e na
+                    exclusividade não há pagamento de compra) */}
+                <div className={`sm:col-span-2 ${ehExclusividadeUI ? 'hidden' : ''}`}>
                   <label className="label">Tipo de Pagamento</label>
                   <div className="flex rounded-xl overflow-hidden border border-slate-200 w-fit text-sm font-bold">
                     <button
@@ -23161,7 +23733,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                 </div>
 
                 {/* Modo de pagamento à vista */}
-                {tipoVenda === 'avista' && (
+                {tipoVenda === 'avista' && !ehExclusividadeUI && (
                   <div className="sm:col-span-2">
                     <label className="label">Modo de Pagamento</label>
                     <div className="flex flex-wrap gap-3">
@@ -23223,7 +23795,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   </div>
                 )}
 
-                {tipoVenda === 'parcelado' && (() => {
+                {tipoVenda === 'parcelado' && !ehExclusividadeUI && (() => {
                   const dev = developments.find((d) => d.id === saleData.empreendimentoId);
                   const tab = getTabelaPlanosEmpreendimento(dev?.nome);
                   if (!tab) return null;
@@ -23304,7 +23876,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   );
                 })()}
 
-                {tipoVenda === 'parcelado' && (<>
+                {tipoVenda === 'parcelado' && !ehExclusividadeUI && (<>
                 <div>
                   <label className="label">Quantidade de Parcelas</label>
                   <input
@@ -23344,7 +23916,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                {tipoVenda === 'parcelado' && (
+                {tipoVenda === 'parcelado' && !ehExclusividadeUI && (
                 <div>
                   <label className="label">Data de Vencimento</label>
                   <div className="relative">
@@ -23373,7 +23945,42 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
             </div>
 
             <div className="lg:col-span-2 flex flex-col gap-6">
-              <div className="bg-surface-card/60 backdrop-blur-sm p-8 rounded-3xl border border-border-subtle flex-1 flex flex-col justify-center shadow-inner">
+              {/* UNIFICAÇÃO: resumo do MODO CONTRATO (o resumo da
+                  venda, abaixo, fica escondido neste modo) */}
+              {modoContratoAtivo && (
+                <div className="bg-surface-card/60 backdrop-blur-sm p-8 rounded-3xl border border-border-subtle flex-1 flex flex-col justify-center shadow-inner">
+                  <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-[0.2em] mb-4 text-center">
+                    Resumo do Contrato
+                  </p>
+                  <div className="space-y-4">
+                    <div className="flex justify-between items-center border-b border-slate-50 pb-4">
+                      <span className="text-sm font-medium text-slate-500">Tipo</span>
+                      <span className="text-base font-display font-bold text-primary-main bg-primary-main/5 px-4 py-1.5 rounded-xl">
+                        {tipoUnificado === "terreno_vista" ? "Terreno à Vista" : tipoUnificado === "terreno_parcelado" ? "Terreno Parcelado" : tipoUnificado === "objeto_vista" ? "Objeto à Vista" : tipoUnificado === "objeto_parcelado" ? "Objeto Parcelado" : tipoUnificado === "exclusividade" ? "Exclusividade" : "Aluguel"}
+                      </span>
+                    </div>
+                    {ehLocacaoUI ? (
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm font-medium text-slate-500">Aluguel mensal</span>
+                        <p className="text-2xl font-display font-bold text-slate-700">
+                          {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(locData.valorAluguel || 0)}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm font-medium text-slate-500">{ehExclusividadeUI ? "Valor do imóvel" : "Valor total"}</span>
+                        <p className="text-2xl font-display font-bold text-slate-700">
+                          {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(saleData.valorLote || 0)}
+                        </p>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-400 font-semibold text-center">
+                      Nenhuma venda será registrada — só o contrato.
+                    </p>
+                  </div>
+                </div>
+              )}
+              <div className={`bg-surface-card/60 backdrop-blur-sm p-8 rounded-3xl border border-border-subtle flex-1 flex flex-col justify-center shadow-inner ${modoContratoAtivo ? "hidden" : ""}`}>
                 <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-[0.2em] mb-4 text-center">
                   Resumo da Negociação
                 </p>
@@ -23454,12 +24061,12 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                     type="submit"
                     className="flex-1 btn-primary shadow-lg shadow-primary-main/20 active:scale-95 transition-all"
                   >
-                    <ShoppingCart size={18} />
-                    <span>{!isOnline ? 'Salvar rascunho offline' : (editingEntry ? 'Salvar Alterações' : 'Finalizar Venda')}</span>
+                    {modoContratoAtivo ? <FileText size={18} /> : <ShoppingCart size={18} />}
+                    <span>{modoContratoAtivo ? 'Gerar Contrato' : (!isOnline ? 'Salvar rascunho offline' : (editingEntry ? 'Salvar Alterações' : 'Finalizar Venda'))}</span>
                   </button>
                 </div>
-                {/* Linha secundária: Rascunho + Restaurar */}
-                <div className="flex gap-2">
+                {/* Linha secundária: Rascunho + Restaurar (só venda) */}
+                <div className={`flex gap-2 ${modoContratoAtivo ? 'hidden' : ''}`}>
                   <button type="button"
                     onClick={() => {
                       localStorage.setItem('venda_rascunho', JSON.stringify({ clientData, saleData }));
@@ -23489,6 +24096,88 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
             </div>
           </div>
         </div>
+
+        {/* UNIFICAÇÃO — etapa "Outra parte e Foro" (default 1 do
+            desenho): no modo VENDA nasce RECOLHIDA e pré-preenchida
+            (outra parte = usuário logado; foro = cidade do
+            empreendimento/cliente) e NÃO tem efeito na venda; no
+            modo CONTRATO nasce ABERTA e alimenta o contrato
+            (vendedor/locador/contratado + foro). */}
+        {!editingEntry && (
+          <div className="bg-surface-card p-6 sm:p-8 rounded-3xl border border-border-subtle shadow-sm">
+            <button
+              type="button"
+              onClick={() => setOutraParteAberta((a) => !a)}
+              className="w-full flex items-center justify-between gap-3 text-left"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="p-2.5 bg-primary-main/10 rounded-xl text-primary-main shrink-0">
+                  <Users size={20} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block font-display font-bold text-slate-800">
+                    {tipoUnificado === "exclusividade" && modoContratoAtivo ? "Contratado e Foro" : tipoUnificado === "locacao" && modoContratoAtivo ? "Locador e Foro" : "Outra parte e Foro"}
+                  </span>
+                  <span className="block text-xs text-slate-400 font-semibold truncate">
+                    {modoContratoAtivo
+                      ? "Quem assina do outro lado e a cidade do foro do contrato"
+                      : `Outra parte: ${(outraParteNome || "").trim() || vendedorLogado || "usuário logado"} · Foro: ${(foroCidade || "").trim() || developments.find((d) => d.id === saleData.empreendimentoId)?.cidade || clientData.cidade || "Santarém"}/${(foroUf || "").trim() || developments.find((d) => d.id === saleData.empreendimentoId)?.estado || clientData.estado || "PA"}`}
+                  </span>
+                </span>
+              </span>
+              <span className="text-slate-400 font-black text-lg shrink-0">{outraParteAberta ? "−" : "+"}</span>
+            </button>
+            {outraParteAberta && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5">
+                <div className="sm:col-span-2">
+                  <label className="label">
+                    {tipoUnificado === "exclusividade" && modoContratoAtivo ? "Contratado (corretor)" : tipoUnificado === "locacao" && modoContratoAtivo ? "Locador (proprietário)" : "Outra parte (vendedor)"}
+                  </label>
+                  <input
+                    className="input-field"
+                    list="outra-parte-list"
+                    placeholder={vendedorLogado || "Nome da outra parte"}
+                    value={outraParteNome}
+                    onChange={(e) => setOutraParteNome(e.target.value)}
+                  />
+                  <datalist id="outra-parte-list">
+                    {vendedorLogado && <option value={vendedorLogado} />}
+                    {(((appConfig as any)?.proprietarios || []) as any[]).map((p: any) => (
+                      <option key={p.id || p.nome} value={p.nome} />
+                    ))}
+                  </datalist>
+                  <p className="text-[10px] text-slate-400 font-bold mt-1">
+                    Em branco = usuário logado ({vendedorLogado || "—"}). Se o nome casar com um proprietário cadastrado, os dados dele entram no contrato.
+                  </p>
+                </div>
+                <div>
+                  <label className="label">Cidade do foro</label>
+                  <input
+                    className="input-field"
+                    placeholder={developments.find((d) => d.id === saleData.empreendimentoId)?.cidade || clientData.cidade || "Cidade do foro"}
+                    value={foroCidade}
+                    onChange={(e) => setForoCidade(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="label">UF do foro</label>
+                  <input
+                    className="input-field"
+                    maxLength={2}
+                    placeholder={developments.find((d) => d.id === saleData.empreendimentoId)?.estado || clientData.estado || "UF"}
+                    value={foroUf}
+                    onChange={(e) => setForoUf(e.target.value.toUpperCase())}
+                  />
+                </div>
+                {modoContratoAtivo && (
+                  <p className="sm:col-span-2 text-[11px] text-slate-400 font-semibold">
+                    Estes dados vão para o contrato gerado. Na venda, esta etapa é só informativa.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </form>
     </div>
   );
@@ -31675,10 +32364,10 @@ const HistoricoExclusoesSection = ({
 // Gerar imagem PNG do cartão PIX para compartilhar
 async function gerarArtePixPng(params: {
   chavePix: string; nomeBeneficiario?: string; nomeFantasia?: string;
-  cnpj?: string; banco?: string;
+  cnpj?: string; banco?: string; agencia?: string; contaBancaria?: string; tipoConta?: string;
   qrDataUrl: string;
 }): Promise<string> {
-  const { chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrDataUrl } = params;
+  const { chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, agencia, contaBancaria, tipoConta, qrDataUrl } = params;
   const W = 600, H = 420;
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
@@ -31708,7 +32397,8 @@ async function gerarArtePixPng(params: {
   ctx.font = 'bold 16px system-ui';
   ctx.fillText(chavePix || '', 240, 132);
   if (banco) { ctx.fillStyle = '#ffffff99'; ctx.font = '13px system-ui'; ctx.fillText('🏦 ' + banco, 240, 160); }
-  // Agência/Conta NÃO entram na arte do Pix (pedido do Rafael, 21/12/2026): só a chave.
+  if (agencia) ctx.fillText('Agência: ' + agencia, 240, 180);
+  if (contaBancaria) ctx.fillText('Conta: ' + contaBancaria + (tipoConta ? ' (' + tipoConta + ')' : ''), 240, 200);
   // Rodapé branco
   ctx.fillStyle = '#1a4a1a';
   ctx.font = 'bold 14px system-ui';
@@ -31720,7 +32410,7 @@ async function gerarArtePixPng(params: {
 }
 
 // Componente PIX QR — usado no modal global do App
-function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantasia, razaoSocial, cnpj, banco, onClose }: any) {
+function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantasia, razaoSocial, cnpj, banco, agencia, contaBancaria, tipoConta, onClose }: any) {
   const [qrSrc, setQrSrc] = React.useState('');
   React.useEffect(() => {
     if (!chavePix) return;
@@ -31744,6 +32434,8 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
         {l:'CNPJ',v:cnpj},
         {l:'Chave PIX',v:chavePix},
         {l:'Banco',v:banco},
+        {l:'Agência',v:agencia},
+        {l:'Conta',v:contaBancaria?(contaBancaria+(tipoConta?' ('+tipoConta+')':'')):null},
       ].filter(i=>i.v).map(item=>(
           <div key={item.l} className="flex justify-between py-1.5 border-b border-slate-100">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">{item.l}</span>
@@ -31758,9 +32450,9 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
           Copiar chave
         </button>
         <button onClick={async () => {
-            const txt = [nomeFantasia?'🏢 '+nomeFantasia:'',razaoSocial?'Razão: '+razaoSocial:'',cnpj?'CNPJ: '+cnpj:'','💚 PIX: '+chavePix,banco?'Banco: '+banco:''].filter(Boolean).join(String.fromCharCode(10));
+            const txt = [nomeFantasia?'🏢 '+nomeFantasia:'',razaoSocial?'Razão: '+razaoSocial:'',cnpj?'CNPJ: '+cnpj:'','💚 PIX: '+chavePix,banco?'Banco: '+banco:'',agencia?'Ag: '+agencia:'',contaBancaria?'CC: '+contaBancaria+(tipoConta?' ('+tipoConta+')':''):''].filter(Boolean).join(String.fromCharCode(10));
             try {
-              const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrSrc });
+              const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, agencia, contaBancaria, tipoConta, qrSrc });
               if ((navigator as any).share) {
                 try {
                   const resp = await fetch(arte); const blob = await resp.blob();
@@ -31775,7 +32467,7 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
         </button>
         <button onClick={async () => {
           try {
-            const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrSrc });
+            const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, agencia, contaBancaria, tipoConta, qrSrc });
             if ((navigator as any).share && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
               const res = await fetch(arte);
               const blob = await res.blob();
@@ -32017,6 +32709,13 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // nada é salvo até o usuário confirmar lá dentro).
   const [contratoPrefill, setContratoPrefill] = useState<ContractData | null>(null);
   const [contratoPrefillNonce, setContratoPrefillNonce] = useState(0);
+  // UNIFICAÇÃO VENDA × CONTRATO (Etapas 2+4, 21/12/2026): lote de
+  // origem quando o prefill veio do cartão unificado da Nova Venda
+  // em MODO CONTRATO. Ao salvar o contrato no módulo, o App anota
+  // a linha "Contrato gerado" no histórico desse lote — o status
+  // do lote NÃO muda (ele fica 100% livre, sem reserva).
+  const [contratoPrefillOrigemLote, setContratoPrefillOrigemLote] =
+    useState<OrigemLoteContrato | null>(null);
   // Modal "Gerar Recibo" padrão no nível do App: qualquer entrada
   // "Gerar Recibo" (pós-venda, recibo avulso) abre o modal direto,
   // sem navegar para a seção de contratos.
@@ -32499,7 +33198,74 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     setContratoPrefill(
       buildContratoPrefillFromVenda(v, clientePrefill, devPrefill, config.proprietarios || [])
     );
+    setContratoPrefillOrigemLote(null);
     setContratoPrefillNonce((n) => n + 1);
+  };
+
+  // UNIFICAÇÃO VENDA × CONTRATO (Etapas 2+4, 21/12/2026): o cartão
+  // da Nova Venda em MODO CONTRATO monta o prefill (builder
+  // unificado em vendaPrefill.ts) e pede a abertura do módulo
+  // Contratos. NENHUMA venda é registrada neste caminho e o lote
+  // NÃO muda de status — a origem serve só pra anotação no
+  // histórico do lote quando o contrato for salvo lá dentro.
+  const handleGerarContratoUnificado = (
+    prefill: ContractData,
+    origemLote: OrigemLoteContrato | null
+  ) => {
+    setSection("contratos");
+    setContratoPrefill(prefill);
+    setContratoPrefillOrigemLote(origemLote);
+    setContratoPrefillNonce((n) => n + 1);
+  };
+
+  // UNIFICAÇÃO (Etapa 3 mínima): o módulo Contratos avisou que o
+  // contrato vindo do cartão unificado foi SALVO → anota a linha
+  // "Contrato gerado" no histórico do lote de origem e persiste os
+  // empreendimentos. O status do lote NÃO é tocado (segue livre).
+  // Sem ponto correspondente no mapa, não anota nada.
+  const handleContratoGeradoParaLote = (
+    contrato: ContractData,
+    origem: OrigemLoteContrato
+  ) => {
+    const devAlvo = developments.find((d) => d.id === origem.empreendimentoId);
+    if (!devAlvo?.mapaPontos?.length) return;
+    const chaveAlvo = getLotInfoKey(origem.quadra, origem.numeroLote);
+    let anotou = false;
+    const nomeUsuario =
+      (appUsers.find(
+        (u) =>
+          (userId && u.id === userId) || (userEmail && u.email === userEmail)
+      )?.profile?.nome ||
+        userEmail ||
+        ""
+      ).trim();
+    const novosPontos = devAlvo.mapaPontos.map((p: any) => {
+      if (getLotInfoKey(p.quadra, p.lote) !== chaveAlvo) return p;
+      anotou = true;
+      return {
+        ...p,
+        historico: [
+          ...((p.historico as any[]) || []),
+          {
+            tipo: "contrato_gerado",
+            numeroContrato: contrato.numeroContrato || "",
+            tipoContrato: contrato.tipo,
+            clienteNome:
+              contrato.tipo === "exclusividade"
+                ? contrato.vendedor?.nome || ""
+                : contrato.comprador?.nome || "",
+            usuario: nomeUsuario,
+            data: new Date().toISOString(),
+          },
+        ],
+      };
+    });
+    if (!anotou) return;
+    const novosDevs = developments.map((d) =>
+      d.id === devAlvo.id ? { ...d, mapaPontos: novosPontos } : d
+    );
+    setDevelopments(novosDevs);
+    dbService.saveEmpreendimentos(novosDevs);
   };
 
   // JUNÇÃO CONTRATOS (fase 2): clique numa venda (Dashboard
@@ -32516,6 +33282,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       setContratoPrefill(
         buildContratoPrefillFromVenda(v, clientePrefill, devPrefill, config.proprietarios || [])
       );
+      setContratoPrefillOrigemLote(null);
       setContratoPrefillNonce((n) => n + 1);
     }
   };
@@ -33028,6 +33795,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                         { label: 'Chave PIX', value: (config as any).chavePix },
                         { label: 'Beneficiário', value: (config as any).nomeBeneficiario },
                         { label: 'Banco', value: (config as any).banco },
+                        { label: 'Agência', value: (config as any).agencia },
+                        { label: 'Conta', value: (config as any).contaBancaria ? `${(config as any).contaBancaria}${(config as any).tipoConta ? ' (' + (config as any).tipoConta + ')' : ''}` : null },
                       ].filter(i => i.value).map(item => (
                         <div key={item.label} className="flex justify-between items-center py-1.5 border-b border-slate-100">
                           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">{item.label}</span>
@@ -33054,6 +33823,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                                 'Chave: ' + ((config as any).chavePix || ''),
                                 '',
                                 (config as any).banco ? '🏦 ' + (config as any).banco : '',
+                                (config as any).agencia ? 'Agência: ' + (config as any).agencia : '',
+                                (config as any).contaBancaria ? 'Conta: ' + (config as any).contaBancaria + ((config as any).tipoConta ? ' (' + (config as any).tipoConta + ')' : '') : '',
                               ].filter(Boolean).join(String.fromCharCode(10));
                               navigator.share({ title: 'Dados PIX', text: texto });
                             }}
@@ -33111,6 +33882,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             sales={sales}
             onSaveVenda={saveSale}
             onGoToContracts={handleGoToContracts}
+            onGerarContratoUnificado={handleGerarContratoUnificado}
             onGoToContractsRecibo={handleGoToContractsRecibo}
             initialSaleData={prefilledSale}
             onSaveDev={saveDev}
@@ -33154,6 +33926,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               prefillContract={contratoPrefill}
               prefillNonce={contratoPrefillNonce}
               onPrefillConsumed={() => setContratoPrefill(null)}
+              prefillOrigemLote={contratoPrefillOrigemLote}
+              onContratoGeradoParaLote={handleContratoGeradoParaLote}
               developments={developments}
               proprietarios={config.proprietarios || []}
             />
@@ -33593,7 +34367,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             </div>
             <div className="p-5 space-y-4">
               {(config as any).chavePix ? (
-                <PixQRBlock chavePix={(config as any).chavePix} nomeBeneficiario={(config as any).nomeBeneficiario} cidadeBeneficiario={(config as any).cidadeBeneficiario} nomeFantasia={(config as any).nomeFantasia} razaoSocial={(config as any).razaoSocial} cnpj={(config as any).cnpj} banco={(config as any).banco} />
+                <PixQRBlock chavePix={(config as any).chavePix} nomeBeneficiario={(config as any).nomeBeneficiario} cidadeBeneficiario={(config as any).cidadeBeneficiario} nomeFantasia={(config as any).nomeFantasia} razaoSocial={(config as any).razaoSocial} cnpj={(config as any).cnpj} banco={(config as any).banco} agencia={(config as any).agencia} contaBancaria={(config as any).contaBancaria} tipoConta={(config as any).tipoConta} />
               ) : (
                 <div className="text-center py-4 space-y-2">
                   <p className="text-slate-500 text-sm font-bold">Chave PIX não configurada</p>

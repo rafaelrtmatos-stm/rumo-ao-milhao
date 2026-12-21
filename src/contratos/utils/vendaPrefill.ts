@@ -13,7 +13,11 @@
 // ============================================================
 
 import type { Cliente, Empreendimento, Proprietario, Venda } from "../../types";
-import type { ContractData, PartyDetailedInfo } from "../types/contract";
+import type {
+  ContractData,
+  PartyDetailedInfo,
+  VehicleOrGoodsDetails,
+} from "../types/contract";
 import {
   limparCargoDoNome,
   sugerirEmpreendimentoPorNome,
@@ -539,4 +543,402 @@ export function buildContratoPrefillFromCadastro(
   }
 
   return prefill;
+}
+
+// ============================================================
+// UNIFICAÇÃO VENDA × CONTRATO (Etapas 2 e 4 — desenho aprovado
+// pelo Rafael em 21/12/2026): o MESMO cartão da Nova Venda, no
+// modo "contrato", monta o prefill do módulo de Contratos a
+// partir dos dados digitados — SEM registrar venda nenhuma e
+// SEM tocar no status do lote (o lote fica 100% livre; o único
+// rastro é a linha "Contrato gerado" no histórico do lote,
+// gravada pelo App quando o contrato é salvo no módulo).
+//
+// Tipos do seletor da etapa Negociação e Pagamento:
+//   terreno_vista / terreno_parcelado → venda_vista/parcelada (imovel)
+//   objeto_vista / objeto_parcelado   → venda_vista/parcelada (outros_bens)
+//   exclusividade                     → exclusividade (papéis INVERTIDOS:
+//                                       Cartão 1 = Contratante/proprietário,
+//                                       Outra parte = Contratado/corretor)
+//   locacao                           → locacao (Cartão 1 = Locatário,
+//                                       Outra parte = Locador)
+//
+// Terreno e Objeto reaproveitam buildContratoPrefillFromVenda
+// com venda/cliente SINTÉTICOS nunca persistidos (mesmo
+// precedente do Cadastro Colado). Exclusividade e Locação são
+// montados aqui, nos moldes que o ContractForm lê de
+// initialData (sub-objetos exclusividade/locacao + campos
+// achatados). NADA é salvo por esta função — o contrato só
+// nasce quando o usuário confere e salva dentro do Contratos.
+// ============================================================
+
+export type TipoUnificadoContrato =
+  | "terreno_vista"
+  | "terreno_parcelado"
+  | "objeto_vista"
+  | "objeto_parcelado"
+  | "exclusividade"
+  | "locacao";
+
+export interface OrigemLoteContrato {
+  empreendimentoId: string;
+  quadra: string;
+  numeroLote: string;
+}
+
+export interface ExclusividadeUnificadoInput {
+  finalidade: "venda" | "locacao" | "ambos";
+  prazoValor: number;
+  unidadePrazo: "dias" | "meses";
+  percentualComissao: number;
+  condicoesPagamento: string;
+  valorLocacaoSugerido: number;
+  comissaoLocacao: number;
+}
+
+export interface LocacaoUnificadoInput {
+  tipoImovel: "casa" | "apartamento" | "galpao" | "sala_comercial" | "predio" | "terreno" | "outro";
+  finalidade: "residencial" | "comercial" | "industrial_galpao" | "temporada";
+  valorAluguel: number;
+  diaVencimento: number;
+  formaPagamento: string;
+  prazoMeses: number;
+  dataInicio: string;
+  garantiaTipo: "caucao" | "fiador" | "seguro_fianca" | "sem_garantia";
+  numeroMesesCaucao: number;
+  indiceReajuste: string;
+}
+
+export interface UnificadoInput {
+  tipo: TipoUnificadoContrato;
+  /** Cliente sintético montado do Cartão 1 — NUNCA persistido. */
+  cliente: Cliente;
+  /** 2º comprador (só compra e venda terreno/objeto), se houver. */
+  comprador2?: Record<string, any> | null;
+  dev?: Empreendimento | null;
+  proprietarios?: Proprietario[];
+  /** Nome da "outra parte" (vendedor / locador / contratado). */
+  outraParteNome: string;
+  foroCidade?: string;
+  foroUf?: string;
+  quadra?: string;
+  numeroLote?: string;
+  rua?: string;
+  // Financeiro terreno/objeto (espelha o saleData do cartão)
+  valorTotal: number;
+  valorEntrada: number;
+  quantidadeParcelas: number;
+  valorParcela: number;
+  dataVencimento: string;
+  modoAvista?: string;
+  descricaoAvista?: string;
+  medidaFrente?: string;
+  medidaFundos?: string;
+  medidaLateralDir?: string;
+  medidaLateralEsq?: string;
+  areaTotal?: string;
+  // Objeto
+  bem?: VehicleOrGoodsDetails | null;
+  // Exclusividade / Locação: imóvel avulso (fora de empreendimento)
+  imovelAvulso?: {
+    endereco: string;
+    cidade: string;
+    uf: string;
+    areaTotalM2: number;
+  } | null;
+  exclusividade?: ExclusividadeUnificadoInput | null;
+  locacao?: LocacaoUnificadoInput | null;
+}
+
+/** Resolve uma parte pelo NOME contra os proprietários cadastrados
+ *  (mesma regra do resolveVendedor: casa por nome; sem casamento,
+ *  devolve só o nome — nunca inventa dado). */
+function resolvePartePorNome(
+  nome: string,
+  proprietarios: Proprietario[]
+): PartyDetailedInfo {
+  const alvo = (nome || "").trim().toLowerCase();
+  if (alvo) {
+    const match = proprietarios.find(
+      (p) => (p.nome || "").trim().toLowerCase() === alvo
+    );
+    if (match) return partyFromProprietario(match);
+  }
+  return { ...emptyParty, nome: (nome || "").trim() };
+}
+
+function aplicarForo(
+  prefill: ContractData & Record<string, any>,
+  foroCidade?: string,
+  foroUf?: string
+) {
+  const cidade = (foroCidade || "").trim();
+  const uf = (foroUf || "").trim().toUpperCase();
+  if (cidade) {
+    prefill.cidadeForo = cidade;
+    prefill.cidadeAssinatura = cidade;
+  }
+  if (uf) {
+    prefill.ufForo = uf;
+    prefill.ufAssinatura = uf;
+  }
+}
+
+export function buildContratoPrefillUnificado(
+  input: UnificadoInput
+): ContractData {
+  const proprietarios = input.proprietarios || [];
+  const hojeISO = new Date().toISOString();
+  const hoje = hojeISO.split("T")[0];
+  const dev = input.dev || undefined;
+
+  // ── Terreno / Objeto: delega ao builder da venda com uma
+  // venda sintética (nunca salva). O tipo (vista × parcelado)
+  // sai da quantidade de parcelas, como no builder original.
+  if (
+    input.tipo === "terreno_vista" ||
+    input.tipo === "terreno_parcelado" ||
+    input.tipo === "objeto_vista" ||
+    input.tipo === "objeto_parcelado"
+  ) {
+    const parcelado = input.tipo.endsWith("parcelado");
+    const objeto = input.tipo.startsWith("objeto");
+    const vendaSintetica = {
+      id: "",
+      clienteId: input.cliente.id || "",
+      clienteNome: input.cliente.nome || "",
+      empreendimentoId: objeto ? "" : dev?.id || "",
+      empreendimentoNome: objeto ? "" : dev?.nome || "",
+      quadra: objeto ? "" : input.quadra || "",
+      numeroLote: objeto ? "" : input.numeroLote || "",
+      rua: input.rua || "",
+      valorLote: input.valorTotal || 0,
+      valorEntrada: parcelado ? input.valorEntrada || 0 : 0,
+      quantidadeParcelas: parcelado ? input.quantidadeParcelas || 0 : 0,
+      valorParcela: parcelado ? input.valorParcela || 0 : 0,
+      dataVencimento: parcelado ? input.dataVencimento || "" : "",
+      dataVenda: hojeISO,
+      vendedor: input.outraParteNome || "",
+      vendedorId: "",
+      corretores: input.outraParteNome ? [input.outraParteNome] : [],
+      status: "pendente",
+      numeroContrato: "",
+      formaPagamento: parcelado ? "Parcelado" : input.modoAvista || "",
+      modoAvista: input.modoAvista || "",
+      descricaoAvista: input.descricaoAvista || "",
+      medidaFrente: input.medidaFrente || "",
+      medidaFundos: input.medidaFundos || "",
+      medidaLateralDir: input.medidaLateralDir || "",
+      medidaLateralEsq: input.medidaLateralEsq || "",
+      areaTotal: input.areaTotal || "",
+      comprador2: input.comprador2 || undefined,
+    } as unknown as Venda;
+
+    const prefill = buildContratoPrefillFromVenda(
+      vendaSintetica,
+      input.cliente,
+      objeto ? undefined : dev,
+      proprietarios
+    ) as ContractData & Record<string, any>;
+
+    // Outra parte digitada sem proprietário casado: garante o nome.
+    if ((input.outraParteNome || "").trim() && !prefill.vendedor?.nome) {
+      prefill.vendedor = {
+        ...emptyParty,
+        nome: (input.outraParteNome || "").trim(),
+      };
+    }
+
+    if (objeto && input.bem) {
+      prefill.subcategoria = "outros_bens";
+      prefill.bemOutros = { ...input.bem };
+      prefill.imovel = undefined;
+      const rotuloBem =
+        input.bem.descricao ||
+        [input.bem.marca, input.bem.modelo].filter(Boolean).join(" ") ||
+        input.bem.tipoBem ||
+        "Bem";
+      prefill.titulo = `Contrato de Compra e Venda - ${rotuloBem}`;
+    }
+
+    aplicarForo(prefill, input.foroCidade, input.foroUf);
+    return prefill;
+  }
+
+  const cidadeBase =
+    (input.foroCidade || "").trim() ||
+    dev?.cidade ||
+    input.imovelAvulso?.cidade ||
+    input.cliente.cidade ||
+    "Santarém";
+  const ufBase =
+    (input.foroUf || "").trim().toUpperCase() ||
+    dev?.estado ||
+    input.imovelAvulso?.uf ||
+    input.cliente.estado ||
+    "PA";
+
+  const imovelBase = {
+    nomeEmpreendimento: dev?.nome || "",
+    localizacaoImovel:
+      input.imovelAvulso?.endereco || dev?.endereco || dev?.comunidade || "",
+    cidadeImovel: input.imovelAvulso?.cidade || dev?.cidade || cidadeBase,
+    ufImovel: input.imovelAvulso?.uf || dev?.estado || ufBase,
+    numeroLote: input.numeroLote || "",
+    numeroQuadra: input.quadra || "",
+    enderecoLote: input.imovelAvulso?.endereco || "",
+    metragemFrente: "",
+    metragemLateralDireita: "",
+    metragemLateralEsquerda: "",
+    metragemFundos: "",
+    lados: [
+      { rotulo: "Frente", medida: "" },
+      { rotulo: "Lateral Direita", medida: "" },
+      { rotulo: "Lateral Esquerda", medida: "" },
+      { rotulo: "Fundos", medida: "" },
+    ],
+    areaTotalM2: input.imovelAvulso?.areaTotalM2
+      ? String(input.imovelAvulso.areaTotalM2)
+      : "",
+  };
+
+  // ── Exclusividade: Cartão 1 = CONTRATANTE (proprietário);
+  // Outra parte = CONTRATADO (corretor). No módulo, vendedor =
+  // contratante e comprador = contratado (papéis invertidos).
+  if (input.tipo === "exclusividade") {
+    const ex = input.exclusividade;
+    const finalidade = ex?.finalidade || "venda";
+    const prazo = ex?.prazoValor || 0;
+    const unidade = ex?.unidadePrazo || "meses";
+    const pct = ex?.percentualComissao || 0;
+    const contratante = partyFromCliente(input.cliente);
+    const contratado = resolvePartePorNome(
+      input.outraParteNome,
+      proprietarios
+    );
+    const tituloExcl =
+      finalidade === "locacao"
+        ? "Contrato de Exclusividade para Locação de Imóvel"
+        : finalidade === "ambos"
+          ? "Contrato de Exclusividade para Venda e Locação de Imóvel"
+          : "Contrato de Prestação de Serviços de Corretagem com Exclusividade";
+    const prefill: ContractData & Record<string, any> = {
+      id: "",
+      tipo: "exclusividade",
+      subcategoria: "imovel",
+      titulo: tituloExcl,
+      numeroContrato: "",
+      dataCriacao: hojeISO,
+      status: "rascunho",
+      assinaturas: [],
+      cidadeForo: cidadeBase,
+      ufForo: ufBase,
+      cidadeAssinatura: cidadeBase,
+      ufAssinatura: ufBase,
+      vendedor: contratante,
+      comprador: contratado,
+      imovel: imovelBase,
+      valorTotal: input.valorTotal || 0,
+      exclusividade: {
+        tipoExclusividade:
+          finalidade === "locacao"
+            ? "Locação de Imóvel"
+            : finalidade === "ambos"
+              ? "Venda e Locação"
+              : "Venda de Imóvel",
+        finalidade,
+        dataInicio: hoje,
+        dataTermino: addMonthsISO(
+          hoje,
+          unidade === "meses" ? prazo : 0
+        ),
+        prazoMesesOuDias: prazo,
+        unidadePrazo: unidade,
+        percentualComissao: finalidade !== "locacao" ? pct : 0,
+        valorComissaoEstimado:
+          finalidade !== "locacao"
+            ? Math.round(((input.valorTotal || 0) * pct) / 100 * 100) / 100
+            : 0,
+        valorLocacaoSugerido:
+          finalidade !== "venda" ? ex?.valorLocacaoSugerido || 0 : undefined,
+        comissaoLocacao:
+          finalidade !== "venda" && ex?.comissaoLocacao
+            ? String(ex.comissaoLocacao)
+            : undefined,
+        multaRescisaoOuQuebra: 10,
+        renovacaoAutomatica: false,
+        autorizaDivulgacaoPlacasRedes: true,
+        autorizaProspeccaoClientes: true,
+        condicoesPagamento:
+          finalidade !== "locacao"
+            ? ex?.condicoesPagamento || "À vista ou parcelado"
+            : "Locação mensal",
+      },
+      modalidadeAssinatura: "digital",
+      // Achatados que o ContractForm lê pra inicializar os estados
+      percentualComissao: finalidade !== "locacao" ? pct : 0,
+      prazoMesesOuDias: prazo,
+      unidadePrazo: unidade,
+      dataInicioExcl: hoje,
+    };
+    return prefill;
+  }
+
+  // ── Locação (aluguel): Cartão 1 = LOCATÁRIO (comprador no
+  // módulo); Outra parte = LOCADOR (vendedor no módulo).
+  const loc = input.locacao;
+  const valorAluguel = loc?.valorAluguel || 0;
+  const prazoMeses = loc?.prazoMeses || 12;
+  const dataInicio = loc?.dataInicio || hoje;
+  const locatario = partyFromCliente(input.cliente);
+  const locador = resolvePartePorNome(input.outraParteNome, proprietarios);
+  const prefillLoc: ContractData & Record<string, any> = {
+    id: "",
+    tipo: "locacao",
+    subcategoria: "imovel",
+    titulo: "Contrato de Locação de Imóvel",
+    numeroContrato: "",
+    dataCriacao: hojeISO,
+    status: "rascunho",
+    assinaturas: [],
+    cidadeForo: cidadeBase,
+    ufForo: ufBase,
+    cidadeAssinatura: cidadeBase,
+    ufAssinatura: ufBase,
+    vendedor: locador,
+    comprador: locatario,
+    imovel: imovelBase,
+    valorTotal: valorAluguel,
+    locacao: {
+      tipoImovel: loc?.tipoImovel || "casa",
+      finalidadeLocacao: loc?.finalidade || "residencial",
+      valorAluguel,
+      diaVencimento: loc?.diaVencimento || 10,
+      formaPagamento: loc?.formaPagamento || "PIX",
+      indiceReajuste: loc?.indiceReajuste || "IGP-M",
+      periodicidadeReajuste: "Anual",
+      prazoMeses,
+      dataInicio,
+      dataTermino: addMonthsISO(dataInicio, prazoMeses),
+      garantiaTipo: loc?.garantiaTipo || "caucao",
+      valorCaucao:
+        (loc?.garantiaTipo || "caucao") === "caucao"
+          ? valorAluguel * (loc?.numeroMesesCaucao || 1)
+          : undefined,
+      numeroMesesCaucao:
+        (loc?.garantiaTipo || "caucao") === "caucao"
+          ? loc?.numeroMesesCaucao || 1
+          : undefined,
+      multaAtrasoPercentual: 10,
+      jurosMoraMensalPercentual: 1,
+      multaRescisao:
+        "Equivalente a 3 (três) meses de aluguel, proporcional ao tempo restante do contrato.",
+      despesasLocatario:
+        "Água, energia elétrica, condomínio (se houver), IPTU proporcional e manutenção ordinária do imóvel.",
+      vistoriaInicialRealizada: true,
+      autorizaSublocacao: false,
+    },
+    modalidadeAssinatura: "digital",
+  };
+  return prefillLoc;
 }

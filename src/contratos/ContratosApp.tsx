@@ -15,6 +15,7 @@ import { TrashModal } from './components/TrashModal';
 import { SettingsPanel } from './components/SettingsPanel';
 import { RumoAuthProvider, useAuth, hasPermission, type RumoUserForContratos } from './utils/authContext';
 import { fetchContracts, saveContract, deleteContract, saveSignature } from './utils/contractsRepository';
+import type { OrigemLoteContrato } from './utils/vendaPrefill';
 import { SignatureLink } from './pages/SignatureLink';
 import { ValidatePage } from './pages/ValidatePage';
 import { ClientRegistrationPage } from './pages/ClientRegistrationPage';
@@ -42,6 +43,17 @@ export interface ContratosPrefillProps {
   prefillContract?: ContractData | null;
   prefillNonce?: number;
   onPrefillConsumed?: () => void;
+  // UNIFICAÇÃO VENDA × CONTRATO (Etapa 3 mínima, 21/12/2026): quando
+  // o prefill veio do cartão unificado da Nova Venda (modo contrato)
+  // com um lote identificado, o Rumo informa a origem; ao SALVAR o
+  // contrato vindo desse prefill, o MainApp avisa o Rumo pelo
+  // callback pra ele anotar a linha "Contrato gerado" no histórico
+  // do lote — SEM mudar o status do lote (ele fica 100% livre).
+  prefillOrigemLote?: OrigemLoteContrato | null;
+  onContratoGeradoParaLote?: (
+    contrato: ContractData,
+    origem: OrigemLoteContrato
+  ) => void;
   // CONTRATO POR CADASTRO COLADO (21/12/2026): o Rumo passa a
   // lista de empreendimentos cadastrados e os proprietários pra
   // o modal resolver o empreendimento do cadastro colado pro
@@ -75,13 +87,15 @@ function normalizarContrato(c: any): ContractData {
 }
 
 export function ContratosApp(props: RumoUserForContratos & ContratosPrefillProps) {
-  const { prefillContract, prefillNonce, onPrefillConsumed, developments, proprietarios, onIniciarVenda, ...rumoUser } = props;
+  const { prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, proprietarios, onIniciarVenda, ...rumoUser } = props;
   return (
     <RumoAuthProvider rumoUser={rumoUser}>
       <MainApp
         prefillContract={prefillContract}
         prefillNonce={prefillNonce}
         onPrefillConsumed={onPrefillConsumed}
+        prefillOrigemLote={prefillOrigemLote}
+        onContratoGeradoParaLote={onContratoGeradoParaLote}
         developments={developments}
         proprietarios={proprietarios}
         onIniciarVenda={onIniciarVenda}
@@ -128,7 +142,7 @@ export function ContratosPublicRoutes() {
   );
 }
 
-function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, developments, proprietarios, onIniciarVenda }: ContratosPrefillProps) {
+function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, proprietarios, onIniciarVenda }: ContratosPrefillProps) {
   const { profile, signOut } = useAuth();
   const [contracts, setContracts] = useState<ContractData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -149,6 +163,15 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
 
   // Modal do Contrato por Cadastro Colado (contrato avulso, sem venda)
   const [isColarCadastroOpen, setIsColarCadastroOpen] = useState(false);
+
+  // UNIFICAÇÃO (Etapa 3 mínima): lote de origem do prefill vindo do
+  // cartão unificado da Nova Venda (modo contrato). Fica pendente
+  // enquanto o formulário daquele prefill está aberto; ao SALVAR,
+  // o Rumo é avisado (onContratoGeradoParaLote) pra anotar a linha
+  // "Contrato gerado" no histórico do lote. Qualquer outra abertura
+  // de formulário/visualização limpa a pendência.
+  const [origemLotePendente, setOrigemLotePendente] =
+    useState<OrigemLoteContrato | null>(null);
 
   // Modal de assinatura rápida acionada diretamente pelo dashboard
   const [quickSignContract, setQuickSignContract] = useState<ContractData | null>(null);
@@ -188,6 +211,9 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
     setSelectedContract({ ...prefillContract, id: '', assinaturas: [] });
     setFormDefaultType(prefillContract.tipo);
     setFormEscolherTipo(false);
+    // Origem do lote (só no fluxo unificado da Nova Venda em modo
+    // contrato; nas demais pontes vem null e nada é anotado).
+    setOrigemLotePendente(prefillOrigemLote || null);
     setCurrentView('form');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     onPrefillConsumed?.();
@@ -206,6 +232,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
     }
     setIsColarCadastroOpen(false);
     setLoadError(null);
+    setOrigemLotePendente(null);
     setSelectedContract({ ...prefill, id: '', assinaturas: [] });
     setFormDefaultType(prefill.tipo);
     setFormEscolherTipo(false);
@@ -219,6 +246,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
       return;
     }
     setSelectedContract(null);
+    setOrigemLotePendente(null);
     setFormDefaultType(type || 'venda_vista');
     // Sem tipo vindo do painel = botão "Iniciar contrato" (Etapa 1 da
     // unificação): o tipo é escolhido DENTRO do formulário, na etapa
@@ -234,6 +262,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
       alert('Você não tem permissão para editar contratos. Fale com um administrador.');
       return;
     }
+    setOrigemLotePendente(null);
     // Regra de integridade: um contrato que já tem QUALQUER assinatura
     // (parcial ou total) nunca pode ser sobrescrito por uma edição - o
     // hash/selo gravado na assinatura foi calculado em cima do texto
@@ -278,6 +307,18 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
         return [persisted, ...prev];
       });
       setSelectedContract(persisted);
+      // UNIFICAÇÃO (Etapa 3 mínima): contrato salvo a partir do
+      // prefill do cartão unificado → avisa o Rumo pra anotar a
+      // linha "Contrato gerado" no histórico do lote de origem.
+      // O status do lote NÃO muda (ele segue livre).
+      if (origemLotePendente && onContratoGeradoParaLote) {
+        try {
+          onContratoGeradoParaLote(persisted, origemLotePendente);
+        } catch (e) {
+          console.error('Falha ao anotar contrato no histórico do lote', e);
+        }
+        setOrigemLotePendente(null);
+      }
       setCurrentView('viewer');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e: any) {
@@ -366,6 +407,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
   };
 
   const handleSelectContractToView = (contract: ContractData) => {
+    setOrigemLotePendente(null);
     setSelectedContract(contract);
     setCurrentView('viewer');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -510,6 +552,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
             onSave={handleSaveContractFromForm}
             onSaveDraft={handleSaveDraftFromForm}
             onCancel={() => {
+              setOrigemLotePendente(null);
               // selectedContract sem id acontece quando "Editar" criou uma
               // cópia (contrato original já assinado) e o usuário cancelou
               // antes de salvar - não há nada pra visualizar ainda, então
