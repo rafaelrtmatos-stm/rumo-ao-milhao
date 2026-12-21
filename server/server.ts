@@ -444,6 +444,19 @@ app.post("/api/admin/users", isAuthenticated, isAdminUser, async (req: any, res)
   }
 });
 
+// GET /api/vendedores — lista enxuta dos usuários/vendedores do
+// sistema pro select de vendedor do modal do recibo: qualquer
+// usuário LOGADO pode ler (só id/nome/creci — nenhum dado
+// sensível). O /api/admin/users continua restrito ao admin.
+app.get("/api/vendedores", isAuthenticated, async (_req: any, res) => {
+  try {
+    const rows = await localUsersService.listAll();
+    res.json(rows.map(r => ({ id: r.id, nome: (r.profile as any)?.nome || r.email, creci: (r.profile as any)?.creci || "" })));
+  } catch (e: any) {
+    res.status(500).json({ error: "Erro ao buscar vendedores." });
+  }
+});
+
 // GET /api/admin/users
 app.get("/api/admin/users", isAuthenticated, isAdminUser, async (_req, res) => {
   try {

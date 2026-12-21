@@ -19637,7 +19637,7 @@ ${isMararuOuBelaVista(vendaResumo.empreendimentoNome)
   ? (qtdParcelasResumo > 0 ? (valorParcelaResumo > 0 ? `PLANO: ${qtdParcelasResumo}x de ${brl(valorParcelaResumo)}` : `PLANO: ${qtdParcelasResumo}x`) : 'PAGAMENTO: À VISTA')
   : `QUANTIDADE DE PARCELAS: ${qtdParcelasResumo}x de ${brl(valorParcelaResumo)}`}
 DATA DE VENCIMENTO: ${diaVenc}
-VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || "")].filter(Boolean).map(v => v.toUpperCase()).join("/ ")}`;
+VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || "")].map(v => limparCargoDoNome(v)).filter(Boolean).map(v => v.toUpperCase()).join("/ ")}`;
 
     return summary;
   };
@@ -22926,6 +22926,23 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
 
 
 // ============================================================
+// limparCargoDoNome — tira o cargo do sistema grudado no fim do
+// nome salvo ("Rafael Matos (Administrador)" → "Rafael Matos").
+// O sufixo vem do cadastro do usuário e NÃO pode aparecer em
+// nenhuma saída pro cliente: é a MESMA limpeza que o recibo já
+// fazia no "Validado por" (v2, 21/12/2026), agora como função
+// ÚNICA de módulo, reutilizada pelo recibo e por TODOS os
+// resumos de cadastro (Cadastro por Conversa, Histórico de
+// Vendas e cópia da ContratosSection) — pedido do Rafael em
+// 21/12/2026, ao ver "VENDEDOR: RAFAEL MATOS (ADMINISTRADOR)"
+// no cadastro do Josué. Só exibição/geração: o dado salvo
+// nunca é alterado.
+// ============================================================
+function limparCargoDoNome(nome?: string): string {
+  return (nome || '').replace(/\s*\((administrador|admin|corretor|angariador[^)]*)\)\s*$/i, '').trim();
+}
+
+// ============================================================
 // buildResumoCadastroVenda — resumo no formato fixo do cadastro
 // a partir de uma venda JÁ SALVA e do cliente dela. É o mesmo
 // texto do buildResumoCadastro do Cadastro por Conversa (que usa
@@ -23014,7 +23031,7 @@ ${isMararuOuBelaVista(nomeEmpreendimento)
   ? (qtdParcelasResumo > 0 ? (valorParcelaResumo > 0 ? `PLANO: ${qtdParcelasResumo}x de ${brl(valorParcelaResumo)}` : `PLANO: ${qtdParcelasResumo}x`) : 'PAGAMENTO: À VISTA')
   : `QUANTIDADE DE PARCELAS: ${qtdParcelasResumo}x de ${brl(valorParcelaResumo)}`}
 DATA DE VENCIMENTO: ${diaVenc}
-VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || "")].filter(Boolean).map(v => v.toUpperCase()).join("/ ")}`;
+VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || "")].map(v => limparCargoDoNome(v)).filter(Boolean).map(v => v.toUpperCase()).join("/ ")}`;
 }
 
 // ============================================================
@@ -23423,7 +23440,17 @@ const ReciboModalPadrao = ({
   const [reciboObservacao, setReciboObservacao] = useState((venda as any).reciboObservacao || "");
   const [comCarimbo, setComCarimbo] = useState(Boolean((venda as any).reciboCarimboPago));
   const [reciboCidade, setReciboCidade] = useState((venda as any).reciboCidade || "");
-  const [reciboCorretor, setReciboCorretor] = useState((venda as any).reciboCorretor || "");
+  // Vendedor do recibo (21/12/2026): não é mais texto livre —
+  // é a LISTA SUSPENSA dos usuários/vendedores do sistema, pré-
+  // selecionada no usuário logado (ou no que já estava salvo
+  // nesta venda). O estado guarda o nome JÁ LIMPO de cargo
+  // (limparCargoDoNome) e é esse nome que sai na folha e fica
+  // persistido na venda (reciboCorretor), igual à forma de
+  // pagamento.
+  const [reciboCorretor, setReciboCorretor] = useState(() =>
+    limparCargoDoNome((venda as any).reciboCorretor || userProfile?.nome || (venda as any).vendedor || "")
+  );
+  const [vendedoresSistema, setVendedoresSistema] = useState<{ id: string; nome: string; creci?: string }[]>([]);
   const [reciboFormaPagamento, setReciboFormaPagamento] = useState((venda as any).reciboFormaPagamento || "Pix");
   const [numeroRecibo, setNumeroRecibo] = useState((venda as any).numeroRecibo || "");
   const [qrReciboUrl, setQrReciboUrl] = useState("");
@@ -23482,6 +23509,24 @@ const ReciboModalPadrao = ({
       } catch { /* recibo sai sem número, mas sai */ }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Lista de vendedores/usuários do sistema pro select do
+  // recibo (endpoint enxuto, só id/nome/creci). Falha de rede
+  // não trava o recibo: o select cai pras opções locais
+  // (usuário logado + vendedor da venda).
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      try {
+        const r = await authFetch('/api/vendedores');
+        if (r.ok) {
+          const j = await r.json();
+          if (vivo && Array.isArray(j)) setVendedoresSistema(j);
+        }
+      } catch { /* select usa as opções locais */ }
+    })();
+    return () => { vivo = false; };
   }, []);
 
   // QR Code do site do corretor, gerado localmente (pacote qrcode).
@@ -23596,11 +23641,39 @@ const ReciboModalPadrao = ({
   const fmtDataSantarem = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Santarem', day: '2-digit', month: '2-digit', year: 'numeric' });
   const fmtHoraSantarem = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Santarem', hour: '2-digit', minute: '2-digit' });
   const dataHoraRecibo = `${fmtDataSantarem.format(geradoEm)} às ${fmtHoraSantarem.format(geradoEm)}`;
-  // "Validado por": SÓ o nome do usuário + "Corretor de Imóveis" (modelo
-  // do Rafael, 21/12/2026) — o cargo do sistema ("(Administrador)" etc.)
-  // NUNCA aparece no recibo, mesmo se vier grudado no nome salvo.
-  const limparCargoDoNome = (n?: string) => (n || '').replace(/\s*\((administrador|admin|corretor|angariador[^)]*)\)\s*$/i, '').trim();
-  const validadoPorNome = limparCargoDoNome(userProfile?.nome || reciboCorretor || vendaAtual.vendedor || 'Rafael Tavares');
+  // Opções do select de vendedor: usuários do sistema (nomes já
+  // limpos de cargo) + garantias locais (usuário logado e o
+  // vendedor já salvo na venda), sem duplicar.
+  const opcoesVendedores = (() => {
+    const vistos = new Set<string>();
+    const lista: { valor: string; creci?: string }[] = [];
+    const add = (nome?: string, creci?: string) => {
+      const limpo = limparCargoDoNome(nome || '');
+      if (!limpo || vistos.has(limpo.toLowerCase())) return;
+      vistos.add(limpo.toLowerCase());
+      lista.push({ valor: limpo, creci: creci || undefined });
+    };
+    vendedoresSistema.forEach((u) => add(u.nome, u.creci));
+    add(userProfile?.nome, userProfile?.creci);
+    add((venda as any).reciboCorretor);
+    add(vendaAtual.vendedor);
+    return lista;
+  })();
+  const vendedorSelecionado = opcoesVendedores.find((o) => o.valor === reciboCorretor);
+  // "Validado por": o nome ESCOLHIDO no select + "Corretor de
+  // Imóveis" (modelo do Rafael, 21/12/2026) — o cargo do sistema
+  // ("(Administrador)" etc.) NUNCA aparece no recibo, mesmo se
+  // vier grudado no nome salvo (limparCargoDoNome, função única
+  // de módulo compartilhada com os resumos de cadastro).
+  const validadoPorNome = limparCargoDoNome(reciboCorretor || userProfile?.nome || vendaAtual.vendedor || 'Rafael Tavares');
+  // Linha do corretor no topo da folha: segue o vendedor
+  // escolhido (nome + CRECI do perfil dele). Sem CRECI no perfil
+  // de outro vendedor, a linha do CRECI some em vez de mostrar o
+  // número de outra pessoa; pro usuário logado vale o CRECI do
+  // perfil ou o padrão do Rafael (13919).
+  const nomeCabecalhoRecibo = validadoPorNome || 'Rafael Tavares';
+  const ehUsuarioLogado = reciboCorretor !== '' && reciboCorretor === limparCargoDoNome(userProfile?.nome || '');
+  const creciCabecalhoRecibo = vendedorSelecionado?.creci || (ehUsuarioLogado ? (userProfile?.creci || '13919') : '');
   // Logo do recibo: a do próprio usuário (perfil), senão o padrão RT
   // preto sem fundo.
   const logoRecibo = userProfile?.logoUrl || LOGO_RT_DATA_URL;
@@ -23664,15 +23737,21 @@ const ReciboModalPadrao = ({
                 )}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-3">
                   <div>
-                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Corretor</label>
-                    <input className="input-field text-sm"
-                      placeholder="Nome do corretor"
+                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Vendedor</label>
+                    <select className="input-field text-sm"
                       value={reciboCorretor}
                       onChange={e => {
                         const val = e.target.value;
                         setReciboCorretor(val);
                         persistir({ reciboCorretor: val });
-                      }}/>
+                      }}>
+                      {opcoesVendedores.map(o => (
+                        <option key={o.valor} value={o.valor}>{o.valor}</option>
+                      ))}
+                      {reciboCorretor && !opcoesVendedores.some(o => o.valor === reciboCorretor) && (
+                        <option value={reciboCorretor}>{reciboCorretor}</option>
+                      )}
+                    </select>
                   </div>
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Forma de pagamento</label>
@@ -23780,9 +23859,11 @@ const ReciboModalPadrao = ({
                       <img src={logoRecibo} alt="Logo" style={{width:'88px',height:'88px',display:'block'}} />
                       <div style={{width:'2px',height:'78px',background:'#d9d9d9',margin:'0 22px',flexShrink:0}} />
                       <div>
-                        <p style={{fontSize:'31px',fontWeight:800,color:'#111111',lineHeight:1.1}}>Rafael Tavares</p>
+                        <p style={{fontSize:'31px',fontWeight:800,color:'#111111',lineHeight:1.1}}>{nomeCabecalhoRecibo}</p>
                         <p style={{fontSize:'20px',color:'#3d3d3d',marginTop:'3px'}}>Corretor de Imóveis</p>
-                        <p style={{fontSize:'18px',color:'#3d3d3d',marginTop:'2px'}}>CRECI: 13919</p>
+                        {creciCabecalhoRecibo && (
+                          <p style={{fontSize:'18px',color:'#3d3d3d',marginTop:'2px'}}>CRECI: {creciCabecalhoRecibo}</p>
+                        )}
                       </div>
                       <div style={{marginLeft:'auto',flexShrink:0}}>
                         <SeloCheckVerde size={92} />
@@ -25169,7 +25250,7 @@ const ContratosSection = ({
       .map((p) => fmtPhone(p as string));
     const phoneLabel = `CONTATO: ${phones.join(" / ")}`;
 
-    const vendedorLabel = [venda.vendedor, (venda as any).vendedor2].filter(Boolean).join("/ ");
+    const vendedorLabel = [venda.vendedor, (venda as any).vendedor2].map((v) => limparCargoDoNome(v || "")).filter(Boolean).join("/ ");
     const summary = `CADASTRO DO COMPRADOR
 NOME: ${(cliente?.nome || venda.clienteNome || "").toUpperCase()}
 RG: ${(cliente?.rg || "").toUpperCase()}
