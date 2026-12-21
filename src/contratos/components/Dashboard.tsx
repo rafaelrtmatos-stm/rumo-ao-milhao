@@ -484,7 +484,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   // Vendas Concluídas (Assinadas 100% ou Quitadas)
   const countVendasConcluidas = contracts.filter(
-    (c) => c.status === 'assinado_total' || (c.tipo === 'venda_vista' && c.assinaturas.length >= 2)
+    (c) => c.status === 'assinado_total' || (c.tipo === 'venda_vista' && (c.assinaturas?.length || 0) >= 2)
   ).length;
 
   // Assinaturas Pendentes

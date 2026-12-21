@@ -42,6 +42,26 @@ export interface ContratosPrefillProps {
   onPrefillConsumed?: () => void;
 }
 
+// CORREÇÃO (20/12/2026) — contratos legados (criados por versões
+// antigas do app ou importados) podem vir do servidor sem campos que
+// o módulo inteiro pressupõe. Um contrato sem `assinaturas` derrubava
+// a tela de Contratos inteira na renderização do Dashboard
+// ("Cannot read properties of undefined (reading 'length')") — e,
+// como o efeito do pré-preenchimento roda DEPOIS dessa renderização,
+// o "Gerar Contrato" vindo de uma venda nunca abria o formulário: o
+// Rafael caía na tela de erro em vez da página de contratos.
+// Normalizar na entrada garante o formato esperado por todas as
+// telas, sem tocar no que está salvo no servidor.
+function normalizarContrato(c: any): ContractData {
+  const obj = (v: any) => (v && typeof v === 'object' ? v : {});
+  return {
+    ...c,
+    assinaturas: Array.isArray(c?.assinaturas) ? c.assinaturas : [],
+    vendedor: obj(c?.vendedor),
+    comprador: obj(c?.comprador),
+  } as ContractData;
+}
+
 export function ContratosApp(props: RumoUserForContratos & ContratosPrefillProps) {
   const { prefillContract, prefillNonce, onPrefillConsumed, ...rumoUser } = props;
   return (
@@ -102,7 +122,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed }: Contratos
       try {
         setIsLoading(true);
         const data = await fetchContracts();
-        setContracts(data);
+        setContracts((Array.isArray(data) ? data : []).map(normalizarContrato));
         setLoadError(null);
       } catch (e: any) {
         console.error('Falha ao carregar contratos do Supabase', e);
@@ -255,7 +275,8 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed }: Contratos
   };
 
   const handleContractRestored = (contract: ContractData) => {
-    setContracts((prev) => (prev.some((c) => c.id === contract.id) ? prev : [contract, ...prev]));
+    const normalizado = normalizarContrato(contract);
+    setContracts((prev) => (prev.some((c) => c.id === normalizado.id) ? prev : [normalizado, ...prev]));
   };
 
   const handleDeleteAllContracts = async () => {
