@@ -31675,10 +31675,10 @@ const HistoricoExclusoesSection = ({
 // Gerar imagem PNG do cartão PIX para compartilhar
 async function gerarArtePixPng(params: {
   chavePix: string; nomeBeneficiario?: string; nomeFantasia?: string;
-  cnpj?: string; banco?: string; agencia?: string; contaBancaria?: string; tipoConta?: string;
+  cnpj?: string; banco?: string;
   qrDataUrl: string;
 }): Promise<string> {
-  const { chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, agencia, contaBancaria, tipoConta, qrDataUrl } = params;
+  const { chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrDataUrl } = params;
   const W = 600, H = 420;
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
@@ -31708,8 +31708,7 @@ async function gerarArtePixPng(params: {
   ctx.font = 'bold 16px system-ui';
   ctx.fillText(chavePix || '', 240, 132);
   if (banco) { ctx.fillStyle = '#ffffff99'; ctx.font = '13px system-ui'; ctx.fillText('🏦 ' + banco, 240, 160); }
-  if (agencia) ctx.fillText('Agência: ' + agencia, 240, 180);
-  if (contaBancaria) ctx.fillText('Conta: ' + contaBancaria + (tipoConta ? ' (' + tipoConta + ')' : ''), 240, 200);
+  // Agência/Conta NÃO entram na arte do Pix (pedido do Rafael, 21/12/2026): só a chave.
   // Rodapé branco
   ctx.fillStyle = '#1a4a1a';
   ctx.font = 'bold 14px system-ui';
@@ -31721,7 +31720,7 @@ async function gerarArtePixPng(params: {
 }
 
 // Componente PIX QR — usado no modal global do App
-function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantasia, razaoSocial, cnpj, banco, agencia, contaBancaria, tipoConta, onClose }: any) {
+function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantasia, razaoSocial, cnpj, banco, onClose }: any) {
   const [qrSrc, setQrSrc] = React.useState('');
   React.useEffect(() => {
     if (!chavePix) return;
@@ -31745,8 +31744,6 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
         {l:'CNPJ',v:cnpj},
         {l:'Chave PIX',v:chavePix},
         {l:'Banco',v:banco},
-        {l:'Agência',v:agencia},
-        {l:'Conta',v:contaBancaria?(contaBancaria+(tipoConta?' ('+tipoConta+')':'')):null},
       ].filter(i=>i.v).map(item=>(
           <div key={item.l} className="flex justify-between py-1.5 border-b border-slate-100">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">{item.l}</span>
@@ -31761,9 +31758,9 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
           Copiar chave
         </button>
         <button onClick={async () => {
-            const txt = [nomeFantasia?'🏢 '+nomeFantasia:'',razaoSocial?'Razão: '+razaoSocial:'',cnpj?'CNPJ: '+cnpj:'','💚 PIX: '+chavePix,banco?'Banco: '+banco:'',agencia?'Ag: '+agencia:'',contaBancaria?'CC: '+contaBancaria+(tipoConta?' ('+tipoConta+')':''):''].filter(Boolean).join(String.fromCharCode(10));
+            const txt = [nomeFantasia?'🏢 '+nomeFantasia:'',razaoSocial?'Razão: '+razaoSocial:'',cnpj?'CNPJ: '+cnpj:'','💚 PIX: '+chavePix,banco?'Banco: '+banco:''].filter(Boolean).join(String.fromCharCode(10));
             try {
-              const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, agencia, contaBancaria, tipoConta, qrSrc });
+              const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrSrc });
               if ((navigator as any).share) {
                 try {
                   const resp = await fetch(arte); const blob = await resp.blob();
@@ -31778,7 +31775,7 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
         </button>
         <button onClick={async () => {
           try {
-            const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, agencia, contaBancaria, tipoConta, qrSrc });
+            const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrSrc });
             if ((navigator as any).share && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
               const res = await fetch(arte);
               const blob = await res.blob();
@@ -33031,8 +33028,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                         { label: 'Chave PIX', value: (config as any).chavePix },
                         { label: 'Beneficiário', value: (config as any).nomeBeneficiario },
                         { label: 'Banco', value: (config as any).banco },
-                        { label: 'Agência', value: (config as any).agencia },
-                        { label: 'Conta', value: (config as any).contaBancaria ? `${(config as any).contaBancaria}${(config as any).tipoConta ? ' (' + (config as any).tipoConta + ')' : ''}` : null },
                       ].filter(i => i.value).map(item => (
                         <div key={item.label} className="flex justify-between items-center py-1.5 border-b border-slate-100">
                           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">{item.label}</span>
@@ -33059,8 +33054,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                                 'Chave: ' + ((config as any).chavePix || ''),
                                 '',
                                 (config as any).banco ? '🏦 ' + (config as any).banco : '',
-                                (config as any).agencia ? 'Agência: ' + (config as any).agencia : '',
-                                (config as any).contaBancaria ? 'Conta: ' + (config as any).contaBancaria + ((config as any).tipoConta ? ' (' + (config as any).tipoConta + ')' : '') : '',
                               ].filter(Boolean).join(String.fromCharCode(10));
                               navigator.share({ title: 'Dados PIX', text: texto });
                             }}
@@ -33600,7 +33593,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             </div>
             <div className="p-5 space-y-4">
               {(config as any).chavePix ? (
-                <PixQRBlock chavePix={(config as any).chavePix} nomeBeneficiario={(config as any).nomeBeneficiario} cidadeBeneficiario={(config as any).cidadeBeneficiario} nomeFantasia={(config as any).nomeFantasia} razaoSocial={(config as any).razaoSocial} cnpj={(config as any).cnpj} banco={(config as any).banco} agencia={(config as any).agencia} contaBancaria={(config as any).contaBancaria} tipoConta={(config as any).tipoConta} />
+                <PixQRBlock chavePix={(config as any).chavePix} nomeBeneficiario={(config as any).nomeBeneficiario} cidadeBeneficiario={(config as any).cidadeBeneficiario} nomeFantasia={(config as any).nomeFantasia} razaoSocial={(config as any).razaoSocial} cnpj={(config as any).cnpj} banco={(config as any).banco} />
               ) : (
                 <div className="text-center py-4 space-y-2">
                   <p className="text-slate-500 text-sm font-bold">Chave PIX não configurada</p>
