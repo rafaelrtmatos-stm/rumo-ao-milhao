@@ -300,6 +300,25 @@ export function buildContratoPrefillFromVenda(
 // Régia"; "Mararu Ville 1ª Etapa" NÃO casa com a 2ª Etapa,
 // porque o token da etapa difere). Exportada pra prévia do
 // modal mostrar o mesmo resultado do builder.
+// Números por extenso (e algarismos romanos) viram dígito na
+// normalização — dos DOIS lados da comparação. Sem isso, o
+// cadastro colado "5 irmãos" nunca casava com o empreendimento
+// cadastrado "Cinco Irmãos" (achado no teste do Rafael em
+// 21/12/2026 com o cadastro do Domingos). Vale também pra
+// "Nove de Julho" × "9 de Julho" e "Tapajós I" × "Tapajós 1".
+const NUMERO_PALAVRA_EMP: Record<string, string> = {
+  um: "1", uma: "1", dois: "2", duas: "2", tres: "3", quatro: "4",
+  cinco: "5", seis: "6", sete: "7", oito: "8", nove: "9", dez: "10",
+  onze: "11", doze: "12", treze: "13", quatorze: "14", catorze: "14",
+  quinze: "15", dezesseis: "16", dezessete: "17", dezoito: "18",
+  dezenove: "19", vinte: "20",
+  i: "1", ii: "2", iii: "3", iv: "4", v: "5",
+};
+const RE_NUMERO_PALAVRA_EMP = new RegExp(
+  `\\b(${Object.keys(NUMERO_PALAVRA_EMP).sort((a, b) => b.length - a.length).join("|")})\\b`,
+  "g"
+);
+
 function normalizarNomeEmp(s: any): string {
   return String(s || "")
     .toLowerCase()
@@ -308,6 +327,7 @@ function normalizarNomeEmp(s: any): string {
     .replace(/ª/g, "a")
     .replace(/º/g, "o")
     .replace(/[^a-z0-9 ]/g, " ")
+    .replace(RE_NUMERO_PALAVRA_EMP, (m) => NUMERO_PALAVRA_EMP[m] || m)
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -340,6 +360,54 @@ export function matchEmpreendimentoPorNome(
     if (porTokens) return porTokens.d;
   }
   return null;
+}
+
+// Divergência de parcelas da ficha (teste do Rafael, 21/12/2026,
+// cadastro do Domingos): a ficha pode trazer a parcela arredondada
+// — ex.: total 15.000, entrada 9.500, "18x305,60" soma 5.500,80,
+// mas total − entrada = 5.500,00 (diferença de R$ 0,80). A regra
+// do Rafael é: total = entrada + soma das parcelas, com a ÚLTIMA
+// parcela absorvendo a diferença. Nada é sobrescrito em silêncio:
+// o builder ajusta só a última parcela da lista e a PRÉVIA do
+// modal mostra a divergência com os números pra ele decidir.
+export interface DivergenciaParcelas {
+  numeroParcelas: number;
+  valorParcela: number;
+  valorEntrada: number;
+  valorTotal: number;
+  /** entrada + nº × parcela da ficha (o que a ficha soma). */
+  somaFicha: number;
+  /** somaFicha − valorTotal (positivo = ficha soma a mais). */
+  diferenca: number;
+  /** Última parcela pela regra: restante − (nº−1) × parcela. */
+  ultimaParcelaAjustada: number;
+}
+
+export function analisarDivergenciaParcelas(
+  parsed: Record<string, any>
+): DivergenciaParcelas | null {
+  const numeroParcelas = Number(parsed?.numeroParcelas) || 0;
+  const valorParcela = Number(parsed?.valorParcela) || 0;
+  const valorTotal = Number(parsed?.valorTotal) || 0;
+  const valorEntrada = Number(parsed?.entrada) || 0;
+  if (numeroParcelas <= 0 || valorParcela <= 0 || valorTotal <= 0) return null;
+  const restanteCents = Math.round((valorTotal - valorEntrada) * 100);
+  if (restanteCents <= 0) return null;
+  const somaCents = Math.round(numeroParcelas * valorParcela * 100);
+  const diferencaCents = somaCents - restanteCents;
+  if (Math.abs(diferencaCents) < 1) return null; // fecha no centavo
+  const ultimaCents =
+    restanteCents - Math.round((numeroParcelas - 1) * valorParcela * 100);
+  if (ultimaCents <= 0) return null;
+  return {
+    numeroParcelas,
+    valorParcela,
+    valorEntrada,
+    valorTotal,
+    somaFicha: valorEntrada + somaCents / 100,
+    diferenca: diferencaCents / 100,
+    ultimaParcelaAjustada: ultimaCents / 100,
+  };
 }
 
 // ============================================================
@@ -476,6 +544,20 @@ export function buildContratoPrefillFromCadastro(
         })
       );
     }
+  }
+
+  // Divergência da ficha (parcela arredondada): a ÚLTIMA parcela
+  // da lista absorve a diferença pra soma fechar no valor total
+  // (regra do Rafael: total = entrada + soma das parcelas). O
+  // valorParcela "cheio" da ficha NÃO muda — e a prévia do modal
+  // avisa da divergência com os números (analisarDivergenciaParcelas).
+  const divergencia = analisarDivergenciaParcelas(parsed);
+  if (divergencia && prefill.vendaParcelada?.parcelas?.length) {
+    const lista = prefill.vendaParcelada.parcelas;
+    lista[lista.length - 1] = {
+      ...lista[lista.length - 1],
+      valor: divergencia.ultimaParcelaAjustada,
+    };
   }
 
   return prefill;

@@ -15,6 +15,7 @@ import type { Empreendimento, Proprietario } from '../../types';
 import { parseFicha, normalizarDadosChat } from '../../lib/cadastroTexto';
 import { geminiService } from '../../geminiService';
 import {
+  analisarDivergenciaParcelas,
   buildContratoPrefillFromCadastro,
   matchEmpreendimentoPorNome,
 } from '../utils/vendaPrefill';
@@ -152,6 +153,7 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
   };
 
   const devMatch = parsed ? matchEmpreendimentoPorNome(parsed.empreendimento, developments) : null;
+  const divergencia = parsed ? analisarDivergenciaParcelas(parsed) : null;
 
   const linhas: [string, string][] = [];
   if (parsed) {
@@ -332,6 +334,26 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Divergência de parcelas da ficha: a conta tem que
+                  aparecer pro usuário decidir — nada de ajustar em
+                  silêncio (teste do Rafael, 21/12/2026). */}
+              {divergencia && (
+                <div className="mt-3 rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <p className="text-sm text-amber-900 font-medium">
+                    A conta das parcelas <strong>não fecha</strong>: entrada de{' '}
+                    {brl(divergencia.valorEntrada)} + {divergencia.numeroParcelas}× de{' '}
+                    {brl(divergencia.valorParcela)} = {brl(divergencia.somaFicha)}, mas o
+                    VALOR TOTAL da ficha é {brl(divergencia.valorTotal)} (diferença de{' '}
+                    {brl(Math.abs(divergencia.diferenca))}
+                    {divergencia.diferenca > 0 ? ' a mais' : ' a menos'}). Pela regra
+                    (total = entrada + parcelas), a <strong>última parcela sai por{' '}
+                    {brl(divergencia.ultimaParcelaAjustada)}</strong> na lista de parcelas.
+                    Se preferir outro arranjo, ajuste o valor da parcela no formulário.
+                  </p>
+                </div>
+              )}
             </div>
           )}
         </div>

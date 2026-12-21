@@ -638,7 +638,9 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     req(comprador.estadoCivil, `${cLabel}: Estado Civil`, 'comprador');
     req(comprador.rg, `${cLabel}: RG`, 'comprador');
     req(comprador.telefone, `${cLabel}: Telefone`, 'comprador');
-    if (tipo === 'venda_parcelada') req(comprador.telefone2, `${cLabel}: Telefone Secundário`, 'comprador');
+    // Telefone secundário é OPCIONAL de verdade (pedido do Rafael,
+    // 21/12/2026): cadastro com um contato só não pode travar o
+    // contrato — nem no parcelado, onde ele era exigido.
     req(comprador.endereco, `${cLabel}: Endereço`, 'comprador');
     req(comprador.numero, `${cLabel}: Número`, 'comprador');
     req(comprador.bairro, `${cLabel}: Bairro`, 'comprador');
@@ -2279,7 +2281,7 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                       validationType="phone"
                       value={comprador.telefone2 || ''}
                       onChange={(val) => setComprador({ ...comprador, telefone2: val })}
-                      label="Contato Secundário"
+                      label="Contato Secundário (Opcional)"
                       placeholder="(00) 00000-0000"
                       className={errCls(`${cLabelUI}: Telefone Secundário`)}
                     />
