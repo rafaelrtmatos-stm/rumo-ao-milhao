@@ -526,8 +526,8 @@ export default function MapaLeafletViewer({
           aria-label="Sair da tela cheia"
           className="absolute z-[600] h-10 px-3.5 bg-white rounded-xl shadow-md border border-slate-200 flex items-center gap-1.5 text-slate-700 text-xs font-black uppercase hover:bg-slate-50 active:scale-95 transition-all"
           style={{
-            top: "calc(0.75rem + env(safe-area-inset-top, 0px))",
-            right: "calc(0.75rem + env(safe-area-inset-right, 0px))",
+            top: "calc(1rem + env(safe-area-inset-top, 0px))",
+            right: "calc(1rem + env(safe-area-inset-right, 0px))",
           }}
           onClick={() => void alternarTelaCheia()}
         >
@@ -545,8 +545,8 @@ export default function MapaLeafletViewer({
         style={
           emFs
             ? {
-                top: "calc(3.75rem + env(safe-area-inset-top, 0px))",
-                right: "calc(0.75rem + env(safe-area-inset-right, 0px))",
+                top: "calc(4.25rem + env(safe-area-inset-top, 0px))",
+                right: "calc(1rem + env(safe-area-inset-right, 0px))",
               }
             : { top: "0.75rem", right: "0.75rem" }
         }
