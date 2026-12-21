@@ -23504,8 +23504,11 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
 // Completo e PC). Esta tela devolve a lista — com busca e
 // filtro — e as ações por venda: Gerar Recibo (abre o
 // ReciboModalPadrao do App), Ver Cadastro (resumo no formato
-// fixo, com botão Copiar) e Gerar Contrato (ponte que abre o
-// módulo Contratos já com a venda pré-preenchida).
+// fixo, com botão Copiar), Gerar Contrato (ponte que abre o
+// módulo Contratos já com a venda pré-preenchida) e Excluir
+// (21/12/2026: modal de confirmação forte; a venda vai pra
+// Lixeira por 30 dias e o lote só é liberado se nenhuma outra
+// venda ativa o segurar — ver deleteVendaDoHistorico no App).
 // ============================================================
 const HistoricoVendasSection = ({
   sales,
@@ -23513,16 +23516,19 @@ const HistoricoVendasSection = ({
   developments,
   onRecibo,
   onContrato,
+  onExcluirVenda,
 }: {
   sales: Venda[];
   clients: Cliente[];
   developments: Empreendimento[];
   onRecibo: (v: Venda) => void;
   onContrato: (v: Venda) => void;
+  onExcluirVenda: (v: Venda) => void;
 }) => {
   const [busca, setBusca] = useState("");
   const [filtroStatus, setFiltroStatus] = useState<"todas" | "ativas" | "canceladas">("todas");
   const [cadastroVenda, setCadastroVenda] = useState<Venda | null>(null);
+  const [excluirVenda, setExcluirVenda] = useState<Venda | null>(null);
   const [copiado, setCopiado] = useState(false);
 
   const brl = (v: number) =>
@@ -23569,6 +23575,26 @@ const HistoricoVendasSection = ({
         developments
       )
     : "";
+
+  // EXCLUIR VENDA (21/12/2026): consequência no lote calculada na
+  // hora, ignorando a própria venda — se outra venda ATIVA segura o
+  // mesmo lote (revenda/duplicidade), ele continua vendido; senão,
+  // sendo esta venda ativa, o lote volta a ficar disponível.
+  const outraVendaAtivaExcluir = excluirVenda
+    ? findVendaAtivaDoLote(
+        sales.filter((s) => s.id !== excluirVenda.id),
+        excluirVenda.empreendimentoId,
+        excluirVenda.quadra,
+        excluirVenda.numeroLote
+      )
+    : undefined;
+  const nomeOutraVendaExcluir = outraVendaAtivaExcluir
+    ? outraVendaAtivaExcluir.clienteNome ||
+      clients.find((c) => c.id === outraVendaAtivaExcluir.clienteId)?.nome ||
+      "cliente não identificado"
+    : "";
+  const loteLiberaExcluir =
+    !!excluirVenda && !outraVendaAtivaExcluir && isVendaAtiva(excluirVenda);
 
   const copiarCadastro = async () => {
     try {
@@ -23702,7 +23728,7 @@ const HistoricoVendasSection = ({
                   )}
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-4 gap-2">
                   <button
                     onClick={() => onRecibo(v)}
                     className="flex flex-col items-center gap-1 p-3 bg-white text-emerald-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
@@ -23723,6 +23749,13 @@ const HistoricoVendasSection = ({
                   >
                     <FileText size={18} />
                     <span className="text-[9px] font-bold uppercase">Contrato</span>
+                  </button>
+                  <button
+                    onClick={() => setExcluirVenda(v)}
+                    className="flex flex-col items-center gap-1 p-3 bg-white text-red-600 rounded-xl shadow-sm border border-red-200 transition-all active:scale-95"
+                  >
+                    <Trash2 size={18} />
+                    <span className="text-[9px] font-bold uppercase">Excluir</span>
                   </button>
                 </div>
               </div>
@@ -23773,6 +23806,98 @@ const HistoricoVendasSection = ({
                 className="px-5 py-3 rounded-2xl bg-slate-100 text-slate-600 font-bold text-sm active:scale-[0.98] transition-transform"
               >
                 Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Excluir Venda — confirmação forte (21/12/2026):
+          mostra os dados da venda e a consequência no lote ANTES
+          de excluir. Nada é excluído sem o toque em "Excluir venda". */}
+      {excluirVenda && (
+        <div
+          className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 app-sheet-safe"
+          onClick={() => setExcluirVenda(null)}
+        >
+          <div
+            className="bg-white w-full max-w-lg max-h-[88vh] rounded-[24px] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-red-700 px-5 py-4 flex items-center justify-between shrink-0">
+              <div className="min-w-0">
+                <p className="text-white font-bold truncate">Excluir venda</p>
+                <p className="text-white/70 text-xs truncate">
+                  {nomeCliente(excluirVenda)} · {nomeDev(excluirVenda)} · Q{excluirVenda.quadra} L{excluirVenda.numeroLote}
+                </p>
+              </div>
+              <button
+                onClick={() => setExcluirVenda(null)}
+                className="w-10 h-10 shrink-0 flex items-center justify-center rounded-full bg-white/15 text-white active:scale-95"
+                aria-label="Fechar"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto p-4 sm:p-5 space-y-4">
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-1.5 text-sm">
+                <p className="flex justify-between gap-3">
+                  <span className="text-slate-400 font-semibold shrink-0">Cliente</span>
+                  <span className="font-bold text-slate-800 text-right truncate">{nomeCliente(excluirVenda)}</span>
+                </p>
+                <p className="flex justify-between gap-3">
+                  <span className="text-slate-400 font-semibold shrink-0">Empreendimento</span>
+                  <span className="font-bold text-slate-800 text-right truncate">{nomeDev(excluirVenda)}</span>
+                </p>
+                <p className="flex justify-between gap-3">
+                  <span className="text-slate-400 font-semibold shrink-0">Quadra / Lote</span>
+                  <span className="font-bold text-slate-800">Q{excluirVenda.quadra} · L{excluirVenda.numeroLote}</span>
+                </p>
+                <p className="flex justify-between gap-3">
+                  <span className="text-slate-400 font-semibold shrink-0">Valor</span>
+                  <span className="font-bold text-slate-800">{brl(excluirVenda.valorLote)}</span>
+                </p>
+                {excluirVenda.dataVenda && (
+                  <p className="flex justify-between gap-3">
+                    <span className="text-slate-400 font-semibold shrink-0">Data</span>
+                    <span className="font-bold text-slate-800">{fmtData(excluirVenda.dataVenda)}</span>
+                  </p>
+                )}
+                {excluirVenda.vendedor && (
+                  <p className="flex justify-between gap-3">
+                    <span className="text-slate-400 font-semibold shrink-0">Vendedor</span>
+                    <span className="font-bold text-slate-800 text-right truncate">{excluirVenda.vendedor}</span>
+                  </p>
+                )}
+              </div>
+              <div className="bg-red-50 border border-red-200 rounded-2xl p-4 space-y-2 text-sm text-red-800">
+                {outraVendaAtivaExcluir ? (
+                  <p className="font-semibold">
+                    O lote continuará VENDIDO, porque há outra venda ativa dele (de {nomeOutraVendaExcluir}).
+                  </p>
+                ) : loteLiberaExcluir ? (
+                  <p className="font-semibold">O lote voltará a ficar DISPONÍVEL no mapa.</p>
+                ) : null}
+                <p>
+                  A venda sai do Histórico e das somas e vai pra Lixeira — dá pra restaurar em até 30 dias pelo menu Lixeira.
+                </p>
+              </div>
+            </div>
+            <div className="p-4 flex gap-2 shrink-0 border-t border-slate-100">
+              <button
+                onClick={() => setExcluirVenda(null)}
+                className="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-600 font-bold text-sm active:scale-[0.98] transition-transform"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={() => {
+                  onExcluirVenda(excluirVenda);
+                  setExcluirVenda(null);
+                }}
+                className="flex-1 py-3 rounded-2xl bg-red-600 text-white font-bold text-sm active:scale-[0.98] transition-transform"
+              >
+                Excluir venda
               </button>
             </div>
           </div>
@@ -32483,6 +32608,52 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     });
   };
 
+  // EXCLUIR VENDA PELO HISTÓRICO DE VENDAS (21/12/2026, pedido do
+  // Rafael): mesma cauda do deleteVenda acima (Lixeira de 30 dias +
+  // dbService.deleteVendaById), mas SEM os window.confirm nativos —
+  // quem confirma é o modal do Histórico — e com a liberação do lote
+  // DETERMINÍSTICA: o lote só volta a ficar disponível se a venda
+  // excluída era ativa e nenhuma outra venda ativa continua
+  // segurando o mesmo lote (caso de revenda/duplicidade confirmada).
+  const deleteVendaDoHistorico = (id: string) => {
+    const venda = sales.find((s) => s.id === id);
+    if (!venda) return;
+
+    const dev = developments.find((d) => d.id === venda.empreendimentoId);
+    const updated = sales.filter((s) => s.id !== id);
+
+    const outraVendaAtiva =
+      dev && venda.quadra && venda.numeroLote
+        ? findVendaAtivaDoLote(updated, dev.id, venda.quadra, venda.numeroLote)
+        : undefined;
+
+    if (dev && venda.quadra && venda.numeroLote && isVendaAtiva(venda) && !outraVendaAtiva) {
+      updateLoteStatus(dev.id, venda.quadra, venda.numeroLote, "disponivel", {
+        venda,
+        origem: "exclusao_contrato",
+        vendasReferencia: updated,
+      });
+    }
+
+    // Mover para lixeira em vez de excluir permanentemente
+    const agora = new Date();
+    const expiresAt = new Date(agora.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const novaExclusao: VendaExcluida = {
+      venda,
+      dataExclusao: agora.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+    };
+    const novaLixeira = [...vendasExcluidas.filter((e) => e.venda.id !== id), novaExclusao];
+    setVendasExcluidas(novaLixeira);
+    saveLixeira(novaLixeira);
+
+    setSales(updated);
+    dbService.deleteVendaById(id).catch((e) => {
+      console.error('Erro ao excluir venda:', e);
+      alert('Erro ao excluir venda no banco.\n' + String(e?.message || e));
+    });
+  };
+
   const restoreVenda = (item: VendaExcluida) => {
     // Restaurar: re-inserir no estado de sales e no backend
     const venda = item.venda;
@@ -32864,6 +33035,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             developments={developments}
             onRecibo={handleGoToContractsRecibo}
             onContrato={handleGoToContracts}
+            onExcluirVenda={(v) => deleteVendaDoHistorico(v.id)}
           />
         );
       case "contratos":
