@@ -25,6 +25,7 @@ import {
   ChevronRight,
   ChevronLeft,
   ChevronDown,
+  ChevronUp,
   TrendingUp,
   DollarSign,
   Crop,
@@ -3235,7 +3236,7 @@ const LotDashboard = ({
     }
     return dev;
   });
-  const [mode, setMode] = useState<"mapa" | "global" | "quadradinhos" | "precos">((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).mapaPdfUrl || (dev as any).mapaPdfOriginalBase64 ? "mapa" : "quadradinhos");
+  const [mode, setMode] = useState<"mapa" | "global" | "quadradinhos" | "precos" | "historico">((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).mapaPdfUrl || (dev as any).mapaPdfOriginalBase64 ? "mapa" : "quadradinhos");
   // colorMode: "status" = cores por disponível/reservado/indisponível; "preco" = cores por faixa de preço
   // A tabela e cores de preços só aparecem na aba Preços (mode === "precos")
   const colorMode: "status" | "preco" = mode === "precos" ? "preco" : "status";
@@ -4037,9 +4038,31 @@ const LotDashboard = ({
   const mapContainerFullscreenRef = useRef<HTMLDivElement>(null);
   const mapFsRootRef = useRef<HTMLDivElement>(null);
   const getActiveContainer = () => mapFullscreen ? (mapContainerFullscreenRef.current || mapContainerRef.current) : mapContainerRef.current;
+  // Zoom/pan durante gestos contínuos (pinça, arrastar o mapa, roda do mouse):
+  // escreve o transform DIRETO no DOM, sem re-renderizar o painel a cada
+  // movimento — era isso que travava o mapa no celular (cada setState
+  // redesenhava as 636 bolinhas). O estado React é sincronizado UMA vez no
+  // fim do gesto via commitZoomPan().
+  const aplicarTransformMapaDOM = () => {
+    const t = `translate(${mapPanRef.current.x}px, ${mapPanRef.current.y}px) scale(${mapZoomRef.current})`;
+    [mapContainerRef.current, mapContainerFullscreenRef.current].forEach((c) => { if (c) c.style.transform = t; });
+  };
+  const commitZoomPan = () => {
+    setMapZoom(mapZoomRef.current);
+    setMapPan({ ...mapPanRef.current });
+  };
   // API do motor Leaflet do mapa (visualização). Quando presente, os botões
   // externos legados de zoom/encaixe delegam para o Leaflet.
   const leafletApiRef = useRef<MapaLeafletApi | null>(null);
+  // Cache dos pontos do Leaflet: recomputar o array a cada render do painel
+  // criava uma identidade nova sempre, e o viewer redesenhava TODAS as
+  // bolinhas canvas (1.272 na Bela Vista) a cada render — inclusive nos
+  // renders de abrir/fechar a tela cheia. Com o cache, o array só muda
+  // quando os pontos, as vendas ou o filtro mudam de verdade.
+  const pontosLeafletCacheRef = useRef<{ key: string; mapaPontosRef: any; salesRef: any; pontos: PontoMapaLeaflet[] } | null>(null);
+  // Cache dos elementos das bolinhas do motor legado (mapa antigo/edição/
+  // preços): ver sigBolinhas em renderMapa.
+  const bolinhasCacheRef = useRef<any>(null);
   // Camada de bolinhas do mapa do empreendimento (pedido do Rafael em
   // 20/12/2026, igual à chave que já existia no Monitoramento): desligada,
   // o mapa fica limpo, sem nenhuma bolinha; religar restaura tudo.
@@ -4084,6 +4107,21 @@ const LotDashboard = ({
     return null;
   });
   const [isDraggingEditPainel, setIsDraggingEditPainel] = useState(false);
+  // Posição salva do pop-up de outro aparelho/tela maior pode cair FORA da
+  // tela atual (pop-up some e "não dá pra arrastar"): se estiver fora da
+  // área visível, volta pra posição padrão (canto do mapa).
+  useEffect(() => {
+    if (!editPainelPos) return;
+    const foraDaTela =
+      editPainelPos.x < 0 || editPainelPos.y < 0 ||
+      editPainelPos.x > window.innerWidth - 80 ||
+      editPainelPos.y > window.innerHeight - 60;
+    if (foraDaTela) {
+      setEditPainelPos(null);
+      try { localStorage.removeItem('mapaEditPainelPos_' + (dev as any)?.id); } catch {}
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const editPainelRef = useRef<HTMLDivElement>(null);
   const editPainelDragRef = useRef<{
     startX: number;
@@ -4099,7 +4137,11 @@ const LotDashboard = ({
 
     const panel = editPainelRef.current;
     if (!panel) return;
-    const container = panel.parentElement;
+    // O left/top do painel valem em relação ao OFFSET PARENT (elemento
+    // posicionado), que nem sempre é o parentElement — usar o pai errado
+    // fazia o painel PULAR no início do arrasto e seguir deslocado
+    // ("não arrasta leve igual um pop-up").
+    const container = (panel.offsetParent as HTMLElement | null) || panel.parentElement;
     if (!container) return;
 
     const panelRect = panel.getBoundingClientRect();
@@ -4125,7 +4167,7 @@ const LotDashboard = ({
     const onMove = (ev: MouseEvent | TouchEvent) => {
       if (!editPainelDragRef.current || !editPainelRef.current) return;
       if (ev.cancelable) ev.preventDefault();
-      const currentContainer = editPainelRef.current.parentElement;
+      const currentContainer = (editPainelRef.current.offsetParent as HTMLElement | null) || editPainelRef.current.parentElement;
       if (!currentContainer) return;
       const cRect = currentContainer.getBoundingClientRect();
       const pW = editPainelRef.current.offsetWidth || 300;
@@ -4958,7 +5000,23 @@ const LotDashboard = ({
       const rect = viewport?.getBoundingClientRect();
       const focalX = rect ? ev.clientX - rect.left : ev.clientX;
       const focalY = rect ? ev.clientY - rect.top : ev.clientY;
-      setMapZoomAtPoint(mapZoomRef.current + clampedDelta, focalX, focalY);
+      // Zoom da roda SEM re-render por evento (trackpad dispara dezenas de
+      // eventos por gesto e cada setState redesenhava as 636 bolinhas):
+      // aplica a mesma matemática ancorada no cursor direto nas refs + DOM e
+      // faz o commit pro estado React uma vez, ~180ms após o último evento
+      // (o commit via setMapZoomAtPoint mantém os efeitos colaterais de
+      // sempre: render do PDF em alta e troca pra imagem de alta resolução).
+      const oldZoomW = mapZoomRef.current || 1;
+      const clampedW = Math.max(0.15, Math.min(10, oldZoomW + clampedDelta));
+      const ratioW = oldZoomW > 0.01 ? clampedW / oldZoomW : 1;
+      mapZoomRef.current = clampedW;
+      mapPanRef.current = clampMapPan({
+        x: focalX - (focalX - mapPanRef.current.x) * ratioW,
+        y: focalY - (focalY - mapPanRef.current.y) * ratioW,
+      }, clampedW);
+      aplicarTransformMapaDOM();
+      clearTimeout((window as any).__zoomCommitTimer);
+      (window as any).__zoomCommitTimer = setTimeout(() => { setMapZoomAtPoint(mapZoomRef.current); }, 180);
     };
 
     // Touch events também precisam de passive:false para poder chamar preventDefault()
@@ -5112,8 +5170,9 @@ const LotDashboard = ({
       (window as any).__pinchRaf = requestAnimationFrame(() => {
         mapZoomRef.current = nextZoom;
         mapPanRef.current = clampedPan;
-        setMapZoom(nextZoom);
-        setMapPan(clampedPan);
+        // Sem setState por movimento: só o transform no DOM (o commit pro
+        // estado React acontece uma vez, no fim do gesto — handleMapTouchEnd).
+        aplicarTransformMapaDOM();
       });
       return;
     }
@@ -5128,16 +5187,18 @@ const LotDashboard = ({
       };
       const clamped = clampMapPan(nextPan, mapZoomRef.current);
       mapPanRef.current = clamped;
-      // rAF para pan também — mais fluido
+      // rAF para pan também — mais fluido, e sem setState por movimento
       cancelAnimationFrame((window as any).__panRaf);
-      (window as any).__panRaf = requestAnimationFrame(() => setMapPan(clamped));
+      (window as any).__panRaf = requestAnimationFrame(() => aplicarTransformMapaDOM());
     }
   };
 
   const handleMapTouchEnd = () => {
     const wasPinch = mapTouchRef.current.mode === "pinch";
     mapTouchRef.current = { mode: "none", startDistance: 0, startZoom: mapZoomRef.current, startPanX: mapPanRef.current.x, startPanY: mapPanRef.current.y, startX: 0, startY: 0 };
-    setMapPan(prev => clampMapPan(prev, mapZoomRef.current));
+    // Fim do gesto: sincroniza o estado React UMA vez com o que já está no DOM.
+    mapPanRef.current = clampMapPan({ ...mapPanRef.current }, mapZoomRef.current);
+    commitZoomPan();
     if (wasPinch && ((localDev as any).mapaPdfOriginalBase64 || (localDev as any).mapaPdfUrl)) {
       schedulePdfRender(mapZoomRef.current);
     }
@@ -7353,7 +7414,22 @@ const LotDashboard = ({
 
       latestPontosRef.current = nextPontos;
       latestDevRef.current = { ...latestDevRef.current, mapaPontos: nextPontos } as any;
-      setLocalDev((prev) => ({ ...prev, mapaPontos: nextPontos } as any));
+      // Movimento SEM re-render: reposiciona só os nós das bolinhas
+      // arrastadas direto no DOM. Antes, cada movimento chamava setLocalDev
+      // e re-renderizava o painel inteiro (636 botões) — no iPhone o arrasto
+      // virava slideshow (medido: 14 long tasks somando 2,1s num gesto de
+      // 1,4s). O estado React é sincronizado UMA vez ao soltar (handleGlobalUp
+      // → persistDev), sem perda: as refs acima já guardam as posições novas.
+      const moverNoDOM = (cont: HTMLElement | null) => {
+        if (!cont) return;
+        nextPontos.forEach((p: any) => {
+          if (!idsParaMover.has(p.id)) return;
+          const el = cont.querySelector(`[data-ponto-id="${p.id}"]`) as HTMLElement | null;
+          if (el) { el.style.left = `${p.xPercent}%`; el.style.top = `${p.yPercent}%`; }
+        });
+      };
+      moverNoDOM(mapContainerRef.current);
+      moverNoDOM(mapContainerFullscreenRef.current);
     };
 
     const handleGlobalUp = () => {
@@ -7401,12 +7477,16 @@ const LotDashboard = ({
   }, []);
 
   const handleMapMouseUp = () => {
+    const estavaPaneando = ctrlPanRef.current.active || mapMousePanRef.current.active;
     if (ctrlPanRef.current.active) {
       ctrlPanRef.current.active = false;
     }
     if (mapMousePanRef.current.active) {
       mapMousePanRef.current.active = false;
     }
+    // Fim do pan de mouse: sincroniza o estado React uma vez (durante o
+    // gesto o movimento foi só no DOM, sem re-render).
+    if (estavaPaneando) commitZoomPan();
     if (draggingId || ballDragRef.current?.hasMoved) {
       commitDrag();
     }
@@ -7419,7 +7499,8 @@ const LotDashboard = ({
         x: ctrlPanRef.current.startPanX + (e.clientX - ctrlPanRef.current.startX),
         y: ctrlPanRef.current.startPanY + (e.clientY - ctrlPanRef.current.startY),
       };
-      setMapPan(clampMapPan(nextPan));
+      mapPanRef.current = clampMapPan(nextPan);
+      aplicarTransformMapaDOM();
       return;
     }
     if (mapMousePanRef.current.active) {
@@ -7427,7 +7508,8 @@ const LotDashboard = ({
         x: mapMousePanRef.current.startPanX + (e.clientX - mapMousePanRef.current.startX),
         y: mapMousePanRef.current.startPanY + (e.clientY - mapMousePanRef.current.startY),
       };
-      setMapPan(clampMapPan(nextPan));
+      mapPanRef.current = clampMapPan(nextPan);
+      aplicarTransformMapaDOM();
       return;
     }
   };
@@ -8351,6 +8433,10 @@ const LotDashboard = ({
     setMapAction("editar");
     setMarcadorFase("idle");
     if (mapaImagem) setMode("mapa");
+    // O painel de ferramentas nasce RECOLHIDO em TODOS os modos (celular,
+    // Completo e PC): o mapa abre livre, com espaço real pra editar, e as
+    // ferramentas viram um pop-up leve que só aparece quando ele pede.
+    setPainelRecolhido(true);
   };
 
   // ──────────────────────────────────────────────
@@ -8554,7 +8640,11 @@ const LotDashboard = ({
         const aspectoHW = natWDev > 0 && natHDev > 0 ? natHDev / natWDev : 1;
         raioFracaoMapa = diametroDerivadoMapa(mapaPontos, aspectoHW) / 2;
       }
-      const pontosLeaflet: PontoMapaLeaflet[] = mapaPontos
+      const cacheKeyLeaflet = `${devIdStr}|${isPaesMapa ? 1 : 0}|${tipoVisualizacao}|${liteStatusFiltro}|${coresTabela.disponivel}|${coresTabela.reservado}|${coresTabela.indisponivel}`;
+      const cacheLeaflet = pontosLeafletCacheRef.current;
+      const pontosLeaflet: PontoMapaLeaflet[] = (cacheLeaflet && cacheLeaflet.key === cacheKeyLeaflet && cacheLeaflet.mapaPontosRef === mapaPontos && cacheLeaflet.salesRef === sales)
+        ? cacheLeaflet.pontos
+        : mapaPontos
         .filter(
           (p: any) =>
             Number(p.xPercent) >= 0 &&
@@ -8596,6 +8686,9 @@ const LotDashboard = ({
             raw: { ponto, venda },
           };
         });
+      if (!cacheLeaflet || cacheLeaflet.pontos !== pontosLeaflet) {
+        pontosLeafletCacheRef.current = { key: cacheKeyLeaflet, mapaPontosRef: mapaPontos, salesRef: sales, pontos: pontosLeaflet };
+      }
       return (
         <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
           {barraBolinhasMapa}
@@ -8625,6 +8718,228 @@ const LotDashboard = ({
       );
     }
     const ballSize = getBallPixelSize();
+    // ── BOLINHAS DO MOTOR LEGADO COMO ELEMENTOS MEMOIZADOS ─────────────
+    // Sem isto, TODO render do painel (abrir gaveta, trocar de aba,
+    // qualquer setState) recriava e reconciliava as 636 bolinhas DOM —
+    // era a aba Preços "pesada" e parte do travamento geral. Com a
+    // assinatura e as identidades iguais, o elemento é o MESMO objeto
+    // entre renders e o React pula a subárvore inteira.
+    const sigBolinhas = [
+      devIdStr, mode, downloadTipoAba, isEditingMap ? 1 : 0, mapAction, tipoVisualizacao, liteStatusFiltro,
+      isMobile ? 1 : 0, mostrarBolinhasMapa ? 1 : 0,
+      Math.round(ballSize.size * 2) / 2, Math.round(ballSize.font * 2) / 2, Math.round(ballSize.border * 4) / 4,
+      draggingId || "", mobileSelectedId || "", mobileDragId || "",
+      coresTabela.disponivel, coresTabela.reservado, coresTabela.indisponivel,
+    ].join("|");
+    const cacheBolinhas = bolinhasCacheRef.current;
+    let bolinhasLegadoEl: any;
+    let bolinhasFsEl: any;
+    if (
+      cacheBolinhas && cacheBolinhas.sig === sigBolinhas &&
+      cacheBolinhas.mapaPontosRef === mapaPontos &&
+      cacheBolinhas.salesRef === sales &&
+      cacheBolinhas.precosRegrasRef === (localDev as any).precosRegras &&
+      cacheBolinhas.lotesInfoRef === (localDev as any).lotesInfo &&
+      cacheBolinhas.massaRef === massaSelIds &&
+      cacheBolinhas.ctrlRef === ctrlSelectedIds &&
+      cacheBolinhas.mobileSelRef === mobileSelIds &&
+      cacheBolinhas.gruposRef === gruposMap
+    ) {
+      bolinhasLegadoEl = cacheBolinhas.el;
+      bolinhasFsEl = cacheBolinhas.elFs;
+    } else {
+bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
+        <>{mapaPontos.map((ponto) => {
+                const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
+                const isVendido = ponto.status === "indisponivel" || ponto.status === "vendido" || ponto.status === "bloqueado" || !!venda;
+                const isReservado = !isVendido && ponto.status === "reservado";
+                const isAbaPrecos = mode === "precos";
+                // Cor do lote e estilo condicional:
+                let ballBgColor: string;
+                let ballBorderColor: string;
+                let ballBoxShadow: string;
+                let borderWidthCalc: number;
+
+                if (isAbaPrecos) {
+                  // Regra da Aba Preços:
+                  // Preenchimento plano na cor do preço, contorno com a cor do status (azul disponível, vermelho vendido, amarelo reservado)
+                  // SEM SOMBRA, desenho plano
+                  const corPreco = getCorPorPreco(ponto.quadra, ponto.lote, ponto);
+                  ballBgColor = corPreco || (isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel);
+                  ballBorderColor = isVendido ? "#dc2626" : isReservado ? "#d97706" : "#2563eb";
+                  borderWidthCalc = ballSize.border;
+                  ballBoxShadow = "none";
+                } else {
+                  // Regra da Aba Mapa:
+                  // Bolinhas azul disponível, vermelho vendido, amarelo reservado com contorno clássico e SEM SOMBRA
+                  ballBgColor = isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel;
+                  ballBorderColor = "#ffffff";
+                  borderWidthCalc = ballSize.border;
+                  ballBoxShadow = "none";
+                }
+                const isMassaSel = massaSelIds.has(ponto.id);
+                const isCtrlSel = ctrlSelectedIds.has(ponto.id);
+                const isMobileSel = mobileSelIds.has(ponto.id);
+                const isMobileSelected = mobileSelectedId === ponto.id;
+                const isMobileDragging = mobileDragId === ponto.id;
+                const isDragging = draggingId === ponto.id;
+                return (
+                  <button
+                    key={ponto.id}
+                    onMouseDown={(e) => {
+                      if (isEditingMap) handleBallMouseDown(e, ponto, venda);
+                    }}
+                    onPointerDown={(ev) => {
+                      ev.stopPropagation();
+                      setMapActive(true);
+                      if (isEditingMap) handleBallMouseDown(ev, ponto, venda);
+                    }}
+                    onTouchStart={(ev) => {
+                      ev.stopPropagation();
+                      setMapActive(true);
+                      if (isEditingMap && ev.touches && ev.touches[0]) {
+                        const touch = ev.touches[0];
+                        handleBallMouseDown({
+                          clientX: touch.clientX,
+                          clientY: touch.clientY,
+                          stopPropagation: () => {},
+                          preventDefault: () => {},
+                          ctrlKey: false,
+                          shiftKey: false,
+                        } as any, ponto, venda);
+                      }
+                    }}
+                    onClick={(ev) => {
+                      if (justDraggedRef.current || draggingId) return;
+                      ev.stopPropagation();
+                      // CTRL seleção múltipla no modo edição: também alimenta a edição em massa.
+                      if (isEditingMap && ev.ctrlKey) {
+                        toggleCtrlSel(ponto.id);
+                        return;
+                      }
+                      if (isEditingMap && mapAction === "massa") {
+                        toggleMassaSel(ponto.id);
+                        return;
+                      }
+                      setSelectedPoint({ ...ponto, venda });
+                    }}
+                    title={`Q${ponto.quadra} L${ponto.lote}`}
+                    data-ponto-id={ponto.id}
+                    className={`absolute map-marker-label flex items-center justify-center ${isEditingMap ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"} ${isDragging ? "z-50" : "z-10"}`}
+                    style={{
+                      left: `${ponto.xPercent}%`,
+                      top: `${ponto.yPercent}%`,
+                      // Na EDIÇÃO a caixa de toque tem no mínimo 22px: com a
+                      // calibração oficial, a bolinha da Bela Vista mede ~2px
+                      // na tela do celular e era impossível tocar/arrastar
+                      // ("editar bolinha não dá"). O CÍRCULO VISUAL continua
+                      // exatamente do tamanho calibrado (span interno abaixo);
+                      // só a área invisível de toque cresce.
+                      width: `${isEditingMap ? Math.max(ballSize.size, 22) : ballSize.size}px`,
+                      height: `${isEditingMap ? Math.max(ballSize.size, 22) : ballSize.size}px`,
+                      backgroundColor: "transparent",
+                      border: "none",
+                      padding: 0,
+                      transform: "translate(-50%,-50%)",
+                      pointerEvents: "auto",
+                      touchAction: isEditingMap ? "none" : "auto",
+                      opacity: tipoVisualizacao === "lite" && liteStatusFiltro !== "todos" && ponto.status !== liteStatusFiltro ? 0.25 : (isDragging ? 0.8 : 1),
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <span
+                      className={`rounded-full font-black flex items-center justify-center whitespace-nowrap leading-none overflow-hidden pointer-events-none ${isMassaSel ? "ring-2 ring-slate-900" : isMobileDragging ? "ring-2 ring-yellow-400 scale-110 opacity-80" : isMobileSelected ? "ring-2 ring-yellow-400 scale-125" : isMobileSel ? "ring-2 ring-orange-400 scale-125" : isCtrlSel ? "ring-2 ring-emerald-400 scale-125" : gruposMap[ponto.id] ? "ring-2 ring-purple-500" : ""}`}
+                      style={{
+                        width: `${ballSize.size}px`,
+                        height: `${ballSize.size}px`,
+                        fontSize: `${ballSize.font}px`,
+                        lineHeight: 1,
+                        backgroundColor: ballBgColor,
+                        borderColor: ballBorderColor,
+                        borderWidth: `${borderWidthCalc}px`,
+                        borderStyle: "solid",
+                        boxShadow: "none",
+                        color: "#ffffff",
+                        flexShrink: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {isEditingMap ? ponto.lote : null}
+                    </span>
+                  </button>
+                );
+        })}</>
+      ) : null;
+      bolinhasFsEl = (
+        <>{mapaPontos.map((ponto) => {
+                  const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
+                  const isVendidoFS = ponto.status === "indisponivel" || ponto.status === "vendido" || ponto.status === "bloqueado" || !!venda;
+                  const isReservadoFS = !isVendidoFS && ponto.status === "reservado";
+                  const isPrecosModeFS = mode === "precos" || downloadTipoAba === "precos";
+                  const corPrecoFS = isPrecosModeFS ? getCorPorPreco(ponto.quadra, ponto.lote, ponto) : null;
+                  const ballBgFS = isPrecosModeFS
+                    ? (corPrecoFS || (isVendidoFS ? coresTabela.indisponivel : isReservadoFS ? coresTabela.reservado : coresTabela.disponivel))
+                    : (isVendidoFS ? coresTabela.indisponivel : isReservadoFS ? coresTabela.reservado : coresTabela.disponivel);
+                  const ballBorderFS = isPrecosModeFS
+                    ? (isVendidoFS ? "#dc2626" : isReservadoFS ? "#d97706" : "#2563eb")
+                    : "#ffffff";
+                  const borderWidthFS = ballSize.border;
+                    return (
+                    <button
+                      key={`fullscreen-${ponto.id}`}
+                      onPointerDown={(ev) => { ev.stopPropagation(); setMapActive(true); }}
+                      onTouchStart={(ev) => { ev.stopPropagation(); }}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setSelectedPoint({ ...ponto, venda });
+                      }}
+                      title={`Q${ponto.quadra} L${ponto.lote}`}
+                      data-ponto-id={ponto.id}
+                      className="absolute map-marker-label flex items-center justify-center cursor-pointer z-10"
+                      style={{
+                        left: `${ponto.xPercent}%`,
+                        top: `${ponto.yPercent}%`,
+                        width: `${isEditingMap ? Math.max(ballSize.size, 22) : ballSize.size}px`,
+                        height: `${isEditingMap ? Math.max(ballSize.size, 22) : ballSize.size}px`,
+                        backgroundColor: "transparent",
+                        border: "none",
+                        padding: 0,
+                        transform: "translate(-50%,-50%)",
+                        pointerEvents: "auto",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <span
+                        className="rounded-full font-black flex items-center justify-center whitespace-nowrap leading-none overflow-hidden pointer-events-none"
+                        style={{
+                          width: `${ballSize.size}px`,
+                          height: `${ballSize.size}px`,
+                          fontSize: `${ballSize.font}px`,
+                          lineHeight: 1,
+                          backgroundColor: ballBgFS,
+                          borderColor: ballBorderFS,
+                          borderWidth: `${borderWidthFS}px`,
+                          borderStyle: "solid",
+                          boxShadow: "none",
+                          color: "#ffffff",
+                          flexShrink: 0,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      />
+                    </button>
+                  );
+        })}</>
+      );
+      bolinhasCacheRef.current = { sig: sigBolinhas, mapaPontosRef: mapaPontos, salesRef: sales, precosRegrasRef: (localDev as any).precosRegras, lotesInfoRef: (localDev as any).lotesInfo, massaRef: massaSelIds, ctrlRef: ctrlSelectedIds, mobileSelRef: mobileSelIds, gruposRef: gruposMap, el: bolinhasLegadoEl, elFs: bolinhasFsEl };
+    }
     return (
         <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
 
@@ -8700,108 +9015,7 @@ const LotDashboard = ({
 
               {/* BOLINHAS — camada desligada (chave na barra acima) some
                   com todas; na edição elas sempre aparecem (são a ferramenta). */}
-              {(mostrarBolinhasMapa || isEditingMap) && mapaPontos.map((ponto) => {
-                const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
-                const isVendido = ponto.status === "indisponivel" || ponto.status === "vendido" || ponto.status === "bloqueado" || !!venda;
-                const isReservado = !isVendido && ponto.status === "reservado";
-                const isAbaPrecos = mode === "precos";
-                // Cor do lote e estilo condicional:
-                let ballBgColor: string;
-                let ballBorderColor: string;
-                let ballBoxShadow: string;
-                let borderWidthCalc: number;
-
-                if (isAbaPrecos) {
-                  // Regra da Aba Preços:
-                  // Preenchimento plano na cor do preço, contorno com a cor do status (azul disponível, vermelho vendido, amarelo reservado)
-                  // SEM SOMBRA, desenho plano
-                  const corPreco = getCorPorPreco(ponto.quadra, ponto.lote, ponto);
-                  ballBgColor = corPreco || (isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel);
-                  ballBorderColor = isVendido ? "#dc2626" : isReservado ? "#d97706" : "#2563eb";
-                  borderWidthCalc = ballSize.border;
-                  ballBoxShadow = "none";
-                } else {
-                  // Regra da Aba Mapa:
-                  // Bolinhas azul disponível, vermelho vendido, amarelo reservado com contorno clássico e SEM SOMBRA
-                  ballBgColor = isVendido ? coresTabela.indisponivel : isReservado ? coresTabela.reservado : coresTabela.disponivel;
-                  ballBorderColor = "#ffffff";
-                  borderWidthCalc = ballSize.border;
-                  ballBoxShadow = "none";
-                }
-                const isMassaSel = massaSelIds.has(ponto.id);
-                const isCtrlSel = ctrlSelectedIds.has(ponto.id);
-                const isMobileSel = mobileSelIds.has(ponto.id);
-                const isMobileSelected = mobileSelectedId === ponto.id;
-                const isMobileDragging = mobileDragId === ponto.id;
-                const isDragging = draggingId === ponto.id;
-                return (
-                  <button
-                    key={ponto.id}
-                    onMouseDown={(e) => {
-                      if (isEditingMap) handleBallMouseDown(e, ponto, venda);
-                    }}
-                    onPointerDown={(ev) => {
-                      ev.stopPropagation();
-                      setMapActive(true);
-                      if (isEditingMap) handleBallMouseDown(ev, ponto, venda);
-                    }}
-                    onTouchStart={(ev) => {
-                      ev.stopPropagation();
-                      setMapActive(true);
-                      if (isEditingMap && ev.touches && ev.touches[0]) {
-                        const touch = ev.touches[0];
-                        handleBallMouseDown({
-                          clientX: touch.clientX,
-                          clientY: touch.clientY,
-                          stopPropagation: () => {},
-                          preventDefault: () => {},
-                          ctrlKey: false,
-                          shiftKey: false,
-                        } as any, ponto, venda);
-                      }
-                    }}
-                    onClick={(ev) => {
-                      if (justDraggedRef.current || draggingId) return;
-                      ev.stopPropagation();
-                      // CTRL seleção múltipla no modo edição: também alimenta a edição em massa.
-                      if (isEditingMap && ev.ctrlKey) {
-                        toggleCtrlSel(ponto.id);
-                        return;
-                      }
-                      if (isEditingMap && mapAction === "massa") {
-                        toggleMassaSel(ponto.id);
-                        return;
-                      }
-                      setSelectedPoint({ ...ponto, venda });
-                    }}
-                    title={`Q${ponto.quadra} L${ponto.lote}`}
-                    className={`absolute rounded-full font-black flex items-center justify-center map-marker-label whitespace-nowrap leading-none overflow-hidden ${isMassaSel ? "ring-2 ring-slate-900" : isMobileDragging ? "ring-2 ring-yellow-400 scale-110 opacity-80" : isMobileSelected ? "ring-2 ring-yellow-400 scale-125" : isMobileSel ? "ring-2 ring-orange-400 scale-125" : isCtrlSel ? "ring-2 ring-emerald-400 scale-125" : gruposMap[ponto.id] ? "ring-2 ring-purple-500" : ""} ${isEditingMap ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"} ${isDragging ? "opacity-80 z-50" : "z-10"}`}
-                    style={{
-                      left: `${ponto.xPercent}%`,
-                      top: `${ponto.yPercent}%`,
-                      width: `${ballSize.size}px`,
-                      height: `${ballSize.size}px`,
-                      fontSize: `${ballSize.font}px`,
-                      lineHeight: 1,
-                      backgroundColor: ballBgColor,
-                      borderColor: ballBorderColor,
-                      borderWidth: `${borderWidthCalc}px`,
-                      borderStyle: "solid",
-                      boxShadow: "none",
-                      transform: "translate(-50%,-50%)",
-                      pointerEvents: "auto",
-                      touchAction: isEditingMap ? "none" : "auto",
-                      opacity: tipoVisualizacao === "lite" && liteStatusFiltro !== "todos" && ponto.status !== liteStatusFiltro ? 0.25 : (isDragging ? 0.8 : 1),
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      color: "#ffffff",
-                    }}
-                  >
-                    {isEditingMap ? ponto.lote : null}
-                  </button>
-                );
-              })}
+              {bolinhasLegadoEl}
 
               {/* Marcador do primeiro ponto (multi-lote aguardando 2º clique) */}
               {isEditingMap && mapAction === "editar" && marcadorFase === "aguardando_segundo" && marcadorPonto1 && (
@@ -8889,6 +9103,38 @@ const LotDashboard = ({
 
           {/* ── BALÃO FLUTUANTE ARRASTÁVEL: EDITAR MAPA (MODO EDIÇÃO) ── */}
           {painelRecolhido ? (
+            isMobile ? (
+            // MOBILE recolhido: barra inferior compacta — não cobre o mapa;
+            // tocar em "Ferramentas" expande a folha de ferramentas.
+            <div className="absolute left-2 right-2 bottom-2 z-30" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
+              <div className="flex items-center gap-1.5 bg-slate-900/95 text-white rounded-2xl shadow-2xl border border-blue-500/50 backdrop-blur-md px-2 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPainelRecolhido(false)}
+                  className="flex items-center gap-2 px-2.5 py-2 rounded-xl text-[11px] font-black uppercase tracking-wide hover:bg-white/10 active:scale-95 transition-all"
+                  title="Expandir ferramentas de edição"
+                >
+                  <Pencil size={13} className="text-blue-400" />
+                  <span>Ferramentas</span>
+                  <ChevronUp size={13} className="text-slate-400" />
+                </button>
+                <div className="flex items-center gap-1 ml-auto">
+                  <button type="button" onClick={() => zoomMapBy(-0.25)} className="w-9 h-9 rounded-xl bg-white/10 text-base font-bold active:scale-90 transition-all flex items-center justify-center" title="Zoom -">−</button>
+                  <span className="text-[10px] font-black text-slate-300 w-9 text-center">{Math.round(mapZoom * 100)}%</span>
+                  <button type="button" onClick={() => zoomMapBy(0.25)} className="w-9 h-9 rounded-xl bg-white/10 text-base font-bold active:scale-90 transition-all flex items-center justify-center" title="Zoom +">+</button>
+                </div>
+                <button
+                  type="button"
+                  onClick={salvarEdicaoMapa}
+                  className="flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black uppercase active:scale-95 transition-all"
+                  title="Salvar e sair da edição"
+                >
+                  <Check size={13} />
+                  <span>OK</span>
+                </button>
+              </div>
+            </div>
+            ) : (
             // Painel recolhido - balão flutuante arrastável posicionado onde o usuário deixou
             <div
               ref={editPainelRef}
@@ -8929,25 +9175,31 @@ const LotDashboard = ({
                 </button>
               </div>
             </div>
+            )
           ) : (
-            // Painel expandido - totalmente arrastável, leve e fluido no PC e Mobile
+            // Painel expandido - no PC é o balão arrastável; no MOBILE vira
+            // folha ancorada embaixo (bottom sheet) com rolagem própria,
+            // sem cobrir o mapa inteiro.
             <div
               ref={editPainelRef}
-              className={`absolute z-30 flex flex-col shadow-2xl rounded-2xl w-[315px] max-w-[calc(100vw-24px)] ${isEditingMap ? "flex" : "hidden"}`}
-              style={{
+              className={`absolute z-30 flex flex-col shadow-2xl rounded-2xl ${isMobile ? "left-2 right-2 bottom-2 max-h-[78%]" : "w-[315px] max-w-[calc(100vw-24px)] max-h-[calc(100%-16px)]"} ${isEditingMap ? "flex" : "hidden"}`}
+              style={isMobile ? {
+                pointerEvents: 'auto',
+                touchAction: 'auto',
+              } : {
                 left: editPainelPos ? `${editPainelPos.x}px` : '16px',
                 top: editPainelPos ? `${editPainelPos.y}px` : '16px',
                 pointerEvents: 'auto',
                 touchAction: 'none',
               }}
             >
-              {/* Header com Handle de arrastar (Draggable Header) */}
+              {/* Header — no PC é o handle de arrastar; no mobile é fixo (a folha é ancorada embaixo) */}
               <div
-                onMouseDown={startDragEditPainel}
-                onTouchStart={startDragEditPainel}
-                onDoubleClick={resetEditPainelPos}
-                className={`flex items-center justify-between px-3.5 py-2.5 bg-gradient-to-r from-slate-900 to-slate-800 text-white rounded-t-2xl select-none ${isDraggingEditPainel ? "cursor-grabbing" : "cursor-grab"} shadow-sm border border-slate-700/60 transition-colors hover:bg-slate-800`}
-                title="Clique e arraste para mover este painel para onde quiser (duplo clique para restaurar posição)"
+                onMouseDown={isMobile ? undefined : startDragEditPainel}
+                onTouchStart={isMobile ? undefined : startDragEditPainel}
+                onDoubleClick={isMobile ? undefined : resetEditPainelPos}
+                className={`flex items-center justify-between px-3.5 py-2.5 bg-gradient-to-r from-slate-900 to-slate-800 text-white rounded-t-2xl select-none ${isMobile ? "" : isDraggingEditPainel ? "cursor-grabbing" : "cursor-grab"} shadow-sm border border-slate-700/60 transition-colors hover:bg-slate-800`}
+                title={isMobile ? "Ferramentas de edição do mapa" : "Clique e arraste para mover este painel para onde quiser (duplo clique para restaurar posição)"}
               >
                 <div className="flex items-center gap-2 min-w-0 pointer-events-none">
                   <div className="text-slate-400 flex items-center">
@@ -8955,12 +9207,14 @@ const LotDashboard = ({
                   </div>
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-xs font-black uppercase tracking-wider text-white truncate">Editar mapa</span>
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/30 text-blue-300 border border-blue-400/30 uppercase">PC</span>
+                    {!isMobile && (
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/30 text-blue-300 border border-blue-400/30 uppercase">PC</span>
+                    )}
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1">
-                  {editPainelPos && (
+                  {!isMobile && editPainelPos && (
                     <button
                       type="button"
                       onClick={resetEditPainelPos}
@@ -8976,14 +9230,14 @@ const LotDashboard = ({
                     className="p-1 rounded-lg hover:bg-white/15 text-slate-300 hover:text-white transition-all"
                     title="Recolher painel"
                   >
-                    <ChevronLeft size={15} />
+                    {isMobile ? <ChevronDown size={15} /> : <ChevronLeft size={15} />}
                   </button>
                 </div>
               </div>
 
               <div
-                className="space-y-2 lg:overflow-y-auto lg:max-h-[calc(100vh-220px)] p-2.5 bg-slate-900/10 backdrop-blur-md rounded-b-2xl border-x border-b border-slate-200/80 shadow-inner"
-                style={{ display: "flex", flexDirection: "column" }}
+                className={`space-y-2 lg:overflow-y-auto lg:max-h-[calc(100vh-220px)] p-2.5 bg-slate-900/10 backdrop-blur-md rounded-b-2xl border-x border-b border-slate-200/80 shadow-inner ${isMobile ? "overflow-y-auto" : ""}`}
+                style={{ display: "flex", flexDirection: "column", ...(isMobile ? { flex: 1, minHeight: 0 } : {}) }}
               >
             {/* MODO VISUALIZAÇÃO */}
             {!isEditingMap && !canEditMap && (
@@ -8997,9 +9251,11 @@ const LotDashboard = ({
               <div className="card-premium p-3.5 space-y-3">
                 <div className="flex items-center justify-between text-slate-400 text-[10px] font-black uppercase tracking-widest">
                   <span>Ferramentas</span>
-                  <span className="text-[9px] font-medium text-slate-400 flex items-center gap-1">
-                    <GripHorizontal size={11} className="inline opacity-60" /> Arraste pelo topo
-                  </span>
+                  {!isMobile && (
+                    <span className="text-[9px] font-medium text-slate-400 flex items-center gap-1">
+                      <GripHorizontal size={11} className="inline opacity-60" /> Arraste pelo topo
+                    </span>
+                  )}
                 </div>
 
                 {/* Controles de zoom para PC: no mobile a pinça continua funcionando. */}
@@ -10048,8 +10304,8 @@ const LotDashboard = ({
           </div>
         {mapFullscreen && (
           <div ref={mapFsRootRef} className="fixed inset-0 z-[99999] bg-slate-950 overflow-hidden select-none">
-            <div className="absolute top-3 left-3 right-3 z-[100000] flex items-center justify-between gap-2 pointer-events-auto" style={{ top: "calc(0.75rem + env(safe-area-inset-top, 0px))", left: "calc(0.75rem + env(safe-area-inset-left, 0px))", right: "calc(0.75rem + env(safe-area-inset-right, 0px))" }}>
-              <div className="rounded-2xl bg-slate-900/85 backdrop-blur-md px-3.5 py-2 shadow-xl border border-white/10 text-white flex items-center gap-3">
+            <div className="absolute top-3 left-3 right-3 z-[100000] flex flex-wrap items-center justify-between gap-2 pointer-events-auto" style={{ top: "calc(0.75rem + env(safe-area-inset-top, 0px))", left: "calc(0.75rem + env(safe-area-inset-left, 0px))", right: "calc(0.75rem + env(safe-area-inset-right, 0px))" }}>
+              <div className="rounded-2xl bg-slate-900/85 backdrop-blur-md px-3.5 py-2 shadow-xl border border-white/10 text-white flex items-center gap-3 min-w-0">
                 <div>
                   <p className="text-[11px] font-black uppercase tracking-wider text-emerald-400 leading-tight">{localDev.nome || "Mapa do Empreendimento"}</p>
                   <p className="text-[10px] text-slate-300">Arraste para mover ou use pinça para zoom</p>
@@ -10059,7 +10315,7 @@ const LotDashboard = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 {/* Alternar Mapa / Preços em Tela Cheia */}
                 <div className="flex items-center bg-slate-900/85 backdrop-blur-md p-1 rounded-xl border border-white/10 shadow-xl">
                   <button
@@ -10181,52 +10437,7 @@ const LotDashboard = ({
                 <canvas ref={pdfCanvasFullscreenRef} className="block w-full h-auto pointer-events-none" style={{ display: "block" }} />
               ) : null}
 
-                {mapaPontos.map((ponto) => {
-                  const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
-                  const isVendidoFS = ponto.status === "indisponivel" || ponto.status === "vendido" || ponto.status === "bloqueado" || !!venda;
-                  const isReservadoFS = !isVendidoFS && ponto.status === "reservado";
-                  const isPrecosModeFS = mode === "precos" || downloadTipoAba === "precos";
-                  const corPrecoFS = isPrecosModeFS ? getCorPorPreco(ponto.quadra, ponto.lote, ponto) : null;
-                  const ballBgFS = isPrecosModeFS
-                    ? (corPrecoFS || (isVendidoFS ? coresTabela.indisponivel : isReservadoFS ? coresTabela.reservado : coresTabela.disponivel))
-                    : (isVendidoFS ? coresTabela.indisponivel : isReservadoFS ? coresTabela.reservado : coresTabela.disponivel);
-                  const ballBorderFS = isPrecosModeFS
-                    ? (isVendidoFS ? "#dc2626" : isReservadoFS ? "#d97706" : "#2563eb")
-                    : "#ffffff";
-                  const borderWidthFS = ballSize.border;
-                    return (
-                    <button
-                      key={`fullscreen-${ponto.id}`}
-                      onPointerDown={(ev) => { ev.stopPropagation(); setMapActive(true); }}
-                      onTouchStart={(ev) => { ev.stopPropagation(); }}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        setSelectedPoint({ ...ponto, venda });
-                      }}
-                      title={`Q${ponto.quadra} L${ponto.lote}`}
-                      className="absolute rounded-full font-black flex items-center justify-center map-marker-label whitespace-nowrap leading-none overflow-hidden cursor-pointer z-10"
-                      style={{
-                        left: `${ponto.xPercent}%`,
-                        top: `${ponto.yPercent}%`,
-                        width: `${ballSize.size}px`,
-                        height: `${ballSize.size}px`,
-                        fontSize: `${ballSize.font}px`,
-                        lineHeight: 1,
-                        backgroundColor: ballBgFS,
-                        borderColor: ballBorderFS,
-                        borderWidth: `${borderWidthFS}px`,
-                        borderStyle: "solid",
-                        boxShadow: "none",
-                        transform: "translate(-50%,-50%)",
-                        pointerEvents: "auto",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        color: "#ffffff",
-                      }}
-                    />
-                  );
-                })}
+                {bolinhasFsEl}
               </div>
 
               {/* Legenda de faixas de preço flutuante em tela cheia (quando em modo preços) */}
@@ -11002,6 +11213,121 @@ const LotDashboard = ({
     );
   };
 
+  // ── ABA HISTÓRICO DE CLIENTES DO EMPREENDIMENTO ─────────────────────────
+  // Lista os clientes DESTE empreendimento a partir das vendas, no mesmo
+  // padrão do Histórico de Vendas: mais recente primeiro, canceladas
+  // marcadas em vermelho e FORA das somas, totais no topo.
+  const renderHistoricoClientes = () => {
+    const brlHist = (v: number) =>
+      new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v || 0);
+    const fmtDataHist = (d?: string) => {
+      if (!d) return "";
+      try {
+        return new Date(d.length <= 10 ? d + "T12:00:00" : d).toLocaleDateString("pt-BR", {
+          day: "2-digit", month: "2-digit", year: "numeric",
+        });
+      } catch { return d; }
+    };
+    const nomeClienteHist = (v: Venda) =>
+      v.clienteNome || clients.find((c) => c.id === v.clienteId)?.nome || "Cliente";
+
+    const vendasDoDev = sales
+      .filter((v) => v.empreendimentoId === localDev.id)
+      .sort((a, b) => {
+        const da = (a.dataVenda || "") + ((a as any).createdAt || "");
+        const db = (b.dataVenda || "") + ((b as any).createdAt || "");
+        return db.localeCompare(da);
+      });
+    const ativas = vendasDoDev.filter((v) => v.status !== "cancelado");
+    const qtdCanceladas = vendasDoDev.length - ativas.length;
+    const clientesUnicos = new Set(
+      ativas.map((v) => (v.clienteId || nomeClienteHist(v)).toLowerCase())
+    ).size;
+    const totalVendas = ativas.reduce((s, v) => s + (Number(v.valorLote) || 0), 0);
+
+    return (
+      <div className="space-y-3">
+        {/* Totais do empreendimento */}
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4">
+          <div className="flex items-center gap-2 mb-3">
+            <span className="w-8 h-8 rounded-xl bg-[#1a4a1a]/10 flex items-center justify-center">
+              <History size={16} className="text-[#1a4a1a]" />
+            </span>
+            <p className="text-sm font-black text-slate-900">Histórico de clientes</p>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl bg-slate-50 py-2.5">
+              <p className="text-base font-black text-slate-900 leading-none">{clientesUnicos}</p>
+              <p className="text-[9px] font-bold text-slate-400 mt-1 uppercase tracking-wide">Clientes</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 py-2.5">
+              <p className="text-base font-black text-slate-900 leading-none">{ativas.length}</p>
+              <p className="text-[9px] font-bold text-slate-400 mt-1 uppercase tracking-wide">Vendas</p>
+            </div>
+            <div className="rounded-xl bg-emerald-50 py-2.5 px-1">
+              <p className="text-[13px] font-black text-[#1a4a1a] leading-none truncate">{brlHist(totalVendas)}</p>
+              <p className="text-[9px] font-bold text-slate-400 mt-1 uppercase tracking-wide">Total vendido</p>
+            </div>
+          </div>
+          {qtdCanceladas > 0 && (
+            <p className="text-[11px] font-semibold text-red-400 mt-2.5">
+              {qtdCanceladas} venda{qtdCanceladas === 1 ? "" : "s"} cancelada{qtdCanceladas === 1 ? "" : "s"} — fora das somas
+            </p>
+          )}
+        </div>
+
+        {/* Lista de clientes/vendas */}
+        {vendasDoDev.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-8 text-center">
+            <History size={30} className="mx-auto text-slate-300 mb-2" />
+            <p className="text-sm font-bold text-slate-500">Nenhuma venda neste empreendimento ainda</p>
+            <p className="text-xs text-slate-400 mt-1">As vendas feitas aqui aparecem nesta lista.</p>
+          </div>
+        ) : (
+          vendasDoDev.map((v) => {
+            const cancelada = v.status === "cancelado";
+            const preVenda = v.status === "rascunho" || (v as any).origemReserva === "site_publico";
+            return (
+              <div key={v.id}
+                className={`bg-white rounded-2xl border shadow-sm p-3.5 ${cancelada ? "border-red-200 bg-red-50/40" : "border-slate-200/90"}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className={`text-sm font-bold truncate ${cancelada ? "text-red-700 line-through" : "text-slate-800"}`}>
+                      {nomeClienteHist(v)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 font-semibold">
+                      Quadra {v.quadra} · Lote {v.numeroLote}
+                      {v.dataVenda ? ` · ${fmtDataHist(v.dataVenda)}` : ""}
+                    </p>
+                  </div>
+                  {cancelada ? (
+                    <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-red-100 text-red-600 shrink-0">Cancelada</span>
+                  ) : preVenda ? (
+                    <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-amber-100 text-amber-700 shrink-0">Pré-venda</span>
+                  ) : v.contratoGerado ? (
+                    <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">Contrato gerado</span>
+                  ) : (
+                    <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-slate-100 text-slate-500 shrink-0">Sem contrato</span>
+                  )}
+                </div>
+                <div className="flex items-end justify-between gap-2 mt-1.5">
+                  <p className={`font-black text-[15px] ${cancelada ? "text-red-400" : "text-[#1a4a1a]"}`}>
+                    {brlHist(Number(v.valorLote) || 0)}
+                  </p>
+                  {v.vendedor && (
+                    <p className="text-[11px] text-slate-400 font-semibold truncate">
+                      Vendedor: {limparCargoDoNome(v.vendedor)}
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    );
+  };
+
   const renderAbaLotes = () => {
     if (!localDev?.id) return null;
     const toggleStatusFiltro = (s: string) => setAbLoteStatusFiltro(prev =>
@@ -11299,7 +11625,7 @@ const LotDashboard = ({
         
   };
 
-  const deveRenderizarMobile = (tipoVisualizacao !== "pc") && (isMobile || tipoVisualizacao === "lite" || tipoVisualizacao === "pro") && (mode === "mapa" || mode === "precos" || isEditingMap) && mapaImagem;
+  const deveRenderizarMobile = (tipoVisualizacao !== "pc") && (isMobile || tipoVisualizacao === "lite" || tipoVisualizacao === "pro") && (mode === "mapa" || mode === "precos" || mode === "historico" || isEditingMap) && mapaImagem;
 
   if (deveRenderizarMobile) {
     const quadraList = getQuadraList(localDev);
@@ -11824,7 +12150,10 @@ const LotDashboard = ({
           )}
         </div>
 
-        {/* ── BUSCA ── */}
+        {/* ── BUSCA ── (na EDIÇÃO do mapa a busca some — pedido do Rafael:
+            a página de editar não precisa de barra de pesquisa e ela
+            roubava uma faixa inteira do mapa) */}
+        {!isEditingMap && (
         <div className="flex-shrink-0 px-4 pt-3 pb-2 flex gap-2 bg-white border-b border-slate-100">
           <div className="flex-1 relative">
             <svg className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -11837,50 +12166,56 @@ const LotDashboard = ({
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2"><circle cx="4" cy="6" r="1"/><line x1="8" y1="6" x2="20" y2="6"/><circle cx="4" cy="12" r="1"/><line x1="8" y1="12" x2="20" y2="12"/><circle cx="4" cy="18" r="1"/><line x1="8" y1="18" x2="20" y2="18"/></svg>
           </button>
         </div>
+        )}
 
         {/* ── ABAS MOBILE ── (padrão de distâncias: lateral 16px, 12px acima e abaixo das abas) */}
         <div className="flex-shrink-0 px-4 py-3 bg-white border-b border-slate-100">
-          <div className="flex gap-0.5 bg-slate-100 p-1 rounded-2xl overflow-x-auto" style={{scrollbarWidth:'none'}}>
+          <div className="flex flex-wrap gap-0.5 bg-slate-100 p-1 rounded-2xl">
             {mapaImagem && (
               <button onClick={() => { setMode("mapa"); if (isEditingMap) cancelarEdicaoMapa(); }}
-                className={`flex-shrink-0 flex-1 py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "mapa" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
+                className={`flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "mapa" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6z"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
                 Mapa
               </button>
             )}
             <button onClick={() => { setMode("precos"); if (isEditingMap) cancelarEdicaoMapa(); }}
-              className={`flex-shrink-0 flex-1 py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "precos" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
+              className={`flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "precos" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
               Preços
             </button>
             {/* Botão Carregar/Trocar mapa — só no modo edição */}
             {isEditingMap && (
-              <label className={`flex-shrink-0 flex-1 py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 cursor-pointer text-slate-400 hover:text-slate-600`}>
+              <label className={`flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 cursor-pointer text-slate-400 hover:text-slate-600`}>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                 {mapaImagem ? "Trocar" : "Carregar"}
                 <input type="file" accept="image/png,image/jpeg,image/jpg,image/webp,application/pdf" className="hidden" onChange={handleImageUpload}/>
               </label>
             )}
             <button onClick={() => { setMode("global"); if (isEditingMap) cancelarEdicaoMapa(); }}
-              className={`flex-shrink-0 flex-1 py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "global" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
+              className={`flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "global" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
               Chegar
             </button>
             <button onClick={() => setMode("quadradinhos")}
-              className={`flex-shrink-0 flex-1 py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "quadradinhos" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
+              className={`flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "quadradinhos" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
               Lotes
+            </button>
+            <button onClick={() => { setMode("historico"); if (isEditingMap) cancelarEdicaoMapa(); }}
+              className={`flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${mode === "historico" ? "bg-[#1a4a1a] text-white shadow" : "text-slate-400"}`}>
+              <History size={12} />
+              Histórico
             </button>
             {mapaImagem && (<>
               {/* Editar + Fileiras mesclados */}
               <button onClick={() => { if (!isEditingMap) entrarEdicao(); setMapAction(isEditingMap && mapAction === "massa" ? "editar" : mapAction === "editar" ? "massa" : "editar"); }}
-                className={`flex-shrink-0 flex-1 py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${isEditingMap ? "bg-slate-900 text-white shadow" : "text-slate-400"}`}>
+                className={`flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 ${isEditingMap ? "bg-slate-900 text-white shadow" : "text-slate-400"}`}>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="3"/><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/></svg>
                 {isEditingMap ? (mapAction === "massa" ? "Fileiras" : "Editar") : "Editar"}
               </button>
               {/* Recortar / Enquadrar Mapa Mobile */}
               <button onClick={() => setShowCropModal(true)}
-                className="flex-shrink-0 flex-1 py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 text-amber-700 hover:text-amber-900 active:scale-95"
+                className="flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 text-amber-700 hover:text-amber-900 active:scale-95"
                 title="Recortar mapa para remover áreas indesejadas">
                 <Crop size={12} className="text-amber-600" />
                 Recortar
@@ -11889,8 +12224,8 @@ const LotDashboard = ({
           </div>
         </div>
 
-        {/* ── MAPA ou GLOBAL ── */}
-        <div className="flex-shrink-0 relative bg-slate-200" style={{ height: MAP_H, overflow: colorMode === "preco" ? "visible" : "hidden" }}
+        {/* ── MAPA ou GLOBAL ── (na edição o mapa cresce e ocupa o espaço livre; na aba Histórico ele some pra lista usar a tela toda) */}
+        <div className={`${mode === "historico" ? "hidden" : isEditingMap ? "flex-1 min-h-0" : "flex-shrink-0"} relative bg-slate-200`} style={{ height: isEditingMap || mode === "historico" ? undefined : MAP_H, overflow: colorMode === "preco" ? "visible" : "hidden" }}
           onClick={(e) => {
             // Captura cliques para criar fileira mobile (passo 2)
             if (mobileFileiraPasso !== 2 || !showMobileFileira) return;
@@ -12094,8 +12429,8 @@ const LotDashboard = ({
           )}
         </div>
 
-        {/* ── PAINEL INFERIOR ── */}
-        <div className="flex-1 flex flex-col overflow-hidden bg-white rounded-t-3xl shadow-2xl" style={{boxShadow:'0 -4px 32px rgba(0,0,0,0.10)'}}>
+        {/* ── PAINEL INFERIOR ── (na edição ele encolhe pra ~30% e o mapa fica com o resto da tela) */}
+        <div className={`${isEditingMap ? "" : "flex-1"} flex flex-col overflow-hidden bg-white rounded-t-3xl shadow-2xl`} style={{boxShadow:'0 -4px 32px rgba(0,0,0,0.10)', ...(isEditingMap ? { flex: "0 1 30%" } : {})}}>
 
           {/* Handle + abas */}
           <div className="flex-shrink-0 px-4 pt-3 pb-0">
@@ -12505,8 +12840,11 @@ const LotDashboard = ({
 
 
 
+            {/* ── HISTÓRICO DE CLIENTES ── */}
+            {mode === "historico" && renderHistoricoClientes()}
+
             {/* ── VISUALIZAR ── */}
-            {(!isEditingMap || mapAction === "visualizar") && mode !== "global" && (
+            {(!isEditingMap || mapAction === "visualizar") && mode !== "global" && mode !== "historico" && (
               <div className="space-y-4">
                 <div className="grid grid-cols-4 gap-2">
                   {([{l:'Total',v:statsTotal2,bg:'#f8fafc',t:'#1e293b'},{l:'Livres',v:statsDisponiveis2,bg:'#eff6ff',t:'#1d4ed8'},{l:'Reserv.',v:statsReservados2,bg:'#fffbeb',t:'#d97706'},{l:'Vendid.',v:statsIndisponiveis2,bg:'#fef2f2',t:'#dc2626'}] as any[]).map((s:any) => (
@@ -13100,37 +13438,43 @@ const LotDashboard = ({
 
           {/* ABAS UNIFICADAS — mesma ordem em mobile e desktop (padrão de distâncias: lateral 16px, 12px acima das abas) */}
           <div className="px-4 pt-3 pb-0 flex-shrink-0">
-            <div className="flex gap-0.5 bg-slate-100 p-1 rounded-2xl overflow-x-auto" style={{scrollbarWidth:'none'}}>
+            <div className="flex flex-wrap gap-0.5 bg-slate-100 p-1 rounded-2xl">
               {/* Mapa */}
               {mapaImagem && (
                 <button onClick={() => { setMode("mapa"); if (!isEditingMap) setMapAction("visualizar"); }}
-                  className={`flex-shrink-0 flex-1 min-w-0 py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "mapa" && !isEditingMap ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
+                  className={`flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "mapa" && !isEditingMap ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6z"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
                   Mapa
                 </button>
               )}
               {/* Preços */}
               <button onClick={() => { setMode("precos"); if (isEditingMap) cancelarEdicaoMapa(); }}
-                className={`flex-shrink-0 flex-1 min-w-0 py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "precos" ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
+                className={`flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "precos" ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                 Preços
               </button>
               {/* Como Chegar */}
               <button onClick={() => { setMode("global"); if (isEditingMap) cancelarEdicaoMapa(); setDrawerOpen(true); }}
-                className={`flex-shrink-0 flex-1 min-w-0 py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "global" ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
+                className={`flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "global" ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
                 Chegar
               </button>
               {/* Lotes */}
               <button onClick={() => setMode("quadradinhos")}
-                className={`flex-shrink-0 flex-1 min-w-0 py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "quadradinhos" ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
+                className={`flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "quadradinhos" ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
                 Lotes
+              </button>
+              {/* Histórico de clientes */}
+              <button onClick={() => { setMode("historico"); if (isEditingMap) cancelarEdicaoMapa(); }}
+                className={`flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${mode === "historico" ? "bg-[#1a4a1a] text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
+                <History size={13} />
+                Histórico
               </button>
               {/* Editar — abre modo edição completo */}
               {mapaImagem && (
                 <button onClick={() => { if (!isEditingMap) entrarEdicao(); setMapAction("editar"); setDrawerOpen(true); }}
-                  className={`flex-shrink-0 flex-1 min-w-0 py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${isEditingMap ? "bg-slate-900 text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
+                  className={`flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 ${isEditingMap ? "bg-slate-900 text-white shadow-md" : "text-slate-500 hover:text-slate-700"}`}>
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                   Editar
                 </button>
@@ -13138,7 +13482,7 @@ const LotDashboard = ({
               {/* Recortar Mapa */}
               {mapaImagem && (
                 <button onClick={() => setShowCropModal(true)}
-                  className="flex-shrink-0 flex-1 min-w-0 py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 text-amber-700 hover:text-amber-900 hover:bg-amber-50"
+                  className="flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 text-amber-700 hover:text-amber-900 hover:bg-amber-50"
                   title="Recortar mapa para remover áreas indesejadas">
                   <Crop size={13} className="text-amber-600" />
                   Recortar
@@ -13208,7 +13552,7 @@ const LotDashboard = ({
                     setDetectandoBolinhas(false);
                   }}
                   disabled={detectandoBolinhas}
-                  className={`flex-shrink-0 flex-1 min-w-0 py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 bg-violet-600 text-white disabled:opacity-60`}>
+                  className={`flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 bg-violet-600 text-white disabled:opacity-60`}>
                   {detectandoBolinhas
                     ? <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"/>
                     : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/></svg>
@@ -13539,6 +13883,11 @@ const LotDashboard = ({
             <AnimatePresence>{selectedPoint && renderSelectedPointModal()}</AnimatePresence>
           </div>
         ) : mode === "global" ? renderAbaGlobal()
+        : mode === "historico" ? (
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 relative">
+            <div className="max-w-3xl mx-auto">{renderHistoricoClientes()}</div>
+          </div>
+        )
         : mode === "quadradinhos" ? renderAbaLotes() : (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 relative">
             {renderQuadradinhos()}
@@ -16057,28 +16406,38 @@ const EmpreendimentosSection = ({
 
             {/* AÇÕES SECUNDÁRIAS */}
             {tipoVisualizacao === "lite" ? (
-              <div className="grid grid-cols-2 gap-2 px-5 pb-5">
+              <div className="grid grid-cols-3 gap-2 px-5 pb-5">
                 <button
                   onClick={() => onStartSale && onStartSale({ empreendimentoId: dev.id } as any)}
-                  className="py-2.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 active:scale-95 transition-all flex items-center justify-center gap-1.5 border border-emerald-200/60 shadow-xs"
+                  className="py-2.5 px-1 rounded-xl bg-emerald-50 text-emerald-800 text-[11px] font-bold hover:bg-emerald-100 active:scale-95 transition-all flex items-center justify-center gap-1 border border-emerald-200/60 shadow-xs whitespace-nowrap"
                 >
-                  <ShoppingCart size={15} className="text-emerald-700" />
+                  <ShoppingCart size={14} className="text-emerald-700 flex-shrink-0" />
                   <span>Nova Venda</span>
+                </button>
+                {/* Preços no Simples: abre o mesmo gerenciador do Completo/PC
+                    direto na aba Preços (sem permissão nova — no Completo o
+                    botão Lotes também não tem trava além de ver a seção). */}
+                <button
+                  onClick={() => { setLotRegDev(dev); setLotRegForm({ quadra: "", numeroLote: "", rua: "", status: "disponivel" }); setLotRegTab("precos"); setBulkAvailTab("marcarIndisponiveis"); setBulkSelectedQuadras([]); setBulkLotesEspecificos({}); }}
+                  className="py-2.5 px-1 rounded-xl bg-amber-50 text-amber-800 text-[11px] font-bold hover:bg-amber-100 active:scale-95 transition-all flex items-center justify-center gap-1 border border-amber-200/60 shadow-xs whitespace-nowrap"
+                >
+                  <DollarSign size={14} className="text-amber-700 flex-shrink-0" />
+                  <span>Preços</span>
                 </button>
                 {temGps ? (
                   <button
                     onClick={() => abrirLocalizacaoGoogleMaps(dev)}
-                    className="py-2.5 rounded-xl bg-slate-50 text-slate-700 text-xs font-bold hover:bg-slate-100 active:scale-95 transition-all flex items-center justify-center gap-1.5 border border-slate-200/60 shadow-xs"
+                    className="py-2.5 px-1 rounded-xl bg-slate-50 text-slate-700 text-[11px] font-bold hover:bg-slate-100 active:scale-95 transition-all flex items-center justify-center gap-1 border border-slate-200/60 shadow-xs whitespace-nowrap"
                   >
-                    <MapPin size={15} className="text-blue-600" />
+                    <MapPin size={14} className="text-blue-600 flex-shrink-0" />
                     <span>Como Chegar</span>
                   </button>
                 ) : (
                   <button
                     onClick={() => { setSelectedDevForMap(dev); document.body.style.overflow = "hidden"; }}
-                    className="py-2.5 rounded-xl bg-slate-50 text-slate-700 text-xs font-bold hover:bg-slate-100 active:scale-95 transition-all flex items-center justify-center gap-1.5 border border-slate-200/60 shadow-xs"
+                    className="py-2.5 px-1 rounded-xl bg-slate-50 text-slate-700 text-[11px] font-bold hover:bg-slate-100 active:scale-95 transition-all flex items-center justify-center gap-1 border border-slate-200/60 shadow-xs whitespace-nowrap"
                   >
-                    <MapPin size={15} className="text-slate-600" />
+                    <MapPin size={14} className="text-slate-600 flex-shrink-0" />
                     <span>Abrir Mapa</span>
                   </button>
                 )}

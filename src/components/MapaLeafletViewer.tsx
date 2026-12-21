@@ -98,6 +98,11 @@ export default function MapaLeafletViewer({
   const elRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
+  // Renderer canvas ÚNICO reutilizado em todos os redesenhos (antes cada
+  // redesenho criava um L.canvas novo) + assinatura do conteúdo já
+  // desenhado, pra pular redesenhos idênticos.
+  const rendererRef = useRef<any>(null);
+  const pontosSigRef = useRef<string>("");
   const fitZoomRef = useRef(0);
   // Enquanto o usuário não mexe no mapa, mudanças de tamanho do contêiner
   // (animação de abertura do modal, rotação etc.) refazem o encaixe — sem
@@ -287,28 +292,39 @@ export default function MapaLeafletViewer({
     el.addEventListener("touchstart", desligarAutoFit, { passive: true });
 
     let ultimoTam = "";
+    let rafResize = 0;
     const ro = new ResizeObserver(() => {
-      if (!mapRef.current) return;
-      mapRef.current.invalidateSize();
-      if (!autoFitRef.current || !wrapRef.current) return;
+      if (!mapRef.current || !wrapRef.current) return;
       const r = wrapRef.current.getBoundingClientRect();
       const tam = `${Math.round(r.width)}x${Math.round(r.height)}`;
-      if (tam !== ultimoTam) {
-        ultimoTam = tam;
+      // Sem mudança REAL de tamanho, não chama invalidateSize: ele dispara
+      // um ciclo completo de redraw do Leaflet, e o observador dispara em
+      // rajada quando o contêiner troca de lugar (portal da tela cheia) —
+      // era essa tempestade de paint/layout que travava a tela cheia no
+      // iPhone (medido: long task de ~2s só de "program" do navegador).
+      if (tam === ultimoTam) return;
+      ultimoTam = tam;
+      cancelAnimationFrame(rafResize);
+      rafResize = requestAnimationFrame(() => {
+        if (!mapRef.current) return;
+        mapRef.current.invalidateSize();
+        if (!autoFitRef.current) return;
         mapRef.current.fitBounds(bounds, { animate: false });
         fitZoomRef.current = mapRef.current.getZoom();
         mapRef.current.setMinZoom(Math.max(fitZoomRef.current - 0.5, -10));
         mapRef.current.setMaxZoom(tilesUrl ? tilesMaxNativeZoom + 0.5 : fitZoomRef.current + 4);
-      }
+      });
     });
     if (wrapRef.current) ro.observe(wrapRef.current);
 
     return () => {
       ro.disconnect();
+      cancelAnimationFrame(rafResize);
       if (apiRef) apiRef.current = null;
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
+      pontosSigRef.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dims, imageUrl, tilesUrl, mapEpoch]);
@@ -321,8 +337,18 @@ export default function MapaLeafletViewer({
     const W = dims.w * coordS;
     const H = dims.h * coordS;
     const raioUnidades = Math.max(0.01, raioFracaoLargura * W);
+    // Guarda por assinatura de conteúdo: se nada mudou (mesmos pontos,
+    // cores, dimensões e época do mapa), NÃO redesenha — o efeito roda a
+    // cada render do pai, e redesenhar 1.272 círculos canvas à toa era
+    // parte do peso ao abrir a tela cheia e a aba de preços.
+    let sig = `${mapEpoch}|${dims.w}x${dims.h}|${raioFracaoLargura}|${pontos.length}|`;
+    for (const p of pontos) {
+      sig += `${p.id}:${p.x.toFixed(2)},${p.y.toFixed(2)},${p.fill},${p.opacity == null ? 1 : p.opacity},${p.destaque ? 1 : 0};`;
+    }
+    if (sig === pontosSigRef.current) return;
+    pontosSigRef.current = sig;
     layer.clearLayers();
-    const renderer = L.canvas({ padding: 0.5 });
+    const renderer = rendererRef.current || (rendererRef.current = L.canvas({ padding: 0.5 }));
     pontos.forEach((p) => {
       if (p.x < 0 || p.x > 100 || p.y < 0 || p.y > 100) return;
       const ll = L.latLng(-((p.y / 100) * H), (p.x / 100) * W);

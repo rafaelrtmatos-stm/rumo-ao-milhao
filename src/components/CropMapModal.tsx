@@ -50,6 +50,90 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
     initialCrop: { x: number; y: number; width: number; height: number };
   } | null>(null);
 
+  // ── Arrasto LEVE do recorte ──────────────────────────────────────────
+  // Durante o arrasto, o corte vive numa REF e a caixa/máscaras/pontos são
+  // atualizados DIRETO no DOM/canvas, sem setState por movimento. Antes,
+  // cada pointermove chamava setCrop e re-renderizava o modal inteiro
+  // (com as 636 bolinhas em divs) — no celular o recorte travava. O estado
+  // React é sincronizado UMA vez, ao soltar (handlePointerUp).
+  const cropRef = useRef<{ x: number; y: number; width: number; height: number }>(initialCrop || { x: 0, y: 0, width: 100, height: 100 });
+  const boxRef = useRef<HTMLDivElement>(null);
+  const maskTopRef = useRef<HTMLDivElement>(null);
+  const maskBottomRef = useRef<HTMLDivElement>(null);
+  const maskLeftRef = useRef<HTMLDivElement>(null);
+  const maskRightRef = useRef<HTMLDivElement>(null);
+  const pointsCanvasRef = useRef<HTMLCanvasElement>(null);
+
+  const aplicarCropNoDOM = (c: { x: number; y: number; width: number; height: number }) => {
+    if (boxRef.current) {
+      boxRef.current.style.left = `${c.x}%`;
+      boxRef.current.style.top = `${c.y}%`;
+      boxRef.current.style.width = `${c.width}%`;
+      boxRef.current.style.height = `${c.height}%`;
+    }
+    if (maskTopRef.current) maskTopRef.current.style.height = `${c.y}%`;
+    if (maskBottomRef.current) maskBottomRef.current.style.height = `${100 - (c.y + c.height)}%`;
+    if (maskLeftRef.current) {
+      maskLeftRef.current.style.top = `${c.y}%`;
+      maskLeftRef.current.style.height = `${c.height}%`;
+      maskLeftRef.current.style.width = `${c.x}%`;
+    }
+    if (maskRightRef.current) {
+      maskRightRef.current.style.top = `${c.y}%`;
+      maskRightRef.current.style.height = `${c.height}%`;
+      maskRightRef.current.style.width = `${100 - (c.x + c.width)}%`;
+    }
+  };
+
+  // Pontos de prévia num CANVAS único (antes: uma div por ponto — 636
+  // nós DOM dentro do modal).
+  const desenharPontosCrop = (c: { x: number; y: number; width: number; height: number }) => {
+    const canvas = pointsCanvasRef.current;
+    const cont = containerRef.current;
+    if (!canvas || !cont) return;
+    const w = cont.clientWidth;
+    const h = cont.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = Math.round(w * dpr);
+    const H = Math.round(h * dpr);
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    existingPoints.forEach((p) => {
+      const inside =
+        p.xPercent >= c.x &&
+        p.xPercent <= c.x + c.width &&
+        p.yPercent >= c.y &&
+        p.yPercent <= c.y + c.height;
+      ctx.beginPath();
+      ctx.arc((p.xPercent / 100) * w, (p.yPercent / 100) * h, 4, 0, Math.PI * 2);
+      ctx.fillStyle = inside ? "rgba(52,211,153,0.85)" : "rgba(248,113,113,0.45)";
+      ctx.fill();
+      if (inside) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(255,255,255,0.9)";
+        ctx.stroke();
+      }
+    });
+  };
+
+  // Mantém ref/DOM/canvas em dia quando o corte muda FORA do arrasto
+  // (sliders, presets, abertura do modal, troca de pontos/tamanho).
+  useEffect(() => {
+    if (!dragMode) {
+      cropRef.current = crop;
+      aplicarCropNoDOM(crop);
+    }
+    desenharPontosCrop(cropRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [crop, existingPoints, displayedSize, isOpen]);
+
   // Carregar imagem de forma segura evitando problemas de CORS / canvas tainted
   const getSafeImage = async (src: string): Promise<HTMLImageElement> => {
     let activeSrc = src;
@@ -136,6 +220,7 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
     e.preventDefault();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     setDragMode(handle);
+    cropRef.current = { ...crop };
     dragStartRef.current = {
       clientX: e.clientX,
       clientY: e.clientY,
@@ -176,7 +261,10 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
       }
     }
 
-    setCrop(next);
+    // Sem setState por movimento: guarda na ref e atualiza DOM/canvas.
+    cropRef.current = next;
+    aplicarCropNoDOM(next);
+    desenharPontosCrop(next);
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
@@ -184,6 +272,8 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
       try {
         (e.target as HTMLElement).releasePointerCapture(e.pointerId);
       } catch {}
+      // Fim do arrasto: sincroniza o estado React UMA vez.
+      setCrop({ ...cropRef.current });
       setDragMode(null);
       dragStartRef.current = null;
     }
@@ -267,8 +357,16 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
   const finalHeightPx = naturalSize.height ? Math.round((crop.height / 100) * naturalSize.height) : 0;
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[10060] flex flex-col items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl shadow-2xl flex flex-col w-full max-w-5xl h-[94vh] max-h-[900px] overflow-hidden border border-slate-200">
+    <div
+      className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[10060] flex flex-col items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200"
+      style={{
+        paddingTop: "max(0.5rem, env(safe-area-inset-top, 0px))",
+        paddingBottom: "max(0.5rem, env(safe-area-inset-bottom, 0px))",
+        paddingLeft: "max(0.5rem, env(safe-area-inset-left, 0px))",
+        paddingRight: "max(0.5rem, env(safe-area-inset-right, 0px))",
+      }}
+    >
+      <div className="bg-white rounded-3xl shadow-2xl flex flex-col w-full max-w-5xl h-[94dvh] max-h-[900px] overflow-hidden border border-slate-200">
         {/* Cabeçalho */}
         <div className="p-4 sm:px-6 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           <div className="flex items-center gap-2.5">
@@ -319,17 +417,20 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
               {/* Máscara escura fora da área de corte */}
               {/* Topo */}
               <div
-                className="absolute top-0 left-0 right-0 bg-black/60 pointer-events-none transition-all"
+                ref={maskTopRef}
+                className="absolute top-0 left-0 right-0 bg-black/60 pointer-events-none"
                 style={{ height: `${crop.y}%` }}
               />
               {/* Base */}
               <div
-                className="absolute bottom-0 left-0 right-0 bg-black/60 pointer-events-none transition-all"
+                ref={maskBottomRef}
+                className="absolute bottom-0 left-0 right-0 bg-black/60 pointer-events-none"
                 style={{ height: `${100 - (crop.y + crop.height)}%` }}
               />
               {/* Esquerda */}
               <div
-                className="absolute left-0 bg-black/60 pointer-events-none transition-all"
+                ref={maskLeftRef}
+                className="absolute left-0 bg-black/60 pointer-events-none"
                 style={{
                   top: `${crop.y}%`,
                   height: `${crop.height}%`,
@@ -338,7 +439,8 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
               />
               {/* Direita */}
               <div
-                className="absolute right-0 bg-black/60 pointer-events-none transition-all"
+                ref={maskRightRef}
+                className="absolute right-0 bg-black/60 pointer-events-none"
                 style={{
                   top: `${crop.y}%`,
                   height: `${crop.height}%`,
@@ -348,6 +450,7 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
 
               {/* Caixa de Recorte com Borda e Handles */}
               <div
+                ref={boxRef}
                 className="absolute border-2 border-amber-400 shadow-[0_0_0_1px_rgba(0,0,0,0.4)] cursor-move transition-shadow hover:shadow-[0_0_15px_rgba(245,158,11,0.5)]"
                 style={{
                   left: `${crop.x}%`,
@@ -409,29 +512,20 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                 />
               </div>
 
-              {/* Preview sutil das bolinhas existentes para orientar o recorte */}
-              {existingPoints.map((p) => {
-                const isInside =
-                  p.xPercent >= crop.x &&
-                  p.xPercent <= crop.x + crop.width &&
-                  p.yPercent >= crop.y &&
-                  p.yPercent <= crop.y + crop.height;
-                return (
-                  <div
-                    key={p.id}
-                    className={`absolute w-2 h-2 rounded-full -translate-x-1/2 -translate-y-1/2 pointer-events-none transition-opacity ${
-                      isInside ? "bg-emerald-400 ring-1 ring-white opacity-80" : "bg-red-400 opacity-40"
-                    }`}
-                    style={{ left: `${p.xPercent}%`, top: `${p.yPercent}%` }}
-                    title={`Q${p.quadra} L${p.lote}`}
-                  />
-                );
-              })}
+              {/* Preview das bolinhas existentes pra orientar o recorte:
+                  UM canvas só (desenharPontosCrop), em vez de uma div por
+                  ponto — com 636 lotes eram 636 nós DOM dentro do modal */}
+              <canvas
+                ref={pointsCanvasRef}
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              />
             </div>
           </div>
 
-          {/* Painel Lateral: Controles e Ajustes de Precisão */}
-          <div className="w-full lg:w-80 border-t lg:border-t-0 lg:border-l border-slate-100 p-4 sm:p-5 flex flex-col justify-between bg-white overflow-y-auto space-y-4">
+          {/* Painel Lateral: Controles e Ajustes de Precisão — no celular
+              ocupa no máximo ~45% da altura (com rolagem própria) pra o
+              MAPA ficar com a maior parte da tela durante o recorte */}
+          <div className="w-full lg:w-80 max-h-[45%] lg:max-h-none border-t lg:border-t-0 lg:border-l border-slate-100 p-4 sm:p-5 flex flex-col justify-between bg-white overflow-y-auto space-y-4">
             <div className="space-y-4">
               <div>
                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 block mb-1">

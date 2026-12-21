@@ -512,3 +512,15 @@ body.app-mapa-fs-ativo .app-fab {
   }
   @page { margin: 10mm; }
 }
+
+/* Abas dos mapas: largura mínima REAL para o rótulo caber inteiro e a
+   fileira quebrar de linha dentro da área segura. Precisa de !important
+   porque o CSS global injetado pelo App zera min-width em tudo
+   (* { min-width: 0 }), o que anulava a utilidade min-w-* do Tailwind e
+   espremia as 8 abas numa fileira só com rótulos sobrepostos/cortados. */
+.app-map-tab {
+  min-width: 64px !important;
+}
+.app-dev-tab {
+  min-width: 72px !important;
+}
