@@ -23479,6 +23479,52 @@ const ReciboModalPadrao = ({
     ro.observe(area);
     return () => ro.disconnect();
   }, []);
+  // Altura REAL da folha: o conteúdo varia (observação, lotes
+  // adicionais, valor por extenso em 2 linhas...) e pode passar
+  // dos 1260px nominais. A prévia usa esta medida pra escalar sem
+  // cortar nada, e a folha usa minHeight (ver reciboRef) pra
+  // crescer o que precisar — o rodapé NUNCA é cortado.
+  const [folhaAltura, setFolhaAltura] = useState(1260);
+  useEffect(() => {
+    const el = reciboRef.current;
+    if (!el) return;
+    const medir = () => { const h = el.offsetHeight; if (h) setFolhaAltura((prev) => (h !== prev ? h : prev)); };
+    medir();
+    const ro = new ResizeObserver(medir);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Perfil FRESCO pro recibo: o userProfile do App é buscado uma
+  // vez na montagem e pode estar velho no aparelho (aba aberta há
+  // horas, assinatura cadastrada depois) — foi assim que um recibo
+  // real saiu SEM assinatura mesmo com ela salva (21/12/2026).
+  // Ao abrir o modal, o perfil é relido do servidor e é ELE que
+  // alimenta a logo e a assinatura da folha.
+  const [perfilRecibo, setPerfilRecibo] = useState(userProfile);
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      try {
+        const r = await authFetch('/api/auth/profile');
+        if (r.ok) {
+          const d = await r.json();
+          if (vivo && d) {
+            setPerfilRecibo((prev) => ({
+              nome: d.nome || prev?.nome,
+              creci: d.creci || prev?.creci,
+              telefone: d.telefone || prev?.telefone,
+              assinaturaUrl: d.assinaturaUrl || d.assinaturaBase64 || prev?.assinaturaUrl,
+              logoUrl: d.logoUrl || prev?.logoUrl,
+              assinaturaReciboUrl: d.assinaturaReciboUrl || prev?.assinaturaReciboUrl,
+            }));
+          }
+        }
+      } catch { /* mantém o perfil que veio por prop */ }
+    })();
+    return () => { vivo = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [reciboDownloading, setReciboDownloading] = useState<'img' | 'pdf' | 'docx' | null>(null);
 
   const client = clients.find((c) => c.id === vendaAtual.clienteId) || null;
@@ -23550,6 +23596,23 @@ const ReciboModalPadrao = ({
   const captureReciboCanvas = async (): Promise<HTMLCanvasElement> => {
     if (!reciboRef.current) throw new Error('Elemento de recibo não encontrado. Certifique-se de que o recibo está visível na tela.');
     const captureEl = reciboRef.current;
+    // ESPERA as imagens da folha (assinatura, QR, logo) terminarem
+    // de carregar/decodificar antes de capturar: a assinatura é um
+    // data URI grande e, no celular, a captura podia rodar antes
+    // dela estar pronta — o recibo saía SEM assinatura mesmo com
+    // ela cadastrada (defeito real de 21/12/2026).
+    const imgs = Array.from(captureEl.querySelectorAll('img'));
+    await Promise.all(imgs.map((img) => {
+      if (img.complete && img.naturalWidth > 0) {
+        return img.decode ? img.decode().catch(() => {}) : Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        const fim = () => resolve();
+        img.addEventListener('load', fim, { once: true });
+        img.addEventListener('error', fim, { once: true });
+        setTimeout(fim, 4000);
+      });
+    }));
     // A prévia na tela é escalada pra caber no celular; a captura
     // neutraliza a escala pra Imagem/PDF saírem no tamanho original.
     const escalaEl = folhaEscalaRef.current;
@@ -23557,16 +23620,25 @@ const ReciboModalPadrao = ({
     if (escalaEl) escalaEl.style.transform = 'none';
     try {
       const html2canvas = (await import('html2canvas')).default;
+      // Tamanho da captura = caixa REAL da folha (offsetWidth/
+      // offsetHeight, com a borda). O par scrollWidth/scrollHeight
+      // usado antes devolvia 898×(altura do conteúdo): a largura
+      // perdia 2px da borda e, quando o conteúdo passava de 1260px
+      // (ex.: recibo com observação), a altura virava a do CONTEÚDO
+      // e o rodapé — empurrado pra além da folha — saía cortado,
+      // com uma faixa branca embaixo no arquivo.
+      const larguraFolha = captureEl.offsetWidth;
+      const alturaFolha = captureEl.offsetHeight;
       const canvas = await html2canvas(captureEl, {
         scale: 2,
         backgroundColor: '#ffffff',
         useCORS: true,
         logging: false,
         allowTaint: false,
-        width: captureEl.scrollWidth,
-        height: captureEl.scrollHeight,
-        windowWidth: captureEl.scrollWidth,
-        windowHeight: captureEl.scrollHeight,
+        width: larguraFolha,
+        height: alturaFolha,
+        windowWidth: larguraFolha,
+        windowHeight: alturaFolha,
         // A folha nova usa SOMENTE estilos inline com cores hex (sem
         // classes de cor do Tailwind), então a captura sai colorida
         // igual à prévia — a antiga neutralização que forçava a folha
@@ -23676,7 +23748,7 @@ const ReciboModalPadrao = ({
   const creciCabecalhoRecibo = vendedorSelecionado?.creci || (ehUsuarioLogado ? (userProfile?.creci || '13919') : '');
   // Logo do recibo: a do próprio usuário (perfil), senão o padrão RT
   // preto sem fundo.
-  const logoRecibo = userProfile?.logoUrl || LOGO_RT_DATA_URL;
+  const logoRecibo = perfilRecibo?.logoUrl || LOGO_RT_DATA_URL;
   return (
     <>
       {/* Modal: Gerar Recibo */}
@@ -23729,7 +23801,7 @@ const ReciboModalPadrao = ({
                     <><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.4 2.4 4.6-5.4"/></svg> Marcar como pago</>
                   )}
                 </button>
-                {!userProfile?.assinaturaReciboUrl && (
+                {!perfilRecibo?.assinaturaReciboUrl && (
                   <div className="mb-3 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#b45309" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 mt-[1px]"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                     <p className="text-xs text-amber-800">Você ainda não cadastrou a <strong>assinatura do recibo</strong> — ao marcar como pago, este recibo sairá com o carimbo, mas <strong>sem assinatura</strong>. Cadastre em <strong>Configurações → seu perfil</strong>, na área <strong>“Assinatura do Recibo”</strong>.</p>
@@ -23841,9 +23913,9 @@ const ReciboModalPadrao = ({
                 </div>
               </div>
               <div ref={previewAreaRef} className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8 bg-slate-100/50">
-                <div style={{width: `${900 * folhaEscala}px`, height: `${1260 * folhaEscala}px`, margin: '0 auto', position: 'relative'}}>
-                  <div ref={folhaEscalaRef} style={{transform: `scale(${folhaEscala})`, transformOrigin: 'top left', width: '900px', height: '1260px'}}>
-                <div ref={reciboRef} style={{width:'900px',height:'1260px',flexShrink:0,margin:'0 auto',position:'relative',fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',background:'#ffffff',color:'#111111',border:'1px solid #e2e2e2',borderRadius:'24px',display:'flex',flexDirection:'column',overflow:'hidden'}}>
+                <div style={{width: `${900 * folhaEscala}px`, height: `${folhaAltura * folhaEscala}px`, margin: '0 auto', position: 'relative'}}>
+                  <div ref={folhaEscalaRef} style={{transform: `scale(${folhaEscala})`, transformOrigin: 'top left', width: '900px', height: `${folhaAltura}px`}}>
+                <div ref={reciboRef} style={{width:'900px',minHeight:'1260px',flexShrink:0,margin:'0 auto',position:'relative',fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',background:'#ffffff',color:'#111111',border:'1px solid #e2e2e2',borderRadius:'24px',display:'flex',flexDirection:'column',overflow:'hidden'}}>
                   {/* CONTEÚDO — folha no modelo enviado pelo Rafael (20/12/2026,
                       com os ajustes de 21/12: logo do usuário ou RT preta
                       sem fundo, assinatura automática do usuário logado,
@@ -23975,9 +24047,9 @@ const ReciboModalPadrao = ({
                           E só aparece quando o recibo está marcado como
                           PAGO (comCarimbo): pago = carimbo + assinatura;
                           sem marcar, sai sem os dois. */}
-                      {comCarimbo && userProfile?.assinaturaReciboUrl && (
+                      {comCarimbo && perfilRecibo?.assinaturaReciboUrl && (
                         <div style={{marginLeft:'auto',textAlign:'center',flexShrink:0,paddingLeft:'24px'}}>
-                          <img src={userProfile.assinaturaReciboUrl} alt="Assinatura" style={{height:'58px',maxWidth:'210px',objectFit:'contain',display:'block',margin:'0 auto',mixBlendMode:'multiply'}} />
+                          <img src={perfilRecibo.assinaturaReciboUrl} alt="Assinatura" style={{height:'58px',maxWidth:'210px',objectFit:'contain',display:'block',margin:'0 auto',mixBlendMode:'multiply'}} />
                         </div>
                       )}
                     </div>
