@@ -84,6 +84,19 @@ export function rotuloLegivelPlaceholder(nome: string): string {
   ) {
     return 'selo de assinatura (não foi processado)';
   }
+  // Família gramatical (pronome/tratamento/concordância por gênero):
+  // {pronome_comprador}, {artigo_locador}, {domiciliado_contratante} etc.
+  const gramatical = nome
+    .toLowerCase()
+    .match(
+      /^(artigo|pronome|tratamento|chamado|chamada|domiciliado|domiciliada|portador|portadora|possessivo|este|esta|de|ao)_(vendedor|comprador|locador|locatario|locatário|contratante|contratado)$/,
+    );
+  if (gramatical) {
+    return `pronome/tratamento de ${gramatical[2]} (vem do campo Gênero do cadastro)`;
+  }
+  if (nome.toLowerCase() === 'artigo_pessoa') {
+    return 'artigo (o/a) da pessoa citada (vem do campo Gênero do cadastro)';
+  }
   const descricao = describeTag(nome);
   if (descricao && !descricao.startsWith('Tag não reconhecida')) {
     return descricao;

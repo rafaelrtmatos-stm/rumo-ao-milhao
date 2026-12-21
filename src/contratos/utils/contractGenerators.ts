@@ -264,11 +264,20 @@ export function getContractParceladoTags(contract: ContractData): ContractParcel
 
   const vp = contract.vendaParcelada;
 
-  // Análise de gênero gramatical para o Vendedor
+  // Análise de gênero gramatical para o Vendedor.
+  // CORREÇÃO (21/12/2026, pedido do Rafael): quem manda é o campo Gênero
+  // do cadastro (v.genero) — antes ele NÃO era lido aqui e o pronome era
+  // só ADIVINHADO pela nacionalidade/estado civil; com esses campos na
+  // forma masculina ou vazios, uma vendedora saía como "ele/o/Sr." no
+  // contrato. A adivinhação antiga fica só de reserva, quando o Gênero
+  // não foi informado.
   const isVendedorPJ = (v.estadoCivil && v.estadoCivil.toLowerCase().includes('jurídica')) || (v.cpfCnpj && v.cpfCnpj.length > 14);
   const isVendedorFeminino = !isVendedorPJ && (
-    (v.nacionalidade && v.nacionalidade.toLowerCase().includes('brasileira')) ||
-    (v.estadoCivil && (v.estadoCivil.toLowerCase().endsWith('a') || v.estadoCivil.toLowerCase().includes('casada') || v.estadoCivil.toLowerCase().includes('solteira') || v.estadoCivil.toLowerCase().includes('divorciada') || v.estadoCivil.toLowerCase().includes('viúva')))
+    v.genero === 'F' ||
+    (v.genero !== 'M' && (
+      (v.nacionalidade && v.nacionalidade.toLowerCase().includes('brasileira')) ||
+      (v.estadoCivil && (v.estadoCivil.toLowerCase().endsWith('a') || v.estadoCivil.toLowerCase().includes('casada') || v.estadoCivil.toLowerCase().includes('solteira') || v.estadoCivil.toLowerCase().includes('divorciada') || v.estadoCivil.toLowerCase().includes('viúva')))
+    ))
   );
 
   let artigo_vendedor = 'O';
@@ -297,11 +306,16 @@ export function getContractParceladoTags(contract: ContractData): ContractParcel
     genero_vendedor_4 = 'pela vendedora';
   }
 
-  // Análise de gênero gramatical para o Comprador
+  // Análise de gênero gramatical para o Comprador (mesma correção do
+  // vendedor acima: o campo Gênero do cadastro manda; a adivinhação por
+  // nacionalidade/estado civil é só reserva quando ele falta).
   const isCompradorPJ = (c.estadoCivil && c.estadoCivil.toLowerCase().includes('jurídica')) || (c.cpfCnpj && c.cpfCnpj.length > 14);
   const isCompradorFeminino = !isCompradorPJ && (
-    (c.nacionalidade && c.nacionalidade.toLowerCase().includes('brasileira')) ||
-    (c.estadoCivil && (c.estadoCivil.toLowerCase().endsWith('a') || c.estadoCivil.toLowerCase().includes('casada') || c.estadoCivil.toLowerCase().includes('solteira') || c.estadoCivil.toLowerCase().includes('divorciada') || c.estadoCivil.toLowerCase().includes('viúva')))
+    c.genero === 'F' ||
+    (c.genero !== 'M' && (
+      (c.nacionalidade && c.nacionalidade.toLowerCase().includes('brasileira')) ||
+      (c.estadoCivil && (c.estadoCivil.toLowerCase().endsWith('a') || c.estadoCivil.toLowerCase().includes('casada') || c.estadoCivil.toLowerCase().includes('solteira') || c.estadoCivil.toLowerCase().includes('divorciada') || c.estadoCivil.toLowerCase().includes('viúva')))
+    ))
   );
 
   let artigo_comprador = 'O';
@@ -633,14 +647,18 @@ export function getContractLocacaoTags(contract: ContractData): ContractLocacaoT
   const ano = contract.anoAssinatura || new Date().getFullYear().toString();
   const dataAssinatura = `${dia} de ${mesExtenso} de ${ano}`;
 
-  // Gênero / concordância Locador
-  const isFemLocador = v.genero === 'feminino';
+  // Gênero / concordância Locador.
+  // CORREÇÃO (21/12/2026, pedido do Rafael): a comparação era
+  // genero === 'feminino', mas o cadastro grava 'M'/'F' — NUNCA casava e
+  // locador/locatário saíam sempre no masculino, mesmo com Gênero = F no
+  // cadastro. Agora lê o 'F' (e aceita 'feminino' por compatibilidade).
+  const isFemLocador = v.genero === 'F' || v.genero === 'feminino';
   const artigoLocador = isFemLocador ? 'A' : 'O';
   const tratamentoLocador = isFemLocador ? 'Sra.' : 'Sr.';
   const concordanciaLocador = isFemLocador ? 'residente e domiciliada' : 'residente e domiciliado';
 
-  // Gênero / concordância Locatário
-  const isFemLocatario = c.genero === 'feminino';
+  // Gênero / concordância Locatário (mesma correção do locador acima).
+  const isFemLocatario = c.genero === 'F' || c.genero === 'feminino';
   const artigoLocatario = isFemLocatario ? 'A' : 'O';
   const tratamentoLocatario = isFemLocatario ? 'Sra.' : 'Sr.';
   const concordanciaLocatario = isFemLocatario ? 'residente e domiciliada' : 'residente e domiciliado';

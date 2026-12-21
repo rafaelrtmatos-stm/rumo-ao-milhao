@@ -140,6 +140,15 @@ export function generateContractTags(contract: ContractData): TagMapping {
     const estAss = ex.ESTADO_ASSINATURA || contract.ufAssinatura || contract.ufForo || 'PA';
 
     Object.assign(tags, {
+      // Concordância gramatical (pronome/artigo/tratamento) da
+      // exclusividade: o ramo não tinha nenhuma tag gramatical — modelos
+      // com {pronome_contratante}, {artigo_contratado} etc. não
+      // resolviam. Fontes de gênero = as mesmas que o ramo já usa pros
+      // nomes/rótulos: contratante é o vendedor (proprietário) e
+      // contratado é o comprador (corretor).
+      ...getGrammarTagsComoPapel(contract.vendedor.genero, 'vendedor', 'contratante'),
+      ...getGrammarTagsComoPapel(contract.comprador.genero, 'comprador', 'contratado'),
+      NOME_PAPEL_CONTRATANTE: getTratamento('contratante', contract.vendedor.genero),
       contratante: ex.CONTRATANTE_NOME,
       estado_civil_contratante: ex.CONTRATANTE_ESTADO_CIVIL,
       cpf_contratante: ex.CONTRATANTE_CPF,
@@ -337,6 +346,16 @@ export function generateContractTags(contract: ContractData): TagMapping {
 
     Object.assign(tags, {
       ...locTags,
+      // Concordância gramatical (pronome/artigo/tratamento) da locação:
+      // os modelos de locação chamam as partes de locador/locatario e o
+      // ramo da locação NÃO tinha nenhuma tag gramatical — {pronome_...},
+      // {artigo_...} etc. não resolviam. Entram as formas com sufixo
+      // vendedor/comprador (sinônimos usados nos aliases abaixo) e as
+      // formas locador/locatario, todas do campo Gênero do cadastro.
+      ...getGrammarTags(contract.vendedor.genero, 'vendedor'),
+      ...getGrammarTags(contract.comprador.genero, 'comprador'),
+      ...getGrammarTagsComoPapel(contract.vendedor.genero, 'vendedor', 'locador'),
+      ...getGrammarTagsComoPapel(contract.comprador.genero, 'comprador', 'locatario'),
       // Mapeamento cruzado para manter compatibilidade com templates que usam maiúsculo
       LOCADOR_NOME: locTags.locador,
       LOCADOR_CPF: locTags.cpf_locador,
@@ -415,6 +434,27 @@ function getGrammarTags(genero: string | undefined, papel: 'vendedor' | 'comprad
     [`de_${papel}`]: isF ? 'da' : 'do',
     [`ao_${papel}`]: isF ? 'à' : 'ao',
   };
+}
+
+/**
+ * As MESMAS tags gramaticais de getGrammarTags, mas com o sufixo do papel
+ * trocado (ex.: pronome_vendedor -> pronome_locador). Usado nos contratos
+ * cujos modelos chamam as partes por outro nome (locação:
+ * locador/locatario; exclusividade: contratante/contratado) — sem isso,
+ * {pronome_locador}, {artigo_contratante} etc. não tinham correspondência
+ * no dicionário e o pronome não era lido nesses modelos (21/12/2026).
+ */
+function getGrammarTagsComoPapel(
+  genero: string | undefined,
+  papelBase: 'vendedor' | 'comprador',
+  papelNovo: string,
+): TagMapping {
+  const base = getGrammarTags(genero, papelBase);
+  const out: TagMapping = {};
+  for (const [chave, valor] of Object.entries(base)) {
+    out[chave.replace(`_${papelBase}`, `_${papelNovo}`)] = valor;
+  }
+  return out;
 }
 
 /**
