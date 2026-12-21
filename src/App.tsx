@@ -20553,7 +20553,15 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
   // Painel de Cadastro Colado na Nova Venda (21/12/2026): o MESMO
   // ColarCadastroModal do "Contrato por Cadastro Colado", em modo
   // "venda" — um padrão só pros dois lugares (pedido do Rafael).
-  const [showColarVenda, setShowColarVenda] = useState(false);
+  // 21/12/2026 (noite): vira a ÚNICA entrada de cadastro rápido da
+  // Nova Venda — o botão "Cadastro por Conversa" foi removido (o
+  // Rafael achou os dois duplicados) — e o painel já abre por
+  // padrão numa venda nova. NÃO abre sozinho ao editar uma venda
+  // nem quando a venda vem pré-preenchida (mapa/dashboard), pra
+  // não cobrir o formulário nesses casos.
+  const [showColarVenda, setShowColarVenda] = useState(
+    () => !editingEntry && !initialSaleData
+  );
   const [chatMsgs, setChatMsgs] = useState<ChatCadastroMsg[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatDados, setChatDados] = useState<Record<string, any>>({});
@@ -21605,7 +21613,13 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         </div>
       </div>
 
-      {/* Cadastro por Conversa Button (substitui o antigo "Colar Ficha") */}
+      {/* Única entrada de cadastro rápido da Nova Venda: o Cadastro
+          Colado (21/12/2026 — o botão "Cadastro por Conversa" foi
+          removido a pedido do Rafael, que achou os dois duplicados;
+          o painel já abre por padrão numa venda nova e este botão o
+          reabre depois de fechado). O modal da conversa e suas
+          funções ficam no código porque o registro pelo painel usa
+          o mesmo caminho (aplicarDadosChat/resumo automático). */}
       <div className="flex justify-end gap-2 flex-wrap">
         <button
           type="button"
@@ -21614,14 +21628,6 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         >
           <ClipboardPaste size={15} />
           Cadastro Colado
-        </button>
-        <button
-          type="button"
-          onClick={abrirChatCadastro}
-          className="flex items-center gap-2 px-5 py-2.5 bg-slate-900 text-white rounded-xl font-bold text-xs uppercase tracking-widest hover:bg-primary-main transition-colors shadow-lg"
-        >
-          <MessageCircle size={15} />
-          Cadastro por Conversa
         </button>
       </div>
 
