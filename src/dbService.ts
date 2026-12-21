@@ -8,6 +8,7 @@
 
 import { Empreendimento, Cliente, Venda, AppConfig } from './types';
 import { authFetch } from './lib/authFetch';
+import { preservarImagensLocais } from './lib/camposPesados';
 import { db } from './offlineDb';
 import { enqueue, processSyncQueue } from './syncService';
 
@@ -170,11 +171,13 @@ async function getEmpreendimentos(): Promise<Empreendimento[]> {
       const items: Empreendimento[] = await res.json();
 
       if (Array.isArray(items) && items.length > 0) {
+        // Lista leve: mantém as imagens que o aparelho já baixou sob demanda
+        const itemsMesclados = preservarImagensLocais(items, localItems);
         // Salva no IndexedDB em segundo plano com bulkPut sem travar a inicialização do app
         (async () => {
           try {
             const now = Date.now();
-            const bulkItems = items.map(item => ({
+            const bulkItems = itemsMesclados.map(item => ({
               id: item.id,
               data: item,
               syncStatus: 'synced' as const,
@@ -185,7 +188,7 @@ async function getEmpreendimentos(): Promise<Empreendimento[]> {
             console.warn('[db] Falha ao persistir cache local de empreendimentos:', cacheErr);
           }
         })();
-        return items.map(r => injectCoordenadas(r));
+        return itemsMesclados.map(r => injectCoordenadas(r));
       } else if (localItems.length > 0) {
         // Se o servidor estiver vazio (ex: reinício enquanto Supabase estava inacessível),
         // preserva os dados que o usuário já tinha e os envia ao servidor para persistir em disco!
@@ -214,10 +217,12 @@ async function atualizarEmpreendimentosEmSegundoPlano(localItems: Empreendimento
     if (!res.ok) return;
     const items: Empreendimento[] = await res.json();
     if (Array.isArray(items) && items.length > 0) {
+      // Lista leve: mantém as imagens que o aparelho já baixou sob demanda
+      const itemsMesclados = preservarImagensLocais(items, localItems);
       (async () => {
         try {
           const now = Date.now();
-          const bulkItems = items.map(item => ({
+          const bulkItems = itemsMesclados.map(item => ({
             id: item.id,
             data: item,
             syncStatus: 'synced' as const,
@@ -226,7 +231,7 @@ async function atualizarEmpreendimentosEmSegundoPlano(localItems: Empreendimento
           await db.empreendimentos.bulkPut(bulkItems);
         } catch {}
       })();
-      notificarDevs(items.map(r => injectCoordenadas(r)));
+      notificarDevs(itemsMesclados.map(r => injectCoordenadas(r)));
     } else if (localItems.length > 0) {
       // Servidor vazio: mesmo resgate do caminho principal.
       saveEmpreendimentos(localItems).catch(() => {});
@@ -302,6 +307,41 @@ async function deleteEmpreendimento(id: string): Promise<void> {
   }
   await enqueue('empreendimento', 'delete', id);
   processSyncQueue();
+}
+
+// ── Mapa sob demanda ──────────────────────────────────────────────────────────
+// A lista de empreendimentos não carrega mais as imagens de mapa em
+// base64 (ver server/listasLeves). Quando o mapa de um empreendimento
+// marcado com `temMapaImagem` é aberto, a seção chama esta função: ela
+// busca só os campos de imagem daquele empreendimento, mescla no
+// registro do cache local (Dexie) e avisa os assinantes — o App recebe a
+// lista atualizada pelo mesmo caminho das atualizações em segundo plano
+// e o mapa aparece. Nas próximas aberturas a imagem já está no aparelho.
+async function carregarMapaEmpreendimento(devAtual: Empreendimento): Promise<Empreendimento | null> {
+  try {
+    const campos = await apiGet<Record<string, unknown>>(
+      `/api/empreendimentos/${encodeURIComponent(devAtual.id)}/mapa`,
+    );
+    if (!campos || Object.keys(campos).length === 0) return null;
+    const mesclado = { ...devAtual, ...campos } as Empreendimento;
+    try {
+      const existente = await db.empreendimentos.get(devAtual.id);
+      await db.empreendimentos.put({
+        id: devAtual.id,
+        data: mesclado,
+        syncStatus: existente?.syncStatus ?? 'synced',
+        updatedAt: Date.now(),
+      });
+      const records = await db.empreendimentos.filter(r => r.syncStatus !== 'deleted').toArray();
+      if (records.length > 0) notificarDevs(records.map(r => injectCoordenadas(r.data)));
+    } catch (e) {
+      console.warn('[db] carregarMapaEmpreendimento: falha ao mesclar no cache local:', e);
+    }
+    return mesclado;
+  } catch (e) {
+    console.warn('[db] carregarMapaEmpreendimento falhou:', e);
+    return null;
+  }
 }
 
 function stripBase64(item: Empreendimento): Empreendimento {
@@ -802,6 +842,7 @@ export const dbService = {
   saveEmpreendimentos,
   upsertEmpreendimento,
   deleteEmpreendimento,
+  carregarMapaEmpreendimento,
   getClientes,
   saveClientes,
   upsertCliente,

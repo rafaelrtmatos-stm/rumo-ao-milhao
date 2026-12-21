@@ -19,6 +19,14 @@ import { gerarReciboAVistaPadrao } from "../server/reciboAVistaPadrao.js";
 import { localUsersService } from "../server/localUsersService.js";
 import { createContratosRouter, handleAssinarOgPage } from "../server/contratosApi.js";
 import { createMonitoramentoRouter } from "../server/monitoramentoWebhook.js";
+import {
+  CAMPOS_IMAGEM_DEV,
+  CAMPOS_PESADOS_CLIENTE,
+  camposImagemDoEmpreendimento,
+  clienteParaLista,
+  empreendimentoParaLista,
+  preservarCamposPesados,
+} from "../server/listasLeves.js";
 
 const app = express();
 app.use(express.json({ limit: "50mb" }));
@@ -831,9 +839,27 @@ app.get("/api/empreendimentos", isAuthenticated, async (_req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const rows = await db.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
-    res.json(rows.map((r: any) => r.data));
+    // LISTA LEVE (21/12/2026): sem as imagens de mapa em base64 — elas só
+    // são usadas quando aquele mapa abre (GET /:id/mapa, sob demanda).
+    res.json(rows.map((r: any) => empreendimentoParaLista(r.data)));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch empreendimentos" });
+  }
+});
+
+// Campos de imagem de UM empreendimento, sob demanda (a lista não os
+// carrega mais — ver empreendimentoParaLista em server/listasLeves).
+app.get("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const [row] = await db
+      .select()
+      .from(empreendimentos)
+      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
+    if (!row) return res.status(404).json({ error: "Empreendimento não encontrado" });
+    res.json(camposImagemDoEmpreendimento(row.data as any));
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Failed to fetch mapa do empreendimento" });
   }
 });
 
@@ -841,14 +867,19 @@ app.post("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const items: any[] = req.body;
-    const existing = await db.select({ id: empreendimentos.id }).from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
+    const existing = await db.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
     const existingIds = new Set(existing.map((e: any) => e.id));
+    const existingData = new Map(existing.map((e: any) => [e.id, e.data]));
     const newIds = new Set(items.map((e: any) => e.id));
     for (const id of existingIds)
       if (!newIds.has(id))
         await db.delete(empreendimentos).where(and(eq(empreendimentos.id, id as string), eq(empreendimentos.userId, SHARED_USER)));
-    for (const item of items)
-      await db.insert(empreendimentos).values({ id: item.id, userId: SHARED_USER, data: item }).onConflictDoUpdate({ target: empreendimentos.id, set: { data: item } });
+    for (const item of items) {
+      // Item vindo de uma lista leve não traz as imagens em base64: sem
+      // esta preservação, o salvamento em lote apagaria a imagem salva.
+      const dataFinal = preservarCamposPesados(item, existingData.get(item.id), CAMPOS_IMAGEM_DEV);
+      await db.insert(empreendimentos).values({ id: item.id, userId: SHARED_USER, data: dataFinal }).onConflictDoUpdate({ target: empreendimentos.id, set: { data: dataFinal } });
+    }
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to save empreendimentos" });
@@ -860,7 +891,9 @@ app.get("/api/clientes", isAuthenticated, async (_req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const rows = await db.select().from(clientes).where(eq(clientes.userId, SHARED_USER));
-    res.json(rows.map((r: any) => r.data));
+    // LISTA LEVE (21/12/2026): sem o campo `fotos` (o app não o lê em
+    // nenhuma tela; segue no banco e no GET /api/clientes/:id).
+    res.json(rows.map((r: any) => clienteParaLista(r.data)));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch clientes" });
   }
@@ -870,14 +903,19 @@ app.post("/api/clientes", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const items: any[] = req.body;
-    const existing = await db.select({ id: clientes.id }).from(clientes).where(eq(clientes.userId, SHARED_USER));
+    const existing = await db.select().from(clientes).where(eq(clientes.userId, SHARED_USER));
     const existingIds = new Set(existing.map((e: any) => e.id));
+    const existingData = new Map(existing.map((e: any) => [e.id, e.data]));
     const newIds = new Set(items.map((e: any) => e.id));
     for (const id of existingIds)
       if (!newIds.has(id))
         await db.delete(clientes).where(and(eq(clientes.id, id as string), eq(clientes.userId, SHARED_USER)));
-    for (const item of items)
-      await db.insert(clientes).values({ id: item.id, userId: SHARED_USER, data: item }).onConflictDoUpdate({ target: clientes.id, set: { data: item } });
+    for (const item of items) {
+      // Idem empreendimentos: item de lista leve não traz `fotos` — o
+      // salvamento em lote não pode apagar as fotos guardadas.
+      const dataFinal = preservarCamposPesados(item, existingData.get(item.id), CAMPOS_PESADOS_CLIENTE);
+      await db.insert(clientes).values({ id: item.id, userId: SHARED_USER, data: dataFinal }).onConflictDoUpdate({ target: clientes.id, set: { data: dataFinal } });
+    }
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to save clientes" });

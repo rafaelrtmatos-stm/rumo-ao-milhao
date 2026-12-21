@@ -153,6 +153,10 @@ export interface Empreendimento {
   lng?: number;
   mapaImagemUrl?: string;
   mapaImagemBase64?: string;
+  // Marca da lista leve (21/12/2026): o registro TEM imagem de mapa em
+  // base64 guardada no servidor, mas a lista não a carrega — o app busca
+  // sob demanda ao abrir o mapa (dbService.carregarMapaEmpreendimento).
+  temMapaImagem?: boolean;
   mapaRecortado?: boolean;
   mapaCrop?: { x: number; y: number; width: number; height: number };
   // Estado do mapa ANTES do primeiro corte (corte não-destrutivo): guarda a imagem

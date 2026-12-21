@@ -5,6 +5,7 @@
 import { db } from './offlineDb';
 import { Empreendimento, Cliente, Venda, AppConfig } from './types';
 import { authFetch } from './lib/authFetch';
+import { preservarImagensLocais } from './lib/camposPesados';
 
 // ── Fila de sync ─────────────────────────────────────────────────────────────
 
@@ -159,7 +160,9 @@ export async function pullFromServer(): Promise<void> {
           const local = await db.empreendimentos.get(emp.id);
           // Só sobrescreve se não tem alteração pendente local
           if (!local || local.syncStatus === 'synced') {
-            await db.empreendimentos.put({ id: emp.id, data: emp, syncStatus: 'synced', updatedAt: now });
+            // Lista leve: preserva a imagem que o aparelho já baixou sob demanda
+            const data = local ? preservarImagensLocais([emp], [local.data])[0] : emp;
+            await db.empreendimentos.put({ id: emp.id, data, syncStatus: 'synced', updatedAt: now });
           }
         }
       });

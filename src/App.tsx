@@ -1299,6 +1299,29 @@ function recalcularEstatisticasEmpreendimento(dev: Empreendimento, vendas: Venda
   } as Empreendimento;
 }
 
+// Memoização das estatísticas SÓ para os caminhos de RENDERIZAÇÃO da
+// lista de empreendimentos (21/12/2026, correção do "app travoso"): a
+// lista recalculava as estatísticas de TODOS os empreendimentos a cada
+// render (medido: ~70–115 ms por render com os volumes atuais), e os
+// renders são frequentes (busca, sincronização em segundo plano, menus).
+// A chave é a IDENTIDADE dos objetos (dev + lista de vendas): o app
+// sempre troca os objetos ao mudar os dados (nunca edita no lugar), então
+// identidade igual = dados iguais = resultado igual. Chamadas de eventos
+// (salvar, marcar lote...) seguem usando a função direta.
+const recalcStatsCache = new WeakMap<Empreendimento, WeakMap<Venda[], Empreendimento>>();
+function recalcularEstatisticasMemo(dev: Empreendimento, vendas: Venda[] = []): Empreendimento {
+  let porDev = recalcStatsCache.get(dev);
+  if (!porDev) {
+    porDev = new WeakMap();
+    recalcStatsCache.set(dev, porDev);
+  }
+  const emCache = porDev.get(vendas);
+  if (emCache) return emCache;
+  const calculado = recalcularEstatisticasEmpreendimento(dev, vendas);
+  porDev.set(vendas, calculado);
+  return calculado;
+}
+
 function ensureLotExistsInEmpreendimento(dev: Empreendimento, quadra: string, lote: string): { dev: Empreendimento; quadraName: string; lotInfoKey: string } {
   const quadraText = normalizeLotText(quadra);
   const loteText = normalizeLotText(lote);
@@ -3191,7 +3214,7 @@ const LotDashboard = ({
     }
     return dev;
   });
-  const [mode, setMode] = useState<"mapa" | "global" | "quadradinhos" | "precos" | "historico">((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).mapaPdfUrl || (dev as any).mapaPdfOriginalBase64 ? "mapa" : "quadradinhos");
+  const [mode, setMode] = useState<"mapa" | "global" | "quadradinhos" | "precos" | "historico">((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).mapaPdfUrl || (dev as any).mapaPdfOriginalBase64 || (dev as any).temMapaImagem ? "mapa" : "quadradinhos");
   // colorMode: "status" = cores por disponível/reservado/indisponível; "preco" = cores por faixa de preço
   // A tabela e cores de preços só aparecem na aba Preços (mode === "precos")
   const colorMode: "status" | "preco" = mode === "precos" ? "preco" : "status";
@@ -4557,7 +4580,7 @@ const LotDashboard = ({
     const incomingMarkerSize = Number((dev as any).mapaMarkerSizePercent ?? 100);
     if (Number.isFinite(incomingMarkerSize)) setMarkerSizePercent(Math.max(40, Math.min(220, incomingMarkerSize)));
     // NÃO resetar mapAction aqui — a edição só encerra via salvarEdicaoMapa
-    const hasMap = Boolean((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).mapaPdfUrl || (dev as any).mapaPdfOriginalBase64);
+    const hasMap = Boolean((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).mapaPdfUrl || (dev as any).mapaPdfOriginalBase64 || (dev as any).temMapaImagem);
     if (hasMap) {
       setMode((prev) => (prev === "precos" ? "precos" : "mapa"));
     } else {
@@ -14696,6 +14719,22 @@ const EmpreendimentosSection = ({
       }
     }
   }, [developments]);
+
+  // MAPA SOB DEMANDA (21/12/2026): a lista de empreendimentos não carrega
+  // mais as imagens de mapa em base64 (só a marca `temMapaImagem`). Ao
+  // abrir um empreendimento marcado e ainda sem a imagem no aparelho,
+  // busca só a imagem dele no servidor — 1 vez por empreendimento por
+  // sessão; a imagem mesclada volta pelo cache local/assinantes e fica
+  // salva no aparelho pras próximas aberturas (inclusive offline).
+  const mapasSobDemandaRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const dev = selectedDevForMap as any;
+    if (!dev?.temMapaImagem) return;
+    if (dev.mapaImagemBase64 || dev.mapaImagemUrl) return;
+    if (mapasSobDemandaRef.current.has(dev.id)) return;
+    mapasSobDemandaRef.current.add(dev.id);
+    dbService.carregarMapaEmpreendimento(dev as Empreendimento).catch(() => {});
+  }, [selectedDevForMap]);
   const [lotRegDev, setLotRegDev] = useState<Empreendimento | null>(null);
   const [lotRegForm, setLotRegForm] = useState({
     quadra: "",
@@ -15306,12 +15345,12 @@ const EmpreendimentosSection = ({
   };
 
   const getDevDisponiveis = (dev: Empreendimento) => {
-    const recalc = recalcularEstatisticasEmpreendimento(dev, sales);
+    const recalc = recalcularEstatisticasMemo(dev, sales);
     return Math.max(0, recalc.lotesDisponiveis ?? Math.max(0, (dev.totalLotes || 0) - (dev.lotesVendidos || 0)));
   };
 
   const getDevVendidos = (dev: Empreendimento) => {
-    const recalc = recalcularEstatisticasEmpreendimento(dev, sales);
+    const recalc = recalcularEstatisticasMemo(dev, sales);
     return Math.max(0, recalc.lotesVendidos || dev.lotesVendidos || 0);
   };
 
@@ -15326,7 +15365,7 @@ const EmpreendimentosSection = ({
       if (devCidade !== "todas") {
         if (normalizarCidade(dev.cidade || "") !== devCidade) return false;
       }
-      const hasMap = Boolean((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl);
+      const hasMap = Boolean((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).temMapaImagem);
       if (devSort === "comMapa") return hasMap;
       if (devSort === "semMapa") return !hasMap;
       if (devSort === "ativos") return getDevDisponiveis(dev) > 0;
@@ -16194,7 +16233,7 @@ const EmpreendimentosSection = ({
       {devViewMode === 'lista' && (
         <div className="flex flex-col gap-1.5">
           {filteredDevelopments.map((dev) => {
-            const recalc = recalcularEstatisticasEmpreendimento(dev, sales);
+            const recalc = recalcularEstatisticasMemo(dev, sales);
             const total = recalc.totalLotes ?? dev.totalLotes ?? 0;
             const disponiveis = recalc.lotesDisponiveis ?? Math.max(0, total - (recalc.lotesVendidos || 0));
             const vendidos = recalc.lotesVendidos ?? dev.lotesVendidos ?? 0;
@@ -16263,14 +16302,14 @@ const EmpreendimentosSection = ({
       {/* MODO GRADE — cards modernos estilo QuintoAndar/Nubank */}
       <div className={devViewMode === 'grade' ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" : "hidden"}>
         {filteredDevelopments.map((dev) => {
-          const recalc = recalcularEstatisticasEmpreendimento(dev, sales);
+          const recalc = recalcularEstatisticasMemo(dev, sales);
           const total = recalc.totalLotes ?? dev.totalLotes ?? 0;
           const disponiveis = recalc.lotesDisponiveis ?? Math.max(0, total - (recalc.lotesVendidos || 0));
           const reservados = recalc.lotesReservados ?? 0;
           const vendidos = recalc.lotesVendidos ?? dev.lotesVendidos ?? 0;
           const vendidosUsuario = recalc.lotesVendidosUsuario ?? 0;
           const pct = total > 0 ? Math.round((vendidos / total) * 100) : 0;
-          const temMapa = !!(dev as any).mapaImagemBase64 || !!(dev as any).mapaPdfOriginalBase64 || !!(dev as any).mapaImagemUrl || !!(dev as any).mapaPdfUrl;
+          const temMapa = !!(dev as any).mapaImagemBase64 || !!(dev as any).mapaPdfOriginalBase64 || !!(dev as any).mapaImagemUrl || !!(dev as any).mapaPdfUrl || !!(dev as any).temMapaImagem;
           const temGps = !!getEmpreendimentoMapsUrl(dev);
           const numQuadras = (dev.quadras || "").split(",").filter(Boolean).length;
           const menuAberto = menuAbertoId === dev.id;
@@ -33124,7 +33163,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               onPrefillConsumed={() => setContratoPrefill(null)}
               developments={developments}
               proprietarios={config.proprietarios || []}
-              onIniciarVenda={() => setSection("vendas")}
             />
           </React.Suspense>
         );
