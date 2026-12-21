@@ -111,10 +111,13 @@ export const KNOWN_CONTRACT_TAGS: Record<string, string> = {
 
   // Parcelamento (só contrato parcelado)
   entrada: 'Valor da entrada',
+  entrada_extenso: 'Valor da entrada por extenso (automático)',
   restante: 'Saldo restante a parcelar',
+  restante_extenso: 'Saldo restante por extenso (automático)',
   quantidade_parcelas: 'Quantidade de parcelas',
   modo_pagamento: 'Forma de cobrança das parcelas',
   valor_parcela: 'Valor de cada parcela',
+  valor_parcela_extenso: 'Valor de cada parcela por extenso (automático)',
   data_vencimento: 'Dia de vencimento mensal das parcelas',
   data_primeira_parcela: 'Data da primeira parcela',
 

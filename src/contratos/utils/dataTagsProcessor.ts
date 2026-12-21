@@ -5,6 +5,7 @@
 
 import { ContractData } from '../types/contract';
 import { getContractExclusividadeTags, getContractLocacaoTags, linhasMetragensTemplate } from './contractGenerators';
+import { numeroPorExtensoReais } from './numberToWords';
 import { getTratamento } from './tratamento';
 import JSZip from 'jszip';
 
@@ -78,7 +79,9 @@ export function generateContractTags(contract: ContractData): TagMapping {
 
     // FINANCEIRO
     VALOR_TOTAL: contract.valorTotal?.toString() || '',
-    VALOR_TOTAL_EXTENSO: contract.valorTotalExtenso || '',
+    // Extenso SEMPRE automático: usa o texto salvo só se existir; sem ele,
+    // o sistema lê o valor numérico e gera o extenso na hora.
+    VALOR_TOTAL_EXTENSO: contract.valorTotalExtenso?.trim() || (contract.valorTotal ? numeroPorExtensoReais(contract.valorTotal) : ''),
     VALOR_ENTRADA: contract.vendaParcelada?.valorEntrada?.toString() || '',
     VALOR_PARCELA: contract.vendaParcelada?.valorParcela?.toString() || '',
     QUANTIDADE_PARCELAS: contract.vendaParcelada?.numeroParcelas?.toString() || '',
@@ -215,7 +218,7 @@ export function generateContractTags(contract: ContractData): TagMapping {
     const estadoAssinatura = contract.ufAssinatura || contract.ufForo || 'PA';
 
     const formatBRL = (n: number) => `R$ ${n.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`;
-    const valorExtenso = contract.valorTotalExtenso || '';
+    const valorExtenso = contract.valorTotalExtenso?.trim() || (contract.valorTotal ? numeroPorExtensoReais(contract.valorTotal) : '');
     const valorTotalStr = `${formatBRL(contract.valorTotal || 0)}${valorExtenso ? ` (${valorExtenso})` : ''}`;
 
     Object.assign(tags, {
@@ -301,10 +304,16 @@ export function generateContractTags(contract: ContractData): TagMapping {
 
       Object.assign(tags, {
         entrada: formatBRL(valorEntradaNum),
+        entrada_extenso: numeroPorExtensoReais(valorEntradaNum),
+        ENTRADA_EXTENSO: numeroPorExtensoReais(valorEntradaNum),
         restante: formatBRL(saldoRestanteNum),
+        restante_extenso: numeroPorExtensoReais(saldoRestanteNum),
+        RESTANTE_EXTENSO: numeroPorExtensoReais(saldoRestanteNum),
         quantidade_parcelas: `${numParcelas}`,
         modo_pagamento: vp?.formaPagamentoParcelas || 'Boleto Bancário',
         valor_parcela: formatBRL(valorParcelaNum),
+        valor_parcela_extenso: numeroPorExtensoReais(valorParcelaNum),
+        VALOR_PARCELA_EXTENSO: numeroPorExtensoReais(valorParcelaNum),
         data_vencimento: vp?.dataPrimeiroVencimento || '',
         data_primeira_parcela: vp?.dataPrimeiroVencimento || '',
       });

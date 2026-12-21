@@ -258,7 +258,8 @@ export const ContractForm: React.FC<ContractFormProps> = ({
   // Condições Financeiras
   const [valorTotal, setValorTotal] = useState<number>(initialData?.valorTotal || 0);
   const [valorTotalExtenso, setValorTotalExtenso] = useState(
-    initialData?.valorTotalExtenso || ''
+    initialData?.valorTotalExtenso ||
+      (initialData?.valorTotal ? numeroPorExtensoReais(initialData.valorTotal) : '')
   );
 
   // Venda à Vista
@@ -310,7 +311,10 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     initialData?.exclusividade?.valorLocacaoSugerido || 0
   );
   const [valorLocacaoSugeridoExtensoExcl, setValorLocacaoSugeridoExtensoExcl] = useState<string>(
-    initialData?.exclusividade?.valorLocacaoSugeridoExtenso || ''
+    initialData?.exclusividade?.valorLocacaoSugeridoExtenso ||
+      (initialData?.exclusividade?.valorLocacaoSugerido
+        ? numeroPorExtensoReais(initialData.exclusividade.valorLocacaoSugerido)
+        : '')
   );
   const [comissaoLocacaoExcl, setComissaoLocacaoExcl] = useState<string>(
     initialData?.exclusividade?.comissaoLocacao || '100% do primeiro aluguel mensal'
@@ -356,7 +360,10 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     initialData?.locacao?.valorAluguel || initialData?.valorTotal || 0
   );
   const [valorAluguelExtenso, setValorAluguelExtenso] = useState<string>(
-    initialData?.locacao?.valorAluguelExtenso || ''
+    initialData?.locacao?.valorAluguelExtenso ||
+      (initialData?.locacao?.valorAluguel || initialData?.valorTotal
+        ? numeroPorExtensoReais(initialData?.locacao?.valorAluguel || initialData?.valorTotal || 0)
+        : '')
   );
   const [diaVencimento, setDiaVencimento] = useState<number>(
     initialData?.locacao?.diaVencimento || 10
@@ -435,6 +442,25 @@ export const ContractForm: React.FC<ContractFormProps> = ({
       setValorCaucaoLocacao(val * (numeroMesesCaucao || 1));
     }
   };
+
+  // Valor por extenso SEMPRE automático: qualquer mudança no número
+  // (digitação, pré-preenchimento vindo de venda/cadastro colado ou
+  // recálculo do parcelamento) regenera o extenso a partir do valor
+  // numérico — o corretor não digita extenso. Os campos continuam
+  // editáveis, mas mudar o número volta a valer o extenso automático.
+  useEffect(() => {
+    setValorTotalExtenso(valorTotal > 0 ? numeroPorExtensoReais(valorTotal) : '');
+  }, [valorTotal]);
+
+  useEffect(() => {
+    setValorAluguelExtenso(valorAluguel > 0 ? numeroPorExtensoReais(valorAluguel) : '');
+  }, [valorAluguel]);
+
+  useEffect(() => {
+    setValorLocacaoSugeridoExtensoExcl(
+      valorLocacaoSugeridoExcl > 0 ? numeroPorExtensoReais(valorLocacaoSugeridoExcl) : ''
+    );
+  }, [valorLocacaoSugeridoExcl]);
 
   useEffect(() => {
     if (tipo !== 'locacao' || !dataInicioLocacao || !prazoMesesLocacao) return;
