@@ -2,6 +2,8 @@ import {
   ContractData,
   ContractType,
   PartyDetailedInfo,
+  PropertyDetails,
+  LadoTerreno,
   ContractTagsMapping,
   ContractParceladoTagsMapping,
   ContractExclusividadeTagsMapping,
@@ -79,6 +81,46 @@ export function getAllCompradores(contract: ContractData): PartyDetailedInfo[] {
   return list.length > 0 ? list : [contract.comprador];
 }
 
+// ── Lados do terreno (medidas variáveis) ─────────────────────────────────
+// O formulário permite escolher quantos lados o terreno tem (triangular,
+// 5+ cantos, "Frente 2" etc.). A lista fica em imovel.lados; quando ela
+// existe e tem itens, é ela que manda no texto do contrato. Sem lista
+// (contratos/snapshots antigos), cai pros 4 campos legados.
+export function getLadosTerreno(im?: PropertyDetails | null): LadoTerreno[] {
+  if (im?.lados && Array.isArray(im.lados) && im.lados.length > 0) {
+    return im.lados
+      .filter((l) => l && (String(l.rotulo || '').trim() || String(l.medida || '').trim()))
+      .map((l) => ({ rotulo: String(l.rotulo || '').trim(), medida: String(l.medida || '').trim() }));
+  }
+  if (!im) return [];
+  return [
+    { rotulo: 'Frente', medida: im.metragemFrente || '' },
+    { rotulo: 'Lateral Direita', medida: im.metragemLateralDireita || '' },
+    { rotulo: 'Lateral Esquerda', medida: im.metragemLateralEsquerda || '' },
+    { rotulo: 'Fundos', medida: im.metragemFundos || '' },
+  ];
+}
+
+// Linhas de metragem no formato dos templates "- Metragem de X: Y metros;",
+// uma por lado, na ordem da lista. Com `medidaComUnidade`, segue a convenção
+// das tags do parcelado ({frente} já vem como "10 metros" ou vazio).
+export function linhasMetragensTemplate(im?: PropertyDetails | null, medidaComUnidade = false): string {
+  return getLadosTerreno(im)
+    .map((l) => {
+      const valor = medidaComUnidade ? (l.medida ? `${l.medida} metros` : '') : `${l.medida} metros`;
+      return `- Metragem de ${l.rotulo || 'Lado'}: ${valor};`;
+    })
+    .join('\n');
+}
+
+// Linhas de metragem no formato dos geradores dinâmicos "• Metragem de X: Y metros;"
+// (medida vazia vira o fallback, como o texto legado fazia com '0.00').
+export function linhasMetragensDinamico(im?: PropertyDetails | null, fallback = '0.00'): string {
+  return getLadosTerreno(im)
+    .map((l) => `• Metragem de ${l.rotulo || 'Lado'}: ${l.medida || fallback} metros;`)
+    .join('\n');
+}
+
 // Mapeador das tags { } do sistema para o contrato de compra e venda de imóvel à vista
 export function getContractTags(contract: ContractData): ContractTagsMapping {
   const v = contract.vendedor;
@@ -126,7 +168,7 @@ export function getContractTags(contract: ContractData): ContractTagsMapping {
     vendedor_nacionalidade: v.nacionalidade || 'brasileiro(a)',
     vendedor_estado_civil: v.estadoCivil || 'casado(a)',
     vendedor_rg: v.rg || '',
-    vendedor_rg_orgao: v.rgOrgao || 'SSP/PA',
+    vendedor_rg_orgao: v.rgOrgao || '',
     vendedor_cpf_cnpj: v.cpfCnpj || '',
     vendedor_endereco: v.endereco || '',
     vendedor_numero: v.numero || 'S/N',
@@ -141,7 +183,7 @@ export function getContractTags(contract: ContractData): ContractTagsMapping {
     comprador_nacionalidade: c.nacionalidade || 'brasileiro(a)',
     comprador_estado_civil: c.estadoCivil || 'solteiro(a)',
     comprador_rg: c.rg || '',
-    comprador_rg_orgao: c.rgOrgao || 'SSP/PA',
+    comprador_rg_orgao: c.rgOrgao || '',
     comprador_cpf: compradoresCpfs || c.cpfCnpj || '',
     comprador_endereco: c.endereco || '',
     comprador_numero: c.numero || 'S/N',
@@ -163,6 +205,7 @@ export function getContractTags(contract: ContractData): ContractTagsMapping {
     metragem_lateral_direita: im.metragemLateralDireita || '',
     metragem_lateral_esquerda: im.metragemLateralEsquerda || '',
     metragem_fundos: im.metragemFundos || '',
+    metragens_lista: linhasMetragensTemplate(im),
     area_total_m2: im.areaTotalM2 || '',
 
     // DADOS DE BENS MÓVEIS / VEÍCULOS
@@ -337,7 +380,7 @@ export function getContractParceladoTags(contract: ContractData): ContractParcel
     nacionalidade_vendedor: v.nacionalidade || 'brasileiro(a)',
     estado_civil_vendedor: v.estadoCivil || 'casado(a)',
     rg_vendedor: v.rg || '',
-    emissao_rg_vendedor: v.rgOrgao || 'SSP/PA',
+    emissao_rg_vendedor: v.rgOrgao || '',
     cpf_vendedor: v.cpfCnpj || '',
     concordancia_vendedor,
     endereco_vendedor: v.endereco || '',
@@ -353,7 +396,7 @@ export function getContractParceladoTags(contract: ContractData): ContractParcel
     nacionalidade_comprador: c.nacionalidade || 'brasileiro(a)',
     estado_civil_comprador: c.estadoCivil || 'solteiro(a)',
     rg_comprador: c.rg || '',
-    emissao_rg_comprador: c.rgOrgao || 'SSP/PA',
+    emissao_rg_comprador: c.rgOrgao || '',
     cpf_comprador: c.cpfCnpj || '', // CPF do comprador sempre padronizado!
     telefone_comprador: c.telefone || '',
     concordancia_comprador,
@@ -375,6 +418,7 @@ export function getContractParceladoTags(contract: ContractData): ContractParcel
     lateral_direita: im.metragemLateralDireita ? `${im.metragemLateralDireita} metros` : '',
     lateral_esquerda: im.metragemLateralEsquerda ? `${im.metragemLateralEsquerda} metros` : '',
     fundos: im.metragemFundos ? `${im.metragemFundos} metros` : '',
+    metragens_lista: linhasMetragensTemplate(im, true),
     area_total: im.areaTotalM2 ? `${im.areaTotalM2} m²` : '',
 
     // DADOS DE BENS MÓVEIS / VEÍCULOS
@@ -480,10 +524,9 @@ export function getContractExclusividadeTags(contract: ContractData): ContractEx
     const specs = [
       im.numeroLote ? `Lote nº ${im.numeroLote}` : '',
       im.numeroQuadra ? `Quadra nº ${im.numeroQuadra}` : '',
-      im.metragemFrente ? `Frente: ${im.metragemFrente}m` : '',
-      im.metragemLateralDireita ? `Lateral Direita: ${im.metragemLateralDireita}m` : '',
-      im.metragemLateralEsquerda ? `Lateral Esquerda: ${im.metragemLateralEsquerda}m` : '',
-      im.metragemFundos ? `Fundos: ${im.metragemFundos}m` : '',
+      ...getLadosTerreno(im)
+        .filter((l) => l.medida)
+        .map((l) => `${l.rotulo || 'Lado'}: ${l.medida}m`),
       im.areaTotalM2 ? `Área Total: ${im.areaTotalM2} m²` : ''
     ].filter(Boolean);
     outrosDadosImovel = specs.join(', ');
@@ -640,7 +683,7 @@ export function getContractLocacaoTags(contract: ContractData): ContractLocacaoT
     nacionalidade_locador: v.nacionalidade || 'brasileiro(a)',
     estado_civil_locador: v.estadoCivil || 'solteiro(a)',
     rg_locador: v.rg || '',
-    emissao_rg_locador: v.rgOrgao || 'SSP/PA',
+    emissao_rg_locador: v.rgOrgao || '',
     cpf_locador: v.cpfCnpj || '',
     concordancia_locador: concordanciaLocador,
     endereco_locador: v.endereco || '',
@@ -659,7 +702,7 @@ export function getContractLocacaoTags(contract: ContractData): ContractLocacaoT
     nacionalidade_locatario: c.nacionalidade || 'brasileiro(a)',
     estado_civil_locatario: c.estadoCivil || 'solteiro(a)',
     rg_locatario: c.rg || '',
-    emissao_rg_locatario: c.rgOrgao || 'SSP/PA',
+    emissao_rg_locatario: c.rgOrgao || '',
     cpf_locatario: c.cpfCnpj || '',
     concordancia_locatario: concordanciaLocatario,
     endereco_locatario: c.endereco || '',
@@ -787,10 +830,7 @@ Têm entre si, justo e acertado, o presente INSTRUMENTO PARTICULAR DE COMPRA E V
 
 CLÁUSULA 1ª – DO OBJETO DO CONTRATO
 O presente contrato tem por objeto a promessa de compra e venda irrevogável e irretratável do Lote de terreno sob o nº {numero_lote}, da Quadra {numero_quadra}, integrante do empreendimento denominado {nome_empreendimento}, situado na {localizacao_imovel}, com endereço de localização no(a) {endereco_lote}, na cidade de {cidade_imovel}/{uf_imovel}, possuindo as seguintes dimensões e confrontações:
-- Metragem de Frente: {metragem_frente} metros;
-- Metragem de Lateral Direita: {metragem_lateral_direita} metros;
-- Metragem de Lateral Esquerda: {metragem_lateral_esquerda} metros;
-- Metragem de Fundos: {metragem_fundos} metros;
+{metragens_lista}
 - Perfazendo uma Área Total de: {area_total_m2} m².
 
 CLÁUSULA 2ª – DO PREÇO, PAGAMENTO À VISTA E DA QUITAÇÃO PLENA
@@ -847,10 +887,7 @@ Têm entre si, justo e acertado, o presente INSTRUMENTO PARTICULAR DE COMPRA E V
 
 CLÁUSULA 1ª – DO OBJETO DO CONTRATO
 O presente contrato tem por objeto a promessa de compra e venda irrevogável e irretratável de {quantidade_terreno}, correspondente ao Lote de terreno sob o nº {lote}, da Quadra {quadra}, integrante do empreendimento denominado {empreendimento}, situado na {localidade}, com endereço no(a) {rua_do_lote}, possuindo as seguintes confrontações e dimensões:
-- Metragem de Frente: {frente};
-- Metragem de Lateral Direita: {lateral_direita};
-- Metragem de Lateral Esquerda: {lateral_esquerda};
-- Metragem de Fundos: {fundos};
+{metragens_lista}
 - Perfazendo uma Área Total de: {area_total}.
 
 CLÁUSULA 2ª – DO PREÇO E CONDIÇÕES DE PAGAMENTO PARCELADO
@@ -1123,6 +1160,10 @@ export function replaceContractTags(template: string, tags: Record<string, strin
     }
   });
 
+  // Tag vazia no meio da frase (ex.: órgão emissor, que não é mais coletado)
+  // deixava " ," / " ." no texto — limpa o espaço antes da pontuação.
+  result = result.replace(/[ \t]+([,.;])/g, '$1');
+
   return result;
 }
 
@@ -1222,10 +1263,10 @@ export function generateContractLegalText(contract: ContractData): {
 
     const compradoresPreambulo = allCompradores.length > 1
       ? `PROMITENTES COMPRADORES(AS):\n` + allCompradores.map((comp, idx) => 
-          `${idx + 1}º PROMITENTE COMPRADOR(A): ${comp.nome || '[NOME]'}, ${comp.nacionalidade || 'brasileiro(a)'}, ${comp.estadoCivil || 'solteiro(a)'}, portador(a) do RG nº ${comp.rg || '[RG]'} ${comp.rgOrgao || 'SSP/PA'}, inscrito(a) no CPF sob o nº ${comp.cpfCnpj || '[CPF]'}, residente e domiciliado(a) na ${comp.endereco || '[ENDEREÇO]'}, nº ${comp.numero || 'S/N'}, Bairro ${comp.bairro || '[BAIRRO]'}, CEP ${comp.cep || '[CEP]'}, na cidade de ${comp.cidade || '[CIDADE]'}/${comp.uf || 'UF'}${comp.telefone ? `, telefone ${comp.telefone}` : ''}.`
+          `${idx + 1}º PROMITENTE COMPRADOR(A): ${comp.nome || '[NOME]'}, ${comp.nacionalidade || 'brasileiro(a)'}, ${comp.estadoCivil || 'solteiro(a)'}, portador(a) do RG nº ${comp.rg || '[RG]'}${comp.rgOrgao ? ` ${comp.rgOrgao}` : ''}, inscrito(a) no CPF sob o nº ${comp.cpfCnpj || '[CPF]'}, residente e domiciliado(a) na ${comp.endereco || '[ENDEREÇO]'}, nº ${comp.numero || 'S/N'}, Bairro ${comp.bairro || '[BAIRRO]'}, CEP ${comp.cep || '[CEP]'}, na cidade de ${comp.cidade || '[CIDADE]'}/${comp.uf || 'UF'}${comp.telefone ? `, telefone ${comp.telefone}` : ''}.`
         ).join('\n\n')
       : `PROMITENTE COMPRADOR(A):
-${c.nome || '[NOME DO COMPRADOR]'}, ${c.nacionalidade || 'brasileiro(a)'}, ${c.estadoCivil || 'solteiro(a)'}, portador(a) do RG nº ${c.rg || '[RG]'} ${c.rgOrgao || 'SSP/PA'}, inscrito(a) no CPF sob o nº ${c.cpfCnpj || '[CPF]'}, residente e domiciliado(a) na ${c.endereco || '[ENDEREÇO]'}, nº ${c.numero || 'S/N'}, Bairro ${c.bairro || '[BAIRRO]'}, CEP ${c.cep || '[CEP]'}, na cidade de ${c.cidade || '[CIDADE]'}/${c.uf || 'UF'}, telefone ${c.telefone || '[TELEFONE]'}.`;
+${c.nome || '[NOME DO COMPRADOR]'}, ${c.nacionalidade || 'brasileiro(a)'}, ${c.estadoCivil || 'solteiro(a)'}, portador(a) do RG nº ${c.rg || '[RG]'}${c.rgOrgao ? ` ${c.rgOrgao}` : ''}, inscrito(a) no CPF sob o nº ${c.cpfCnpj || '[CPF]'}, residente e domiciliado(a) na ${c.endereco || '[ENDEREÇO]'}, nº ${c.numero || 'S/N'}, Bairro ${c.bairro || '[BAIRRO]'}, CEP ${c.cep || '[CEP]'}, na cidade de ${c.cidade || '[CIDADE]'}/${c.uf || 'UF'}, telefone ${c.telefone || '[TELEFONE]'}.`;
 
     const titulo = isOutrosBens
       ? 'INSTRUMENTO PARTICULAR DE COMPRA E VENDA DE BEM MÓVEL / VEÍCULO À VISTA'
@@ -1235,7 +1276,7 @@ ${c.nome || '[NOME DO COMPRADOR]'}, ${c.nacionalidade || 'brasileiro(a)'}, ${c.e
 DAS PARTES CONTRATANTES
 
 PROMITENTE VENDEDOR(A):
-${v.nome || '[NOME DO VENDEDOR]'}, ${v.nacionalidade || 'brasileiro(a)'}, ${v.estadoCivil || 'casado(a)'}, portador(a) do RG nº ${v.rg || '[RG]'} ${v.rgOrgao || 'SSP/PA'}, inscrito(a) no CPF/CNPJ sob o nº ${v.cpfCnpj || '[CPF/CNPJ]'}, residente e domiciliado(a) na ${v.endereco || '[ENDEREÇO]'}, nº ${v.numero || 'S/N'}, Bairro ${v.bairro || '[BAIRRO]'}, CEP ${v.cep || '[CEP]'}, na cidade de ${v.cidade || '[CIDADE]'}/${v.uf || 'UF'}, telefone ${v.telefone || '[TELEFONE]'}.
+${v.nome || '[NOME DO VENDEDOR]'}, ${v.nacionalidade || 'brasileiro(a)'}, ${v.estadoCivil || 'casado(a)'}, portador(a) do RG nº ${v.rg || '[RG]'}${v.rgOrgao ? ` ${v.rgOrgao}` : ''}, inscrito(a) no CPF/CNPJ sob o nº ${v.cpfCnpj || '[CPF/CNPJ]'}, residente e domiciliado(a) na ${v.endereco || '[ENDEREÇO]'}, nº ${v.numero || 'S/N'}, Bairro ${v.bairro || '[BAIRRO]'}, CEP ${v.cep || '[CEP]'}, na cidade de ${v.cidade || '[CIDADE]'}/${v.uf || 'UF'}, telefone ${v.telefone || '[TELEFONE]'}.
 
 ${compradoresPreambulo}
 
@@ -1259,10 +1300,7 @@ Têm entre si, justo e acertado, o presente ${titulo}, que se regerá pelas clá
         conteudo: isOutrosBens
           ? `O presente contrato tem por objeto a compra e venda definitiva, irrevogável e irretratável de ${descBemCompleta}`
           : `O presente contrato tem por objeto a promessa de compra e venda irrevogável e irretratável do Lote de terreno sob o nº ${tags.numero_lote || '[LOTE]'}, da Quadra ${tags.numero_quadra || '[QUADRA]'}, integrante do empreendimento denominado ${tags.nome_empreendimento || '[EMPREENDIMENTO]'}, situado na ${tags.localizacao_imovel || '[LOCALIZAÇÃO]'}, com endereço de localização no(a) ${tags.endereco_lote || '[ENDEREÇO DO LOTE]'}, na cidade de ${tags.cidade_imovel || tags.cidade_foro}/${tags.uf_imovel || tags.uf_foro}, possuindo as seguintes dimensões e confrontações:\n` +
-            `• Metragem de Frente: ${tags.metragem_frente || '0.00'} metros;\n` +
-            `• Metragem de Lateral Direita: ${tags.metragem_lateral_direita || '0.00'} metros;\n` +
-            `• Metragem de Lateral Esquerda: ${tags.metragem_lateral_esquerda || '0.00'} metros;\n` +
-            `• Metragem de Fundos: ${tags.metragem_fundos || '0.00'} metros;\n` +
+            `${linhasMetragensDinamico(contract.imovel)}\n` +
             `• Perfazendo uma Área Total de: ${tags.area_total_m2 || '0.00'} m².`
       },
       {
@@ -1326,7 +1364,7 @@ Têm entre si, justo e acertado, o presente ${titulo}, que se regerá pelas clá
 
     const compradoresPreambuloParcelado = allCompradores.length > 1
       ? `PROMITENTES COMPRADORES(AS):\n` + allCompradores.map((comp, idx) => 
-          `${idx + 1}º PROMITENTE COMPRADOR(A): ${comp.nome || '[NOME]'}, ${comp.nacionalidade || 'brasileiro(a)'}, ${comp.estadoCivil || 'solteiro(a)'}, portador(a) do RG nº ${comp.rg || '[RG]'} ${comp.rgOrgao || 'SSP/PA'}, inscrito(a) no CPF sob o nº ${comp.cpfCnpj || '[CPF]'}, telefone/whatsapp ${comp.telefone || ''}, residente e domiciliado(a) na ${comp.endereco || '[ENDEREÇO]'}, nº ${comp.numero || 'S/N'}, Bairro ${comp.bairro || '[BAIRRO]'}, CEP ${comp.cep || '[CEP]'}, na cidade de ${comp.cidade || '[CIDADE]'}/${comp.uf || 'PA'}.`
+          `${idx + 1}º PROMITENTE COMPRADOR(A): ${comp.nome || '[NOME]'}, ${comp.nacionalidade || 'brasileiro(a)'}, ${comp.estadoCivil || 'solteiro(a)'}, portador(a) do RG nº ${comp.rg || '[RG]'}${comp.rgOrgao ? ` ${comp.rgOrgao}` : ''}, inscrito(a) no CPF sob o nº ${comp.cpfCnpj || '[CPF]'}, telefone/whatsapp ${comp.telefone || ''}, residente e domiciliado(a) na ${comp.endereco || '[ENDEREÇO]'}, nº ${comp.numero || 'S/N'}, Bairro ${comp.bairro || '[BAIRRO]'}, CEP ${comp.cep || '[CEP]'}, na cidade de ${comp.cidade || '[CIDADE]'}/${comp.uf || 'PA'}.`
         ).join('\n\n')
       : `${parceladoTags.comprador_termo}:
 ${parceladoTags.artigo_comprador} ${parceladoTags.tratamento_comprador} ${parceladoTags.comprador}, ${parceladoTags.nacionalidade_comprador}, ${parceladoTags.estado_civil_comprador}, portador(a) do RG nº ${parceladoTags.rg_comprador} ${parceladoTags.emissao_rg_comprador}, inscrito(a) no CPF sob o nº ${parceladoTags.cpf_comprador}, telefone/whatsapp ${parceladoTags.telefone_comprador}, ${parceladoTags.concordancia_comprador} na ${parceladoTags.endereco_comprador}, nº ${parceladoTags.numero_comprador}, Bairro ${parceladoTags.bairro_comprador}, CEP ${parceladoTags.cep_comprador}, na cidade de ${parceladoTags.cidade_comprador}/${parceladoTags.estado_comprador}.`;
@@ -1360,10 +1398,7 @@ ${compradoresPreambuloParcelado}
         conteudo: isOutrosBens
           ? `O presente contrato tem por objeto a promessa de compra e venda irrevogável e irretratável de ${descBemCompleta}`
           : `O presente contrato tem por objeto a promessa de compra e venda irrevogável e irretratável de ${parceladoTags.quantidade_terreno}, correspondente ao Lote de terreno sob o nº ${parceladoTags.lote || '[LOTE]'}, da Quadra ${parceladoTags.quadra || '[QUADRA]'}, integrante do empreendimento denominado ${parceladoTags.empreendimento || '[EMPREENDIMENTO]'}, situado na ${parceladoTags.localidade || '[LOCALIZAÇÃO]'}, com endereço no(a) ${parceladoTags.rua_do_lote || '[ENDEREÇO]'}, possuindo as seguintes confrontações e dimensões:\n` +
-            `• Metragem de Frente: ${parceladoTags.frente || '0.00 metros'};\n` +
-            `• Metragem de Lateral Direita: ${parceladoTags.lateral_direita || '0.00 metros'};\n` +
-            `• Metragem de Lateral Esquerda: ${parceladoTags.lateral_esquerda || '0.00 metros'};\n` +
-            `• Metragem de Fundos: ${parceladoTags.fundos || '0.00 metros'};\n` +
+            `${linhasMetragensDinamico(contract.imovel)}\n` +
             `• Perfazendo uma Área Total de: ${parceladoTags.area_total || '0.00 m²'}.`
       },
       {

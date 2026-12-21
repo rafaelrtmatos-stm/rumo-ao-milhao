@@ -4,7 +4,7 @@
  */
 
 import { ContractData } from '../types/contract';
-import { getContractExclusividadeTags, getContractLocacaoTags } from './contractGenerators';
+import { getContractExclusividadeTags, getContractLocacaoTags, linhasMetragensTemplate } from './contractGenerators';
 import { getTratamento } from './tratamento';
 import JSZip from 'jszip';
 
@@ -234,8 +234,8 @@ export function generateContractTags(contract: ContractData): TagMapping {
       cpf_comprador: c.cpfCnpj || '',
       rg_vendedor: v.rg || '',
       rg_comprador: c.rg || '',
-      emissao_rg_vendedor: v.rgOrgao || 'SSP/PA',
-      emissao_rg_comprador: c.rgOrgao || 'SSP/PA',
+      emissao_rg_vendedor: v.rgOrgao || '',
+      emissao_rg_comprador: c.rgOrgao || '',
       endereco_vendedor: v.endereco || '',
       endereco_comprador: c.endereco || '',
       numero_vendedor: v.numero || 'S/N',
@@ -263,6 +263,7 @@ export function generateContractTags(contract: ContractData): TagMapping {
       fundos: im?.metragemFundos ? `${im.metragemFundos} metros` : '',
       lateral_direita: im?.metragemLateralDireita ? `${im.metragemLateralDireita} metros` : '',
       lateral_esquerda: im?.metragemLateralEsquerda ? `${im.metragemLateralEsquerda} metros` : '',
+      metragens_lista: linhasMetragensTemplate(im, true),
       area_total: im?.areaTotalM2 ? `${im.areaTotalM2} m²` : '',
 
       valor_total: valorTotalStr,

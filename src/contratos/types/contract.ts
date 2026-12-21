@@ -81,6 +81,14 @@ export interface SavedParty {
   criadoEm?: string;
 }
 
+// Um lado do terreno na lista variável de medidas: o rótulo é livre
+// ("Frente", "Frente 2", "Lateral Direita", nome de confrontante etc.)
+// e a medida é o texto digitado (ex.: "12,00").
+export interface LadoTerreno {
+  rotulo: string;
+  medida: string;
+}
+
 export interface PropertyDetails {
   nomeEmpreendimento: string;
   localizacaoImovel: string;
@@ -93,6 +101,12 @@ export interface PropertyDetails {
   metragemLateralDireita: string;
   metragemLateralEsquerda: string;
   metragemFundos: string;
+  // Lista variável de lados do terreno (triangular, 5+ cantos, "Frente 2"...).
+  // Quando presente e não vazia, é ela que alimenta o texto do contrato;
+  // os 4 campos metragem* acima seguem sincronizados a partir dela
+  // (rótulos Frente/Lateral Direita/Lateral Esquerda/Fundos) pros templates
+  // antigos. Contratos antigos sem a lista usam os 4 campos legados.
+  lados?: LadoTerreno[];
   areaTotalM2: string;
   tipoImovel?: string;
   documentoPropriedade?: string;
@@ -307,6 +321,9 @@ export interface ContractTagsMapping {
   metragem_lateral_direita: string;
   metragem_lateral_esquerda: string;
   metragem_fundos: string;
+  // Todas as medidas do terreno, uma por linha ("- Metragem de X: Y metros;"),
+  // a partir da lista de lados quando ela existe; senão, dos 4 campos legados.
+  metragens_lista: string;
   area_total_m2: string;
 
   // 4. VALOR
@@ -373,6 +390,9 @@ export interface ContractParceladoTagsMapping {
   lateral_direita: string;
   lateral_esquerda: string;
   fundos: string;
+  // Todas as medidas do terreno, uma por linha ("- Metragem de X: Y metros;"),
+  // a partir da lista de lados quando ela existe; senão, dos 4 campos legados.
+  metragens_lista: string;
   area_total: string;
 
   // VALORES E PAGAMENTO

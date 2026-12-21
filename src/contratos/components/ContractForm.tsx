@@ -5,9 +5,10 @@ import {
   ContractSubtype,
   PartyDetailedInfo,
   PropertyDetails,
+  LadoTerreno,
   VehicleOrGoodsDetails,
 } from '../types/contract';
-import { formatDecimalNumber, MONTH_NAMES_PT } from '../utils/contractGenerators';
+import { formatDecimalNumber, MONTH_NAMES_PT, getLadosTerreno } from '../utils/contractGenerators';
 import { numeroPorExtensoReais } from '../utils/numberToWords';
 import { generateUUID, toUpperCase, toUpperCaseObject } from '../utils/validators';
 import {
@@ -29,13 +30,14 @@ import {
   Package,
   Key,
   Layers,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import { ValidatedInput } from './ValidatedInput';
 import { CEPSearch } from './CEPSearch';
 import { GenderSelect } from './GenderSelect';
 import { EstadoCivilSelect } from './EstadoCivilSelect';
 import { NacionalidadeSelect } from './NacionalidadeSelect';
-import { OrgaoEmissorInput } from './OrgaoEmissorInput';
 import { convertEstadoCivilToGenero } from '../utils/civilStatus';
 import { convertNacionalidadeToGenero } from '../utils/nacionalidade';
 import { SavedPartyPicker } from './SavedPartyPicker';
@@ -83,6 +85,42 @@ const emptyProperty: PropertyDetails = {
   metragemFundos: '',
   areaTotalM2: '',
 };
+
+// ── Lados do terreno ────────────────────────────────────────────────────
+// A seção de medidas é uma lista: começa com os 4 lados de sempre, mas dá
+// pra remover (terreno triangular) e adicionar (mais cantos, "Frente 2"...).
+// Os 4 campos legados (metragemFrente etc.) são derivados da lista pros
+// templates antigos continuarem funcionando.
+const normalizarRotuloLado = (rotulo: string) =>
+  (rotulo || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+const legadoDosLados = (lados: LadoTerreno[]) => {
+  const legado = {
+    metragemFrente: '',
+    metragemLateralDireita: '',
+    metragemLateralEsquerda: '',
+    metragemFundos: '',
+  };
+  for (const lado of lados) {
+    const r = normalizarRotuloLado(lado.rotulo);
+    if (r === 'frente' && !legado.metragemFrente) legado.metragemFrente = lado.medida;
+    else if (r === 'lateral direita' && !legado.metragemLateralDireita) legado.metragemLateralDireita = lado.medida;
+    else if (r === 'lateral esquerda' && !legado.metragemLateralEsquerda) legado.metragemLateralEsquerda = lado.medida;
+    else if ((r === 'fundos' || r === 'fundo') && !legado.metragemFundos) legado.metragemFundos = lado.medida;
+  }
+  return legado;
+};
+
+const sugerirRotuloLado = (lados: LadoTerreno[]): string => {
+  const usados = new Set(lados.map((l) => normalizarRotuloLado(l.rotulo)));
+  if (!usados.has('frente 2')) return 'Frente 2';
+  if (!usados.has('fundos 2')) return 'Fundos 2';
+  let n = lados.length + 1;
+  while (usados.has(`lado ${n}`)) n++;
+  return `Lado ${n}`;
+};
+
+const SUGESTOES_ROTULO_LADO = ['Frente', 'Frente 2', 'Lateral Direita', 'Lateral Esquerda', 'Fundos', 'Fundos 2', 'Lado'];
 
 const emptyGoods: VehicleOrGoodsDetails = {
   tipoBem: 'carro',
@@ -195,10 +233,22 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     await refreshSavedParties();
   };
 
-  // Imóvel Detalhado
-  const [imovel, setImovel] = useState<PropertyDetails>(
-    initialData?.imovel ? { ...emptyProperty, ...initialData.imovel } : { ...emptyProperty }
-  );
+  // Imóvel Detalhado — a lista de lados nasce da lista salva (contratos
+  // novos) ou dos 4 campos legados (contratos antigos), via getLadosTerreno.
+  const [imovel, setImovel] = useState<PropertyDetails>(() => {
+    const base = initialData?.imovel ? { ...emptyProperty, ...initialData.imovel } : { ...emptyProperty };
+    return { ...base, lados: getLadosTerreno(base) };
+  });
+
+  // Atualiza a lista de lados e mantém os 4 campos legados sincronizados.
+  const aplicarLados = (lados: LadoTerreno[]) => {
+    setImovel((prev) => ({ ...prev, lados, ...legadoDosLados(lados) }));
+  };
+
+  // Lista exibida no formulário: a do estado, sem filtro (uma linha sendo
+  // esvaziada não pode sumir da tela no meio da digitação).
+  const ladosForm: LadoTerreno[] =
+    imovel.lados && imovel.lados.length ? imovel.lados : getLadosTerreno(imovel);
 
   // Bem Móvel / Veículo Detalhado
   const [bemOutros, setBemOutros] = useState<VehicleOrGoodsDetails>(
@@ -545,7 +595,6 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     req(vendedor.nacionalidade, `${vLabel}: Nacionalidade`, 'vendedor');
     req(vendedor.estadoCivil, `${vLabel}: Estado Civil`, 'vendedor');
     req(vendedor.rg, `${vLabel}: RG`, 'vendedor');
-    req(vendedor.rgOrgao, `${vLabel}: Órgão Emissor`, 'vendedor');
     req(vendedor.telefone, `${vLabel}: Telefone`, 'vendedor');
     req(vendedor.endereco, `${vLabel}: Endereço`, 'vendedor');
     req(vendedor.numero, `${vLabel}: Número`, 'vendedor');
@@ -562,7 +611,6 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     req(comprador.nacionalidade, `${cLabel}: Nacionalidade`, 'comprador');
     req(comprador.estadoCivil, `${cLabel}: Estado Civil`, 'comprador');
     req(comprador.rg, `${cLabel}: RG`, 'comprador');
-    req(comprador.rgOrgao, `${cLabel}: Órgão Emissor`, 'comprador');
     req(comprador.telefone, `${cLabel}: Telefone`, 'comprador');
     if (tipo === 'venda_parcelada') req(comprador.telefone2, `${cLabel}: Telefone Secundário`, 'comprador');
     req(comprador.endereco, `${cLabel}: Endereço`, 'comprador');
@@ -614,10 +662,12 @@ export const ContractForm: React.FC<ContractFormProps> = ({
       req(imovel.enderecoLote, 'Endereço Completo do Lote', 'imovel');
     }
     if ((subcategoria === 'imovel' && tipo !== 'locacao') || tipo === 'exclusividade') {
-      req(imovel.metragemFrente, 'Metragem Frente', 'imovel');
-      req(imovel.metragemLateralDireita, 'Metragem Lateral Direita', 'imovel');
-      req(imovel.metragemLateralEsquerda, 'Metragem Lateral Esquerda', 'imovel');
-      req(imovel.metragemFundos, 'Metragem Fundos', 'imovel');
+      const lados = ladosForm;
+      if (!lados.length) missing.push({ label: 'Metragens do Terreno', tab: 'imovel' });
+      lados.forEach((lado, i) => {
+        req(lado.rotulo, `Lado ${i + 1}: Nome do Lado`, 'imovel');
+        req(lado.medida, `Lado ${i + 1}: Medida`, 'imovel');
+      });
       req(imovel.areaTotalM2, 'Área Total (m²)', 'imovel');
     }
 
@@ -1756,65 +1806,86 @@ export const ContractForm: React.FC<ContractFormProps> = ({
               )}
             </div>
 
-            {/* Metragens e Confrontações apenas se for Imóvel e não for Locação */}
+            {/* Metragens e Confrontações apenas se for Imóvel e não for Locação.
+                Lista de lados: começa com os 4 de sempre, mas dá pra remover
+                (terreno triangular) e adicionar (mais cantos, "Frente 2"). */}
             {tipo !== 'locacao' && (subcategoria === 'imovel' || tipo === 'exclusividade') && (
               <div className="pt-4 border-t border-slate-100">
-                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-3">
-                  Dimensões e Metragens do Terreno
-                </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Frente (metros)
-                    </label>
-                    <input
-                      type="text"
-                      value={imovel.metragemFrente}
-                      onChange={(e) => setImovel({ ...imovel, metragemFrente: e.target.value })}
-                      placeholder="12,00"
-                      className={`w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 ${errCls('Metragem Frente')}`}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Lateral Direita (m)
-                    </label>
-                    <input
-                      type="text"
-                      value={imovel.metragemLateralDireita}
-                      onChange={(e) => setImovel({ ...imovel, metragemLateralDireita: e.target.value })}
-                      placeholder="30,00"
-                      className={`w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 ${errCls('Metragem Lateral Direita')}`}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Lateral Esquerda (m)
-                    </label>
-                    <input
-                      type="text"
-                      value={imovel.metragemLateralEsquerda}
-                      onChange={(e) => setImovel({ ...imovel, metragemLateralEsquerda: e.target.value })}
-                      placeholder="30,00"
-                      className={`w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 ${errCls('Metragem Lateral Esquerda')}`}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Fundos (metros)
-                    </label>
-                    <input
-                      type="text"
-                      value={imovel.metragemFundos}
-                      onChange={(e) => setImovel({ ...imovel, metragemFundos: e.target.value })}
-                      placeholder="12,00"
-                      className={`w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 ${errCls('Metragem Fundos')}`}
-                    />
-                  </div>
-
+                <div className="flex items-center justify-between mb-1">
+                  <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                    Dimensões e Metragens do Terreno
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      aplicarLados([...ladosForm, { rotulo: sugerirRotuloLado(ladosForm), medida: '' }]);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-[11px] font-bold text-green-800 bg-green-50 border border-green-300 hover:bg-green-100 rounded-lg transition-all cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Adicionar lado
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500 mb-3">
+                  Um terreno tem quantos lados você definir: remova um lado num terreno triangular ou adicione lados em terrenos com mais cantos. O nome do lado é livre (ex.: Frente 2).
+                </p>
+                <div className="space-y-2">
+                  {ladosForm.map((lado, idx) => (
+                    <div key={idx} className="flex items-end gap-2">
+                      <div className="flex-1">
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Lado {idx + 1} — nome
+                        </label>
+                        <input
+                          type="text"
+                          value={lado.rotulo}
+                          list="sugestoes-rotulo-lado"
+                          onChange={(e) => {
+                            const lados = [...ladosForm];
+                            lados[idx] = { ...lados[idx], rotulo: e.target.value };
+                            aplicarLados(lados);
+                          }}
+                          placeholder="Ex: Frente"
+                          className={`w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 ${errCls(`Lado ${idx + 1}: Nome do Lado`)}`}
+                        />
+                      </div>
+                      <div className="w-28 sm:w-36">
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Medida (metros)
+                        </label>
+                        <input
+                          type="text"
+                          value={lado.medida}
+                          onChange={(e) => {
+                            const lados = [...ladosForm];
+                            lados[idx] = { ...lados[idx], medida: e.target.value };
+                            aplicarLados(lados);
+                          }}
+                          placeholder="12,00"
+                          className={`w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500 ${errCls(`Lado ${idx + 1}: Medida`)}`}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        title="Remover este lado"
+                        disabled={ladosForm.length <= 1}
+                        onClick={() => {
+                          const lados = ladosForm.filter((_, i) => i !== idx);
+                          aplicarLados(lados);
+                        }}
+                        className="flex items-center justify-center w-9 h-9 min-h-[36px] text-red-600 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <datalist id="sugestoes-rotulo-lado">
+                  {SUGESTOES_ROTULO_LADO.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-3">
                   <div className="col-span-2 sm:col-span-1">
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
                       Área Total (m²)
@@ -1950,14 +2021,6 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                     label="RG nº"
                     placeholder="Ex: 3456789"
                     className={errCls(`${vLabelUI}: RG`)}
-                  />
-                </div>
-
-                <div>
-                  <OrgaoEmissorInput
-                    value={vendedor.rgOrgao}
-                    onChange={(val) => setVendedor({ ...vendedor, rgOrgao: val })}
-                    error={missingLabelsSet.has(`${vLabelUI}: Órgão Emissor`)}
                   />
                 </div>
 
@@ -2170,14 +2233,6 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                     label="RG nº"
                     placeholder="Ex: 4567890"
                     className={errCls(`${cLabelUI}: RG`)}
-                  />
-                </div>
-
-                <div>
-                  <OrgaoEmissorInput
-                    value={comprador.rgOrgao}
-                    onChange={(val) => setComprador({ ...comprador, rgOrgao: val })}
-                    error={missingLabelsSet.has(`${cLabelUI}: Órgão Emissor`)}
                   />
                 </div>
 

@@ -236,6 +236,14 @@ export function buildContratoPrefillFromVenda(
       metragemLateralDireita: venda.medidaLateralDir || snapExtra?.medidaLateralDir || "",
       metragemLateralEsquerda: venda.medidaLateralEsq || snapExtra?.medidaLateralEsq || "",
       metragemFundos: venda.medidaFundos || snapExtra?.medidaFundos || "",
+      // Lista de lados equivalente aos 4 campos acima — o formulário abre
+      // com ela e o usuário pode adicionar/remover lados antes de salvar.
+      lados: [
+        { rotulo: "Frente", medida: venda.medidaFrente || snapExtra?.medidaFrente || "" },
+        { rotulo: "Lateral Direita", medida: venda.medidaLateralDir || snapExtra?.medidaLateralDir || "" },
+        { rotulo: "Lateral Esquerda", medida: venda.medidaLateralEsq || snapExtra?.medidaLateralEsq || "" },
+        { rotulo: "Fundos", medida: venda.medidaFundos || snapExtra?.medidaFundos || "" },
+      ],
       areaTotalM2: venda.areaTotal || snapExtra?.areaTotal || "",
     },
 
