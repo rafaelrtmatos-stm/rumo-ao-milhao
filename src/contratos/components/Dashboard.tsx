@@ -57,6 +57,7 @@ import {
   CalendarRange,
   UserPlus,
   ClipboardPaste,
+  ExternalLink,
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -907,6 +908,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
             )}
           </div>
         )}
+      </section>
+
+      {/* 2.1 PASTA DE CONTRATOS NO DRIVE (21/12/2026): acesso à pasta do
+          Google Drive onde ficam guardados os PDFs dos contratos */}
+      <section>
+        <a
+          href="https://drive.google.com/drive/folders/1Fhl5z0NK5X8mZa7QHUAPVcfyHt1Zp8XJ"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-sky-700 via-blue-700 to-blue-800 text-white shadow-md shadow-blue-800/20 hover:shadow-lg hover:shadow-blue-800/30 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-blue-700"
+          title="Abrir a pasta de Contratos no Google Drive"
+        >
+          <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+            <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-white text-blue-700 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
+              <Folder className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
+            </div>
+            <div className="min-w-0 text-left">
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
+                  Pasta de Contratos no Drive
+                </h2>
+                <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-blue-900 text-sky-200 text-[10px] font-bold border border-sky-400/40">
+                  Google Drive
+                </span>
+              </div>
+              <p className="text-sky-100 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
+                Abre a pasta no Google Drive onde ficam guardados os PDFs dos contratos
+              </p>
+            </div>
+          </div>
+
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-blue-700 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
+            <ExternalLink className="w-5 h-5 stroke-[2.8]" />
+          </div>
+        </a>
       </section>
 
       {/* 3. RESUMO GERAL */}
