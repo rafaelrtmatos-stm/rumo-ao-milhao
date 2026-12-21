@@ -14,7 +14,12 @@
 
 import type { Cliente, Empreendimento, Proprietario, Venda } from "../../types";
 import type { ContractData, PartyDetailedInfo } from "../types/contract";
-import { limparCargoDoNome } from "../../lib/cadastroTexto";
+import {
+  limparCargoDoNome,
+  sugerirEmpreendimentoPorNome,
+  type SugestaoEmpreendimento,
+  type ViaCasamentoEmpreendimento,
+} from "../../lib/cadastroTexto";
 
 const emptyParty: PartyDetailedInfo = {
   nome: "",
@@ -306,60 +311,33 @@ export function buildContratoPrefillFromVenda(
 // cadastrado "Cinco Irmãos" (achado no teste do Rafael em
 // 21/12/2026 com o cadastro do Domingos). Vale também pra
 // "Nove de Julho" × "9 de Julho" e "Tapajós I" × "Tapajós 1".
-const NUMERO_PALAVRA_EMP: Record<string, string> = {
-  um: "1", uma: "1", dois: "2", duas: "2", tres: "3", quatro: "4",
-  cinco: "5", seis: "6", sete: "7", oito: "8", nove: "9", dez: "10",
-  onze: "11", doze: "12", treze: "13", quatorze: "14", catorze: "14",
-  quinze: "15", dezesseis: "16", dezessete: "17", dezoito: "18",
-  dezenove: "19", vinte: "20",
-  i: "1", ii: "2", iii: "3", iv: "4", v: "5",
-};
-const RE_NUMERO_PALAVRA_EMP = new RegExp(
-  `\\b(${Object.keys(NUMERO_PALAVRA_EMP).sort((a, b) => b.length - a.length).join("|")})\\b`,
-  "g"
-);
+//
+// O motor do casamento (normalização + níveis exato/contem/
+// tokens + camada FUZZY com fonética pt-BR) mora em
+// src/lib/cadastroTexto.ts — fonte ÚNICA, compartilhada com a
+// Nova Venda por Conversa e com a busca de Empreendimentos.
+// A camada fuzzy (pedido do Rafael, 21/12/2026: "deve ter uma
+// margem de erro pra achar, tipo 'paes', 'pais'") NUNCA é
+// silenciosa: a prévia mostra "Empreendimento identificado
+// como: X" quando o casamento é por semelhança, e mostra os
+// DOIS candidatos quando há empate (via "ambiguo") — aqui,
+// matchEmpreendimentoPorNome devolve null no empate, pra
+// ninguém decidir sozinho pelo usuário.
+export type { ViaCasamentoEmpreendimento };
+export type SugestaoEmpreendimentoDev = SugestaoEmpreendimento<Empreendimento>;
 
-function normalizarNomeEmp(s: any): string {
-  return String(s || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/ª/g, "a")
-    .replace(/º/g, "o")
-    .replace(/[^a-z0-9 ]/g, " ")
-    .replace(RE_NUMERO_PALAVRA_EMP, (m) => NUMERO_PALAVRA_EMP[m] || m)
-    .replace(/\s+/g, " ")
-    .trim();
+export function sugerirEmpreendimentoDetalhado(
+  nome: any,
+  developments: Empreendimento[] = []
+): SugestaoEmpreendimentoDev {
+  return sugerirEmpreendimentoPorNome(nome, developments);
 }
 
 export function matchEmpreendimentoPorNome(
   nome: any,
   developments: Empreendimento[] = []
 ): Empreendimento | null {
-  const alvo = normalizarNomeEmp(nome);
-  if (!alvo) return null;
-  const comNorm = developments.map((d) => ({ d, n: normalizarNomeEmp(d.nome) }));
-  // 1) igualdade normalizada
-  const igual = comNorm.find((x) => x.n === alvo);
-  if (igual) return igual.d;
-  // 2) um contém o outro (regra do Cadastro por Conversa)
-  const contem = comNorm.find((x) => x.n.includes(alvo) || alvo.includes(x.n));
-  if (contem) return contem.d;
-  // 3) todos os tokens relevantes de um estão no outro
-  //    (tolera palavras extras como "loteamento"/"residencial")
-  const tokens = (s: string) => s.split(" ").filter((t) => t.length >= 3 || /\d/.test(t));
-  const tAlvo = tokens(alvo);
-  if (tAlvo.length) {
-    const porTokens = comNorm.find((x) => {
-      const tDev = tokens(x.n);
-      if (!tDev.length) return false;
-      return (
-        tAlvo.every((t) => tDev.includes(t)) || tDev.every((t) => tAlvo.includes(t))
-      );
-    });
-    if (porTokens) return porTokens.d;
-  }
-  return null;
+  return sugerirEmpreendimentoPorNome(nome, developments).match;
 }
 
 // Divergência de parcelas da ficha (teste do Rafael, 21/12/2026,

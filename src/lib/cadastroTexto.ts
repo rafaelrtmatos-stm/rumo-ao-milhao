@@ -123,3 +123,250 @@ export function normalizarDadosChat(d: Record<string, any>): Record<string, any>
   put("diaVencimento", d.diaVencimento);
   return out;
 }
+
+// ============================================================
+// CASAMENTO DE EMPREENDIMENTO COM TOLERÂNCIA A ERRO (fuzzy) —
+// pedido do Rafael, 21/12/2026: "o nome do empreendimento não
+// está buscando; deve ter uma margem de erro pra achar, tipo
+// 'paes', 'pais', pode tentar mencionar Paes de Carvalho".
+//
+// Fonte ÚNICA do casamento por nome: o Contrato por Cadastro
+// Colado (via vendaPrefill), a Nova Venda por Conversa e a
+// busca da lista de Empreendimentos usam ESTE motor — nada de
+// cópias divergentes da regra.
+//
+// Níveis, em ordem (o primeiro que resolve, ganha):
+//   1. "exato"   — igualdade após normalizar (acento/caixa/
+//      pontuação fora; número por extenso e romano viram
+//      dígito dos dois lados: "5 irmãos" = "Cinco Irmãos",
+//      "Tapajós I" = "Tapajós 1").
+//   2. "contem"  — um nome contém o outro.
+//   3. "tokens"  — todos os tokens relevantes de um lado
+//      estão no outro (tolera "loteamento"/"residencial").
+//   4. "fuzzy"   — distância de edição por token + fonética
+//      pt-BR (paes↔pais, c/k, s/z, letra dobrada, h inicial).
+// Se dois candidatos EMPATAM no mesmo nível, o resultado é
+// "ambiguo" com os candidatos — quem chama MOSTRA os dois pro
+// Rafael escolher; o motor nunca decide sozinho no empate.
+//
+// DISCRIMINADOR NUNCA APROXIMADO: número de etapa/quadra do
+// nome ("1"/"2") não entra no fuzzy — "mararu 2" só casa com
+// quem tem o 2 no nome, nunca com o irmão sem número/com 1.
+// ============================================================
+
+const NUMERO_PALAVRA_EMP: Record<string, string> = {
+  um: "1", uma: "1", dois: "2", duas: "2", tres: "3", quatro: "4",
+  cinco: "5", seis: "6", sete: "7", oito: "8", nove: "9", dez: "10",
+  onze: "11", doze: "12", treze: "13", quatorze: "14", catorze: "14",
+  quinze: "15", dezesseis: "16", dezessete: "17", dezoito: "18",
+  dezenove: "19", vinte: "20",
+  i: "1", ii: "2", iii: "3", iv: "4", v: "5",
+};
+const RE_NUMERO_PALAVRA_EMP = new RegExp(
+  `\\b(${Object.keys(NUMERO_PALAVRA_EMP).sort((a, b) => b.length - a.length).join("|")})\\b`,
+  "g"
+);
+
+export function normalizarNomeEmpreendimento(s: any): string {
+  return String(s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ª/g, "a")
+    .replace(/º/g, "o")
+    .replace(/[^a-z0-9 ]/g, " ")
+    .replace(RE_NUMERO_PALAVRA_EMP, (m) => NUMERO_PALAVRA_EMP[m] || m)
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokensRelevantesEmp(s: string): string[] {
+  return s.split(" ").filter((t) => t.length >= 3 || /\d/.test(t));
+}
+
+// Simplificação fonética pt-BR de UM token (já normalizado).
+// Vale pros DOIS lados da comparação — é uma régua de
+// semelhança, não uma reescrita do nome.
+function foneticaEmp(t: string): string {
+  let s = t;
+  s = s.replace(/ph/g, "f");
+  s = s.replace(/ç/g, "s");
+  s = s.replace(/c(?=[ei])/g, "s"); // ce/ci soam "s"
+  s = s.replace(/c/g, "k"); // ca/co/cu soam "k"
+  s = s.replace(/g(?=[ei])/g, "j"); // ge/gi soam "j"
+  s = s.replace(/qu/g, "k");
+  s = s.replace(/y/g, "i");
+  s = s.replace(/w/g, "v");
+  s = s.replace(/^h/, ""); // h inicial é mudo
+  s = s.replace(/ae/g, "ai"); // paes -> pais
+  s = s.replace(/([a-z])\1+/g, "$1"); // letra dobrada: carvallo -> carvalo
+  if (s.length > 3) s = s.replace(/s$/, ""); // plural final: irmaos -> irmao
+  return s;
+}
+
+function distanciaEdicaoEmp(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  let prev: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur: number[] = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(
+        prev[j] + 1,
+        cur[j - 1] + 1,
+        prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+// Semelhança 0..1 entre dois tokens (já normalizados).
+export function similaridadeTokenEmpreendimento(a: string, b: string): number {
+  if (a === b) return 1;
+  const fa = foneticaEmp(a);
+  const fb = foneticaEmp(b);
+  if (fa === fb) return 0.97;
+  const razao = (x: string, y: string) =>
+    1 - distanciaEdicaoEmp(x, y) / Math.max(x.length, y.length);
+  let r = Math.max(razao(a, b), razao(fa, fb));
+  // Um token é o começo do outro (nome cortado / busca parcial)
+  if ((a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 4) {
+    r = Math.max(r, 0.85);
+  }
+  return r;
+}
+
+// Pontuação 0..1 de um nome de empreendimento (candidato) pra
+// um alvo — os dois JÁ normalizados por
+// normalizarNomeEmpreendimento. 0 = não casa de jeito nenhum.
+export function pontuarEmpreendimento(alvoNorm: string, candidatoNorm: string): number {
+  const tA = tokensRelevantesEmp(alvoNorm);
+  const tC = tokensRelevantesEmp(candidatoNorm);
+  if (!tA.length || !tC.length) return 0;
+  // GUARDA DO DISCRIMINADOR: se o alvo tem número (etapa), o
+  // candidato precisa ter EXATAMENTE os mesmos números.
+  const dA = tA.filter((t) => /^\d+$/.test(t));
+  const dC = tC.filter((t) => /^\d+$/.test(t));
+  if (dA.length && dA.join(",") !== dC.join(",")) return 0;
+  let soma = 0;
+  for (const t of tA) {
+    let melhor = 0;
+    for (const c of tC) {
+      const s = similaridadeTokenEmpreendimento(t, c);
+      if (s > melhor) melhor = s;
+    }
+    if (melhor < 0.6) return 0; // token do alvo sem par razoável
+    soma += melhor;
+  }
+  let score = soma / tA.length;
+  // Candidato com número e alvo sem: provavelmente é outra
+  // etapa — penaliza, sem zerar (ex.: "obra de deus" só tem o 2).
+  if (!dA.length && dC.length) score *= 0.88;
+  // Tokens extras do candidato pesam um pouco.
+  score -= 0.02 * Math.max(0, tC.length - tA.length);
+  return Math.max(0, Math.min(1, score));
+}
+
+export type ViaCasamentoEmpreendimento =
+  | "exato"
+  | "contem"
+  | "tokens"
+  | "fuzzy"
+  | "ambiguo"
+  | "nenhum";
+
+export interface SugestaoEmpreendimento<T> {
+  /** O empreendimento resolvido — null quando ambíguo ou nenhum. */
+  match: T | null;
+  via: ViaCasamentoEmpreendimento;
+  /** Candidatos a mostrar quando via = "ambiguo" (ou [match]). */
+  candidatos: T[];
+  /** Confiança 0..1 do melhor candidato. */
+  score: number;
+}
+
+const LIMIAR_FUZZY_EMP = 0.74;
+const MARGEM_FUZZY_EMP = 0.07;
+
+export function sugerirEmpreendimentoPorNome<T extends { nome?: any }>(
+  nome: any,
+  lista: T[] = []
+): SugestaoEmpreendimento<T> {
+  const nenhum: SugestaoEmpreendimento<T> = { match: null, via: "nenhum", candidatos: [], score: 0 };
+  const alvo = normalizarNomeEmpreendimento(nome);
+  if (!alvo) return nenhum;
+  const comNorm = (lista || [])
+    .map((d) => ({ d, n: normalizarNomeEmpreendimento(d?.nome) }))
+    .filter((x) => x.n);
+  if (!comNorm.length) return nenhum;
+
+  // 1) igualdade normalizada
+  const igual = comNorm.find((x) => x.n === alvo);
+  if (igual) return { match: igual.d, via: "exato", candidatos: [igual.d], score: 1 };
+
+  // Desempate dentro de um nível: menor "sobra" vence; se a
+  // sobra empatar, é ambíguo de verdade (mostra os dois).
+  const desempatar = (
+    cands: { d: T; n: string }[],
+    sobra: (n: string) => number
+  ): { unico: { d: T; n: string } | null; empatados: { d: T; n: string }[] } => {
+    const ordenados = [...cands].sort((a, b) => sobra(a.n) - sobra(b.n));
+    const melhorSobra = sobra(ordenados[0].n);
+    const empatados = ordenados.filter((x) => sobra(x.n) === melhorSobra);
+    return { unico: empatados.length === 1 ? empatados[0] : null, empatados };
+  };
+
+  // 2) um contém o outro
+  const contem = comNorm.filter((x) => x.n.includes(alvo) || alvo.includes(x.n));
+  if (contem.length === 1) {
+    return { match: contem[0].d, via: "contem", candidatos: [contem[0].d], score: 0.95 };
+  }
+  if (contem.length > 1) {
+    const { unico, empatados } = desempatar(contem, (n) => Math.abs(n.length - alvo.length));
+    if (unico) return { match: unico.d, via: "contem", candidatos: [unico.d], score: 0.95 };
+    return { match: null, via: "ambiguo", candidatos: empatados.map((x) => x.d), score: 0.9 };
+  }
+
+  // 3) todos os tokens relevantes de um lado estão no outro
+  const tAlvo = tokensRelevantesEmp(alvo);
+  if (tAlvo.length) {
+    const porTokens = comNorm.filter((x) => {
+      const tDev = tokensRelevantesEmp(x.n);
+      if (!tDev.length) return false;
+      return tAlvo.every((t) => tDev.includes(t)) || tDev.every((t) => tAlvo.includes(t));
+    });
+    if (porTokens.length === 1) {
+      return { match: porTokens[0].d, via: "tokens", candidatos: [porTokens[0].d], score: 0.9 };
+    }
+    if (porTokens.length > 1) {
+      const sobra = (n: string) => {
+        const tDev = tokensRelevantesEmp(n);
+        const comuns = tDev.filter((t) => tAlvo.includes(t)).length;
+        return tDev.length - comuns + (tAlvo.length - comuns);
+      };
+      const { unico, empatados } = desempatar(porTokens, sobra);
+      if (unico) return { match: unico.d, via: "tokens", candidatos: [unico.d], score: 0.9 };
+      return { match: null, via: "ambiguo", candidatos: empatados.map((x) => x.d), score: 0.85 };
+    }
+  }
+
+  // 4) fuzzy: distância de edição + fonética, com guarda de número
+  const pontuados = comNorm
+    .map((x) => ({ d: x.d, score: pontuarEmpreendimento(alvo, x.n) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+  if (pontuados.length && pontuados[0].score >= LIMIAR_FUZZY_EMP) {
+    const melhor = pontuados[0];
+    const segundo = pontuados[1];
+    if (segundo && segundo.score >= LIMIAR_FUZZY_EMP && melhor.score - segundo.score < MARGEM_FUZZY_EMP) {
+      return { match: null, via: "ambiguo", candidatos: [melhor.d, segundo.d], score: melhor.score };
+    }
+    return { match: melhor.d, via: "fuzzy", candidatos: [melhor.d], score: melhor.score };
+  }
+  return nenhum;
+}

@@ -159,7 +159,7 @@ const ContratosApp = React.lazy(() =>
 );
 import type { ContractData } from "./contratos/types/contract";
 import { buildContratoPrefillFromVenda } from "./contratos/utils/vendaPrefill";
-import { parseFicha, limparCargoDoNome, normalizarDadosChat } from "./lib/cadastroTexto";
+import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
 // Vite empacota o worker como asset local (sem depender de CDN externo como cdnjs.cloudflare.com,
 // que pode ser bloqueado por extensões de segurança/antivírus/políticas de rede corporativa)
@@ -15319,26 +15319,20 @@ const EmpreendimentosSection = ({
     developments.map(d => normalizarCidade(d.cidade || "")).filter(Boolean)
   )).sort((a, b) => a.localeCompare(b, "pt-BR"));
 
-  const filteredDevelopments = developments
-    .filter((dev) => {
-      // Filtro por cidade
+  const filteredDevelopments = (() => {
+    // Filtros que NÃO são a busca por texto (cidade + mapa/status)
+    const passaFiltrosBase = (dev: Empreendimento) => {
       if (devCidade !== "todas") {
         if (normalizarCidade(dev.cidade || "") !== devCidade) return false;
       }
-      const q = normalizeDevSearch(devSearch);
-      if (!q) return true;
-      return [dev.nome, dev.cidade, dev.estado, dev.comunidade, dev.endereco]
-        .some((field) => normalizeDevSearch(String(field || "")).includes(q));
-    })
-    .filter((dev) => {
       const hasMap = Boolean((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl);
       if (devSort === "comMapa") return hasMap;
       if (devSort === "semMapa") return !hasMap;
       if (devSort === "ativos") return getDevDisponiveis(dev) > 0;
       if (devSort === "inativos") return getDevDisponiveis(dev) <= 0;
       return true;
-    })
-    .sort((a, b) => {
+    };
+    const compararDevSort = (a: Empreendimento, b: Empreendimento) => {
       switch (devSort) {
         case "nomeAZ": return (a.nome || "").localeCompare(b.nome || "", "pt-BR");
         case "nomeZA": return (b.nome || "").localeCompare(a.nome || "", "pt-BR");
@@ -15348,7 +15342,33 @@ const EmpreendimentosSection = ({
         case "recentes":
         default: return getDevTimestamp(b) - getDevTimestamp(a);
       }
-    });
+    };
+    const base = developments.filter(passaFiltrosBase);
+    const q = normalizeDevSearch(devSearch);
+    if (!q) return base.sort(compararDevSort);
+    // Camada 1 (como sempre foi): o texto aparece em algum campo
+    const exatos = base.filter((dev) =>
+      [dev.nome, dev.cidade, dev.estado, dev.comunidade, dev.endereco]
+        .some((field) => normalizeDevSearch(String(field || "")).includes(q))
+    );
+    // Camada 2 (fuzzy, 21/12/2026): quem não apareceu na camada 1
+    // mas tem o NOME parecido com a busca (erro de digitação —
+    // "pais"/"carvallo" acham Paes de Carvalho) entra DEPOIS,
+    // ordenado pelo grau de semelhança. Número de etapa é
+    // discriminador: "mararu 2" nunca puxa o Mararu Ville sem 2.
+    const idsExatos = new Set(exatos.map((d) => d.id));
+    const qEmp = normalizarNomeEmpreendimento(devSearch);
+    const fuzzyExtras = base
+      .filter((dev) => !idsExatos.has(dev.id))
+      .map((dev) => ({
+        dev,
+        score: pontuarEmpreendimento(qEmp, normalizarNomeEmpreendimento(dev.nome)),
+      }))
+      .filter((x) => x.score >= 0.74)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.dev);
+    return [...exatos.sort(compararDevSort), ...fuzzyExtras];
+  })();
 
   return (
     <div className="space-y-5 sm:space-y-8">
@@ -19770,15 +19790,16 @@ const VendasSection = ({
     data: Record<string, any>,
     devList: Empreendimento[]
   ) => {
-    // Match empreendimento by name (field: "empreendimento")
+    // Match empreendimento by name (field: "empreendimento") — motor
+    // ÚNICO com tolerância a erro (lib/cadastroTexto): exato/contem/
+    // tokens + fuzzy fonético pt-BR, com número de etapa protegido.
     const empNome = (data.empreendimento || data.empreendimentoNome || "").toLowerCase().trim();
     let empreendimentoId: string | undefined;
     if (empNome) {
-      const match = devList.find(
-        (d) =>
-          String(d.nome ?? '').toLowerCase().includes(empNome) ||
-          empNome.includes(String(d.nome ?? '').toLowerCase())
-      );
+      const match = sugerirEmpreendimentoPorNome(
+        data.empreendimento || data.empreendimentoNome,
+        devList
+      ).match;
       if (match) empreendimentoId = match.id;
     }
 
@@ -20022,11 +20043,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     const nomeLower = (data.empreendimentoNome || "").toLowerCase();
     let empreendimentoId: string | undefined;
     if (nomeLower) {
-      const match = devs.find(
-        (d) =>
-          String(d.nome ?? '').toLowerCase().includes(nomeLower) ||
-          nomeLower.includes(String(d.nome ?? '').toLowerCase())
-      );
+      const match = sugerirEmpreendimentoPorNome(data.empreendimentoNome, devs).match;
       if (match) empreendimentoId = match.id;
     }
     setClientData((prev) => ({
@@ -20666,14 +20683,25 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       ["numeroParcelas", "Parcelas"], ["valorParcela", "Valor da Parcela"],
     ];
     for (const [k, r] of pares) if (tem(k)) rotulos.push(r);
-    // Empreendimento só conta como preenchido se casar com um cadastrado
+    // Empreendimento só conta como preenchido se casar com um cadastrado.
+    // Casamento ÚNICO (lib/cadastroTexto): exato/contem/tokens + FUZZY com
+    // fonética pt-BR ("pais" acha Paes de Carvalho) — e quando casa por
+    // semelhança, a conversa AVISA ("identificado como:"); quando empata
+    // entre dois, ele escolhe. Número de etapa nunca é aproximado.
     let empId: string | undefined;
-    const empNome = String(parsed.empreendimento || "").toLowerCase().trim();
-    if (empNome) {
-      const match = developments.find(
-        (dv) => String(dv.nome ?? "").toLowerCase().includes(empNome) || empNome.includes(String(dv.nome ?? "").toLowerCase())
-      );
-      if (match) { empId = match.id; rotulos.push("Empreendimento"); }
+    let empMsg: string | null = null;
+    const empNomeBruto = String(parsed.empreendimento || "").trim();
+    if (empNomeBruto) {
+      const sugEmp = sugerirEmpreendimentoPorNome(empNomeBruto, developments);
+      if (sugEmp.match) {
+        empId = sugEmp.match.id;
+        rotulos.push("Empreendimento");
+        if (sugEmp.via === "fuzzy") {
+          empMsg = `🏢 Empreendimento identificado como: ${sugEmp.match.nome} (o nome "${empNomeBruto}" é parecido com este cadastrado — se não for ele, me corrija aqui ou troque no formulário).`;
+        }
+      } else if (sugEmp.via === "ambiguo" && sugEmp.candidatos.length) {
+        empMsg = `🏢 Encontrei mais de um empreendimento parecido com "${empNomeBruto}": ${sugEmp.candidatos.map((c) => c.nome).join(" ou ")}. Me diga qual é o certo — ou escolha no formulário.`;
+      }
     }
     if (tem("dataVencimento") || tem("diaVencimento")) rotulos.push("Vencimento");
     if (tem("lote") && parsed.lotesExtras && parsed.lotesExtras.length > 0) {
@@ -20726,7 +20754,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
 
     setChatDados(next);
-    return { rotulos, next, precoMsg };
+    return { rotulos, next, precoMsg, empMsg };
   };
 
   const perguntarProximoChat = (dados: Record<string, any>) => {
@@ -20864,8 +20892,11 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
     const parsed = res.parsed || {};
     if (parsed.numeroParcelas) setTipoVenda("parcelado");
-    const { rotulos, next, precoMsg } = aplicarDadosChat(chatDados, parsed);
-    if (parsed.empreendimento && !next.empreendimentoId) {
+    const { rotulos, next, precoMsg, empMsg } = aplicarDadosChat(chatDados, parsed);
+    if (empMsg) {
+      chatPush("sistema", empMsg);
+    }
+    if (parsed.empreendimento && !next.empreendimentoId && !empMsg) {
       chatPush("sistema", `⚠️ Não encontrei o empreendimento "${parsed.empreendimento}" na lista de empreendimentos. Confira o nome — pode corrigir aqui na conversa ou escolher no formulário.`);
     }
     if (rotulos.length > 0) {
@@ -20890,9 +20921,12 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     setChatProcessando(true);
     try {
       const data = await geminiService.extractFromFiles(lista);
-      const { rotulos, next, precoMsg } = aplicarDadosChat(chatDados, normalizarDadosChat(data || {}));
+      const { rotulos, next, precoMsg, empMsg } = aplicarDadosChat(chatDados, normalizarDadosChat(data || {}));
       if (rotulos.length > 0) {
         chatPush("sistema", `✓ Li a foto e anotei: ${rotulos.join(", ")}`);
+      }
+      if (empMsg) {
+        chatPush("sistema", empMsg);
       }
       if (precoMsg) {
         chatPush("sistema", precoMsg);

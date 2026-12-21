@@ -17,7 +17,7 @@ import { geminiService } from '../../geminiService';
 import {
   analisarDivergenciaParcelas,
   buildContratoPrefillFromCadastro,
-  matchEmpreendimentoPorNome,
+  sugerirEmpreendimentoDetalhado,
 } from '../utils/vendaPrefill';
 import { fetchAddressByCEP } from '../utils/validators';
 
@@ -58,6 +58,10 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
 }) => {
   const [texto, setTexto] = useState('');
   const [parsed, setParsed] = useState<Record<string, any> | null>(null);
+  // Empreendimento escolhido pelo usuário quando a sugestão é
+  // ambígua (dois candidatos parecidos) — o sistema não decide
+  // sozinho; a escolha dele é que vale no "Abrir formulário".
+  const [devEscolhidoId, setDevEscolhidoId] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [processando, setProcessando] = useState<string | null>(null);
   const [gravando, setGravando] = useState(false);
@@ -79,6 +83,7 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
       return;
     }
     setErro(null);
+    setDevEscolhidoId(null);
     setParsed(p);
 
     // Cadastro com CEP mas sem cidade/UF (o formato fixo não traz
@@ -171,12 +176,28 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
     }
   };
 
+  // Sugestão detalhada do empreendimento: além do casamento,
+  // traz a VIA (exato/contem/tokens/fuzzy/ambiguo) pra prévia
+  // MOSTRAR quando o nome casou por semelhança ("identificado
+  // como:") e os candidatos quando há empate (ele escolhe).
+  const sugestaoEmp = parsed
+    ? sugerirEmpreendimentoDetalhado(parsed.empreendimento, developments)
+    : null;
+  const devEscolhido =
+    sugestaoEmp?.candidatos.find((d) => d.id === devEscolhidoId) || null;
+  const devMatch = devEscolhido || sugestaoEmp?.match || null;
+
   const gerar = () => {
     if (!parsed) return;
-    onGerar(buildContratoPrefillFromCadastro(parsed, developments, proprietarios));
+    // Com empreendimento resolvido (sugerido ou escolhido por
+    // ele), o builder recebe o nome OFICIAL cadastrado — o
+    // casamento no builder resolve exato, sem nova adivinhação.
+    const parsedFinal =
+      devMatch && devMatch.nome !== parsed.empreendimento
+        ? { ...parsed, empreendimento: devMatch.nome }
+        : parsed;
+    onGerar(buildContratoPrefillFromCadastro(parsedFinal, developments, proprietarios));
   };
-
-  const devMatch = parsed ? matchEmpreendimentoPorNome(parsed.empreendimento, developments) : null;
   const divergencia = parsed ? analisarDivergenciaParcelas(parsed) : null;
 
   const linhas: [string, string][] = [];
@@ -328,13 +349,65 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
                     <span className="font-bold text-slate-500">Empreendimento:</span>{' '}
                     não informado no cadastro — escolha no formulário.
                   </p>
+                ) : sugestaoEmp?.via === 'ambiguo' ? (
+                  <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2">
+                    <p className="text-amber-900 font-medium flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <span>
+                        Encontrei <strong>mais de um</strong> empreendimento parecido com{' '}
+                        <strong>"{parsed.empreendimento}"</strong> — toque no certo:
+                      </span>
+                    </p>
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      {sugestaoEmp.candidatos.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => setDevEscolhidoId(cand.id)}
+                          className={`px-3 py-2 rounded-lg border text-sm font-bold transition-colors cursor-pointer ${
+                            devEscolhidoId === cand.id
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-amber-400 text-amber-900 hover:bg-amber-50'
+                          }`}
+                        >
+                          {cand.nome}
+                          {cand.cidade ? ` — ${cand.cidade}${cand.estado ? `/${cand.estado}` : ''}` : ''}
+                        </button>
+                      ))}
+                    </div>
+                    {!devEscolhido && (
+                      <p className="text-amber-900 text-xs mt-2 font-medium">
+                        Sem escolher, nenhum dado de empreendimento é puxado — o nome
+                        vai como texto pro formulário.
+                      </p>
+                    )}
+                    {devEscolhido && (
+                      <p className="text-emerald-800 text-xs mt-2 font-bold">
+                        ✓ {devEscolhido.nome} selecionado — os dados dele serão puxados.
+                      </p>
+                    )}
+                  </div>
                 ) : devMatch ? (
                   <div className="space-y-0.5">
-                    <p className="text-slate-800">
-                      <span className="font-bold text-slate-500">Empreendimento:</span>{' '}
-                      <strong>{devMatch.nome}</strong>{' '}
-                      <span className="text-emerald-700 font-bold">✓ cadastrado</span>
-                    </p>
+                    {sugestaoEmp?.via === 'fuzzy' ? (
+                      <p className="text-slate-800">
+                        <span className="font-bold text-slate-500">
+                          Empreendimento identificado como:
+                        </span>{' '}
+                        <strong>{devMatch.nome}</strong>{' '}
+                        <span className="text-emerald-700 font-bold">✓ cadastrado</span>
+                        <span className="block text-slate-600 text-[13px] mt-0.5">
+                          O nome do cadastro, "{parsed.empreendimento}", é parecido com
+                          este cadastrado — confira; se não for ele, corrija no formulário.
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="text-slate-800">
+                        <span className="font-bold text-slate-500">Empreendimento:</span>{' '}
+                        <strong>{devMatch.nome}</strong>{' '}
+                        <span className="text-emerald-700 font-bold">✓ cadastrado</span>
+                      </p>
+                    )}
                     {(devMatch.cidade || devMatch.estado) && (
                       <p className="text-slate-600">
                         Cidade/UF do imóvel (do cadastro): {devMatch.cidade || '—'}
