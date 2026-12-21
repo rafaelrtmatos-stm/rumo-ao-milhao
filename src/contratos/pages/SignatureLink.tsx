@@ -9,6 +9,7 @@ import {
   signContractViaLink,
 } from '../utils/signatureLinksRepository';
 import { renderContractDocumentHtml, renderContractDocumentPdf, renderContractDocumentPlainText } from '../utils/renderContractFromDocx';
+import { sanitizarErroDeTemplate } from '../utils/supabaseTemplateStorage';
 import { getSignedDocumentUrl, saveClientSignedPdfToSupabase } from '../utils/contractDocumentsStorage';
 import { buildPdfFileName } from '../utils/pdfFileName';
 import { startSimulatedPdfProgress } from '../utils/pdfProgressSimulator';
@@ -84,7 +85,8 @@ export const SignatureLink: React.FC = () => {
         if (!cancelled) setRenderedHtml(html);
       })
       .catch((err: any) => {
-        if (!cancelled) setRenderError(err.message || 'Erro ao carregar o texto do contrato.');
+        // Nunca mostrar o erro técnico cru (ex: JSZip em inglês) pro cliente.
+        if (!cancelled) setRenderError(sanitizarErroDeTemplate(err.message));
       })
       .finally(() => {
         if (!cancelled) setRenderLoading(false);

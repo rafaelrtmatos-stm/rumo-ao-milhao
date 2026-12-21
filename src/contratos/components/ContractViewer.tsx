@@ -10,7 +10,7 @@ import {
   downloadDocxContract,
 } from '../utils/docxProcessor';
 import { resolveTemplate } from '../utils/templateResolver';
-import { downloadTemplateWithCache } from '../utils/supabaseTemplateStorage';
+import { downloadTemplateWithCache, sanitizarErroDeTemplate } from '../utils/supabaseTemplateStorage';
 import { getTratamento } from '../utils/tratamento';
 import { renderContractDocumentHtml, renderContractDocumentPdf, renderContractDocumentPlainText } from '../utils/renderContractFromDocx';
 import { 
@@ -129,7 +129,9 @@ export const ContractViewer: React.FC<ContractViewerProps> = ({
         if (!cancelled) setRenderedHtml(html);
       })
       .catch((err: any) => {
-        if (!cancelled) setRenderError(err.message || 'Erro ao carregar o contrato.');
+        // Nunca mostrar o erro técnico cru (ex: JSZip em inglês) pro usuário:
+        // sanitizarErroDeTemplate troca por uma mensagem clara em português.
+        if (!cancelled) setRenderError(sanitizarErroDeTemplate(err.message));
       })
       .finally(() => {
         if (!cancelled) setRenderLoading(false);

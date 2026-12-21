@@ -49,6 +49,47 @@ export async function uploadTemplate(
 }
 
 /**
+ * Mensagem amigável exibida quando o modelo .docx de um contrato não pode
+ * ser carregado ou não é um arquivo válido. Nunca mostrar ao usuário o erro
+ * técnico cru das bibliotecas de ZIP (ex: "Can't find end of central
+ * directory : is this a zip file ?" do JSZip, em inglês).
+ */
+export function mensagemTemplateNaoEncontrado(arquivoNome: string): string {
+  return `O modelo deste contrato (${arquivoNome}) não foi encontrado no servidor. Avise o administrador do sistema para verificar o modelo.`;
+}
+
+/**
+ * Converte erros técnicos de carregamento/processamento de template
+ * (JSZip, PizZip, mammoth, rede) numa mensagem clara em português.
+ * Mensagens que já estão em português e são compreensíveis passam intactas.
+ */
+export function sanitizarErroDeTemplate(mensagem: string | undefined, arquivoNome?: string): string {
+  if (!mensagem) return mensagemTemplateNaoEncontrado(arquivoNome || 'modelo do contrato');
+  if (mensagem.startsWith('O modelo deste contrato')) return mensagem;
+  const tecnico =
+    /zip|central directory|can'?t find|is this a|end of|invalid|corromp|failed to fetch|networkerror|load failed/i.test(
+      mensagem
+    );
+  return tecnico ? mensagemTemplateNaoEncontrado(arquivoNome || 'modelo do contrato') : mensagem;
+}
+
+/**
+ * Um .docx é um arquivo ZIP: os dois primeiros bytes são sempre "PK".
+ * Sem essa checagem, uma resposta HTTP 200 com HTML (ex: a SPA devolvendo
+ * o index.html no lugar de um arquivo estático ausente) era aceita como se
+ * fosse o template e estourava depois, dentro do JSZip, com o erro técnico
+ * "Can't find end of central directory".
+ */
+async function blobPareceDocx(blob: Blob): Promise<boolean> {
+  try {
+    const inicio = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+    return inicio.length === 2 && inicio[0] === 0x50 /* P */ && inicio[1] === 0x4b /* K */;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Download de um template do Supabase Storage
  * @param arquivoNome Nome do arquivo a recuperar
  */
@@ -66,7 +107,11 @@ export async function downloadTemplate(
     const bustedUrl = `${urlData.publicUrl}?v=${Date.now()}`;
     const res = await fetch(bustedUrl, { cache: 'no-store' });
     if (res.ok) {
-      return { sucesso: true, blob: await res.blob() };
+      const blob = await res.blob();
+      if (await blobPareceDocx(blob)) {
+        return { sucesso: true, blob };
+      }
+      console.warn(`URL pública de ${arquivoNome} respondeu, mas o conteúdo não é um .docx válido; tentando SDK...`);
     }
   } catch (err) {
     console.warn(`Download direto (cache-busted) de ${arquivoNome} falhou, tentando SDK...`, err);
@@ -78,7 +123,11 @@ export async function downloadTemplate(
       .download(arquivoNome);
 
     if (!error && data) {
-      return { sucesso: true, blob: data as Blob };
+      const blob = data as Blob;
+      if (await blobPareceDocx(blob)) {
+        return { sucesso: true, blob };
+      }
+      console.warn(`SDK devolveu ${arquivoNome}, mas o conteúdo não é um .docx válido; buscando localmente...`);
     }
   } catch (err) {
     console.warn(`Tentativa de carregar template ${arquivoNome} do Supabase falhou, buscando localmente...`, err);
@@ -89,13 +138,16 @@ export async function downloadTemplate(
     const localRes = await fetch(`/contratos/templates/${encodeURIComponent(arquivoNome)}`);
     if (localRes.ok) {
       const blob = await localRes.blob();
-      return { sucesso: true, blob };
+      if (await blobPareceDocx(blob)) {
+        return { sucesso: true, blob };
+      }
+      console.warn(`Fallback local de ${arquivoNome} não é um .docx válido (provável HTML da SPA).`);
     }
   } catch (localErr) {
     console.error(`Erro ao carregar template local ${arquivoNome}:`, localErr);
   }
 
-  return { sucesso: false, erro: `Template ${arquivoNome} não encontrado no Supabase nem localmente.` };
+  return { sucesso: false, erro: mensagemTemplateNaoEncontrado(arquivoNome) };
 }
 
 /**
