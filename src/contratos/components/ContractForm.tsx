@@ -47,6 +47,10 @@ import { fetchSavedParties, saveParty } from '../utils/savedPartiesRepository';
 interface ContractFormProps {
   initialData?: ContractData | null;
   defaultType?: ContractType;
+  // Unificação Etapa 1 (21/12/2026): aberto pelo botão "Iniciar
+  // contrato" (sem tipo pré-escolhido no painel) — o formulário abre
+  // direto na etapa Financeiro, onde mora o seletor de tipo.
+  escolherTipoNoFormulario?: boolean;
   onSave: (contract: ContractData) => void | Promise<void>;
   onSaveDraft: (contract: ContractData) => Promise<void>;
   onCancel: () => void;
@@ -161,6 +165,7 @@ const mesclarEnderecoCep = (
 export const ContractForm: React.FC<ContractFormProps> = ({
   initialData,
   defaultType = 'venda_vista',
+  escolherTipoNoFormulario = false,
   onSave,
   onSaveDraft,
   onCancel,
@@ -174,7 +179,9 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     initialData?.subcategoria || 'imovel'
   );
   type TabKey = 'vendedor' | 'comprador' | 'imovel' | 'financeiro' | 'foro' | 'revisao';
-  const [activeTab, setActiveTab] = useState<TabKey>('vendedor');
+  const [activeTab, setActiveTab] = useState<TabKey>(() =>
+    escolherTipoNoFormulario && !initialData ? 'financeiro' : 'vendedor'
+  );
   const [missingFields, setMissingFields] = useState<{ label: string; tab: TabKey }[]>([]);
   
   const [titulo, setTitulo] = useState(initialData?.titulo || '');
@@ -2415,6 +2422,58 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                   : 'Definição de preço, valores por extenso, quitação e prazos de liquidação.'}
               </p>
             </div>
+
+            {/* SELETOR DE TIPO DE CONTRATO — Unificação Etapa 1 (21/12/2026).
+                O tipo é escolhido DENTRO do formulário, nesta etapa
+                Financeiro/Negociação: trocar o tipo troca os blocos
+                exibidos (handleTipoChange) e MANTÉM os dados comuns já
+                preenchidos — vendedor/comprador/imóvel são estados
+                separados e não são tocados pela troca. Só na criação:
+                contrato existente não troca de tipo (handleTipoChange
+                já barra quando há initialData). */}
+            {!initialData && (
+              <div className="space-y-2.5 pb-5 border-b border-slate-100">
+                <label className="block text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
+                  Tipo de contrato:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(
+                    [
+                      { value: 'venda_vista', titulo: 'Venda à Vista', desc: 'Quitação integral imediata', icon: <FileCheck className="w-5 h-5" /> },
+                      { value: 'venda_parcelada', titulo: 'Venda Parcelada', desc: 'Entrada + parcelas mensais', icon: <CalendarDays className="w-5 h-5" /> },
+                      { value: 'exclusividade', titulo: 'Exclusividade', desc: 'Intermediação com exclusividade', icon: <ShieldCheck className="w-5 h-5" /> },
+                      { value: 'locacao', titulo: 'Locação / Aluguel', desc: 'Aluguel residencial ou comercial', icon: <Building2 className="w-5 h-5" /> },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => handleTipoChange(opt.value)}
+                      className={`p-3.5 rounded-2xl border text-left transition-all flex items-center gap-3.5 cursor-pointer ${
+                        tipo === opt.value
+                          ? 'border-yellow-400 bg-yellow-50/70 ring-2 ring-yellow-400/30 shadow-2xs'
+                          : 'border-slate-200 hover:border-slate-300 bg-slate-50/50'
+                      }`}
+                    >
+                      <div
+                        className={`p-2.5 rounded-xl shrink-0 ${
+                          tipo === opt.value ? 'bg-yellow-400 text-slate-950' : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {opt.icon}
+                      </div>
+                      <div>
+                        <span className="text-xs font-extrabold text-slate-900 block">{opt.titulo}</span>
+                        <span className="text-[11px] text-slate-500 block mt-0.5">{opt.desc}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Você pode trocar o tipo aqui: os campos se ajustam e os dados já preenchidos das partes (vendedor/comprador) são mantidos.
+                </p>
+              </div>
+            )}
 
             {tipo === 'locacao' ? (
               <div className="space-y-5">

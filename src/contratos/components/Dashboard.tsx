@@ -810,6 +810,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         {!isNewActionsCollapsed && (
           <div className="space-y-3.5 sm:space-y-4 animate-in fade-in duration-200">
+            {/* ETAPA 1 DA UNIFICAÇÃO (21/12/2026): entrada única
+                "Iniciar contrato" — abre o formulário SEM tipo
+                pré-escolhido; o tipo é escolhido dentro, na etapa
+                Financeiro. Os 4 cartões de tipo abaixo FICAM por
+                enquanto (aposentar é a etapa 6 do desenho). */}
+            <div
+              onClick={() => onNewContract()}
+              className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-emerald-800 via-emerald-700 to-emerald-800 text-white shadow-md shadow-emerald-900/25 hover:shadow-lg hover:shadow-emerald-900/35 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-emerald-900"
+              role="button"
+              title="Iniciar contrato — escolha o tipo dentro do formulário"
+            >
+              <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+                <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-white text-emerald-800 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
+                  <FileSignature className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
+                </div>
+                <div className="min-w-0 text-left">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
+                      Iniciar contrato
+                    </h2>
+                    <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-white/15 text-emerald-100 text-[10px] font-bold border border-white/25">
+                      Novo
+                    </span>
+                  </div>
+                  <p className="text-emerald-100/90 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
+                    Um formulário só — o tipo (à vista, parcelado, exclusividade ou locação) você escolhe dentro
+                  </p>
+                </div>
+              </div>
+
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-emerald-800 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
+                <ChevronRight className="w-5 h-5 stroke-[2.8]" />
+              </div>
+            </div>
+
             {/* Card 1: Venda à Vista - Amarelo Ouro com Efeito Dourado */}
             <div
               onClick={() => onNewContract('venda_vista')}
@@ -2077,6 +2112,27 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
 
             <div className="space-y-2.5">
+              {/* Etapa 1 da unificação: mesma entrada "Iniciar
+                  contrato" do painel — tipo escolhido no formulário. */}
+              <button
+                onClick={() => {
+                  setIsMobileNewModalOpen(false);
+                  onNewContract();
+                }}
+                className="w-full p-3.5 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white border border-emerald-800 flex items-center justify-between text-left transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-white text-emerald-800 flex items-center justify-center shrink-0">
+                    <FileSignature className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="font-extrabold text-white text-sm">Iniciar contrato</div>
+                    <div className="text-[11px] text-emerald-100">Escolha o tipo dentro do formulário</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-5 h-5 text-emerald-100" />
+              </button>
+
               <button
                 onClick={() => {
                   setIsMobileNewModalOpen(false);

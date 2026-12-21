@@ -132,6 +132,10 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
   const [currentView, setCurrentView] = useState<'dashboard' | 'form' | 'viewer' | 'pasta'>('dashboard');
   const [selectedContract, setSelectedContract] = useState<ContractData | null>(null);
   const [formDefaultType, setFormDefaultType] = useState<ContractType>('venda_vista');
+  // Unificação Etapa 1 (21/12/2026): true quando o formulário foi
+  // aberto pelo botão "Iniciar contrato" (sem tipo pré-escolhido) —
+  // o formulário abre na etapa Financeiro, onde o tipo é escolhido.
+  const [formEscolherTipo, setFormEscolherTipo] = useState(false);
   
   // Modal de gestão de templates Word (.docx) e nuvem
   const [isWordTemplateModalOpen, setIsWordTemplateModalOpen] = useState(false);
@@ -178,6 +182,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
     setLoadError(null);
     setSelectedContract({ ...prefillContract, id: '', assinaturas: [] });
     setFormDefaultType(prefillContract.tipo);
+    setFormEscolherTipo(false);
     setCurrentView('form');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     onPrefillConsumed?.();
@@ -198,17 +203,23 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
     setLoadError(null);
     setSelectedContract({ ...prefill, id: '', assinaturas: [] });
     setFormDefaultType(prefill.tipo);
+    setFormEscolherTipo(false);
     setCurrentView('form');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleCreateNewContract = (type: ContractType = 'venda_vista') => {
+  const handleCreateNewContract = (type?: ContractType) => {
     if (!hasPermission(profile, 'gerenciar_contratos')) {
       alert('Você não tem permissão para criar contratos. Fale com um administrador.');
       return;
     }
     setSelectedContract(null);
-    setFormDefaultType(type);
+    setFormDefaultType(type || 'venda_vista');
+    // Sem tipo vindo do painel = botão "Iniciar contrato" (Etapa 1 da
+    // unificação): o tipo é escolhido DENTRO do formulário, na etapa
+    // Financeiro — o formulário já abre nela. Com tipo (os 4 cartões
+    // de sempre), abre na primeira etapa como hoje.
+    setFormEscolherTipo(!type);
     setCurrentView('form');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -244,6 +255,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
       } as ContractData);
     }
 
+    setFormEscolherTipo(false);
     setCurrentView('form');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -488,6 +500,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, development
           <ContractForm
             initialData={selectedContract}
             defaultType={formDefaultType}
+            escolherTipoNoFormulario={formEscolherTipo}
             onSave={handleSaveContractFromForm}
             onSaveDraft={handleSaveDraftFromForm}
             onCancel={() => {
