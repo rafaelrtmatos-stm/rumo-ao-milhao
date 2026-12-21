@@ -125,6 +125,8 @@ import {
 } from "./types";
 import { dbService, setCurrentUser } from "./dbService";
 import { authFetch } from "./lib/authFetch";
+import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
+import { LOGO_RT_DATA_URL } from "./lib/logoRt";
 import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF } from "./lib/masks";
 import { geminiService } from "./geminiService";
 import BussolaInterativa from "./components/BussolaInterativa";
@@ -23313,6 +23315,88 @@ const HistoricoVendasSection = ({
 // dados da venda a partir de qualquer entrada: pós-venda (Nova
 // Venda/Cadastro por Conversa), recibo avulso e futuras entradas.
 // ============================================================
+// Selo verde com ✓ do topo da folha do recibo (modelo do Rafael,
+// 20/12/2026): roseta serrilhada verde com check branco, em SVG puro
+// pra capturar fielmente no html2canvas.
+const SeloCheckVerde = ({ size = 92 }: { size?: number }) => {
+  const pts: string[] = [];
+  const N = 16, R = 47, r = 40.5, c = 50;
+  for (let i = 0; i < N * 2; i++) {
+    const ang = (Math.PI * i) / N;
+    const rad = i % 2 === 0 ? R : r;
+    pts.push(`${(c + rad * Math.cos(ang)).toFixed(1)},${(c + rad * Math.sin(ang)).toFixed(1)}`);
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 100 100" style={{ display: 'block' }}>
+      <polygon points={pts.join(' ')} fill="#1db954" stroke="#1db954" strokeWidth="7" strokeLinejoin="round" />
+      <path d="M31 51 l13 13 l25 -28" fill="none" stroke="#ffffff" strokeWidth="8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+};
+
+// Ícones de linha das linhas da folha do recibo (SVG inline, traço
+// fino, no espírito do modelo enviado pelo Rafael).
+const iconeReciboProps = {
+  fill: 'none',
+  strokeWidth: 1.7,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+  viewBox: '0 0 24 24',
+  style: { display: 'block' },
+};
+const IconePessoaRecibo = ({ size = 40, cor = '#222222' }: { size?: number; cor?: string }) => (
+  <svg width={size} height={size} stroke={cor} {...iconeReciboProps}>
+    <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+    <circle cx="12" cy="7" r="4" />
+  </svg>
+);
+const IconePredioRecibo = ({ size = 40, cor = '#0a7a34' }: { size?: number; cor?: string }) => (
+  <svg width={size} height={size} stroke={cor} {...iconeReciboProps}>
+    <rect x="4" y="2" width="16" height="20" rx="2" />
+    <path d="M9 22v-4h6v4" />
+    <path d="M8 6h.01" />
+    <path d="M16 6h.01" />
+    <path d="M12 6h.01" />
+    <path d="M8 10h.01" />
+    <path d="M16 10h.01" />
+    <path d="M12 10h.01" />
+    <path d="M8 14h.01" />
+    <path d="M16 14h.01" />
+    <path d="M12 14h.01" />
+  </svg>
+);
+const IconeEtiquetaRecibo = ({ size = 40, cor = '#222222' }: { size?: number; cor?: string }) => (
+  <svg width={size} height={size} stroke={cor} {...iconeReciboProps}>
+    <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />
+    <circle cx="7.5" cy="7.5" r=".8" fill={cor} />
+  </svg>
+);
+const IconeCartaoRecibo = ({ size = 40, cor = '#222222' }: { size?: number; cor?: string }) => (
+  <svg width={size} height={size} stroke={cor} {...iconeReciboProps}>
+    <rect x="2" y="5" width="20" height="14" rx="2" />
+    <line x1="2" y1="10" x2="22" y2="10" />
+  </svg>
+);
+const IconeCalendarioRecibo = ({ size = 40, cor = '#222222' }: { size?: number; cor?: string }) => (
+  <svg width={size} height={size} stroke={cor} {...iconeReciboProps}>
+    <rect x="3" y="4" width="18" height="18" rx="2" />
+    <line x1="16" y1="2" x2="16" y2="6" />
+    <line x1="8" y1="2" x2="8" y2="6" />
+    <line x1="3" y1="10" x2="21" y2="10" />
+  </svg>
+);
+const IconeWhatsAppRecibo = ({ size = 30 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="#ffffff" style={{ display: 'block' }}>
+    <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z" />
+  </svg>
+);
+const IconeInstagramRecibo = ({ size = 30 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+    <rect x="2" y="2" width="20" height="20" rx="5" />
+    <path d="M16 11.37a4 4 0 1 1-7.914 1.174A4 4 0 0 1 16 11.37z" />
+    <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+  </svg>
+);
 const ReciboModalPadrao = ({
   venda,
   clients,
@@ -23340,6 +23424,11 @@ const ReciboModalPadrao = ({
   const [comCarimbo, setComCarimbo] = useState(Boolean((venda as any).reciboCarimboPago));
   const [reciboCidade, setReciboCidade] = useState((venda as any).reciboCidade || "");
   const [reciboCorretor, setReciboCorretor] = useState((venda as any).reciboCorretor || "");
+  const [reciboFormaPagamento, setReciboFormaPagamento] = useState((venda as any).reciboFormaPagamento || "Pix");
+  const [numeroRecibo, setNumeroRecibo] = useState((venda as any).numeroRecibo || "");
+  const [qrReciboUrl, setQrReciboUrl] = useState("");
+  const [geradoEm] = useState(() => new Date());
+  const numeroReciboPedidoRef = useRef(false);
   const reciboRef = useRef<HTMLDivElement>(null);
   const previewAreaRef = useRef<HTMLDivElement>(null);
   const folhaEscalaRef = useRef<HTMLDivElement>(null);
@@ -23373,6 +23462,46 @@ const ReciboModalPadrao = ({
     onUpdateVenda(nova);
   };
 
+  // Numeração sequencial do recibo: se esta venda ainda não tem
+  // número, reserva o próximo no servidor (contador persistido na
+  // config compartilhada) e grava na venda — reimpressões mantêm o
+  // mesmo número. Falha de rede nunca trava o recibo.
+  useEffect(() => {
+    if (numeroRecibo || numeroReciboPedidoRef.current) return;
+    numeroReciboPedidoRef.current = true;
+    (async () => {
+      try {
+        const r = await authFetch('/api/recibo/proximo-numero', { method: 'POST' });
+        if (r.ok) {
+          const j = await r.json();
+          if (j?.numero) {
+            setNumeroRecibo(String(j.numero));
+            persistir({ numeroRecibo: String(j.numero) });
+          }
+        }
+      } catch { /* recibo sai sem número, mas sai */ }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // QR Code do site do corretor, gerado localmente (pacote qrcode).
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      try {
+        const QRCode = (await import('qrcode')).default;
+        const url = await QRCode.toDataURL('https://rafaeltavarescorretor.com.br', {
+          margin: 1,
+          width: 320,
+          errorCorrectionLevel: 'M',
+          color: { dark: '#111111', light: '#ffffff' },
+        });
+        if (vivo) setQrReciboUrl(url);
+      } catch { /* QR é complementar; sem ele o recibo continua válido */ }
+    })();
+    return () => { vivo = false; };
+  }, []);
+
   const captureReciboCanvas = async (): Promise<HTMLCanvasElement> => {
     if (!reciboRef.current) throw new Error('Elemento de recibo não encontrado. Certifique-se de que o recibo está visível na tela.');
     const captureEl = reciboRef.current;
@@ -23393,17 +23522,10 @@ const ReciboModalPadrao = ({
         height: captureEl.scrollHeight,
         windowWidth: captureEl.scrollWidth,
         windowHeight: captureEl.scrollHeight,
-        onclone: (_clonedDoc: Document, clonedEl: HTMLElement) => {
-          // html2canvas não suporta oklch (Tailwind v4) — neutralizar antes da captura
-          const style = clonedEl.ownerDocument.createElement('style');
-          style.textContent = [
-            '* { color: revert-layer !important; background-color: revert-layer !important; border-color: revert-layer !important; }',
-            '[class*="bg-"] { background-color: white !important; }',
-            '[class*="text-"] { color: black !important; }',
-            '[class*="border-"] { border-color: #d1d5db !important; }',
-          ].join(String.fromCharCode(10));
-          clonedEl.ownerDocument.head.appendChild(style);
-        },
+        // A folha nova usa SOMENTE estilos inline com cores hex (sem
+        // classes de cor do Tailwind), então a captura sai colorida
+        // igual à prévia — a antiga neutralização que forçava a folha
+        // pra preto e branco foi removida junto com a folha antiga.
       });
       return canvas;
     } finally {
@@ -23464,6 +23586,13 @@ const ReciboModalPadrao = ({
       setReciboDownloading(null);
     }
   };
+  // Valores derivados da folha nova (modelo do Rafael, 20/12/2026).
+  const fmtBRL = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
+  const valorRecibo = vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada;
+  const extensoRecibo = (() => { const t = numeroPorExtensoReais(valorRecibo); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; })();
+  const tipoRecebimento = vendaAtual.quantidadeParcelas === 0 ? 'Pagamento à vista' : 'Entrada';
+  const dataHoraRecibo = `${geradoEm.toLocaleDateString('pt-BR')} às ${geradoEm.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+  const validadoPorNome = userProfile?.nome || reciboCorretor || vendaAtual.vendedor || 'Rafael Tavares';
   return (
     <>
       {/* Modal: Gerar Recibo */}
@@ -23510,7 +23639,7 @@ const ReciboModalPadrao = ({
                     persistir({ reciboCarimboPago: val });
                   }} className="w-5 h-5 accent-emerald-600" />
                 </label>
-                <div className="grid grid-cols-2 gap-3 mb-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-3">
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Corretor</label>
                     <input className="input-field text-sm"
@@ -23521,6 +23650,23 @@ const ReciboModalPadrao = ({
                         setReciboCorretor(val);
                         persistir({ reciboCorretor: val });
                       }}/>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Forma de pagamento</label>
+                    <select className="input-field text-sm"
+                      value={reciboFormaPagamento}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setReciboFormaPagamento(val);
+                        persistir({ reciboFormaPagamento: val });
+                      }}>
+                      <option value="Pix">Pix</option>
+                      <option value="Dinheiro">Dinheiro</option>
+                      <option value="Transferência">Transferência</option>
+                      <option value="Boleto">Boleto</option>
+                      <option value="Cartão de crédito">Cartão de crédito</option>
+                      <option value="Cartão de débito">Cartão de débito</option>
+                    </select>
                   </div>
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Cidade</label>
@@ -23595,151 +23741,147 @@ const ReciboModalPadrao = ({
               <div ref={previewAreaRef} className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8 bg-slate-100/50">
                 <div style={{width: `${900 * folhaEscala}px`, height: `${1260 * folhaEscala}px`, margin: '0 auto', position: 'relative'}}>
                   <div ref={folhaEscalaRef} style={{transform: `scale(${folhaEscala})`, transformOrigin: 'top left', width: '900px', height: '1260px'}}>
-                <div ref={reciboRef} style={{width:'900px',height:'1260px',flexShrink:0,margin:'0 auto',position:'relative',fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif'}} className="bg-white border border-slate-200 flex flex-col overflow-hidden rounded-[24px]">
-                  {/* CABEÇALHO */}
-                  <div style={{background:'#1a4a1a',padding:'36px 40px 32px',textAlign:'center',color:'white',flexShrink:0}}>
-                    <p style={{fontSize:'13px',fontWeight:800,letterSpacing:'3px',textTransform:'uppercase',opacity:0.65,marginBottom:'10px'}}>
-                      {(appConfig as any).nomeFantasia || 'Imobiliária'}
-                    </p>
-                    <h1 style={{fontSize:'28px',fontWeight:800,marginBottom:'6px',letterSpacing:'-0.5px'}}>Recibo de Venda</h1>
-                    <p style={{fontSize:'13px',opacity:0.6}}>
-                      {new Date().toLocaleDateString('pt-BR',{day:'2-digit',month:'long',year:'numeric'})}
-                    </p>
-                  </div>
-
-                  {/* VALOR EM DESTAQUE */}
-                  <div style={{background:'#f5fff5',borderBottom:'1px solid #e0f0e0',padding:'24px 40px',textAlign:'center',flexShrink:0}}>
-                    <p style={{fontSize:'11px',fontWeight:800,color:'#888',textTransform:'uppercase',letterSpacing:'1.5px',marginBottom:'8px'}}>Valor recebido</p>
-                    <p style={{fontSize:'40px',fontWeight:800,color:'#1a4a1a',letterSpacing:'-1.5px',lineHeight:1}}>
-                      {new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(
-                        vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada
-                      )}
-                    </p>
-                    <p style={{fontSize:'12px',color:'#888',marginTop:'6px'}}>
-                      {vendaAtual.quantidadeParcelas === 0 ? 'Pagamento à vista' : 'Entrada / Sinal'}
-                    </p>
-                  </div>
-
-                  {/* CORPO */}
-                  <div style={{flex:1,padding:'0 40px',overflowY:'hidden'}}>
-
-                    {/* SEÇÃO: IMÓVEL */}
-                    <div style={{paddingTop:'20px',paddingBottom:'4px'}}>
-                      <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Imóvel</p>
-                      {[
-                        ['Empreendimento', vendaAtual.empreendimentoNome],
-                        ['Cidade', reciboCidade || (() => { const d = developments.find(x => x.id === vendaAtual.empreendimentoId); return d?.cidade || 'Santarém'; })()],
-                      ].map(([label, valor]) => (
-                        <div key={label} style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                          <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>{label}</span>
-                          <span style={{fontSize:'13px',color:'#1a4a1a',fontWeight:700,textAlign:'right'}}>{valor}</span>
-                        </div>
-                      ))}
-                      {/* Lotes por extenso */}
-                      {(() => {
-                        const lotesArr = String(vendaAtual.numeroLote || '').split(',').map((x:string) => x.trim()).filter(Boolean);
-                        const txt = lotesArr.length > 1
-                          ? `Lotes ${lotesArr.join(', ')} da Quadra ${vendaAtual.quadra}`
-                          : `Lote ${lotesArr[0] || vendaAtual.numeroLote} da Quadra ${vendaAtual.quadra}`;
-                        return (
-                          <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                            <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Lote / Quadra</span>
-                            <span style={{fontSize:'13px',color:'#111',fontWeight:700,textAlign:'right'}}>{txt}</span>
-                          </div>
-                        );
-                      })()}
-                      {(vendaAtual as any)?.lotesAdicionais?.filter((l:any)=>l.quadra&&(l.lotes||l.lote)).map((l:any,li:number)=>{
-                        const lotesArr = String(l.lotes||l.lote||'').split(',').map((x:string)=>x.trim()).filter(Boolean);
-                        const txt = lotesArr.length>1?`Lotes ${lotesArr.join(', ')} da Quadra ${l.quadra}`:`Lote ${lotesArr[0]||''} da Quadra ${l.quadra}`;
-                        return (
-                          <div key={li} style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                            <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Lote adicional</span>
-                            <span style={{fontSize:'13px',color:'#111',fontWeight:700,textAlign:'right'}}>{txt}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {/* SEÇÃO: COMPRADOR */}
-                    <div style={{paddingTop:'16px',paddingBottom:'4px'}}>
-                      <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Comprador</p>
-                      {[
-                        ['Nome', vendaAtual.clienteNome],
-                        ['CPF', client?.cpf || '—'],
-                      ].map(([label, valor]) => (
-                        <div key={label} style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                          <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>{label}</span>
-                          <span style={{fontSize:'13px',color:'#111',fontWeight:700,textAlign:'right'}}>{valor}</span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* SEÇÃO: CONDIÇÕES */}
-                    <div style={{paddingTop:'16px',paddingBottom:'4px'}}>
-                      <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Condições de pagamento</p>
-                      {vendaAtual.valorLote > 0 && (
-                        <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                          <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Valor total</span>
-                          <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(vendaAtual.valorLote)}</span>
-                        </div>
-                      )}
-                      {vendaAtual.quantidadeParcelas > 0 && (
-                        <>
-                          <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                            <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Entrada</span>
-                            <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(vendaAtual.valorEntrada)}</span>
-                          </div>
-                          <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                            <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>
-                              {isMararuOuBelaVista(vendaAtual.empreendimentoNome) ? 'Plano' : 'Parcelas'}
-                            </span>
-                            <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>
-                              {isMararuOuBelaVista(vendaAtual.empreendimentoNome)
-                                ? `${vendaAtual.quantidadeParcelas}x`
-                                : `${vendaAtual.quantidadeParcelas}× ${new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(vendaAtual.valorParcela)}`
-                              }
-                            </span>
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    {/* SEÇÃO: CORRETOR */}
-                    <div style={{paddingTop:'16px'}}>
-                      <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Responsável</p>
-                      <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                        <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Corretor</span>
-                        <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{reciboCorretor || vendaAtual.vendedor || (appConfig as any).nomeBeneficiario || '—'}</span>
+                <div ref={reciboRef} style={{width:'900px',height:'1260px',flexShrink:0,margin:'0 auto',position:'relative',fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',background:'#ffffff',color:'#111111',border:'1px solid #e2e2e2',borderRadius:'24px',display:'flex',flexDirection:'column',overflow:'hidden'}}>
+                  {/* CONTEÚDO — folha no modelo enviado pelo Rafael (20/12/2026):
+                      logo oficial RT do site, faixa "Pagamento recebido",
+                      valor + extenso, linhas com ícone, QR do site ao lado
+                      das linhas finais e onda verde com os contatos.
+                      SOMENTE estilos inline com cores hex: a captura
+                      (Imagem/PDF) sai colorida igual à prévia. */}
+                  <div style={{padding:'30px 46px 0',display:'flex',flexDirection:'column',flex:1}}>
+                    {/* TOPO */}
+                    <div style={{display:'flex',alignItems:'center'}}>
+                      <img src={LOGO_RT_DATA_URL} alt="RT" style={{width:'88px',height:'88px',borderRadius:'20px',display:'block'}} />
+                      <div style={{width:'2px',height:'78px',background:'#d9d9d9',margin:'0 22px',flexShrink:0}} />
+                      <div>
+                        <p style={{fontSize:'31px',fontWeight:800,color:'#111111',lineHeight:1.1}}>Rafael Tavares</p>
+                        <p style={{fontSize:'20px',color:'#3d3d3d',marginTop:'3px'}}>Corretor de Imóveis</p>
+                        <p style={{fontSize:'18px',color:'#3d3d3d',marginTop:'2px'}}>CRECI: 13919</p>
                       </div>
-                      {(appConfig as any).creci && (
-                        <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
-                          <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>CRECI</span>
-                          <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{(appConfig as any).creci}</span>
-                        </div>
-                      )}
+                      <div style={{marginLeft:'auto',flexShrink:0}}>
+                        <SeloCheckVerde size={92} />
+                      </div>
                     </div>
 
-                    {/* OBSERVAÇÃO */}
+                    {/* FAIXA PAGAMENTO RECEBIDO */}
+                    <div style={{marginTop:'24px',background:'#e4f6ea',borderRadius:'22px',padding:'20px 32px',display:'flex',alignItems:'center',gap:'24px'}}>
+                      <svg width="62" height="62" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{display:'block',flexShrink:0}}>
+                        <circle cx="12" cy="12" r="10" />
+                        <path d="M8 12.5l2.6 2.6L16.2 9.4" />
+                      </svg>
+                      <div>
+                        <p style={{fontSize:'33px',fontWeight:800,color:'#0a6b32',lineHeight:1.15}}>Pagamento recebido</p>
+                        <p style={{fontSize:'21px',color:'#4a4a4a',marginTop:'2px'}}>Recibo de pagamento</p>
+                      </div>
+                    </div>
+
+                    {/* VALOR */}
+                    <div style={{textAlign:'center',marginTop:'24px'}}>
+                      <p style={{fontSize:'78px',fontWeight:900,color:'#000000',letterSpacing:'-2px',lineHeight:1}}>{fmtBRL(valorRecibo)}</p>
+                      <p style={{fontSize:'29px',color:'#6b6b6b',marginTop:'6px'}}>{extensoRecibo}</p>
+                    </div>
+
+                    {/* LINHAS */}
+                    <div style={{marginTop:'22px'}}>
+                      {/* Recebido de */}
+                      <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
+                        <div style={{width:'48px',flexShrink:0,paddingTop:'4px'}}><IconePessoaRecibo size={40} /></div>
+                        <div>
+                          <p style={{fontSize:'19px',color:'#5a5a5a'}}>Recebido de</p>
+                          <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{vendaAtual.clienteNome}</p>
+                          <p style={{fontSize:'20px',color:'#333333',marginTop:'2px'}}>CPF: {client?.cpf || '—'}</p>
+                        </div>
+                      </div>
+                      {/* Referente ao imóvel */}
+                      <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
+                        <div style={{width:'48px',flexShrink:0,paddingTop:'4px'}}><IconePredioRecibo size={40} /></div>
+                        <div>
+                          <p style={{fontSize:'19px',color:'#5a5a5a'}}>Referente ao imóvel</p>
+                          <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>Empreendimento: {vendaAtual.empreendimentoNome}</p>
+                          <p style={{fontSize:'20px',color:'#333333',marginTop:'2px'}}>Quadra: {vendaAtual.quadra} <span style={{color:'#bbbbbb',margin:'0 10px'}}>|</span> Lote: {vendaAtual.numeroLote}</p>
+                          {(vendaAtual as any)?.lotesAdicionais?.filter((l:any)=>l.quadra&&(l.lotes||l.lote)).map((l:any,li:number)=>(
+                            <p key={li} style={{fontSize:'20px',color:'#333333',marginTop:'2px'}}>Quadra: {l.quadra} <span style={{color:'#bbbbbb',margin:'0 10px'}}>|</span> Lote: {l.lotes||l.lote}</p>
+                          ))}
+                        </div>
+                      </div>
+                      {/* Bloco final: 3 linhas à esquerda + QR à direita */}
+                      <div style={{display:'flex'}}>
+                        <div style={{flex:1}}>
+                          <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
+                            <div style={{width:'48px',flexShrink:0,paddingTop:'4px'}}><IconeEtiquetaRecibo size={40} /></div>
+                            <div>
+                              <p style={{fontSize:'19px',color:'#5a5a5a'}}>Tipo de recebimento</p>
+                              <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{tipoRecebimento}</p>
+                            </div>
+                          </div>
+                          <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
+                            <div style={{width:'48px',flexShrink:0,paddingTop:'4px'}}><IconeCartaoRecibo size={40} /></div>
+                            <div>
+                              <p style={{fontSize:'19px',color:'#5a5a5a'}}>Forma de pagamento</p>
+                              <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{reciboFormaPagamento}</p>
+                            </div>
+                          </div>
+                          <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
+                            <div style={{width:'48px',flexShrink:0,paddingTop:'4px'}}><IconeCalendarioRecibo size={40} /></div>
+                            <div>
+                              <p style={{fontSize:'19px',color:'#5a5a5a'}}>Data e hora</p>
+                              <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{dataHoraRecibo}</p>
+                            </div>
+                          </div>
+                        </div>
+                        {/* QR Code do site — no espaço à direita das 3 linhas */}
+                        <div style={{width:'196px',flexShrink:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',paddingLeft:'8px'}}>
+                          {qrReciboUrl ? (
+                            <img src={qrReciboUrl} alt="QR Code do site" style={{width:'168px',height:'168px',display:'block'}} />
+                          ) : (
+                            <div style={{width:'168px',height:'168px',border:'1px solid #e4e4e4'}} />
+                          )}
+                          <p style={{fontSize:'13px',color:'#777777',textAlign:'center',marginTop:'6px',lineHeight:1.35}}>rafaeltavarescorretor<br />.com.br</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* OBSERVAÇÃO (opcional) */}
                     {reciboObservacao && (
-                      <div style={{marginTop:'16px',background:'#fffbeb',border:'1px solid #fde68a',borderRadius:'12px',padding:'12px 16px'}}>
-                        <p style={{fontSize:'10px',fontWeight:800,color:'#92400e',textTransform:'uppercase',letterSpacing:'1px',marginBottom:'4px'}}>Observação</p>
-                        <p style={{fontSize:'12px',color:'#78350f'}}>{reciboObservacao}</p>
+                      <div style={{marginTop:'18px',background:'#fff8e1',border:'1px solid #f0dfa0',borderRadius:'12px',padding:'12px 16px'}}>
+                        <p style={{fontSize:'16px',color:'#6b5510'}}><span style={{fontWeight:800}}>Observação:</span> {reciboObservacao}</p>
                       </div>
                     )}
+
+                    {/* CAIXA DO NÚMERO / VALIDAÇÃO */}
+                    <div style={{marginTop:'18px',background:'#f4f4f5',borderRadius:'20px',padding:'20px 32px',display:'flex',alignItems:'center'}}>
+                      <p style={{fontSize:'22px',color:'#222222',whiteSpace:'nowrap'}}>Recibo nº <span style={{fontWeight:800}}>{numeroRecibo || '——————'}</span></p>
+                      <div style={{width:'1px',height:'64px',background:'#d4d4d4',margin:'0 30px',flexShrink:0}} />
+                      <div>
+                        <p style={{fontSize:'17px',color:'#666666'}}>Validado por</p>
+                        <p style={{fontSize:'23px',fontWeight:800,color:'#111111',marginTop:'1px'}}>{validadoPorNome}</p>
+                        <p style={{fontSize:'17px',color:'#666666',marginTop:'1px'}}>Corretor de Imóveis</p>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* RODAPÉ */}
-                  <div style={{background:'#f9fafb',borderTop:'1px solid #f0f0f0',padding:'16px 40px',textAlign:'center',flexShrink:0}}>
-                    <p style={{fontSize:'12px',fontWeight:700,color:'#374151',marginBottom:'3px'}}>{(appConfig as any).nomeFantasia || 'Imobiliária'}</p>
-                    <p style={{fontSize:'11px',color:'#9ca3af'}}>{(appConfig as any).razaoSocial || ''}{(appConfig as any).cnpj ? ` · CNPJ: ${(appConfig as any).cnpj}` : ''}</p>
-                    <div style={{marginTop:'12px',display:'inline-block',background:'#dcfce7',color:'#166534',fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'1px',padding:'4px 14px',borderRadius:'20px'}}>✓ Recibo confirmado</div>
-                    {comCarimbo && (
-                      <div style={{position:'absolute',top:'50%',left:'50%',transform:'translate(-50%,-50%) rotate(-25deg)',border:'6px solid #ef4444',borderRadius:'8px',padding:'8px 20px',opacity:0.18,pointerEvents:'none'}}>
-                        <p style={{fontSize:'60px',fontWeight:900,color:'#ef4444',letterSpacing:'4px',whiteSpace:'nowrap'}}>PAGO</p>
-                        <p style={{fontSize:'14px',fontWeight:700,color:'#ef4444',textAlign:'center'}}>{new Date().toLocaleDateString('pt-BR')}</p>
-                      </div>
-                    )}
+                  {/* RODAPÉ — ONDA VERDE */}
+                  <div style={{position:'relative',height:'132px',flexShrink:0,marginTop:'auto'}}>
+                    <svg width="900" height="132" viewBox="0 0 900 132" preserveAspectRatio="none" style={{position:'absolute',left:0,top:0,display:'block'}}>
+                      <path d="M0,64 C200,18 400,16 580,38 C720,55 820,52 900,38 L900,132 L0,132 Z" fill="#0b5d2a" />
+                      <path d="M0,96 C260,58 560,64 900,80 L900,132 L0,132 Z" fill="#084d23" opacity="0.55" />
+                    </svg>
+                    <div style={{position:'relative',display:'flex',alignItems:'center',justifyContent:'center',gap:'18px',height:'100%',paddingTop:'26px'}}>
+                      <IconeWhatsAppRecibo size={30} />
+                      <span style={{fontSize:'24px',fontWeight:700,color:'#ffffff'}}>(93) 99233-2012</span>
+                      <div style={{width:'1px',height:'36px',background:'#ffffff',opacity:0.5,margin:'0 16px'}} />
+                      <IconeInstagramRecibo size={30} />
+                      <span style={{fontSize:'24px',fontWeight:700,color:'#ffffff'}}>@rafaeltavarescorretorstm</span>
+                    </div>
                   </div>
+
+                  {/* CARIMBO PAGO (opcional) */}
+                  {comCarimbo && (
+                    <div style={{position:'absolute',top:'50%',left:'50%',transform:'translate(-50%,-50%) rotate(-25deg)',border:'6px solid #ef4444',borderRadius:'8px',padding:'8px 20px',opacity:0.18,pointerEvents:'none'}}>
+                      <p style={{fontSize:'60px',fontWeight:900,color:'#ef4444',letterSpacing:'4px',whiteSpace:'nowrap'}}>PAGO</p>
+                      <p style={{fontSize:'14px',fontWeight:700,color:'#ef4444',textAlign:'center'}}>{geradoEm.toLocaleDateString('pt-BR')}</p>
+                    </div>
+                  )}
                 </div>
                   </div>
                 </div>

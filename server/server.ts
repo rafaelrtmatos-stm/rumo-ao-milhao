@@ -1316,6 +1316,42 @@ app.post("/api/config", isAuthenticated, async (req: any, res) => {
   }
 });
 
+// --- Recibo: numeração sequencial ---
+// Mesmo contrato da API de produção: reserva o próximo número do
+// contador persistido na config compartilhada (reciboContador).
+app.post("/api/recibo/proximo-numero", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    // Recarrega a config mais recente antes de incrementar, pra não
+    // sobrescrever mudanças feitas em outra sessão.
+    try {
+      if (supabase) {
+        const { data, error } = await supabase.from("app_config").select("data").limit(1);
+        if (!error && data && data.length > 0 && data[0].data) {
+          inMemoryConfig = data[0].data;
+        }
+      }
+    } catch (e: any) {
+      console.warn("[Recibo] Supabase fetch error:", e?.message);
+    }
+    const atual = Number.isFinite(Number(inMemoryConfig?.reciboContador)) ? Number(inMemoryConfig.reciboContador) : 0;
+    const proximo = atual + 1;
+    inMemoryConfig = { ...inMemoryConfig, reciboContador: proximo };
+    saveConfigFile();
+    syncSupabaseInBackground("app_config", "upsert", {
+      user_id: SHARED_DATA_USER,
+      data: inMemoryConfig,
+    });
+    syncDbInBackground(async () => {
+      await db.insert(appConfig).values({ userId: SHARED_DATA_USER, data: inMemoryConfig }).onConflictDoUpdate({ target: appConfig.userId, set: { data: inMemoryConfig } });
+    });
+    res.json({ numero: String(proximo).padStart(6, "0") });
+  } catch (e: any) {
+    console.error("POST /api/recibo/proximo-numero error:", e);
+    res.status(500).json({ error: e?.message || "Failed to allocate receipt number" });
+  }
+});
+
 // --- Gemini AI Proxy ---
 app.post("/api/gemini/extract-sale", isAuthenticated, async (req, res) => {
   try {

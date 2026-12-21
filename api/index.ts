@@ -1036,6 +1036,26 @@ app.post("/api/config", isAuthenticated, async (req: any, res) => {
   }
 });
 
+// --- Recibo: numeração sequencial ---
+// Contador persistido na config compartilhada (reciboContador). Cada
+// chamada reserva o próximo número (000001, 000002, ...) — o front
+// guarda o número na venda (numeroRecibo) pra reimpressões manterem
+// o mesmo número.
+app.post("/api/recibo/proximo-numero", isAuthenticated, async (_req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const [row] = await db.select().from(appConfig).where(eq(appConfig.userId, SHARED_USER));
+    const cfg: any = row?.data && typeof row.data === "object" ? { ...row.data } : {};
+    const atual = Number.isFinite(Number(cfg.reciboContador)) ? Number(cfg.reciboContador) : 0;
+    const proximo = atual + 1;
+    cfg.reciboContador = proximo;
+    await db.insert(appConfig).values({ userId: SHARED_USER, data: cfg }).onConflictDoUpdate({ target: appConfig.userId, set: { data: cfg } });
+    res.json({ numero: String(proximo).padStart(6, "0") });
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Failed to allocate receipt number" });
+  }
+});
+
 // --- Gemini ---
 app.post("/api/gemini/extract-sale", isAuthenticated, async (req, res) => {
   try {
@@ -1141,237 +1161,6 @@ app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
 // ── ROTAS PÚBLICAS (SEM AUTH) — RESERVA DE CLIENTES ──
 
 // Dados públicos do empreendimento
-// ── PREÇO DO LOTE RESOLVIDO NO SERVIDOR ─────────────────────────────────────
-// Fonte da verdade das pré-vendas públicas: o preço gravado é SEMPRE o das
-// regras salvas do empreendimento — o que o formulário mandar é só sugestão.
-// Ordem de resolução (espelha o getPrecoInfoDoLote do app):
-//  1) lotesInfo do lote (preço já aplicado lote a lote)
-//  2) precosRegras (campos quadra/lotes, script "Q1: 1.2.3", faixas de lotes,
-//     cor da bolinha; regra única sem nenhum recorte = empreendimento inteiro)
-//  3) preço embutido no ponto do mapa
-//  4) precosPadrao do empreendimento
-//  5) histórico de vendas com preço comprovadamente uniforme (todas as vendas
-//     valem o mesmo valor ou um múltiplo exato dele — ex.: Vitória Régia)
-// Sem nenhuma fonte: zeros e origem "sem_preco" (nada é inventado).
-type PrecoResolvidoSrv = { preco: number; entrada: number; parcelas: number; parcela: number; origem: string };
-
-function parsePrecoSrv(p: any): number {
-  if (typeof p === "number") return isNaN(p) ? 0 : p;
-  if (!p) return 0;
-  let s = String(p).trim().replace(/[R$\s]/g, "");
-  if (!s) return 0;
-  if (s.includes(",") && s.includes(".")) s = s.replace(/\./g, "").replace(",", ".");
-  else if (s.includes(",")) s = s.replace(",", ".");
-  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");
-  const num = parseFloat(s);
-  return isNaN(num) ? 0 : num;
-}
-
-function limparQuadraSrv(v: any): string {
-  return String(v ?? "").trim().toUpperCase().replace(/^QUADRA\s*|^QD\s*|^Q\s*/, "").trim();
-}
-function limparLoteSrv(v: any): string {
-  return String(v ?? "").trim().toUpperCase().replace(/^LOTE\s*|^LT\s*|^L\s*/, "").trim();
-}
-function numDeSrv(s: string): number | null {
-  const m = String(s || "").match(/\d+/);
-  return m ? parseInt(m[0], 10) : null;
-}
-function matchQuadraSrv(alvo: any, quadra: any): boolean {
-  const a = limparQuadraSrv(alvo), b = limparQuadraSrv(quadra);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const na = numDeSrv(a), nb = numDeSrv(b);
-  if (na !== null && nb !== null && na === nb) return true;
-  if (a.includes(b) || b.includes(a)) return true;
-  return false;
-}
-function matchLoteSrv(alvo: any, lote: any): boolean {
-  const a = limparLoteSrv(alvo), b = limparLoteSrv(lote);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const na = numDeSrv(a), nb = numDeSrv(b);
-  if (na !== null && nb !== null && na === nb) {
-    const sa = a.replace(/^\d+/, "").trim(), sb = b.replace(/^\d+/, "").trim();
-    if (!sa || !sb || sa === sb) return true;
-  }
-  return false;
-}
-function chaveLoteSrv(quadra: any, lote: any): string {
-  return `${String(quadra ?? "").trim().toUpperCase()}-${String(lote ?? "").trim().toUpperCase()}`;
-}
-
-function tuplePrecoSrv(fonte: any): { preco: number; entrada: number; parcelas: number; parcela: number } | null {
-  const preco = parsePrecoSrv(fonte?.preco ?? fonte?.valor ?? fonte?.valorLote ?? fonte?.precoLote);
-  if (preco <= 0) return null;
-  const entrada = parsePrecoSrv(fonte?.entrada ?? fonte?.valorEntrada);
-  const parcelas = parseInt(String(fonte?.parcelas ?? fonte?.quantidadeParcelas ?? 0), 10) || 0;
-  let parcela = parsePrecoSrv(fonte?.parcela ?? fonte?.valorParcela);
-  if (!parcela && parcelas > 0) parcela = Math.round(((preco - entrada) / parcelas) * 100) / 100;
-  return { preco, entrada, parcelas, parcela };
-}
-
-function precoDaRegraSrv(r: any): { preco: number; entrada: number; parcelas: number; parcela: number } | null {
-  const script = String(r?.script || "");
-  let preco = parsePrecoSrv(r?.valor ?? r?.preco ?? r?.valorLote);
-  if (!preco && script) {
-    const m = script.match(/VALOR:\s*([\d.,]+)/i);
-    if (m) preco = parsePrecoSrv(m[1]);
-  }
-  if (preco <= 0) return null;
-  const entrada = parsePrecoSrv(r?.entrada ?? (script.match(/ENTRADA:\s*([\d.,]+)/i)?.[1] || 0));
-  const parcelas = parseInt(String(r?.parcelas || (script.match(/PARCELAS:\s*(\d+)/i)?.[1] || 0)), 10) || 0;
-  let parcela = parsePrecoSrv(r?.parcela ?? r?.valorParcela ?? (script.match(/PARCELA:\s*([\d.,]+)/i)?.[1] || 0));
-  if (!parcela && parcelas > 0) parcela = Math.round(((preco - entrada) / parcelas) * 100) / 100;
-  return { preco, entrada, parcelas, parcela };
-}
-
-function scriptCobreLoteSrv(script: string, quadra: any, lote: any): boolean {
-  const regexQuadras = /(?:QUADRA|QD|Q)\s*([A-Za-z0-9]+)\s*[:=\-]\s*([^;Q]+?)(?=(?:QUADRA|QD|Q)\s*[A-Za-z0-9]+\s*[:=\-]|VALOR|ENTRADA|PARCELAS|AVISTA|$)/gi;
-  let mQ: RegExpExecArray | null;
-  const numL = numDeSrv(limparLoteSrv(lote));
-  while ((mQ = regexQuadras.exec(script)) !== null) {
-    if (!matchQuadraSrv(mQ[1], quadra)) continue;
-    const tokens = mQ[2].split(/[\s,;.]+/).map((t: string) => t.trim()).filter(Boolean);
-    for (const token of tokens) {
-      const rangeMatch = token.match(/^(\d+)(?:-|a|até|ate)(\d+)$/i);
-      if (rangeMatch) {
-        const ini = parseInt(rangeMatch[1], 10), fim = parseInt(rangeMatch[2], 10);
-        if (numL !== null && numL >= Math.min(ini, fim) && numL <= Math.max(ini, fim)) return true;
-      } else if (matchLoteSrv(token, lote)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function faixasCobremLoteSrv(faixas: any[], quadra: any, lote: any): boolean {
-  if (!Array.isArray(faixas)) return false;
-  const numL = numDeSrv(limparLoteSrv(lote));
-  return faixas.some((f: any) => {
-    if (!f || !matchQuadraSrv(f.quadra, quadra)) return false;
-    const ini = numDeSrv(limparLoteSrv(f.loteInicial)), fim = numDeSrv(limparLoteSrv(f.loteFinal));
-    if (ini !== null && fim !== null && numL !== null) return numL >= Math.min(ini, fim) && numL <= Math.max(ini, fim);
-    return matchLoteSrv(f.loteInicial, lote) || matchLoteSrv(f.loteFinal, lote);
-  });
-}
-
-// Preço uniforme do histórico: só retorna se TODAS as vendas válidas do
-// empreendimento forem o mesmo tuple ou múltiplo exato dele (lotes duplos).
-function precoUniformeDoHistoricoSrv(vendasData: any[]): { preco: number; entrada: number; parcelas: number; parcela: number } | null {
-  const validas = (vendasData || []).filter((v: any) => v && v.status !== "cancelado" && v.status !== "rascunho" && parsePrecoSrv(v.valorLote) > 0);
-  if (validas.length < 2) return null;
-  const tuples = validas.map((v: any) => ({
-    preco: parsePrecoSrv(v.valorLote),
-    entrada: parsePrecoSrv(v.valorEntrada),
-    parcelas: parseInt(String(v.quantidadeParcelas || 0), 10) || 0,
-    parcela: parsePrecoSrv(v.valorParcela),
-  }));
-  const base = tuples.reduce((a, b) => (a.preco <= b.preco ? a : b));
-  if (base.parcelas <= 0) return null;
-  const ok = tuples.every((t) => {
-    const k = t.preco / base.preco;
-    return Number.isInteger(k) && k >= 1 && t.parcelas === base.parcelas &&
-      Math.abs(t.entrada - k * base.entrada) < 0.01 && Math.abs(t.parcela - k * base.parcela) < 0.01;
-  });
-  return ok ? base : null;
-}
-
-function resolverPrecoLoteSrv(empData: any, quadra: any, lote: any, uniforme: { preco: number; entrada: number; parcelas: number; parcela: number } | null): PrecoResolvidoSrv {
-  const sem: PrecoResolvidoSrv = { preco: 0, entrada: 0, parcelas: 0, parcela: 0, origem: "sem_preco" };
-  if (!empData) return sem;
-  const lotesInfo: any = empData.lotesInfo || {};
-
-  // Se o lotesInfo não guarda a parcela, usa a parcela registrada na regra
-  // de mesmo valor (a tabela oficial manda no valor da parcela).
-  const ajustarParcela = (achou: { preco: number; entrada: number; parcelas: number; parcela: number }, info: any) => {
-    if (parsePrecoSrv(info?.parcela ?? info?.valorParcela) > 0 || achou.parcelas <= 0) return achou;
-    for (const r of (Array.isArray(empData.precosRegras) ? empData.precosRegras : [])) {
-      const pr = precoDaRegraSrv(r);
-      if (pr && pr.preco === achou.preco && parsePrecoSrv(r?.parcela ?? r?.valorParcela) > 0) {
-        return { ...achou, parcela: pr.parcela };
-      }
-    }
-    return achou;
-  };
-
-  // 1) lotesInfo — chave direta, depois busca flexível
-  const infoDireta = lotesInfo[chaveLoteSrv(quadra, lote)];
-  const direto = tuplePrecoSrv(infoDireta);
-  if (direto) return { ...ajustarParcela(direto, infoDireta), origem: "lotesInfo" };
-  for (const [k, v] of Object.entries(lotesInfo)) {
-    const parts = k.split(/[-:_]/);
-    if (parts.length < 2) continue;
-    const kLote = parts[parts.length - 1];
-    const kQuadra = parts.slice(0, -1).join("-");
-    if (matchQuadraSrv(kQuadra, quadra) && matchLoteSrv(kLote, lote)) {
-      const achou = tuplePrecoSrv(v);
-      if (achou) return { ...ajustarParcela(achou, v), origem: "lotesInfo" };
-    }
-  }
-
-  // 2) precosRegras
-  const ponto = (Array.isArray(empData.mapaPontos) ? empData.mapaPontos : [])
-    .find((p: any) => matchQuadraSrv(p.quadra, quadra) && matchLoteSrv(p.lote ?? p.numeroLote, lote));
-  const regras = Array.isArray(empData.precosRegras) ? empData.precosRegras : [];
-  const globais: { preco: number; entrada: number; parcelas: number; parcela: number }[] = [];
-  for (const r of regras) {
-    const pr = precoDaRegraSrv(r);
-    if (!pr) continue;
-    const temQuadra = !!(r.quadra && String(r.quadra).trim());
-    const temLotes = !!(r.lotes && String(r.lotes).trim());
-    const temFaixas = Array.isArray(r.faixas) && r.faixas.length > 0;
-    const temScript = !!(r.script && String(r.script).trim());
-    if (temQuadra && matchQuadraSrv(r.quadra, quadra) &&
-        (!temLotes || String(r.lotes).split(/[,;\s]+/).filter(Boolean).some((t: string) => matchLoteSrv(t, lote)))) {
-      return { ...pr, origem: "precosRegras" };
-    }
-    if (temFaixas && faixasCobremLoteSrv(r.faixas, quadra, lote)) return { ...pr, origem: "precosRegras" };
-    if (temScript && scriptCobreLoteSrv(String(r.script), quadra, lote)) return { ...pr, origem: "precosRegras" };
-    if (r.cor && String(r.cor).trim()) {
-      const corPonto = ponto?.corPreco || ponto?.cor || ponto?.corBolinha;
-      const infoLote = lotesInfo[chaveLoteSrv(quadra, lote)];
-      const corInfo = infoLote?.corPreco || infoLote?.cor || infoLote?.corBolinha;
-      const corRegra = String(r.cor).trim().toLowerCase();
-      if ((corPonto && String(corPonto).trim().toLowerCase() === corRegra) ||
-          (corInfo && String(corInfo).trim().toLowerCase() === corRegra)) {
-        return { ...pr, origem: "precosRegras" };
-      }
-    }
-    if (!temQuadra && !temLotes && !temFaixas && !temScript) globais.push(pr);
-  }
-  if (globais.length) {
-    const distintos = new Set(globais.map((g) => g.preco));
-    if (distintos.size === 1) return { ...globais[0], origem: "precosRegras" };
-  }
-
-  // 3) preço embutido no ponto do mapa
-  if (ponto) {
-    const doPonto = tuplePrecoSrv(ponto);
-    if (doPonto) return { ...doPonto, origem: "mapaPontos" };
-  }
-
-  // 4) precosPadrao do empreendimento
-  if (empData.precosPadrao) {
-    const pad = empData.precosPadrao;
-    const doPadrao = tuplePrecoSrv({ preco: pad.valor ?? pad.preco, entrada: pad.entrada, parcelas: pad.parcelas, parcela: pad.parcela ?? pad.valorParcela });
-    if (doPadrao) return { ...doPadrao, origem: "precosPadrao" };
-  }
-
-  // 5) histórico com preço uniforme comprovado
-  if (uniforme) return { ...uniforme, origem: "historico_uniforme" };
-
-  return sem;
-}
-
-// Corretor que enviou o link: ?corretor= na URL e/ou campo corretor/vendedor
-// no corpo da requisição. Sem corretor, a pré-venda segue com vendedor vazio.
-function corretorDaRequisicaoSrv(req: any, body: any): string {
-  const bruto = (body && (body.corretor ?? body.vendedor)) ?? (req?.query?.corretor ?? req?.query?.vendedor) ?? "";
-  return String(bruto).replace(/[<>"'\u0000-\u001f]/g, "").trim().slice(0, 80);
-}
-
 app.get('/api/publico/empreendimento/:id', async (req: any, res: any) => {
   try {
     const empId = req.params.id;
@@ -1393,8 +1182,6 @@ app.get('/api/publico/empreendimento/:id', async (req: any, res: any) => {
       const vData = v.data || v;
       return String(vData.empreendimentoId || v.empreendimentoId) === empId && vData.status !== 'cancelado';
     });
-    const vendasEmpData = vendasEmp.map((v: any) => v.data || v);
-    const uniformeEmp = precoUniformeDoHistoricoSrv(vendasEmpData);
     const pontosPublicos = pontos.map((p: any) => {
       const venda = vendasEmp.find((v: any) => {
         const vd = v.data || v;
@@ -1402,16 +1189,16 @@ app.get('/api/publico/empreendimento/:id', async (req: any, res: any) => {
           (String(vd.numeroLote) === String(p.lote) || String(vd.lote) === String(p.lote));
       });
       const vd = venda ? (venda.data || venda) : null;
-      // Preço resolvido no servidor a partir das regras salvas (não só lotesInfo)
-      const resolvido = resolverPrecoLoteSrv(empData, p.quadra, p.lote || p.numeroLote, uniformeEmp);
+      const infoKey = p.quadra + '-' + p.lote;
+      const info = lotesInfo[infoKey] || {};
       return {
         id: p.id, quadra: p.quadra, lote: p.lote || p.numeroLote,
         xPercent: p.xPercent, yPercent: p.yPercent,
         status: vd ? (vd.status === 'rascunho' ? 'reservado' : 'vendido') : (p.status || 'disponivel'),
-        preco: resolvido.preco,
-        valorEntrada: resolvido.entrada,
-        quantidadeParcelas: resolvido.parcelas,
-        valorParcela: resolvido.parcela,
+        preco: info.preco || 0,
+        valorEntrada: info.entrada || 0,
+        quantidadeParcelas: info.parcelas || 0,
+        valorParcela: info.parcelas > 0 ? Math.round((info.preco - info.entrada) / info.parcelas) : 0,
       };
     });
     res.json({
@@ -1420,37 +1207,6 @@ app.get('/api/publico/empreendimento/:id', async (req: any, res: any) => {
       mapaImagemBase64: empData.mapaImagemLeveBase64 || empData.mapaImagemBase64 || '',
       totalLotes: (emp as any).totalLotes,
       pontos: pontosPublicos,
-    });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
-});
-
-// ── CONSULTA PÚBLICA DE PREÇO DE UM LOTE ─────────────────────────────────────
-// Retorna SOMENTE o preço público do lote, resolvido das regras salvas.
-app.get('/api/publico/preco/:id', async (req: any, res: any) => {
-  try {
-    const empId = req.params.id;
-    const quadra = req.query.quadra;
-    const lote = req.query.lote;
-    if (quadra === undefined || lote === undefined || String(quadra) === '' || String(lote) === '')
-      return res.status(400).json({ error: 'Informe quadra e lote' });
-    let empRows = await db.select().from(empreendimentos).where(eq(empreendimentos.id, empId));
-    if (!empRows.length) {
-      const all = await db.select().from(empreendimentos);
-      const found = all.find((e: any) => e.data && String((e.data as any).id) === String(empId));
-      if (found) empRows = [found];
-    }
-    if (!empRows.length) return res.status(404).json({ error: 'Empreendimento nao encontrado: ' + empId });
-    const empData = (empRows[0] as any).data || {};
-    const allVendas = await db.select().from(vendas);
-    const vendasEmp = allVendas.map((v: any) => v.data || v)
-      .filter((vd: any) => String(vd.empreendimentoId) === String(empId));
-    const r = resolverPrecoLoteSrv(empData, quadra, lote, precoUniformeDoHistoricoSrv(vendasEmp));
-    res.json({
-      empreendimentoId: empId, empreendimentoNome: empData.nome || '',
-      quadra: String(quadra), lote: String(lote),
-      preco: r.preco, valorEntrada: r.entrada,
-      quantidadeParcelas: r.parcelas, valorParcela: r.parcela,
-      precoOrigem: r.origem,
     });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -1661,9 +1417,6 @@ app.get('/mapa/:id', async (req: any, res: any) => {
       return String(vd.empreendimentoId) === empId && vd.status !== 'cancelado';
     });
 
-    const vendasEmpData = vendasEmp.map((v: any) => v.data || v);
-    const uniformeEmbed = precoUniformeDoHistoricoSrv(vendasEmpData);
-    const corretorEmbed = corretorDaRequisicaoSrv(req, null);
     const pontosPublicos = pontos.map((p: any) => {
       const venda = vendasEmp.find((v: any) => {
         const vd = (v.data || v) as any;
@@ -1672,12 +1425,7 @@ app.get('/mapa/:id', async (req: any, res: any) => {
       const status = venda
         ? ((venda.data || venda as any).status === 'rascunho' ? 'reservado' : 'vendido')
         : (p.status || 'disponivel');
-      const resolvido = resolverPrecoLoteSrv(d, p.quadra, p.lote, uniformeEmbed);
-      return {
-        quadra: p.quadra, lote: p.lote, x: p.xPercent, y: p.yPercent, status,
-        preco: resolvido.preco, valorEntrada: resolvido.entrada,
-        quantidadeParcelas: resolvido.parcelas, valorParcela: resolvido.parcela,
-      };
+      return { quadra: p.quadra, lote: p.lote, x: p.xPercent, y: p.yPercent, status };
     });
 
     const html = `<!DOCTYPE html>
@@ -1767,7 +1515,6 @@ ${modoReserva ? `
     </div>
     <div class="modal-body">
       <div id="form-res">
-        <p id="modal-preco" style="display:none;font-size:13px;color:#1a4a1a;font-weight:700;margin:0 0 12px"></p>
         <div class="field"><label>Nome completo *</label><input id="inp-nome" type="text" placeholder="Seu nome"/></div>
         <div class="field"><label>WhatsApp *</label><input id="inp-tel" type="tel" placeholder="(93) 99999-9999"/></div>
         <p class="erro" id="erro-msg"></p>
@@ -1794,7 +1541,6 @@ const EMP_NOME = '${nomeEmp}';
 const REF_W = ${refWidth};
 const MARKER_PCT = ${markerSizePct};
 const MODO_RESERVA = ${modoReserva};
-const CORRETOR = ${JSON.stringify(corretorEmbed)};
 const WPP = '5593992332012';
 const COR = {disponivel:'#2563eb',reservado:'#d97706',vendido:'#ef4444',indisponivel:'#94a3b8'};
 const STATUS_LABEL = {disponivel:'Disponível',reservado:'Reservado',vendido:'Vendido',indisponivel:'Indisponível'};
@@ -1975,17 +1721,6 @@ let loteAtual = null;
 function abrirFormulario(quadra, lote, el) {
   loteAtual = { quadra, lote, el };
   document.getElementById('modal-titulo').textContent = 'Q' + quadra + ' · L' + lote;
-  const pt = PONTOS.find(p => String(p.quadra) === String(quadra) && String(p.lote) === String(lote));
-  const precoEl = document.getElementById('modal-preco');
-  if (pt && pt.preco > 0) {
-    let txt = 'Valor: R$ ' + pt.preco.toLocaleString('pt-BR');
-    if (pt.valorEntrada > 0) txt += ' · Entrada: R$ ' + pt.valorEntrada.toLocaleString('pt-BR');
-    if (pt.quantidadeParcelas > 0 && pt.valorParcela > 0) txt += ' · ' + pt.quantidadeParcelas + 'x de R$ ' + pt.valorParcela.toLocaleString('pt-BR', {minimumFractionDigits: 2});
-    precoEl.textContent = txt;
-    precoEl.style.display = 'block';
-  } else {
-    precoEl.style.display = 'none';
-  }
   document.getElementById('modal-sub').textContent = EMP_NOME;
   document.getElementById('form-res').style.display = 'block';
   document.getElementById('confirmacao').style.display = 'none';
@@ -2013,7 +1748,7 @@ async function enviarReserva() {
   try {
     const r = await fetch('/api/publico/reservar-lote', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ empreendimentoId: EMP_ID, empreendimentoNome: EMP_NOME, quadra: loteAtual.quadra, lote: loteAtual.lote, clienteNome: nome, clienteTelefone: tel, corretor: CORRETOR })
+      body: JSON.stringify({ empreendimentoId: EMP_ID, empreendimentoNome: EMP_NOME, quadra: loteAtual.quadra, lote: loteAtual.lote, clienteNome: nome, clienteTelefone: tel })
     });
     const data = await r.json();
     if (!r.ok) { err.textContent = data.error || 'Erro. Tente novamente.'; err.style.display = 'block'; btn.textContent = 'Reservar'; btn.disabled = false; return; }
@@ -2041,91 +1776,34 @@ async function enviarReserva() {
 
 app.post('/api/publico/pre-reserva', async (req: any, res: any) => {
   try {
-    const body = req.body || {};
+    const body = req.body;
     if (!body.empreendimentoId || !body.quadra || !body.numeroLote || !body.clienteNome)
       return res.status(400).json({ error: 'Dados obrigatórios ausentes' });
-
-    // Empreendimento = fonte das regras de preço salvas
-    let empRows = await db.select().from(empreendimentos).where(eq(empreendimentos.id, String(body.empreendimentoId)));
-    if (!empRows.length) {
-      const all = await db.select().from(empreendimentos);
-      const found = all.find((e: any) => e.data && String((e.data as any).id) === String(body.empreendimentoId));
-      if (found) empRows = [found];
-    }
-    const empData = empRows.length ? ((empRows[0] as any).data || {}) : {};
-
-    // Preço resolvido NO SERVIDOR (o que vier no corpo é só sugestão e é ignorado)
-    const allVendas = await db.select().from(vendas);
-    const vendasEmp = allVendas.map((v: any) => v.data || v)
-      .filter((vd: any) => String(vd.empreendimentoId) === String(body.empreendimentoId));
-    const preco = resolverPrecoLoteSrv(empData, body.quadra, body.numeroLote, precoUniformeDoHistoricoSrv(vendasEmp));
-    const vendedor = corretorDaRequisicaoSrv(req, body);
-
-    // Cliente (dedupe por CPF quando informado) — grava no formato data (jsonb)
-    const cpfLimpo = String(body.clienteCpf || '').replace(/\D/g, '');
-    const allClientes = await db.select().from(clientes);
-    let clienteExist: any = cpfLimpo
-      ? allClientes.find((c: any) => String(((c as any).data || {}).cpf || '').replace(/\D/g, '') === cpfLimpo)
-      : null;
-    let clienteId = clienteExist ? String((clienteExist as any).id) : String(Date.now());
+    const allClientes = await db.query.clientes.findMany();
+    let clienteExist = body.clienteCpf ? allClientes.find((c: any) => c.cpf === body.clienteCpf) : null;
+    let clienteId = clienteExist ? clienteExist.id : String(Date.now());
     if (!clienteExist) {
-      await db.insert(clientes).values({
-        id: clienteId,
-        userId: SHARED_USER,
-        data: {
-          id: clienteId,
-          nome: body.clienteNome,
-          cpf: cpfLimpo,
-          rg: body.clienteRg || '',
-          telefone1: body.clienteTelefone || '',
-          telefone2: body.clienteWhatsapp || '',
-          email: body.clienteEmail || '',
-          dataNascimento: body.clienteDataNascimento || '',
-          endereco: body.clienteEndereco || '',
-          cep: body.clienteCep || '',
-          estadoCivil: body.clienteEstadoCivil || '',
-          dataCadastro: new Date().toISOString(),
-          origemReserva: 'site_publico',
-        } as any,
-      }).onConflictDoNothing();
+      await db.insert(schema.clientes).values({
+        id: clienteId, nome: body.clienteNome, cpf: body.clienteCpf || '',
+        telefone1: body.clienteTelefone || '', telefone2: body.clienteWhatsapp || '',
+        dataNascimento: body.clienteDataNascimento || '', endereco: body.clienteEndereco || '',
+        dataCadastro: new Date().toISOString(),
+      } as any).onConflictDoNothing();
     }
-
     const vendaId = String(Date.now() + 1);
-    await db.insert(vendas).values({
-      id: vendaId,
-      userId: SHARED_USER,
-      data: {
-        id: vendaId,
-        clienteId,
-        empreendimentoId: body.empreendimentoId,
-        empreendimentoNome: body.empreendimentoNome || empData.nome || '',
-        clienteNome: body.clienteNome,
-        clienteTelefone: body.clienteTelefone || '',
-        quadra: String(body.quadra),
-        numeroLote: String(body.numeroLote),
-        valorLote: preco.preco,
-        valorEntrada: preco.entrada,
-        quantidadeParcelas: preco.parcelas,
-        valorParcela: preco.parcela,
-        precoOrigem: preco.origem,
-        dataVencimento: '',
-        dataVenda: new Date().toISOString().split('T')[0],
-        status: 'rascunho',
-        vendedor,
-        origemReserva: 'site_publico',
-        contratoGerado: false,
-        documentos: Array.isArray(body.documentos) ? body.documentos : [],
-        createdAt: new Date().toISOString(),
-      } as any,
-    }).onConflictDoNothing();
-    console.log('[Pre-reserva] ' + body.clienteNome + ' Q' + body.quadra + 'L' + body.numeroLote +
-      ' preco=' + preco.preco + ' (' + preco.origem + ')' + (vendedor ? ' corretor=' + vendedor : ''));
-    res.json({
-      ok: true, vendaId, clienteId,
-      valorLote: preco.preco, valorEntrada: preco.entrada,
-      quantidadeParcelas: preco.parcelas, valorParcela: preco.parcela,
-      precoOrigem: preco.origem, vendedor,
-    });
+    await db.insert(schema.vendas).values({
+      id: vendaId, clienteId, empreendimentoId: body.empreendimentoId,
+      empreendimentoNome: body.empreendimentoNome || '', clienteNome: body.clienteNome,
+      quadra: body.quadra, numeroLote: body.numeroLote,
+      valorLote: body.valorLote || 0, valorEntrada: body.valorEntrada || 0,
+      quantidadeParcelas: body.quantidadeParcelas || 0, valorParcela: body.valorParcela || 0,
+      dataVencimento: '', dataVenda: new Date().toISOString().split('T')[0],
+      status: 'rascunho', vendedor: '', origemReserva: 'site_publico',
+      documentos: JSON.stringify(body.documentos || []),
+      createdAt: new Date().toISOString(),
+    } as any).onConflictDoNothing();
+    console.log('[Pre-reserva] ' + body.clienteNome + ' Q' + body.quadra + 'L' + body.numeroLote);
+    res.json({ ok: true, vendaId, clienteId });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
@@ -2147,19 +1825,6 @@ app.post('/api/publico/reservar-lote', async (req: any, res: any) => {
         vd.status !== 'cancelado';
     });
     if (jaReservado) return res.status(409).json({ error: 'Este lote já está reservado ou vendido.' });
-
-    // Preço resolvido NO SERVIDOR a partir das regras salvas do empreendimento
-    let empRowsRL = await db.select().from(empreendimentos).where(eq(empreendimentos.id, String(empreendimentoId)));
-    if (!empRowsRL.length) {
-      const allEmpRL = await db.select().from(empreendimentos);
-      const foundRL = allEmpRL.find((e: any) => e.data && String((e.data as any).id) === String(empreendimentoId));
-      if (foundRL) empRowsRL = [foundRL];
-    }
-    const empDataRL = empRowsRL.length ? ((empRowsRL[0] as any).data || {}) : {};
-    const vendasEmpRL = todasVendas.map((v: any) => v.data || v)
-      .filter((vd: any) => String(vd.empreendimentoId) === String(empreendimentoId));
-    const precoRL = resolverPrecoLoteSrv(empDataRL, quadra, lote, precoUniformeDoHistoricoSrv(vendasEmpRL));
-    const vendedorRL = corretorDaRequisicaoSrv(req, req.body || {});
 
     // Criar cliente
     const clienteId = 'CLI-' + Date.now();
@@ -2186,15 +1851,13 @@ app.post('/api/publico/reservar-lote', async (req: any, res: any) => {
         clienteNome,
         clienteTelefone,
         empreendimentoId,
-        empreendimentoNome: empreendimentoNome || empDataRL.nome || '',
+        empreendimentoNome: empreendimentoNome || '',
         quadra: String(quadra),
         numeroLote: String(lote),
-        valorLote: precoRL.preco, valorEntrada: precoRL.entrada,
-        quantidadeParcelas: precoRL.parcelas, valorParcela: precoRL.parcela,
-        precoOrigem: precoRL.origem,
+        valorLote: 0, valorEntrada: 0,
+        quantidadeParcelas: 0, valorParcela: 0,
         dataVenda: new Date().toISOString().split('T')[0],
         status: 'rascunho',
-        vendedor: vendedorRL,
         origemReserva: 'site_publico',
         contratoGerado: false,
         documentos: [],
@@ -2202,14 +1865,8 @@ app.post('/api/publico/reservar-lote', async (req: any, res: any) => {
       }
     } as any).onConflictDoNothing();
 
-    console.log('[Reserva Embed] ' + clienteNome + ' Q' + quadra + ' L' + lote + ' - ' + empreendimentoNome +
-      ' preco=' + precoRL.preco + ' (' + precoRL.origem + ')' + (vendedorRL ? ' corretor=' + vendedorRL : ''));
-    res.json({
-      ok: true, vendaId, clienteId, mensagem: 'Pré-reserva confirmada!',
-      valorLote: precoRL.preco, valorEntrada: precoRL.entrada,
-      quantidadeParcelas: precoRL.parcelas, valorParcela: precoRL.parcela,
-      precoOrigem: precoRL.origem, vendedor: vendedorRL,
-    });
+    console.log('[Reserva Embed] ' + clienteNome + ' Q' + quadra + ' L' + lote + ' - ' + empreendimentoNome);
+    res.json({ ok: true, vendaId, clienteId, mensagem: 'Pré-reserva confirmada!' });
   } catch (e: any) {
     console.error('[Reserva Embed] Erro:', e.message);
     res.status(500).json({ error: e.message });

@@ -74,6 +74,8 @@ export interface Venda {
   reciboCarimboPago?: boolean;
   reciboCorretor?: string;
   reciboCidade?: string;
+  reciboFormaPagamento?: string;
+  numeroRecibo?: string;
 }
 
 
