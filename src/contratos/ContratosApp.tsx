@@ -9,6 +9,7 @@ import { DigitalSignatureFlowModal } from './components/DigitalSignatureFlowModa
 import { AuditStamp } from './utils/signatureOtpUtils';
 
 import { WordTemplateModal } from './components/WordTemplateModal';
+import { ColarCadastroModal } from './components/ColarCadastroModal';
 import { TrashModal } from './components/TrashModal';
 import { SettingsPanel } from './components/SettingsPanel';
 import { RumoAuthProvider, useAuth, hasPermission, type RumoUserForContratos } from './utils/authContext';
@@ -40,6 +41,12 @@ export interface ContratosPrefillProps {
   prefillContract?: ContractData | null;
   prefillNonce?: number;
   onPrefillConsumed?: () => void;
+  // CONTRATO POR CADASTRO COLADO (21/12/2026): o Rumo passa a
+  // lista de empreendimentos cadastrados e os proprietários pra
+  // o modal resolver o empreendimento do cadastro colado pro
+  // cadastrado correspondente (e o vendedor pro proprietário).
+  developments?: import('../types').Empreendimento[];
+  proprietarios?: import('../types').Proprietario[];
 }
 
 // CORREÇÃO (20/12/2026) — contratos legados (criados por versões
@@ -63,13 +70,15 @@ function normalizarContrato(c: any): ContractData {
 }
 
 export function ContratosApp(props: RumoUserForContratos & ContratosPrefillProps) {
-  const { prefillContract, prefillNonce, onPrefillConsumed, ...rumoUser } = props;
+  const { prefillContract, prefillNonce, onPrefillConsumed, developments, proprietarios, ...rumoUser } = props;
   return (
     <RumoAuthProvider rumoUser={rumoUser}>
       <MainApp
         prefillContract={prefillContract}
         prefillNonce={prefillNonce}
         onPrefillConsumed={onPrefillConsumed}
+        developments={developments}
+        proprietarios={proprietarios}
       />
     </RumoAuthProvider>
   );
@@ -97,7 +106,7 @@ export function ContratosPublicRoutes() {
   );
 }
 
-function MainApp({ prefillContract, prefillNonce, onPrefillConsumed }: ContratosPrefillProps) {
+function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, developments, proprietarios }: ContratosPrefillProps) {
   const { profile, signOut } = useAuth();
   const [contracts, setContracts] = useState<ContractData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -111,6 +120,9 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed }: Contratos
   const [isWordTemplateModalOpen, setIsWordTemplateModalOpen] = useState(false);
   const [isTrashModalOpen, setIsTrashModalOpen] = useState(false);
   const [isSettingsPanelOpen, setIsSettingsPanelOpen] = useState(false);
+
+  // Modal do Contrato por Cadastro Colado (contrato avulso, sem venda)
+  const [isColarCadastroOpen, setIsColarCadastroOpen] = useState(false);
 
   // Modal de assinatura rápida acionada diretamente pelo dashboard
   const [quickSignContract, setQuickSignContract] = useState<ContractData | null>(null);
@@ -154,6 +166,24 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed }: Contratos
     onPrefillConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillNonce, isLoading]);
+
+  // CONTRATO POR CADASTRO COLADO: abre o formulário com o
+  // pré-preenchimento vindo do cadastro colado (contrato AVULSO —
+  // nenhuma venda é criada, nenhum lote é marcado). Igual à
+  // ponte da venda: nada é salvo até o usuário salvar no
+  // formulário (handleSaveContractFromForm).
+  const handleGerarContratoDoCadastro = (prefill: ContractData) => {
+    if (!hasPermission(profile, 'gerenciar_contratos')) {
+      alert('Você não tem permissão para criar contratos. Fale com um administrador.');
+      return;
+    }
+    setIsColarCadastroOpen(false);
+    setLoadError(null);
+    setSelectedContract({ ...prefill, id: '', assinaturas: [] });
+    setFormDefaultType(prefill.tipo);
+    setCurrentView('form');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleCreateNewContract = (type: ContractType = 'venda_vista') => {
     if (!hasPermission(profile, 'gerenciar_contratos')) {
@@ -410,6 +440,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed }: Contratos
               setQuickSignContract(contract);
             }}
             onOpenWordTemplates={() => setIsWordTemplateModalOpen(true)}
+            onPasteCadastro={() => setIsColarCadastroOpen(true)}
             canDeleteContracts={hasPermission(profile, 'excluir_contratos')}
             canViewFinanceiro={hasPermission(profile, 'ver_financeiro')}
           />
@@ -449,6 +480,17 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed }: Contratos
           />
         )}
       </main>
+
+      {/* Modal do Contrato por Cadastro Colado (contrato avulso, sem venda) */}
+      {isColarCadastroOpen && (
+        <ColarCadastroModal
+          isOpen={isColarCadastroOpen}
+          onClose={() => setIsColarCadastroOpen(false)}
+          developments={developments || []}
+          proprietarios={proprietarios || []}
+          onGerar={handleGerarContratoDoCadastro}
+        />
+      )}
 
       {/* Modal Unificado de Modelos Contratuais Word (.docx) & Nuvem */}
       {isWordTemplateModalOpen && (

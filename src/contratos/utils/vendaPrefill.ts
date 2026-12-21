@@ -14,6 +14,7 @@
 
 import type { Cliente, Empreendimento, Proprietario, Venda } from "../../types";
 import type { ContractData, PartyDetailedInfo } from "../types/contract";
+import { limparCargoDoNome } from "../../lib/cadastroTexto";
 
 const emptyParty: PartyDetailedInfo = {
   nome: "",
@@ -278,6 +279,196 @@ export function buildContratoPrefillFromVenda(
     formaPagamentoParcelas: "Boleto Bancário",
     clausulaReservaDominio: true,
   };
+
+  return prefill;
+}
+
+// Casamento de empreendimento por nome com a lista CADASTRADA
+// (refino do Rafael, 21/12/2026): o nome colado no cadastro
+// resolve o empreendimento pré-cadastrado correspondente —
+// nunca fica como texto livre solto quando há casamento, e a
+// prévia sinaliza quando NÃO há. A comparação é insensível a
+// acento/caixa/pontuação ("VITORIA REGIA" casa com "Vitória
+// Régia"; "Mararu Ville 1ª Etapa" NÃO casa com a 2ª Etapa,
+// porque o token da etapa difere). Exportada pra prévia do
+// modal mostrar o mesmo resultado do builder.
+function normalizarNomeEmp(s: any): string {
+  return String(s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ª/g, "a")
+    .replace(/º/g, "o")
+    .replace(/[^a-z0-9 ]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function matchEmpreendimentoPorNome(
+  nome: any,
+  developments: Empreendimento[] = []
+): Empreendimento | null {
+  const alvo = normalizarNomeEmp(nome);
+  if (!alvo) return null;
+  const comNorm = developments.map((d) => ({ d, n: normalizarNomeEmp(d.nome) }));
+  // 1) igualdade normalizada
+  const igual = comNorm.find((x) => x.n === alvo);
+  if (igual) return igual.d;
+  // 2) um contém o outro (regra do Cadastro por Conversa)
+  const contem = comNorm.find((x) => x.n.includes(alvo) || alvo.includes(x.n));
+  if (contem) return contem.d;
+  // 3) todos os tokens relevantes de um estão no outro
+  //    (tolera palavras extras como "loteamento"/"residencial")
+  const tokens = (s: string) => s.split(" ").filter((t) => t.length >= 3 || /\d/.test(t));
+  const tAlvo = tokens(alvo);
+  if (tAlvo.length) {
+    const porTokens = comNorm.find((x) => {
+      const tDev = tokens(x.n);
+      if (!tDev.length) return false;
+      return (
+        tAlvo.every((t) => tDev.includes(t)) || tDev.every((t) => tAlvo.includes(t))
+      );
+    });
+    if (porTokens) return porTokens.d;
+  }
+  return null;
+}
+
+// ============================================================
+// CONTRATO POR CADASTRO COLADO (21/12/2026) — contrato AVULSO,
+// sem venda. Converte a saída do parseFicha (src/lib/
+// cadastroTexto.ts — o MESMO parser do Cadastro por Conversa
+// da Nova Venda, alimentado por texto colado, foto/Gemini ou
+// áudio transcrito) em um ContractData pré-preenchido,
+// reaproveitando buildContratoPrefillFromVenda com uma venda/
+// cliente sintéticos que NUNCA são persistidos: nada de venda
+// registrada, nada de lote marcado no mapa, nenhum contador
+// tocado. O contrato só nasce se o usuário salvar no
+// formulário, como em qualquer outro caminho.
+// ============================================================
+export function buildContratoPrefillFromCadastro(
+  parsed: Record<string, any>,
+  developments: Empreendimento[] = [],
+  proprietarios: Proprietario[] = []
+): ContractData {
+  const hoje = new Date().toISOString().split("T")[0];
+
+  // Empreendimento: mesmo casamento por nome do Cadastro por
+  // Conversa (o nome cadastrado contém o nome colado, ou o
+  // contrário). Sem casamento, o nome colado vai como texto e o
+  // usuário confere no formulário.
+  const dev = matchEmpreendimentoPorNome(parsed.empreendimento, developments);
+
+  // Vendedor: nome SEM o cargo do sistema (limparCargoDoNome).
+  // Se casar com um proprietário cadastrado, usa o nome exato
+  // dele — assim o resolveVendedor do builder da venda
+  // aproveita os dados completos do proprietário.
+  const vendedorLimpo = limparCargoDoNome(String(parsed.vendedor || ""));
+  let vendedorNome = vendedorLimpo;
+  if (vendedorLimpo) {
+    const alvo = vendedorLimpo.toLowerCase();
+    const match =
+      proprietarios.find((p) => (p.nome || "").trim().toLowerCase() === alvo) ||
+      proprietarios.find((p) => {
+        const pn = (p.nome || "").trim().toLowerCase();
+        return !!pn && (pn.includes(alvo) || alvo.includes(pn));
+      });
+    if (match) vendedorNome = match.nome || vendedorLimpo;
+  }
+
+  const numeroParcelas = Number(parsed.numeroParcelas) || 0;
+  const valorTotal = Number(parsed.valorTotal) || 0;
+  const valorEntrada = Number(parsed.entrada) || 0;
+  let valorParcela = Number(parsed.valorParcela) || 0;
+  if (numeroParcelas > 0 && !valorParcela && valorTotal > valorEntrada) {
+    valorParcela =
+      Math.round(((valorTotal - valorEntrada) / numeroParcelas) * 100) / 100;
+  }
+
+  const cliente: Cliente = {
+    id: "",
+    nome: parsed.nome || "",
+    cpf: parsed.cpf || "",
+    rg: parsed.rg || "",
+    estadoCivil: parsed.estadoCivil || "",
+    profissao: parsed.profissao || "",
+    dataNascimento: parsed.nascimento || "",
+    endereco: parsed.endereco || "",
+    numero: parsed.numero ? String(parsed.numero) : "",
+    bairro: parsed.bairro || "",
+    cidade: parsed.cidade || "",
+    estado: parsed.estado || "",
+    cep: parsed.cep || "",
+    telefone1: parsed.telefone1 || "",
+    telefone2: parsed.telefone2 || "",
+    nacionalidade: parsed.nacionalidade || "Brasileira",
+  };
+
+  const venda: Venda = {
+    id: "",
+    clienteId: "",
+    empreendimentoId: dev?.id || "",
+    numeroLote: parsed.lote ? String(parsed.lote) : "",
+    quadra: parsed.quadra ? String(parsed.quadra) : "",
+    valorLote: valorTotal,
+    valorEntrada,
+    quantidadeParcelas: numeroParcelas,
+    valorParcela,
+    dataVencimento: "",
+    dataVenda: hoje,
+    vendedor: vendedorNome,
+    status: "rascunho",
+    clienteNome: parsed.nome || "",
+    empreendimentoNome: dev?.nome || parsed.empreendimento || "",
+  };
+
+  const prefill = buildContratoPrefillFromVenda(
+    venda,
+    cliente,
+    dev,
+    proprietarios
+  ) as ContractData & Record<string, any>;
+
+  // Vendedor citado na ficha, mas sem proprietário casado:
+  // garante pelo menos o nome (limpo) no formulário.
+  if (vendedorLimpo && !prefill.vendedor?.nome) {
+    prefill.vendedor = { ...emptyParty, nome: vendedorLimpo };
+  }
+
+  // O vencimento da ficha manda no 1º vencimento (o builder da
+  // venda usaria venda + 1 mês): vale a data completa colada,
+  // ou o DIA do mês na próxima ocorrência (mesma regra do
+  // applyDataToState da Nova Venda).
+  if (prefill.vendaParcelada && numeroParcelas > 0) {
+    let primeiro: string | null = null;
+    if (parsed.dataVencimento) {
+      primeiro = String(parsed.dataVencimento);
+    } else if (parsed.diaVencimento) {
+      const dia = parseInt(String(parsed.diaVencimento).replace(/\D/g, ""), 10);
+      if (dia >= 1 && dia <= 31) {
+        const now = new Date();
+        let year = now.getFullYear();
+        let month = now.getMonth() + 1;
+        if (dia <= now.getDate()) {
+          month += 1;
+          if (month > 12) { month = 1; year += 1; }
+        }
+        const ultimoDia = new Date(year, month, 0).getDate();
+        primeiro = `${year}-${String(month).padStart(2, "0")}-${String(Math.min(dia, ultimoDia)).padStart(2, "0")}`;
+      }
+    }
+    if (primeiro) {
+      prefill.vendaParcelada.dataPrimeiroVencimento = primeiro;
+      prefill.vendaParcelada.parcelas = Array.from(
+        { length: numeroParcelas },
+        (_, i) => ({
+          numero: i + 1,
+          valor: valorParcela,
+          dataVencimento: addMonthsISO(primeiro as string, i),
+        })
+      );
+    }
+  }
 
   return prefill;
 }

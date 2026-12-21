@@ -157,6 +157,7 @@ const ContratosApp = React.lazy(() =>
 );
 import type { ContractData } from "./contratos/types/contract";
 import { buildContratoPrefillFromVenda } from "./contratos/utils/vendaPrefill";
+import { parseFicha, limparCargoDoNome, normalizarDadosChat } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
 // Vite empacota o worker como asset local (sem depender de CDN externo como cdnjs.cloudflare.com,
 // que pode ser bloqueado por extensões de segurança/antivírus/políticas de rede corporativa)
@@ -235,81 +236,8 @@ function addOfflineVendaDraft(item: Omit<OfflineVendaDraft, "id" | "createdAt">)
   return draft;
 }
 
-function parseFicha(text: string): Record<string, any> {
-  const result: Record<string, any> = {};
-  const lines = text.split(/\r?\n/);
-  const cleanCurrency = (v: string) =>
-    parseFloat(v.replace(/R\$\s*/gi, "").replace(/\./g, "").replace(",", ".").trim()) || 0;
-
-  // Converte DD/MM/AAAA ou DD/MM/AA → YYYY-MM-DD (formato do input type="date")
-  const toISODate = (v: string): string => {
-    const m = v.trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-    if (!m) return v;
-    const day = m[1].padStart(2, "0");
-    const month = m[2].padStart(2, "0");
-    const year = m[3].length === 2 ? "20" + m[3] : m[3];
-    return `${year}-${month}-${day}`;
-  };
-
-  for (const rawLine of lines) {
-    const colonIdx = rawLine.indexOf(":");
-    if (colonIdx < 0) continue;
-    // Normalize key: remove accents, uppercase, and strip trailing parenthetical like (3) or (2)
-    const key = rawLine.slice(0, colonIdx).trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s*[\(\[]\d+[\)\]]\s*$/, "").trim();
-    const val = rawLine.slice(colonIdx + 1).trim();
-    if (!val) continue;
-
-    if (key === "NOME") { result.nome = val; }
-    else if (key === "RG") { result.rg = val; }
-    else if (key === "CPF") { result.cpf = val; }
-    else if (key === "ESTADO CIVIL") { result.estadoCivil = val; }
-    else if (["DATA DE ANIVERSARIO", "NASCIMENTO", "DATA NASC", "DATA NASCIMENTO", "ANIVERSARIO", "DATA DE NASCIMENTO"].includes(key)) {
-      result.nascimento = toISODate(val);
-    }
-    else if (["ENDERECO", "RUA"].includes(key)) { result.endereco = val; }
-    else if (["No", "NUMERO", "NUM", "Nº"].includes(key.replace(/[ºo]/i, "o"))) { result.numero = val; }
-    else if (key === "BAIRRO") { result.bairro = val; }
-    else if (key === "CEP") { result.cep = val; }
-    else if (["CONTATO", "TELEFONE", "FONE", "TEL", "CONTATO PRINCIPAL"].includes(key)) {
-      const phones = val.split("/").map((p) => p.trim()).filter(Boolean);
-      if (phones[0]) result.telefone1 = phones[0];
-      if (phones[1]) result.telefone2 = phones[1];
-    }
-    else if (["CONTATO SECUNDARIO", "TELEFONE 2", "FONE 2", "TEL 2", "CELULAR 2"].includes(key)) {
-      result.telefone2 = val.split("/")[0].trim();
-    }
-    else if (key === "LOTE") {
-      // Suporte a múltiplos lotes: "5, 8, 12" ou "5/8/12"
-      const lotes = val.split(/[,\/;]/).map((l:string) => l.trim()).filter(Boolean);
-      result.lote = lotes[0] || val;
-      if (lotes.length > 1) result.lotesExtras = lotes.slice(1);
-    }
-    else if (key === "QUADRA") { result.quadra = val; }
-    else if (key === "EMPREENDIMENTO") { result.empreendimento = val; }
-    else if (["VALOR TOTAL", "VALOR"].includes(key)) { result.valorTotal = cleanCurrency(val); }
-    else if (key === "ENTRADA") { result.entrada = cleanCurrency(val); }
-    else if (["PARCELAS", "QUANTIDADE DE PARCELAS"].includes(key)) {
-      const m = val.match(/^(\d+)[xX]?\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)/i);
-      if (m) { result.numeroParcelas = parseInt(m[1]); result.valorParcela = cleanCurrency(m[2]); }
-      else { result.numeroParcelas = parseInt(val.replace(/\D/g, "")) || 0; }
-    }
-    else if (["VENCIMENTO", "DATA DE VENCIMENTO", "DATA VENCIMENTO"].includes(key)) {
-      // Handle "TODO DIA 10", "DIA 10", "10", or full date "10/05/2025"
-      const dayMatch = val.match(/\b(\d{1,2})\b/);
-      const fullDate = toISODate(val);
-      if (fullDate !== val) {
-        result.dataVencimento = fullDate;
-      } else if (dayMatch) {
-        result.diaVencimento = dayMatch[1];
-      }
-    }
-    else if (key === "PROFISSAO") { result.profissao = val; }
-    else if (key === "CIDADE") { result.cidade = val; }
-    else if (key === "ESTADO") { result.estado = val; }
-    else if (key === "NACIONALIDADE") { result.nacionalidade = val; }
-  }
-  return result;
-}
+// parseFicha mora em src/lib/cadastroTexto.ts (fonte única, reusada
+// pelo Cadastro por Conversa e pelo Contrato por Cadastro Colado).
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PREÇO SALVO DO LOTE (escopo de módulo) — 20/12/2026
@@ -8713,7 +8641,6 @@ const LotDashboard = ({
             onSelect={(p) => {
               if (p.raw) setSelectedPoint({ ...p.raw.ponto, venda: p.raw.venda });
             }}
-            fsChildren={selectedPoint ? renderSelectedPointModal() : null}
           />
         </div>
       );
@@ -11388,7 +11315,7 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                 ? "indisponivel"
                 : (lotInfo?.status === "reservado" || pontoDoMapa?.status === "reservado")
                 ? "reservado"
-                : (lotInfo?.status === "indisponivel" || pontoDoMapa?.status === "indisponivel" || lotInfo?.status === "vendido" || pontoDoMapa?.status === "vendido")
+                : (lotInfo?.status === "indisponivel" || pontoDoMapa?.status === "indisponivel")
                 ? "indisponivel"
                 : "disponivel";
               todosLotes.push({ quadra:q, lote:l, status, venda, lotInfo });
@@ -16542,28 +16469,14 @@ const EmpreendimentosSection = ({
           })();
 
           return (
-          <div
-            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md"
-            style={{
-              // SAFE-AREA: o respiro do contêiner nunca é menor que a área
-              // segura do aparelho — no iPhone o max-h-[92vh] antigo era
-              // calculado sobre a viewport MAIOR (vh ignora barra de
-              // endereço/notch) e a folha subia pra baixo da barra de
-              // status/Dynamic Island, com título, X e abas inalcançáveis
-              // ("a tela de cima sobe muito, não consigo clicar").
-              paddingTop: "max(1rem, env(safe-area-inset-top))",
-              paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
-              paddingLeft: "max(1rem, env(safe-area-inset-left))",
-              paddingRight: "max(1rem, env(safe-area-inset-right))",
-            }}
-          >
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
               className={`bg-white w-full ${
                 lotRegTab === "precos" ? "max-w-5xl" : "max-w-lg"
-              } rounded-[28px] shadow-2xl flex flex-col overflow-hidden max-h-full transition-all duration-200`}
+              } rounded-[28px] shadow-2xl flex flex-col overflow-hidden max-h-[92vh] transition-all duration-200`}
             >
               {/* Header */}
               <div className="p-5 sm:p-6 border-b border-slate-100 flex justify-between items-center">
@@ -16926,17 +16839,9 @@ const EmpreendimentosSection = ({
                     normalizeLotKeyPart(p.lote) === normalizeLotKeyPart(lote)
                   );
                   const venda = findVendaAtivaDoLote(sales, lotRegDev.id, quadra, lote);
-                  // SINCRONIA COM O MAPA: lote marcado "vendido" direto no mapa
-                  // (mapaPontos) ou no lotesInfo — sem venda cadastrada — é
-                  // VENDIDO na lista também. Antes esta derivação só olhava
-                  // "indisponivel"/"reservado" e todo lote vendido no mapa
-                  // caía em "disponivel" (Paes: 206 vermelhos no mapa e a
-                  // lista inteira "Disponível"). Comprador continua vindo só
-                  // de venda real (venda acima) — nunca do status do mapa.
-                  const isVendidoMapa = !venda && (info.status === "vendido" || pontoNoMapa?.status === "vendido");
                   const isIndisponivel = venda ? false : (info.status === "indisponivel" || pontoNoMapa?.status === "indisponivel");
                   const isReservado = venda ? false : (info.status === "reservado" || pontoNoMapa?.status === "reservado");
-                  const status = venda || isVendidoMapa ? "vendido" : isReservado ? "reservado" : isIndisponivel ? "indisponivel" : "disponivel";
+                  const status = venda ? "vendido" : isReservado ? "reservado" : isIndisponivel ? "indisponivel" : "disponivel";
                   return {
                     key,
                     quadra,
@@ -16946,7 +16851,6 @@ const EmpreendimentosSection = ({
                     venda,
                     status,
                     isIndisponivel,
-                    isVendidoMapa,
                     isReservado,
                     temDesistente: !!(info as any).desistente,
                     temBolinha: !!pontoNoMapa,
@@ -17047,7 +16951,7 @@ const EmpreendimentosSection = ({
                             </thead>
                             <tbody>
                               {filteredLots.map((item) => {
-                                const { key, quadra, lote, info, venda, status, isIndisponivel, isVendidoMapa, temDesistente, temBolinha } = item;
+                                const { key, quadra, lote, info, venda, status, isIndisponivel, temDesistente, temBolinha } = item;
                                 return (
                                   <tr key={key} className={`border-t border-slate-50 transition-colors ${isIndisponivel ? "bg-slate-50/60" : "hover:bg-slate-50/50"}`}>
                                     <td className="px-2 py-2">
@@ -17211,7 +17115,7 @@ const EmpreendimentosSection = ({
                                         {!venda && (
                                           <button
                                             onClick={() => {
-                                              const novoStatus = isIndisponivel || isVendidoMapa ? "disponivel" : "indisponivel";
+                                              const novoStatus = isIndisponivel ? "disponivel" : "indisponivel";
                                               const newInfo = { ...(info as any), status: novoStatus };
                                               onUpdateLotesInfo(lotRegDev.id, { [key]: newInfo });
                                               const nextPontos = ((lotRegDev as any).mapaPontos || []).map((p: any) => {
@@ -17228,10 +17132,10 @@ const EmpreendimentosSection = ({
                                               setLotRegDev(updatedDev);
                                               onSave(updatedDev);
                                             }}
-                                            className={`p-1.5 rounded-lg transition-colors ${isIndisponivel || isVendidoMapa ? "hover:bg-emerald-50 text-emerald-500" : "hover:bg-slate-100 text-slate-400"}`}
-                                            title={isIndisponivel || isVendidoMapa ? "Marcar como disponível" : "Marcar como indisponível"}
+                                            className={`p-1.5 rounded-lg transition-colors ${isIndisponivel ? "hover:bg-emerald-50 text-emerald-500" : "hover:bg-slate-100 text-slate-400"}`}
+                                            title={isIndisponivel ? "Marcar como disponível" : "Marcar como indisponível"}
                                           >
-                                            {isIndisponivel || isVendidoMapa ? <Check size={13} /> : <X size={13} />}
+                                            {isIndisponivel ? <Check size={13} /> : <X size={13} />}
                                           </button>
                                         )}
                                         {/* Botão liberar lote vendido — mantém histórico simples */}
@@ -18947,20 +18851,12 @@ const EmpreendimentosSection = ({
       {/* Modal: Edição Rápida de Preço Manual do Lote */}
       <AnimatePresence>
         {quickPriceLot && lotRegDev && (
-          <div
-            className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md"
-            style={{
-              paddingTop: "max(1rem, env(safe-area-inset-top))",
-              paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
-              paddingLeft: "max(1rem, env(safe-area-inset-left))",
-              paddingRight: "max(1rem, env(safe-area-inset-right))",
-            }}
-          >
+          <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white w-full max-w-md rounded-[24px] shadow-2xl flex flex-col overflow-hidden max-h-full overflow-y-auto"
+              className="bg-white w-full max-w-md rounded-[24px] shadow-2xl flex flex-col overflow-hidden"
             >
               {/* Header */}
               <div className="p-5 border-b border-slate-100 flex justify-between items-center bg-emerald-50/60">
@@ -20654,35 +20550,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
   // Normaliza a saída do Gemini (extract-files, da foto) para o formato do
   // parseFicha, que é o que applyDataToState consome. (O áudio não passa por
   // aqui: ele é transcrito pra texto e segue o fluxo normal da conversa.)
-  const normalizarDadosChat = (d: Record<string, any>): Record<string, any> => {
-    const out: Record<string, any> = {};
-    const put = (k: string, v: any) => { if (v !== undefined && v !== null && v !== "") out[k] = v; };
-    put("nome", d.nome || d.nomeComprador);
-    put("rg", d.rg);
-    put("cpf", d.cpf);
-    put("estadoCivil", d.estadoCivil);
-    put("profissao", d.profissao);
-    put("nacionalidade", d.nacionalidade);
-    put("nascimento", d.nascimento);
-    put("endereco", d.endereco);
-    put("numero", d.numero);
-    put("bairro", d.bairro);
-    put("cidade", d.cidade);
-    put("estado", d.estado);
-    put("cep", d.cep);
-    put("telefone1", d.telefone1);
-    put("telefone2", d.telefone2);
-    put("lote", d.lote || d.numeroLote);
-    put("quadra", d.quadra);
-    put("empreendimento", d.empreendimento || d.empreendimentoNome);
-    put("valorTotal", d.valorTotal ?? d.valorLote);
-    put("entrada", d.entrada ?? d.valorEntrada);
-    put("numeroParcelas", d.numeroParcelas ?? d.quantidadeParcelas);
-    put("valorParcela", d.valorParcela);
-    put("dataVencimento", d.dataVencimento);
-    put("diaVencimento", d.diaVencimento);
-    return out;
-  };
+  // normalizarDadosChat mora em src/lib/cadastroTexto.ts (fonte única).
 
   // Aplica dados ao formulário (applyDataToState) e mescla no estado da
   // conversa. Retorna os rótulos preenchidos e o novo estado da conversa.
@@ -23329,9 +23197,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
 // no cadastro do Josué. Só exibição/geração: o dado salvo
 // nunca é alterado.
 // ============================================================
-function limparCargoDoNome(nome?: string): string {
-  return (nome || '').replace(/\s*\((administrador|admin|corretor|angariador[^)]*)\)\s*$/i, '').trim();
-}
+// A função mora em src/lib/cadastroTexto.ts (fonte única).
 
 // ============================================================
 // buildResumoCadastroVenda — resumo no formato fixo do cadastro
@@ -32748,6 +32614,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               prefillContract={contratoPrefill}
               prefillNonce={contratoPrefillNonce}
               onPrefillConsumed={() => setContratoPrefill(null)}
+              developments={developments}
+              proprietarios={config.proprietarios || []}
             />
           </React.Suspense>
         );
