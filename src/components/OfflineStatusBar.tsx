@@ -10,23 +10,39 @@
 
 
 import { Wifi, WifiOff, RefreshCw, CheckCircle2, AlertCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useSyncStatus } from '../hooks/useSyncStatus';
 
 export function OfflineStatusBar() {
   const { isOnline, pendingCount, isSyncing, lastSyncAt, triggerSync } = useSyncStatus();
 
+  // Salvamento bloqueado por falta de internet (dbService dispara o evento
+  // quando alguém tenta salvar offline — nada é gravado nem enfileirado).
+  const [bloqueioEm, setBloqueioEm] = useState<number | null>(null);
+  useEffect(() => {
+    const h = () => setBloqueioEm(Date.now());
+    window.addEventListener('rumo:salvar-offline-bloqueado', h);
+    return () => window.removeEventListener('rumo:salvar-offline-bloqueado', h);
+  }, []);
+  useEffect(() => {
+    if (!bloqueioEm) return;
+    const t = setTimeout(() => setBloqueioEm(null), 8000);
+    return () => clearTimeout(t);
+  }, [bloqueioEm]);
+  const salvamentoBloqueado = bloqueioEm !== null;
+
   // Online e sem pendentes: não mostra nada (não atrapalha a UI)
-  if (isOnline && pendingCount === 0 && !isSyncing) {
+  if (isOnline && pendingCount === 0 && !isSyncing && !salvamentoBloqueado) {
     return null;
   }
 
-  const bgColor = !isOnline
+  const bgColor = salvamentoBloqueado || !isOnline
     ? 'bg-red-900/80 border-red-700'
     : pendingCount > 0
     ? 'bg-yellow-900/80 border-yellow-700'
     : 'bg-green-900/80 border-green-700';
 
-  const textColor = !isOnline
+  const textColor = salvamentoBloqueado || !isOnline
     ? 'text-red-200'
     : pendingCount > 0
     ? 'text-yellow-200'
@@ -49,8 +65,10 @@ export function OfflineStatusBar() {
         )}
 
         <span className="font-medium">
-          {!isOnline
-            ? 'Sem internet — dados salvos localmente'
+          {salvamentoBloqueado
+            ? 'Você está offline — salvar precisa de internet. Nada foi salvo.'
+            : !isOnline
+            ? 'Você está offline — mostrando os dados da última vez'
             : isSyncing
             ? 'Sincronizando...'
             : pendingCount > 0

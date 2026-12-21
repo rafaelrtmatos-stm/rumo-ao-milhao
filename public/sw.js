@@ -7,7 +7,7 @@
  * - API: Network First com fallback
  */
 
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 const CACHE_SHELL = `ra1m-shell-${CACHE_VERSION}`;
 const CACHE_MAPAS = `ra1m-mapas-${CACHE_VERSION}`;
 const CACHE_TILES = `ra1m-tiles-${CACHE_VERSION}`;
@@ -54,6 +54,13 @@ self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
 
   const url = event.request.url;
+
+  // 0. Navegação (abrir/recarregar o app): Network First — online pega a
+  // casca nova; offline cai pra casca em cache e o app abre igual.
+  if (event.request.mode === 'navigate') {
+    event.respondWith(networkFirstNavigate(event.request));
+    return;
+  }
 
   // 1. Imagens do Supabase Storage — Cache First + revalidação background
   if (isSupabaseStorage(url)) {
@@ -110,6 +117,23 @@ async function cacheFirstWithRevalidate(request, cacheName) {
   // Se não tem cache, aguarda a rede
   const response = await fetchPromise;
   return response || new Response('', { status: 503 });
+}
+
+/** Navegação: rede primeiro (e atualiza a casca em cache); sem rede, casca em cache. */
+async function networkFirstNavigate(request) {
+  try {
+    const response = await fetch(request);
+    if (response.ok) {
+      const cache = await caches.open(CACHE_SHELL);
+      cache.put('/index.html', response.clone());
+    }
+    return response;
+  } catch {
+    return (await caches.match(request)) ||
+      (await caches.match('/index.html')) ||
+      (await caches.match('/offline.html')) ||
+      new Response('Offline', { status: 503 });
+  }
 }
 
 /** Network First: tenta rede, se falhar usa cache. */

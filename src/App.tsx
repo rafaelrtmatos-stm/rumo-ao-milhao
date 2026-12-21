@@ -151,6 +151,7 @@ const MonitoramentoApp = React.lazy(() =>
 );
 import { contarAlertasPendentes } from "./monitoramento/dados";
 import { ColorPickerModal } from "./components/ColorPickerModal";
+import { OfflineStatusBar } from "./components/OfflineStatusBar";
 // ABERTURA RÁPIDA: o módulo de Contratos (o mais pesado do app) carrega
 // sob demanda (chunk separado) quando a seção é aberta pela primeira vez.
 const ContratosApp = React.lazy(() =>
@@ -33196,17 +33197,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         />
 
         <div className="w-full max-w-7xl mx-auto mb-4 space-y-2">
-          {!isOnline && (
-            <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-amber-800 flex items-start gap-3 shadow-sm">
-              <AlertTriangle size={18} className="mt-0.5 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-black uppercase tracking-widest">Você está offline</p>
-                <p className="text-sm font-semibold">
-                  Os dados exibidos são da última sincronização. Você pode navegar, consultar empreendimentos, mapas e lotes. Vendas só podem ser concluídas quando a internet voltar.
-                </p>
-              </div>
-            </div>
-          )}
+          {/* Barra de conectividade/sync (montada em 21/12/2026 — antes o
+              componente existia mas não era renderizado em lugar nenhum):
+              offline mostra "Você está offline — mostrando os dados da
+              última vez" e o aviso de salvamento bloqueado sem internet. */}
+          <OfflineStatusBar />
           {isOnline && offlineDraftCount > 0 && (
             <div className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-blue-800 flex items-start gap-3 shadow-sm">
               <Clock size={18} className="mt-0.5 shrink-0" />

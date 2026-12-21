@@ -13,6 +13,26 @@ import { enqueue, processSyncQueue } from './syncService';
 
 export function setCurrentUser(_id: string) {}
 
+// ── Salvamento honesto offline (regra do Rafael, 21/12/2026) ─────────────────
+// Sem internet, salvar NÃO escreve no aparelho nem enfileira como se
+// tivesse salvado: a operação é recusada e a OfflineStatusBar avisa que
+// salvar precisa de internet. Ler (cache local) segue liberado offline.
+export class OfflineSaveError extends Error {
+  constructor() {
+    super('Sem internet: conecte-se para salvar. Nada foi salvo.');
+    this.name = 'OfflineSaveError';
+  }
+}
+
+function assertOnlineParaSalvar() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    try {
+      window.dispatchEvent(new CustomEvent('rumo:salvar-offline-bloqueado'));
+    } catch {}
+    throw new OfflineSaveError();
+  }
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 export function extrairCoordenadasDoLink(url?: string) {
@@ -215,6 +235,7 @@ async function atualizarEmpreendimentosEmSegundoPlano(localItems: Empreendimento
 }
 
 async function saveEmpreendimentos(items: Empreendimento[]): Promise<void> {
+  assertOnlineParaSalvar();
   if (navigator.onLine) {
     const itemsSemImagem = items.map(stripBase64);
     await apiPost('/api/empreendimentos', itemsSemImagem);
@@ -237,6 +258,7 @@ async function saveEmpreendimentos(items: Empreendimento[]): Promise<void> {
 }
 
 async function upsertEmpreendimento(item: Empreendimento): Promise<void> {
+  assertOnlineParaSalvar();
   const encId = encodeURIComponent(item.id);
   await db.empreendimentos.put({ id: item.id, data: item, syncStatus: 'pending', updatedAt: Date.now() });
 
@@ -267,6 +289,7 @@ async function upsertEmpreendimento(item: Empreendimento): Promise<void> {
 }
 
 async function deleteEmpreendimento(id: string): Promise<void> {
+  assertOnlineParaSalvar();
   const encId = encodeURIComponent(id);
   await db.empreendimentos.delete(id);
   if (navigator.onLine) {
@@ -421,6 +444,7 @@ async function atualizarClientesEmSegundoPlano(localClientes: Cliente[]): Promis
 }
 
 async function saveClientes(items: Cliente[]): Promise<void> {
+  assertOnlineParaSalvar();
   if (navigator.onLine) {
     await apiPost('/api/clientes', items);
     const now = Date.now();
@@ -437,6 +461,7 @@ async function saveClientes(items: Cliente[]): Promise<void> {
 }
 
 async function upsertCliente(item: Cliente): Promise<void> {
+  assertOnlineParaSalvar();
   const encId = encodeURIComponent(item.id);
   await db.clientes.put({ id: item.id, data: item, syncStatus: 'pending', updatedAt: Date.now() });
   if (navigator.onLine) {
@@ -537,6 +562,7 @@ async function atualizarVendasEmSegundoPlano(localVendas: Venda[]): Promise<void
 }
 
 async function saveVendas(items: Venda[]): Promise<void> {
+  assertOnlineParaSalvar();
   if (navigator.onLine) {
     await apiPost('/api/vendas', items);
     const now = Date.now();
@@ -553,6 +579,7 @@ async function saveVendas(items: Venda[]): Promise<void> {
 }
 
 async function upsertVenda(item: Venda): Promise<void> {
+  assertOnlineParaSalvar();
   const encId = encodeURIComponent(item.id);
   await db.vendas.put({ id: item.id, data: item, syncStatus: 'pending', updatedAt: Date.now() });
   if (navigator.onLine) {
@@ -569,6 +596,7 @@ async function upsertVenda(item: Venda): Promise<void> {
 }
 
 async function deleteClienteById(id: string): Promise<void> {
+  assertOnlineParaSalvar();
   const encId = encodeURIComponent(id);
   await db.clientes.delete(id);
   if (navigator.onLine) {
@@ -584,6 +612,7 @@ async function deleteClienteById(id: string): Promise<void> {
 }
 
 async function deleteVendaById(id: string): Promise<void> {
+  assertOnlineParaSalvar();
   const encId = encodeURIComponent(id);
   await db.vendas.delete(id);
   if (navigator.onLine) {
@@ -663,6 +692,7 @@ async function getAppConfig(): Promise<AppConfig> {
 }
 
 async function saveAppConfig(config: AppConfig): Promise<void> {
+  assertOnlineParaSalvar();
   config = normalizarConfigPix(config);
   await db.config.put({ id: 'main', data: config, syncStatus: 'pending', updatedAt: Date.now() });
   if (navigator.onLine) {

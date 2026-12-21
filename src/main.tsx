@@ -18,6 +18,15 @@ import { initSyncListeners } from "./syncService";
 // Inicializa listeners de sync offline/online ao carregar o app
 initSyncListeners();
 
+// ── Service Worker (offline de verdade) ──────────────────────────────────────
+// Registra o /sw.js (casca do app + mapas em cache). Sem este registro o
+// sw.js era código morto e o app não abria sem internet.
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}
+
 // ── Trava de zoom do app (regra do Rafael, 21/12/2026) ───────────────────────
 // Igual a um aplicativo nativo: pinça e toque duplo NÃO ampliam a
 // interface. O zoom só existe dentro dos mapas (Leaflet), que cuidam do
