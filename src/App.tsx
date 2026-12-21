@@ -23411,7 +23411,7 @@ const ReciboModalPadrao = ({
   clients: Cliente[];
   developments: Empreendimento[];
   appConfig?: any;
-  userProfile?: { nome?: string; creci?: string; telefone?: string; assinaturaUrl?: string; logoUrl?: string };
+  userProfile?: { nome?: string; creci?: string; telefone?: string; assinaturaUrl?: string; logoUrl?: string; assinaturaReciboUrl?: string };
   onUpdateVenda: (v: Venda) => void;
   onEditar: (v: Venda) => void;
   onClose: () => void;
@@ -23591,7 +23591,11 @@ const ReciboModalPadrao = ({
   const valorRecibo = vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada;
   const extensoRecibo = (() => { const t = numeroPorExtensoReais(valorRecibo); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; })();
   const tipoRecebimento = vendaAtual.quantidadeParcelas === 0 ? 'Pagamento à vista' : 'Entrada';
-  const dataHoraRecibo = `${geradoEm.toLocaleDateString('pt-BR')} às ${geradoEm.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+  // Data/hora da folha SEMPRE no fuso de Santarém (decisão do Rafael,
+  // 21/12/2026) — independente do fuso do aparelho de quem gerar.
+  const fmtDataSantarem = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Santarem', day: '2-digit', month: '2-digit', year: 'numeric' });
+  const fmtHoraSantarem = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Santarem', hour: '2-digit', minute: '2-digit' });
+  const dataHoraRecibo = `${fmtDataSantarem.format(geradoEm)} às ${fmtHoraSantarem.format(geradoEm)}`;
   // "Validado por": SÓ o nome do usuário + "Corretor de Imóveis" (modelo
   // do Rafael, 21/12/2026) — o cargo do sistema ("(Administrador)" etc.)
   // NUNCA aparece no recibo, mesmo se vier grudado no nome salvo.
@@ -23652,10 +23656,10 @@ const ReciboModalPadrao = ({
                     <><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.4 2.4 4.6-5.4"/></svg> Marcar como pago</>
                   )}
                 </button>
-                {!userProfile?.assinaturaUrl && (
+                {!userProfile?.assinaturaReciboUrl && (
                   <div className="mb-3 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#b45309" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 mt-[1px]"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                    <p className="text-xs text-amber-800">Você ainda não cadastrou sua <strong>assinatura</strong> — este recibo sairá <strong>sem assinatura</strong>. Cadastre em <strong>Configurações → seu perfil</strong>, no campo <strong>“Assinatura do Corretor”</strong>.</p>
+                    <p className="text-xs text-amber-800">Você ainda não cadastrou a <strong>assinatura do recibo</strong> — ao marcar como pago, este recibo sairá com o carimbo, mas <strong>sem assinatura</strong>. Cadastre em <strong>Configurações → seu perfil</strong>, na área <strong>“Assinatura do Recibo”</strong>.</p>
                   </div>
                 )}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-3">
@@ -23879,14 +23883,16 @@ const ReciboModalPadrao = ({
                         <p style={{fontSize:'23px',fontWeight:800,color:'#111111',marginTop:'1px'}}>{validadoPorNome}</p>
                         <p style={{fontSize:'17px',color:'#666666',marginTop:'1px'}}>Corretor de Imóveis</p>
                       </div>
-                      {/* ASSINATURA AUTOMÁTICA: a do usuário logado (a mesma
-                          dos contratos), com a legenda "Assinado
-                          digitalmente". Sem assinatura cadastrada, a folha
-                          sai sem assinar e o modal avisa onde cadastrar. */}
-                      {userProfile?.assinaturaUrl && (
+                      {/* ASSINATURA DO RECIBO (regra do Rafael, 21/12/2026):
+                          é a assinatura DEDICADA do recibo (Configurações →
+                          perfil → "Assinatura do Recibo"), separada da dos
+                          contratos — a imagem pura, SEM legenda nenhuma.
+                          E só aparece quando o recibo está marcado como
+                          PAGO (comCarimbo): pago = carimbo + assinatura;
+                          sem marcar, sai sem os dois. */}
+                      {comCarimbo && userProfile?.assinaturaReciboUrl && (
                         <div style={{marginLeft:'auto',textAlign:'center',flexShrink:0,paddingLeft:'24px'}}>
-                          <img src={userProfile.assinaturaUrl} alt="Assinatura" style={{height:'58px',maxWidth:'210px',objectFit:'contain',display:'block',margin:'0 auto'}} />
-                          <p style={{fontSize:'12px',color:'#777777',fontStyle:'italic',marginTop:'2px',letterSpacing:'0.4px'}}>Assinado digitalmente</p>
+                          <img src={userProfile.assinaturaReciboUrl} alt="Assinatura" style={{height:'58px',maxWidth:'210px',objectFit:'contain',display:'block',margin:'0 auto'}} />
                         </div>
                       )}
                     </div>
@@ -23913,7 +23919,7 @@ const ReciboModalPadrao = ({
                   {comCarimbo && (
                     <div style={{position:'absolute',top:'50%',left:'50%',transform:'translate(-50%,-50%) rotate(-25deg)',border:'6px solid #ef4444',borderRadius:'8px',padding:'8px 20px',opacity:0.18,pointerEvents:'none'}}>
                       <p style={{fontSize:'60px',fontWeight:900,color:'#ef4444',letterSpacing:'4px',whiteSpace:'nowrap'}}>PAGO</p>
-                      <p style={{fontSize:'14px',fontWeight:700,color:'#ef4444',textAlign:'center'}}>{geradoEm.toLocaleDateString('pt-BR')}</p>
+                      <p style={{fontSize:'14px',fontWeight:700,color:'#ef4444',textAlign:'center'}}>{fmtDataSantarem.format(geradoEm)}</p>
                     </div>
                   )}
                 </div>
@@ -29935,10 +29941,10 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
 
   const ALL_SECTIONS_LIST = ["dashboard","vendas","empreendimentos","proprietarios","contratos","clientes","aniversarios","calculadora","config","editar_mapas"];
 
-  const [users, setUsers] = useState<{ id: string; email: string; isAdmin: boolean; createdAt: string; permissions: Record<string, boolean>; profile: { nome?: string; creci?: string; telefone?: string; assinaturaUrl?: string; logoUrl?: string; senhaVisivel?: string } }[]>([]);
+  const [users, setUsers] = useState<{ id: string; email: string; isAdmin: boolean; createdAt: string; permissions: Record<string, boolean>; profile: { nome?: string; creci?: string; telefone?: string; assinaturaUrl?: string; logoUrl?: string; assinaturaReciboUrl?: string; senhaVisivel?: string } }[]>([]);
 
   // Profile state
-  const [profile, setProfile] = useState<{ nome: string; creci: string; telefone: string; assinaturaUrl: string; logoUrl: string }>({ nome: "", creci: "", telefone: "", assinaturaUrl: "", logoUrl: "" });
+  const [profile, setProfile] = useState<{ nome: string; creci: string; telefone: string; assinaturaUrl: string; logoUrl: string; assinaturaReciboUrl: string }>({ nome: "", creci: "", telefone: "", assinaturaUrl: "", logoUrl: "", assinaturaReciboUrl: "" });
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileMsg, setProfileMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -29949,7 +29955,7 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
         const res = await authFetch("/api/auth/profile");
         if (res.ok) {
           const data = await res.json();
-          setProfile({ nome: data.nome || "", creci: data.creci || "", telefone: data.telefone || "", assinaturaUrl: data.assinaturaUrl || data.assinaturaBase64 || "", logoUrl: data.logoUrl || "" });
+          setProfile({ nome: data.nome || "", creci: data.creci || "", telefone: data.telefone || "", assinaturaUrl: data.assinaturaUrl || data.assinaturaBase64 || "", logoUrl: data.logoUrl || "", assinaturaReciboUrl: data.assinaturaReciboUrl || "" });
         }
       } catch {}
       setProfileLoading(false);
@@ -29989,13 +29995,27 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
     else setEditProfileData((prev) => ({ ...prev, logoUrl: dataUrl }));
   };
 
+  // Assinatura DEDICADA do recibo (separada da assinatura dos
+  // contratos): é ela que sai na folha quando o recibo é marcado como
+  // pago. Mesmo padrão: data URI guardada no perfil do usuário.
+  const handleAssinaturaReciboUpload = async (file: File | undefined, target: "me" | "edit") => {
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/jpg", "image/webp"].includes(file.type)) {
+      alert("Use uma imagem PNG, JPG ou WEBP para a assinatura do recibo. PNG com fundo transparente é o ideal.");
+      return;
+    }
+    const dataUrl = await readImageAsDataUrl(file);
+    if (target === "me") setProfile((prev) => ({ ...prev, assinaturaReciboUrl: dataUrl }));
+    else setEditProfileData((prev) => ({ ...prev, assinaturaReciboUrl: dataUrl }));
+  };
+
   const handleSaveProfile = async () => {
     setProfileSaving(true);
     setProfileMsg(null);
     try {
       const res = await authFetch("/api/auth/profile", {
         method: "PATCH",
-        body: JSON.stringify({ nome: profile.nome, creci: profile.creci, telefone: profile.telefone, assinaturaUrl: profile.assinaturaUrl, logoUrl: profile.logoUrl }),
+        body: JSON.stringify({ nome: profile.nome, creci: profile.creci, telefone: profile.telefone, assinaturaUrl: profile.assinaturaUrl, logoUrl: profile.logoUrl, assinaturaReciboUrl: profile.assinaturaReciboUrl }),
       });
       if (!res.ok) throw new Error("Erro ao salvar");
       setProfileMsg({ type: "ok", text: "Perfil salvo com sucesso!" });
@@ -30018,7 +30038,7 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
   const [pendingPerms, setPendingPerms] = useState<Record<string, any>>({});
   const [savingPerms, setSavingPerms] = useState(false);
   const [editingProfileUser, setEditingProfileUser] = useState<string | null>(null);
-  const [editProfileData, setEditProfileData] = useState<{ nome: string; creci: string; telefone: string; assinaturaUrl: string; logoUrl: string }>({ nome: "", creci: "", telefone: "", assinaturaUrl: "", logoUrl: "" });
+  const [editProfileData, setEditProfileData] = useState<{ nome: string; creci: string; telefone: string; assinaturaUrl: string; logoUrl: string; assinaturaReciboUrl: string }>({ nome: "", creci: "", telefone: "", assinaturaUrl: "", logoUrl: "", assinaturaReciboUrl: "" });
   const [savingUserProfile, setSavingUserProfile] = useState(false);
   const { request: requestDelete, Modal: DeleteModal } = useDeleteConfirm();
 
@@ -30079,7 +30099,7 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
   };
 
   const handleOpenEditProfile = (u: typeof users[0]) => {
-    setEditProfileData({ nome: u.profile?.nome || "", creci: u.profile?.creci || "", telefone: u.profile?.telefone || "", assinaturaUrl: u.profile?.assinaturaUrl || "", logoUrl: u.profile?.logoUrl || "" });
+    setEditProfileData({ nome: u.profile?.nome || "", creci: u.profile?.creci || "", telefone: u.profile?.telefone || "", assinaturaUrl: u.profile?.assinaturaUrl || "", logoUrl: u.profile?.logoUrl || "", assinaturaReciboUrl: u.profile?.assinaturaReciboUrl || "" });
     setEditingProfileUser(editingProfileUser === u.id ? null : u.id);
     setEditingPermUser(null);
   };
@@ -30243,6 +30263,23 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
                     <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Prévia da logo</p>
                     <img src={profile.logoUrl} alt="Logo" className="max-h-20 object-contain" />
                     <button type="button" onClick={() => setProfile({ ...profile, logoUrl: "" })} className="mt-2 text-[10px] font-black uppercase text-red-500">Remover logo</button>
+                  </div>
+                )}
+              </div>
+              <div className="sm:col-span-2">
+                <label className="label">Assinatura do Recibo (PNG/JPG)</label>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="input-field"
+                  onChange={(e) => handleAssinaturaReciboUpload(e.target.files?.[0], "me")}
+                />
+                <p className="text-[11px] text-slate-400 mt-1">É a assinatura que sai nos <strong>seus</strong> recibos quando você marca como pago (junto do carimbo PAGO). É <strong>separada</strong> da assinatura dos contratos, acima.</p>
+                {profile.assinaturaReciboUrl && (
+                  <div className="mt-3 p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Prévia da assinatura do recibo</p>
+                    <img src={profile.assinaturaReciboUrl} alt="Assinatura do recibo" className="max-h-20 object-contain" />
+                    <button type="button" onClick={() => setProfile({ ...profile, assinaturaReciboUrl: "" })} className="mt-2 text-[10px] font-black uppercase text-red-500">Remover assinatura do recibo</button>
                   </div>
                 )}
               </div>
@@ -30481,6 +30518,21 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
                               <div className="mt-3 p-3 rounded-2xl bg-slate-50 border border-slate-200">
                                 <img src={editProfileData.logoUrl} alt="Logo" className="max-h-20 object-contain" />
                                 <button type="button" onClick={() => setEditProfileData({ ...editProfileData, logoUrl: "" })} className="mt-2 text-[10px] font-black uppercase text-red-500">Remover logo</button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1 block">Assinatura do Recibo (dedicada)</label>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              className="w-full h-10 px-3 py-2 rounded-xl border border-border-subtle bg-surface-bg text-xs font-medium focus:ring-2 focus:ring-primary-main/30 outline-none transition-all"
+                              onChange={(e) => handleAssinaturaReciboUpload(e.target.files?.[0], "edit")}
+                            />
+                            {editProfileData.assinaturaReciboUrl && (
+                              <div className="mt-3 p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                                <img src={editProfileData.assinaturaReciboUrl} alt="Assinatura do recibo" className="max-h-20 object-contain" />
+                                <button type="button" onClick={() => setEditProfileData({ ...editProfileData, assinaturaReciboUrl: "" })} className="mt-2 text-[10px] font-black uppercase text-red-500">Remover assinatura do recibo</button>
                               </div>
                             )}
                           </div>
@@ -30903,7 +30955,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   const [hiddenMenuItems, setHiddenMenuItems] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('hiddenMenuItems') || 'null') || []; } catch { return []; }
   });
-  const [userProfile, setUserProfile] = useState<{ nome: string; creci: string; telefone: string; assinaturaUrl?: string; logoUrl?: string }>({ nome: "", creci: "", telefone: "", assinaturaUrl: "", logoUrl: "" });
+  const [userProfile, setUserProfile] = useState<{ nome: string; creci: string; telefone: string; assinaturaUrl?: string; logoUrl?: string; assinaturaReciboUrl?: string }>({ nome: "", creci: "", telefone: "", assinaturaUrl: "", logoUrl: "", assinaturaReciboUrl: "" });
   const [isOnline, setIsOnline] = useState(() => typeof navigator === "undefined" ? true : navigator.onLine);
   const [showOfflineBanner, setShowOfflineBanner] = useState(!navigator.onLine);
   const [offlineDraftCount, setOfflineDraftCount] = useState(() => readOfflineVendaDrafts().length);
@@ -30975,7 +31027,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   useEffect(() => {
     authFetch("/api/auth/profile")
       .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d) setUserProfile({ nome: d.nome || "", creci: d.creci || "", telefone: d.telefone || "", assinaturaUrl: d.assinaturaUrl || d.assinaturaBase64 || "", logoUrl: d.logoUrl || "" }); })
+      .then(d => { if (d) setUserProfile({ nome: d.nome || "", creci: d.creci || "", telefone: d.telefone || "", assinaturaUrl: d.assinaturaUrl || d.assinaturaBase64 || "", logoUrl: d.logoUrl || "", assinaturaReciboUrl: d.assinaturaReciboUrl || "" }); })
       .catch(() => {});
   }, []);
 

@@ -11,6 +11,7 @@ export interface UserProfile {
   telefone?: string;
   assinaturaUrl?: string;
   logoUrl?: string;
+  assinaturaReciboUrl?: string;
 }
 
 export interface LocalUser {

@@ -458,10 +458,11 @@ app.get("/api/admin/users", isAuthenticated, isAdminUser, async (_req, res) => {
 app.patch("/api/admin/users/:id/profile", isAuthenticated, isAdminUser, async (req: any, res) => {
   try {
     const { id } = req.params;
-    const { nome, creci, telefone, assinaturaUrl, logoUrl } = req.body;
+    const { nome, creci, telefone, assinaturaUrl, logoUrl, assinaturaReciboUrl } = req.body;
     const upd: Record<string, unknown> = { nome, creci, telefone };
     if (assinaturaUrl !== undefined) upd.assinaturaUrl = assinaturaUrl;
     if (logoUrl !== undefined) upd.logoUrl = logoUrl;
+    if (assinaturaReciboUrl !== undefined) upd.assinaturaReciboUrl = assinaturaReciboUrl;
     await localUsersService.updateProfile(id, upd as any);
     res.json({ ok: true });
   } catch (e: any) {
@@ -513,10 +514,11 @@ app.get("/api/auth/profile", isAuthenticated, async (req: any, res) => {
 app.patch("/api/auth/profile", isAuthenticated, async (req: any, res) => {
   try {
     const reqUser = getRequestUser(req);
-    const { nome, creci, telefone, assinaturaUrl, logoUrl } = req.body;
+    const { nome, creci, telefone, assinaturaUrl, logoUrl, assinaturaReciboUrl } = req.body;
     const upd: Record<string, unknown> = { nome, creci, telefone };
     if (assinaturaUrl !== undefined) upd.assinaturaUrl = assinaturaUrl;
     if (logoUrl !== undefined) upd.logoUrl = logoUrl;
+    if (assinaturaReciboUrl !== undefined) upd.assinaturaReciboUrl = assinaturaReciboUrl;
     await localUsersService.updateProfile(reqUser?.id || "", upd as any);
     res.json({ ok: true });
   } catch (e: any) {
