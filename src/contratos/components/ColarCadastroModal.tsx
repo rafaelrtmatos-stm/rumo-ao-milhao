@@ -22,9 +22,20 @@ import {
 import { fetchAddressByCEP } from '../utils/validators';
 
 // ============================================================
-// CONTRATO POR CADASTRO COLADO (21/12/2026) — pedido do Rafael:
-// gerar CONTRATO sem gerar venda, colando o cadastro igual ao
-// modo inteligente (Cadastro por Conversa) da Nova Venda.
+// CADASTRO COLADO (21/12/2026) — UM painel só, dois destinos
+// (pedido do Rafael: "o mesmo painel onde eu colo seja lá na
+// venda também, pra ficar só um padrão"):
+//
+// - modo "contrato" (módulo de Contratos): gerar CONTRATO sem
+//   gerar venda — o resultado é só um PRÉ-PREENCHIMENTO do
+//   formulário de contrato (buildContratoPrefillFromCadastro):
+//   NENHUMA venda é criada, o lote NÃO é marcado no mapa e
+//   nenhum contador muda.
+// - modo "venda" (Nova Venda): o botão final é "Registrar
+//   venda" e entrega os dados lidos pra Nova Venda registrar
+//   pelo MESMO submit do formulário/Cadastro por Conversa
+//   (preço salvo do lote, marcação do lote, confirmação de lote
+//   já vendido e cópia do resumo — comportamento idêntico).
 //
 // - Texto colado: lido pelo parseFicha — o MESMO parser da
 //   Nova Venda (src/lib/cadastroTexto.ts), sem duplicar lógica.
@@ -33,17 +44,22 @@ import { fetchAddressByCEP } from '../utils/validators';
 // - Áudio: mesma transcrição do chat (geminiService.
 //   transcribeAudio); o texto transcrito cai na caixa e é lido
 //   pelo parseFicha, como se tivesse sido colado/digitado.
-// O resultado é só um PRÉ-PREENCHIMENTO do formulário de
-// contrato (buildContratoPrefillFromCadastro): NENHUMA venda é
-// criada, o lote NÃO é marcado no mapa e nenhum contador muda.
 // ============================================================
 
 interface ColarCadastroModalProps {
   isOpen: boolean;
   onClose: () => void;
   developments: Empreendimento[];
-  proprietarios: Proprietario[];
-  onGerar: (prefill: ContractData) => void;
+  // Só o modo "contrato" usa (prefill do formulário de contrato).
+  proprietarios?: Proprietario[];
+  // "contrato" (padrão) = contrato avulso; "venda" = Nova Venda.
+  modo?: 'contrato' | 'venda';
+  onGerar?: (prefill: ContractData) => void;
+  // Modo "venda": recebe os dados lidos (com o nome OFICIAL do
+  // empreendimento já resolvido) e registra a venda. Retorna uma
+  // mensagem de erro pra mostrar no painel (ex.: campo faltando)
+  // ou null quando o registro foi disparado (aí o pai fecha).
+  onRegistrarVenda?: (parsed: Record<string, any>) => string | null;
 }
 
 const brl = (v: any) =>
@@ -54,8 +70,11 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
   onClose,
   developments,
   proprietarios,
+  modo = 'contrato',
   onGerar,
+  onRegistrarVenda,
 }) => {
+  const ehVenda = modo === 'venda';
   const [texto, setTexto] = useState('');
   const [parsed, setParsed] = useState<Record<string, any> | null>(null);
   // Empreendimento escolhido pelo usuário quando a sugestão é
@@ -190,13 +209,24 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
   const gerar = () => {
     if (!parsed) return;
     // Com empreendimento resolvido (sugerido ou escolhido por
-    // ele), o builder recebe o nome OFICIAL cadastrado — o
-    // casamento no builder resolve exato, sem nova adivinhação.
+    // ele), o destino recebe o nome OFICIAL cadastrado — o
+    // casamento resolve exato, sem nova adivinhação.
     const parsedFinal =
       devMatch && devMatch.nome !== parsed.empreendimento
         ? { ...parsed, empreendimento: devMatch.nome }
         : parsed;
-    onGerar(buildContratoPrefillFromCadastro(parsedFinal, developments, proprietarios));
+    if (ehVenda) {
+      // Nova Venda: registra pelo submit que já existe. Se faltar
+      // campo obrigatório, o pai devolve a mensagem e o painel
+      // segue aberto mostrando o que falta; se disparou, o pai
+      // fecha o painel (quem confirma é o fluxo da venda).
+      const erroRegistro = onRegistrarVenda ? onRegistrarVenda(parsedFinal) : null;
+      if (erroRegistro) setErro(erroRegistro);
+      return;
+    }
+    if (onGerar) {
+      onGerar(buildContratoPrefillFromCadastro(parsedFinal, developments, proprietarios || []));
+    }
   };
   const divergencia = parsed ? analisarDivergenciaParcelas(parsed) : null;
 
@@ -240,21 +270,34 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
           <div className="flex items-center gap-2">
             <ClipboardPaste className="w-5 h-5 text-emerald-700" />
-            <h2 className="font-bold text-slate-900">Contrato por Cadastro Colado</h2>
+            <h2 className="font-bold text-slate-900">
+              {ehVenda ? 'Venda por Cadastro Colado' : 'Contrato por Cadastro Colado'}
+            </h2>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer" aria-label="Fechar">
             <X className="w-5 h-5 text-slate-500" />
           </button>
         </div>
 
-        <div className="px-5 py-3 bg-amber-50 border-b border-amber-100 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <p className="text-xs sm:text-sm text-amber-900 font-medium">
-            Contrato <strong>avulso</strong>: nenhuma venda será registrada, o lote{' '}
-            <strong>não</strong> será marcado como vendido no mapa e nenhum contador muda.
-            Os dados abrem no formulário pra você revisar e editar antes de gerar.
-          </p>
-        </div>
+        {ehVenda ? (
+          <div className="px-5 py-3 bg-emerald-50 border-b border-emerald-100 flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <p className="text-xs sm:text-sm text-emerald-900 font-medium">
+              A venda <strong>será registrada</strong>: o lote é marcado como vendido no
+              mapa, o preço salvo do lote é aplicado quando faltar valor e o resumo é
+              copiado no formato do cadastro — igual ao Cadastro por Conversa.
+            </p>
+          </div>
+        ) : (
+          <div className="px-5 py-3 bg-amber-50 border-b border-amber-100 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <p className="text-xs sm:text-sm text-amber-900 font-medium">
+              Contrato <strong>avulso</strong>: nenhuma venda será registrada, o lote{' '}
+              <strong>não</strong> será marcado como vendido no mapa e nenhum contador muda.
+              Os dados abrem no formulário pra você revisar e editar antes de gerar.
+            </p>
+          </div>
+        )}
 
         <div className="px-5 py-4 overflow-y-auto space-y-4">
           <div>
@@ -328,7 +371,9 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
               <div className="flex items-center gap-2 mb-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700" />
                 <span className="text-sm font-bold text-emerald-900">
-                  Dados identificados — confira e abra o formulário:
+                  {ehVenda
+                    ? 'Dados identificados — confira e registre a venda:'
+                    : 'Dados identificados — confira e abra o formulário:'}
                 </span>
               </div>
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
@@ -463,14 +508,25 @@ export const ColarCadastroModal: React.FC<ColarCadastroModalProps> = ({
           >
             Cancelar
           </button>
-          <button
-            type="button"
-            onClick={gerar}
-            disabled={!parsed}
-            className="px-4 h-11 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-sm font-bold transition-colors cursor-pointer flex items-center gap-2"
-          >
-            <FileText className="w-4 h-4" /> Abrir formulário do contrato
-          </button>
+          {ehVenda ? (
+            <button
+              type="button"
+              onClick={gerar}
+              disabled={!parsed}
+              className="px-4 h-11 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white text-sm font-bold transition-colors cursor-pointer flex items-center gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4" /> Registrar venda
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={gerar}
+              disabled={!parsed}
+              className="px-4 h-11 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-sm font-bold transition-colors cursor-pointer flex items-center gap-2"
+            >
+              <FileText className="w-4 h-4" /> Abrir formulário do contrato
+            </button>
+          )}
         </div>
       </div>
     </div>

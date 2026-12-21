@@ -159,6 +159,7 @@ const ContratosApp = React.lazy(() =>
 );
 import type { ContractData } from "./contratos/types/contract";
 import { buildContratoPrefillFromVenda } from "./contratos/utils/vendaPrefill";
+import { ColarCadastroModal } from "./contratos/components/ColarCadastroModal";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
 // Vite empacota o worker como asset local (sem depender de CDN externo como cdnjs.cloudflare.com,
@@ -20549,6 +20550,10 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
   ];
 
   const [showChatCadastro, setShowChatCadastro] = useState(false);
+  // Painel de Cadastro Colado na Nova Venda (21/12/2026): o MESMO
+  // ColarCadastroModal do "Contrato por Cadastro Colado", em modo
+  // "venda" — um padrão só pros dois lugares (pedido do Rafael).
+  const [showColarVenda, setShowColarVenda] = useState(false);
   const [chatMsgs, setChatMsgs] = useState<ChatCadastroMsg[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatDados, setChatDados] = useState<Record<string, any>>({});
@@ -21083,6 +21088,43 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     setTimeout(() => { autoCopyResumoRef.current = false; }, 60000);
   };
 
+  // ── Cadastro Colado na Nova Venda (21/12/2026) ─────────────────────
+  // O painel (ColarCadastroModal em modo "venda") lê o cadastro
+  // (texto/foto/áudio) e entrega os dados aqui. O registro é o
+  // MESMO do Cadastro por Conversa: aplica ao formulário pelo
+  // aplicarDadosChat (com preço salvo do lote), confere os campos
+  // obrigatórios com a mesma régua do concluirChatCadastro e
+  // dispara o submit do formulário (handleSubmit) — que valida,
+  // pede a confirmação de lote já vendido, marca o lote, salva e
+  // copia o resumo (autoCopyResumoRef). Retorna a mensagem do que
+  // falta pro painel mostrar, ou null quando disparou o registro.
+  const registrarVendaDoPainel = (parsed: Record<string, any>): string | null => {
+    const { next } = aplicarDadosChat(snapshotChatDoFormulario(), parsed);
+    const faltando: string[] = [];
+    if (!chatCampoPreenchido(next, "nome")) faltando.push("Nome");
+    if (!chatCampoPreenchido(next, "cpf")) faltando.push("CPF");
+    if (!chatCampoPreenchido(next, "rg")) faltando.push("RG");
+    if (!chatCampoPreenchido(next, "empreendimento")) faltando.push("Empreendimento");
+    if (!chatCampoPreenchido(next, "lote")) faltando.push("Lote");
+    if (!chatCampoPreenchido(next, "quadra")) faltando.push("Quadra");
+    if (!chatCampoPreenchido(next, "valorTotal")) faltando.push("Valor Total");
+    if (!next.avista) {
+      if (!chatCampoPreenchido(next, "entrada")) faltando.push("Entrada");
+      if (!chatCampoPreenchido(next, "parcelas")) faltando.push("Parcelas (quantidade e valor)");
+    }
+    if (faltando.length > 0) {
+      return `Ainda falta: ${faltando.join(", ")}. Complete no cadastro colado — ou feche o painel: os dados lidos já foram aplicados no formulário.`;
+    }
+    autoCopyResumoRef.current = true;
+    setResumoCopiadoAuto(null);
+    setShowColarVenda(false);
+    setTimeout(() => { vendasFormRef.current?.requestSubmit(); }, 80);
+    // Se o registro não acontecer (ex.: validação do formulário), a cópia
+    // automática não fica armada indefinidamente.
+    setTimeout(() => { autoCopyResumoRef.current = false; }, 60000);
+    return null;
+  };
+
   const chatPreenchidosCount = CHAT_CAMPOS.filter((c) => chatCampoPreenchido(chatDados, c.chave)).length;
 
   if (lastSavedVenda) {
@@ -21564,7 +21606,15 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       </div>
 
       {/* Cadastro por Conversa Button (substitui o antigo "Colar Ficha") */}
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setShowColarVenda(true)}
+          className="flex items-center gap-2 px-5 py-2.5 bg-slate-900 text-white rounded-xl font-bold text-xs uppercase tracking-widest hover:bg-primary-main transition-colors shadow-lg"
+        >
+          <ClipboardPaste size={15} />
+          Cadastro Colado
+        </button>
         <button
           type="button"
           onClick={abrirChatCadastro}
@@ -21574,6 +21624,18 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           Cadastro por Conversa
         </button>
       </div>
+
+      {/* Modal: Cadastro Colado (o MESMO painel do Contrato por
+          Cadastro Colado, em modo "venda" — um padrão só) */}
+      {showColarVenda && (
+        <ColarCadastroModal
+          isOpen={showColarVenda}
+          onClose={() => setShowColarVenda(false)}
+          developments={developments || []}
+          modo="venda"
+          onRegistrarVenda={registrarVendaDoPainel}
+        />
+      )}
 
       {/* Modal: Cadastro por Conversa (substitui o antigo "Colar Ficha") */}
       <AnimatePresence>
