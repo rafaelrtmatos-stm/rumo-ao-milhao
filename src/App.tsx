@@ -32368,7 +32368,7 @@ async function gerarArtePixPng(params: {
   qrDataUrl: string;
 }): Promise<string> {
   const { chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrDataUrl } = params;
-  const W = 600, H = 420;
+  const W = 680, H = 420;
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d')!;
@@ -32382,21 +32382,21 @@ async function gerarArtePixPng(params: {
   const qrImg = new Image();
   await new Promise(r => { qrImg.onload = r; qrImg.src = qrDataUrl; });
   ctx.fillStyle = '#ffffff';
-  ctx.roundRect(20, 20, 200, 200, 12);
+  ctx.roundRect(20, 20, 280, 280, 12);
   ctx.fill();
-  ctx.drawImage(qrImg, 28, 28, 184, 184);
+  ctx.drawImage(qrImg, 28, 28, 264, 264);
   // Textos brancos
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 22px system-ui, sans-serif';
-  ctx.fillText(nomeFantasia || 'PIX', 240, 55);
-  if (cnpj) { ctx.font = '13px system-ui'; ctx.fillStyle = '#ffffff99'; ctx.fillText('CNPJ: ' + cnpj, 240, 78); }
+  ctx.fillText(nomeFantasia || 'PIX', 320, 55);
+  if (cnpj) { ctx.font = '13px system-ui'; ctx.fillStyle = '#ffffff99'; ctx.fillText('CNPJ: ' + cnpj, 320, 78); }
   ctx.fillStyle = '#4ade80';
   ctx.font = 'bold 13px system-ui';
-  ctx.fillText('💚 Chave PIX', 240, 110);
+  ctx.fillText('💚 Chave PIX', 320, 110);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 16px system-ui';
-  ctx.fillText(chavePix || '', 240, 132);
-  if (banco) { ctx.fillStyle = '#ffffff99'; ctx.font = '13px system-ui'; ctx.fillText('🏦 ' + banco, 240, 160); }
+  ctx.fillText(chavePix || '', 320, 132);
+  if (banco) { ctx.fillStyle = '#ffffff99'; ctx.font = '13px system-ui'; ctx.fillText('🏦 ' + banco, 320, 160); }
   // Agência/Conta NÃO entram na arte do Pix (pedido do Rafael, 21/12/2026): só a chave.
   // Rodapé branco
   ctx.fillStyle = '#1a4a1a';
@@ -32420,12 +32420,12 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
         cidadeBeneficiario: cidadeBeneficiario || 'SANTAREM',
         valor: 0.01, descricao: descPix,
       });
-      QRCode.toDataURL(payload, { width: 200, margin: 2 }).then(setQrSrc);
+      QRCode.toDataURL(payload, { width: 480, margin: 2 }).then(setQrSrc);
     });
   }, [chavePix]);
   return (
     <>
-      {qrSrc && <div className="flex justify-center"><div className="p-2 border-2 border-slate-200 rounded-2xl"><img src={qrSrc} alt="QR Code PIX" className="w-40 h-40"/></div></div>}
+      {qrSrc && <div className="flex justify-center"><div className="p-2 border-2 border-slate-200 rounded-2xl"><img src={qrSrc} alt="QR Code PIX" className="w-60 h-60"/></div></div>}
       <div className="space-y-2">
         {[
         {l:'Nome Fantasia',v:nomeFantasia},
@@ -33584,7 +33584,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         descricao: descPix,
         txid: '***',
       });
-      QRCode.toDataURL(payloadPix, { width: 220, margin: 2 }).then(qr => {
+      QRCode.toDataURL(payloadPix, { width: 432, margin: 2 }).then(qr => {
         setPixStaticQR(qr);
         setPixCarregando(false);
       });
@@ -33776,12 +33776,12 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                     {/* QR Code */}
                     <div className="flex-shrink-0">
                       {pixCarregando ? (
-                        <div className="w-40 h-40 rounded-2xl bg-slate-100 flex items-center justify-center">
+                        <div className="w-[236px] h-[236px] rounded-2xl bg-slate-100 flex items-center justify-center">
                           <span className="text-xs text-slate-400 animate-pulse">Gerando...</span>
                         </div>
                       ) : pixStaticQR ? (
                         <div className="p-2 border-2 border-slate-200 rounded-2xl bg-white">
-                          <img src={pixStaticQR} alt="QR Code PIX" className="w-36 h-36"/>
+                          <img src={pixStaticQR} alt="QR Code PIX" className="w-[216px] h-[216px]"/>
                         </div>
                       ) : null}
                     </div>
