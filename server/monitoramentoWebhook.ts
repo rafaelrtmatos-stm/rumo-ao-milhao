@@ -23,6 +23,20 @@
 //   GET  /api/monitoramento/revisao  → (só admin) área de revisão:
 //          mensagens de grupos MULTI com lote e sem empreendimento
 //          identificado (ou ambíguo) — nada foi marcado por elas
+//   GET  /api/monitoramento/whatsapp/conversas → (usuário logado)
+//          lista da tela de WhatsApp: grupos selecionados + clientes
+//          1:1 (estes só com a permissão de ver clientes)
+//   GET  /api/monitoramento/whatsapp/conversas/:jid/mensagens →
+//          (usuário logado) mensagens da conversa; cliente 1:1 sem
+//          a permissão = 403 NO SERVIDOR
+//   POST /api/monitoramento/whatsapp/enviar → (usuário logado)
+//          responde num grupo: exige a permissão de responder
+//          NAQUELE grupo e passa pela trava do lote já vendido
+//   GET/POST /api/monitoramento/whatsapp/permissoes → (só admin)
+//          quem vê clientes e quem responde em cada grupo
+//   POST /api/monitoramento/whatsapp/aplicar-colagem → (usuário
+//          logado) grava a conversa colada (modo colar) com a
+//          interpretação do motor — nada grava sem este chamado
 //
 // Enquanto a Evolution não existir (Oracle), o status responde
 // "aguardando_conexao" e o webhook responde 503 "não
@@ -34,10 +48,20 @@
 //   MONITORAMENTO_WEBHOOK_SECRET, comparado em tempo constante.
 //   Sem a variável, o webhook não aceita nada.
 // - NENHUM segredo no código (o repositório é público).
-// - SOMENTE LEITURA: este módulo não envia mensagem de WhatsApp,
-//   não apaga nada e não altera mapa oficial. Ele guarda a
-//   mensagem bruta e roda o motor de regras
-//   (src/monitoramento/motor.ts).
+// - LEITURA + RESPOSTA PERMISSIONADA (decisão do Rafael em
+//   22/12/2026, 16:55–16:57): o módulo nasceu somente-leitura, mas a
+//   tela de WhatsApp do Monitoramento pode RESPONDER nos grupos —
+//   só quem o admin liberar, grupo a grupo (rota
+//   /monitoramento/whatsapp/enviar, com trava do lote já vendido).
+//   Fora isso, nada mudou: ele guarda a mensagem bruta e roda o
+//   motor de regras (src/monitoramento/motor.ts); não apaga nada e
+//   não altera mapa oficial.
+// - CONVERSAS DE CLIENTES (1:1): desde 22/12/2026 o webhook também
+//   REGISTRA as conversas diretas recebidas na instância (antes eram
+//   descartadas na extração). Elas NÃO passam pelo motor de
+//   marcações — só ficam gravadas pra tela de WhatsApp, e a LEITURA
+//   delas é gated por permissão (admin ou quem ele liberar), com a
+//   checagem feita NO SERVIDOR nas rotas /whatsapp/*.
 //
 // DEDUPLICAÇÃO: o ID da mensagem (key.id do WhatsApp) é a chave —
 // a mesma mensagem nunca é processada duas vezes, mesmo se a
@@ -69,6 +93,12 @@ import {
   gravarChaveConfigCompartilhada,
   lerConfigCompartilhada,
 } from "./configCompartilhada.js";
+import { localUsersService } from "./localUsersService.js";
+import {
+  analisarConversaColada,
+  interpretarColagem,
+} from "../src/monitoramento/colarConversa.js";
+import { normalizarTexto } from "../src/monitoramento/motor.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -99,6 +129,32 @@ function estadoDoGrupo(grupoJid: string): GrupoEstado {
   return g;
 }
 
+// ── Conversas de clientes (1:1) em memória (sessão) ─────────
+// Espelho em memória das conversas diretas registradas — é a
+// fonte da tela de WhatsApp quando a persistência (Supabase) não
+// está configurada; com persistência, quem manda é mon_mensagens.
+interface MensagemClienteEstado {
+  mensagemId: string;
+  remetenteNome?: string;
+  texto: string;
+  tipoMidia: string;
+  dataHora: Date;
+  deMim: boolean;
+}
+const clientesEstado = new Map<
+  string,
+  { mensagens: MensagemClienteEstado[]; ids: Set<string> }
+>();
+let totalClientesRecebidas = 0;
+
+/** Mensagens enviadas da própria conta (fromMe) por conversa —
+ *  a tela desenha essas do lado direito. Vale pras conversas de
+ *  grupo e de cliente, no modo em memória. */
+const deMimPorMensagem = new Map<string, boolean>();
+function chaveDeMim(jid: string, mensagemId: string): string {
+  return `${jid}:${mensagemId}`;
+}
+
 // ── Segredo do webhook ──────────────────────────────────────
 function segredoConfere(req: any): boolean {
   const esperado = process.env.MONITORAMENTO_WEBHOOK_SECRET || "";
@@ -125,6 +181,9 @@ async function persistirMensagemBruta(reg: {
   tipoMidia: string;
   recebidaEm: Date;
   resultado: unknown;
+  /** Mensagem da própria conta (fromMe): vai dentro do resultado
+   *  (jsonb) pra tela desenhar a bolha do lado direito. */
+  deMim?: boolean;
   /** Metadados da fila de PDFs (coluna documento de mon_mensagens)
    *  — só presente quando a mensagem é um documento PDF. */
   documento?: Record<string, unknown>;
@@ -145,7 +204,10 @@ async function persistirMensagemBruta(reg: {
         tipo_midia: reg.tipoMidia,
         recebida_em: reg.recebidaEm.toISOString(),
         processada: true,
-        resultado: reg.resultado as any,
+        resultado: {
+          ...((reg.resultado as Record<string, unknown>) || {}),
+          ...(reg.deMim ? { deMim: true } : {}),
+        } as any,
         ...(reg.documento ? { documento: reg.documento } : {}),
       },
       { onConflict: "id", ignoreDuplicates: true }
@@ -165,6 +227,11 @@ interface MensagemEvolution {
   texto: string;
   tipoMidia: string;
   dataHora: Date;
+  /** Mensagem enviada da própria conta conectada (key.fromMe). */
+  deMim?: boolean;
+  /** Conversa direta (1:1, JID @s.whatsapp.net) — NÃO é grupo:
+   *  é registrada como conversa de cliente, sem passar pelo motor. */
+  ehCliente?: boolean;
   /** ID da mensagem citada (resposta/reply) — dedup por citação no motor. */
   citadaId?: string;
   /** Mensagem apagada/revogada (protocolMessage REVOKE) — motor ignora. */
@@ -187,7 +254,9 @@ function extrairMensagensEvolution(body: any): MensagemEvolution[] {
   for (const item of itens) {
     const key = item?.key ?? {};
     const remoteJid: string = key.remoteJid || "";
-    if (!key.id || !remoteJid.endsWith("@g.us")) continue; // só grupos
+    const ehGrupo = remoteJid.endsWith("@g.us");
+    const ehCliente = remoteJid.endsWith("@s.whatsapp.net");
+    if (!key.id || (!ehGrupo && !ehCliente)) continue;
     const msg = item?.message ?? {};
     const ts = Number(item?.messageTimestamp) || Math.floor(Date.now() / 1000);
     const base = {
@@ -196,6 +265,8 @@ function extrairMensagensEvolution(body: any): MensagemEvolution[] {
       remetenteJid: key.participant || key.remoteJid,
       remetenteNome: item?.pushName || undefined,
       dataHora: new Date(ts * 1000),
+      deMim: key.fromMe === true,
+      ehCliente,
     };
     // Mensagem apagada: chega como protocolMessage do tipo REVOKE,
     // apontando para a mensagem original (protocolMessage.key.id).
@@ -590,6 +661,83 @@ async function enfileirarPdf(m: MensagemEvolution): Promise<DocumentoFila> {
   return fila;
 }
 
+// ── Trava do lote já vendido (tela de WhatsApp, 22/12/2026) ──
+// Antes de RESPONDER sobre um lote num grupo, o servidor confere o
+// status do lote no CADASTRO (tabela empreendimentos do Supabase,
+// campo data): a MESMA fonte da aba Empreendimentos. Função pura
+// sobre as linhas da tabela — a rota busca as linhas e chama isto.
+export interface AvaliacaoLoteCadastro {
+  encontrado: boolean;
+  status?: string;
+  clienteNome?: string;
+  dataVenda?: string;
+}
+
+/** Chave comparável de lote: números sem zero à esquerda ("06" = "6"),
+ *  texto em maiúsculas — o mesmo critério do cliente (dados.ts). */
+function chaveLoteComparavel(quadra: unknown, lote: unknown): string {
+  const parte = (v: unknown) => {
+    const t = String(v ?? "").trim().toUpperCase();
+    return /^\d+$/.test(t) ? String(parseInt(t, 10)) : t;
+  };
+  return `${parte(quadra)}|${parte(lote)}`;
+}
+
+export function avaliarLoteNoCadastro(
+  linhas: Array<{ data: any }>,
+  empreendimento: string,
+  quadra: string,
+  lote: string
+): AvaliacaoLoteCadastro {
+  const alvo = normalizarTexto(empreendimento || "");
+  if (!alvo) return { encontrado: false };
+  const chaveAlvo = chaveLoteComparavel(quadra, lote);
+  for (const linha of linhas || []) {
+    const d = linha?.data;
+    if (!d || normalizarTexto(d.nome || "") !== alvo) continue;
+    // 1) lotesInfo: chave crua "QUADRA-LOTE" — varre comparando
+    //    normalizado (a grafia salva pode ter zero à esquerda).
+    let info: any = null;
+    for (const [chave, valor] of Object.entries(d.lotesInfo || {})) {
+      const corte = chave.indexOf("-");
+      if (corte <= 0) continue;
+      if (
+        chaveLoteComparavel(chave.slice(0, corte), chave.slice(corte + 1)) ===
+        chaveAlvo
+      ) {
+        info = valor;
+        break;
+      }
+    }
+    // 2) mapaPontos: o ponto carrega status e, quando vendido pelo
+    //    sistema, clienteNome/dataVenda.
+    const ponto = Array.isArray(d.mapaPontos)
+      ? d.mapaPontos.find(
+          (p: any) => chaveLoteComparavel(p?.quadra, p?.lote) === chaveAlvo
+        )
+      : null;
+    const status =
+      (typeof info?.status === "string" && info.status) ||
+      (typeof ponto?.status === "string" && ponto.status) ||
+      "";
+    if (!status && !info && !ponto) continue;
+    return {
+      encontrado: !!(info || ponto),
+      ...(status ? { status } : {}),
+      ...((info?.clienteNome || ponto?.clienteNome)
+        ? { clienteNome: info?.clienteNome || ponto?.clienteNome }
+        : {}),
+      ...((info?.dataVenda || ponto?.dataVenda)
+        ? { dataVenda: info?.dataVenda || ponto?.dataVenda }
+        : {}),
+    };
+  }
+  return { encontrado: false };
+}
+
+/** Status que BLOQUEIA o envio sem confirmação (lote já vendido). */
+export const STATUS_LOTE_VENDIDO = new Set(["vendido", "indisponivel", "bloqueado"]);
+
 // ── Router ──────────────────────────────────────────────────
 export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   const router = Router();
@@ -630,6 +778,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       selecaoGruposConfigurada: selecao ? selecao.configurada : false,
       gruposSelecionados: selecao ? selecao.jids.size : 0,
       mensagensRecebidas: totalRecebidas,
+      mensagensClientesRecebidas: totalClientesRecebidas,
       mensagensIgnoradasDuplicadas: totalIgnoradasDuplicadas,
       mensagensIgnoradasGrupoNaoSelecionado: totalIgnoradasGrupoNaoSelecionado,
       gruposComMensagens: gruposEstado.size,
@@ -1081,6 +1230,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
 
     const mensagens = extrairMensagensEvolution(req.body);
     const resultados: any[] = [];
+    let clientesRegistradas = 0;
 
     // Filtro da seleção do Rafael (aba Monitor → Grupos): com a
     // seleção salva, SÓ os grupos marcados são processados. Sem
@@ -1088,6 +1238,58 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const selecao = await lerSelecaoGrupos().catch(() => null);
 
     for (const m of mensagens) {
+      // ── Conversa de CLIENTE (1:1): só REGISTRA (não passa pelo
+      // motor, não entra na seleção de grupos). A leitura dela é
+      // gated por permissão nas rotas /whatsapp/*.
+      if (m.ehCliente) {
+        let conv = clientesEstado.get(m.grupoJid);
+        if (!conv) {
+          conv = { mensagens: [], ids: new Set<string>() };
+          clientesEstado.set(m.grupoJid, conv);
+        }
+        if (conv.ids.has(m.mensagemId)) {
+          resultados.push({
+            mensagemId: m.mensagemId,
+            conversaCliente: true,
+            ignorada: "duplicada",
+          });
+          continue;
+        }
+        conv.ids.add(m.mensagemId);
+        totalClientesRecebidas++;
+        clientesRegistradas++;
+        conv.mensagens.push({
+          mensagemId: m.mensagemId,
+          remetenteNome: m.remetenteNome,
+          texto: m.texto,
+          tipoMidia: m.tipoMidia,
+          dataHora: m.dataHora,
+          deMim: !!m.deMim,
+        });
+        if (conv.mensagens.length > 5000) {
+          conv.mensagens.splice(0, conv.mensagens.length - 5000);
+        }
+        deMimPorMensagem.set(chaveDeMim(m.grupoJid, m.mensagemId), !!m.deMim);
+        const persistida = await persistirMensagemBruta({
+          id: `${m.grupoJid}:${m.mensagemId}`,
+          grupoJid: m.grupoJid,
+          mensagemId: m.mensagemId,
+          remetenteJid: m.remetenteJid,
+          remetenteNome: m.remetenteNome,
+          texto: m.texto,
+          tipoMidia: m.tipoMidia,
+          recebidaEm: m.dataHora,
+          deMim: !!m.deMim,
+          resultado: { tipo: "conversa_cliente" },
+        });
+        resultados.push({
+          mensagemId: m.mensagemId,
+          conversaCliente: true,
+          registrada: true,
+          persistidaNoBanco: persistida,
+        });
+        continue;
+      }
       if (selecao?.configurada && !selecao.jids.has(m.grupoJid)) {
         totalIgnoradasGrupoNaoSelecionado++;
         resultados.push({
@@ -1105,6 +1307,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       }
       grupo.ids.add(m.mensagemId);
       totalRecebidas++;
+      deMimPorMensagem.set(chaveDeMim(m.grupoJid, m.mensagemId), !!m.deMim);
 
       const entrada: MensagemEntrada = {
         id: m.mensagemId,
@@ -1152,6 +1355,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         texto: m.texto,
         tipoMidia: m.tipoMidia,
         recebidaEm: m.dataHora,
+        deMim: !!m.deMim,
         documento: documentoFila
           ? (documentoFila as unknown as Record<string, unknown>)
           : undefined,
@@ -1229,10 +1433,800 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
 
     return res.json({
       ok: true,
-      recebidas: mensagens.length,
+      // "recebidas" mantém o significado histórico: mensagens de
+      // GRUPO extraídas do evento. As de cliente vão no campo próprio.
+      recebidas: mensagens.filter((m) => !m.ehCliente).length,
+      clientesRegistradas,
       resultados,
     });
   });
+
+  // ══════════════════════════════════════════════════════════════
+  // TELA DE WHATSAPP DO MONITORAMENTO (22/12/2026, desenho fechado
+  // com o Rafael em 22/12/2026 07:53 + 16:55–16:57):
+  // - Lista de conversas: SÓ os grupos selecionados + as conversas
+  //   de clientes (1:1) — estas, só pra quem tem a permissão.
+  // - Responder nos grupos: só quem o admin liberar, grupo a grupo;
+  //   com trava do lote já vendido (confere no cadastro antes).
+  // - Modo colar: interpreta a conversa colada e APLICA (grava) só
+  //   quando o usuário manda aplicar.
+  // As checagens de permissão são feitas AQUI, no servidor — a tela
+  // só reflete o que a API devolve.
+  // ══════════════════════════════════════════════════════════════
+
+  function exigirUsuario(req: any, res: any): UsuarioResolvidoMon | null {
+    if (!getUser) {
+      res.status(503).json({
+        error: "Autenticação não ligada neste servidor para a tela de WhatsApp.",
+      });
+      return null;
+    }
+    const u = getUser(req);
+    if (!u) {
+      res.status(401).json({ error: "Não autenticado." });
+      return null;
+    }
+    return u;
+  }
+
+  // ── Permissões da tela de WhatsApp ──────────────────────────
+  // Ver clientes (1:1): chave NOVA no permissions do local_users
+  // (o mesmo modelo de permissões por seção do app), ligada/
+  // desligada pelo admin na tela de permissões do Monitor.
+  const CHAVE_PERM_VER_CLIENTES = "monitoramento_clientes";
+  // Responder por grupo: mapa { grupoJid: [userIds] } na config
+  // compartilhada (o mesmo cofre da seleção de grupos).
+  const CHAVE_RESPONDER = "monitoramentoWhatsappResponder";
+  let responderCache: { valor: Record<string, string[]>; expira: number } | null =
+    null;
+  let responderMemoria: Record<string, string[]> = {};
+
+  async function lerResponder(forcar = false): Promise<Record<string, string[]>> {
+    const agora = Date.now();
+    if (!forcar && responderCache && responderCache.expira > agora) {
+      return responderCache.valor;
+    }
+    let valor: Record<string, string[]> = responderMemoria;
+    const cfg = await lerConfigCompartilhada();
+    const bruto: any = cfg?.[CHAVE_RESPONDER];
+    if (bruto && typeof bruto === "object") {
+      valor = {};
+      for (const [jid, lista] of Object.entries(bruto)) {
+        if (Array.isArray(lista)) {
+          valor[jid] = lista.filter(
+            (x: unknown): x is string => typeof x === "string" && !!x
+          );
+        }
+      }
+    }
+    responderCache = { valor, expira: agora + 30_000 };
+    return valor;
+  }
+
+  async function podeVerClientes(u: UsuarioResolvidoMon): Promise<boolean> {
+    if (u.isAdmin) return true;
+    try {
+      const row = await localUsersService.findById(u.id);
+      return row?.permissions?.[CHAVE_PERM_VER_CLIENTES] === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function podeResponderEm(
+    u: UsuarioResolvidoMon,
+    mapa: Record<string, string[]>,
+    jid: string
+  ): boolean {
+    if (u.isAdmin) return true;
+    return Array.isArray(mapa[jid]) && mapa[jid].includes(u.id);
+  }
+
+  // ── Registros de mensagens (banco ou memória) ───────────────
+  interface RegistroMensagem {
+    chave: string;
+    jid: string;
+    mensagemId: string;
+    remetenteNome?: string;
+    remetenteJid?: string;
+    texto: string;
+    tipoMidia: string;
+    em: string;
+    deMim: boolean;
+    resultadoTipo?: string;
+  }
+
+  function registroDeLinhaDb(r: any): RegistroMensagem {
+    return {
+      chave: r.id,
+      jid: r.grupo_jid,
+      mensagemId: r.mensagem_id,
+      remetenteNome: r.remetente_nome || undefined,
+      remetenteJid: r.remetente_jid || undefined,
+      texto: r.texto_original || "",
+      tipoMidia: r.tipo_midia || "texto",
+      em: r.recebida_em,
+      deMim: r.resultado?.deMim === true,
+      resultadoTipo:
+        typeof r.resultado?.tipo === "string" ? r.resultado.tipo : undefined,
+    };
+  }
+
+  /** Últimas mensagens de TODAS as conversas (pro resumo da lista).
+   *  null = persistência indisponível (a tela cai pra memória). */
+  async function lerRegistrosRecentes(): Promise<RegistroMensagem[] | null> {
+    const supabase = clienteServicoSupabase();
+    const userId = process.env.MONITORAMENTO_USER_ID;
+    if (!supabase || !userId) return null;
+    const { data, error } = await supabase
+      .from("mon_mensagens")
+      .select(
+        "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado"
+      )
+      .eq("user_id", userId)
+      .order("recebida_em", { ascending: false })
+      .limit(800);
+    if (error || !data) return null;
+    return data.map(registroDeLinhaDb);
+  }
+
+  function registrosDaMemoria(): RegistroMensagem[] {
+    const saida: RegistroMensagem[] = [];
+    for (const [jid, g] of gruposEstado.entries()) {
+      for (const m of g.mensagens) {
+        saida.push({
+          chave: `${jid}:${m.id}`,
+          jid,
+          mensagemId: m.id,
+          remetenteNome: m.remetenteNome,
+          remetenteJid: m.remetenteJid,
+          texto: m.texto,
+          tipoMidia: m.apagada ? "apagada" : "texto",
+          em: new Date(m.dataHora).toISOString(),
+          deMim: deMimPorMensagem.get(chaveDeMim(jid, m.id)) === true,
+        });
+      }
+    }
+    for (const [jid, c] of clientesEstado.entries()) {
+      for (const m of c.mensagens) {
+        saida.push({
+          chave: `${jid}:${m.mensagemId}`,
+          jid,
+          mensagemId: m.mensagemId,
+          remetenteNome: m.remetenteNome,
+          texto: m.texto,
+          tipoMidia: m.tipoMidia,
+          em: m.dataHora.toISOString(),
+          deMim: m.deMim,
+          resultadoTipo: "conversa_cliente",
+        });
+      }
+    }
+    return saida.sort((a, b) => b.em.localeCompare(a.em));
+  }
+
+  /** Mensagens de UMA conversa, da mais antiga pra mais nova. */
+  async function lerRegistrosDaConversa(
+    jid: string,
+    limite: number
+  ): Promise<RegistroMensagem[]> {
+    const supabase = clienteServicoSupabase();
+    const userId = process.env.MONITORAMENTO_USER_ID;
+    if (supabase && userId) {
+      const { data, error } = await supabase
+        .from("mon_mensagens")
+        .select(
+          "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado"
+        )
+        .eq("user_id", userId)
+        .eq("grupo_jid", jid)
+        .order("recebida_em", { ascending: false })
+        .limit(limite);
+      if (!error && data) return data.map(registroDeLinhaDb).reverse();
+    }
+    return registrosDaMemoria()
+      .filter((r) => r.jid === jid)
+      .sort((a, b) => a.em.localeCompare(b.em))
+      .slice(-limite);
+  }
+
+  // ── Nomes e fotos dos grupos ────────────────────────────────
+  async function nomesDosGrupos(jids: string[]): Promise<Map<string, string>> {
+    const nomes = new Map<string, string>();
+    const supabase = clienteServicoSupabase();
+    const userId = process.env.MONITORAMENTO_USER_ID;
+    if (supabase && userId && jids.length) {
+      try {
+        const { data } = await supabase
+          .from("mon_grupos")
+          .select("grupo_jid, nome")
+          .eq("user_id", userId)
+          .in("grupo_jid", jids);
+        for (const r of data || []) {
+          if (r?.grupo_jid && r?.nome) nomes.set(r.grupo_jid, r.nome);
+        }
+      } catch {
+        /* nome é complementar */
+      }
+    }
+    const faltando = jids.filter((j) => !nomes.has(j));
+    if (faltando.length && evolutionBase()) {
+      try {
+        const base = evolutionBase()!;
+        const r = await evolutionFetch(
+          `/group/fetchAllGroups/${encodeURIComponent(base.instancia)}?getParticipants=false`
+        );
+        const lista = Array.isArray(r.json) ? r.json : r.json?.groups || [];
+        for (const g of lista) {
+          if (g?.id && g?.subject && faltando.includes(g.id)) {
+            nomes.set(g.id, g.subject);
+          }
+        }
+      } catch {
+        /* nome é complementar */
+      }
+    }
+    return nomes;
+  }
+
+  function rotuloGrupo(jid: string, nomes: Map<string, string>): string {
+    const nome = nomes.get(jid);
+    if (nome) return nome;
+    const digitos = jid.replace(/\D/g, "");
+    return `Grupo sem nome · final ${digitos.slice(-4)}`;
+  }
+
+  const fotoCache = new Map<string, { url: string | null; expira: number }>();
+  async function fotoDoChat(jid: string): Promise<string | null> {
+    const base = evolutionBase();
+    if (!base) return null;
+    const agora = Date.now();
+    const emCache = fotoCache.get(jid);
+    if (emCache && emCache.expira > agora) return emCache.url;
+    let url: string | null = null;
+    try {
+      const r = await evolutionFetch(
+        `/chat/fetchProfilePictureUrl/${encodeURIComponent(base.instancia)}?number=${encodeURIComponent(jid)}`
+      );
+      if (r.ok && typeof r.json?.profilePictureUrl === "string" && r.json.profilePictureUrl) {
+        url = r.json.profilePictureUrl;
+      }
+    } catch {
+      /* foto é complementar */
+    }
+    fotoCache.set(jid, { url, expira: agora + 600_000 });
+    return url;
+  }
+
+  // ── Lista de conversas ──────────────────────────────────────
+  router.get("/monitoramento/whatsapp/conversas", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const [selecao, responder, verClientes, conexao] = await Promise.all([
+      lerSelecaoGrupos().catch(() => null),
+      lerResponder().catch(() => ({}) as Record<string, string[]>),
+      podeVerClientes(u),
+      estadoConexaoEvolution().catch(() => null),
+    ]);
+    const registrosDb = await lerRegistrosRecentes().catch(() => null);
+    const registros = registrosDb ?? registrosDaMemoria();
+    const jids = selecao ? [...selecao.jids] : [];
+    const nomes = jids.length ? await nomesDosGrupos(jids) : new Map<string, string>();
+
+    const resumoUltima = (lista: RegistroMensagem[]) => {
+      const ultima = lista[0];
+      return ultima
+        ? {
+            texto: ultima.texto,
+            remetenteNome: ultima.remetenteNome || null,
+            em: ultima.em,
+            tipoMidia: ultima.tipoMidia,
+            deMim: ultima.deMim,
+          }
+        : null;
+    };
+
+    const grupos = jids
+      .map((jid) => {
+        const doGrupo = registros.filter((r) => r.jid === jid);
+        const vinculo = selecao?.vinculos?.[jid] || "";
+        return {
+          jid,
+          tipo: "grupo" as const,
+          nome: rotuloGrupo(jid, nomes),
+          empreendimento:
+            vinculo && vinculo !== VINCULO_MULTI ? vinculo : null,
+          multi: vinculo === VINCULO_MULTI,
+          totalMensagens: doGrupo.length,
+          ultimaMensagem: resumoUltima(doGrupo),
+          possoResponder: podeResponderEm(u, responder, jid),
+          fotoUrl: undefined as string | undefined,
+        };
+      })
+      .sort((a, b) =>
+        (b.ultimaMensagem?.em || "").localeCompare(a.ultimaMensagem?.em || "")
+      );
+
+    let clientes: any[] = [];
+    if (verClientes) {
+      const porJid = new Map<string, RegistroMensagem[]>();
+      for (const r of registros) {
+        if (!r.jid.endsWith("@s.whatsapp.net")) continue;
+        const lista = porJid.get(r.jid) ?? [];
+        lista.push(r);
+        porJid.set(r.jid, lista);
+      }
+      clientes = [...porJid.entries()]
+        .map(([jid, lista]) => {
+          const nomeMsg = lista.find((r) => !r.deMim && r.remetenteNome);
+          return {
+            jid,
+            tipo: "cliente" as const,
+            nome: nomeMsg?.remetenteNome || jid.split("@")[0],
+            numero: jid.split("@")[0],
+            totalMensagens: lista.length,
+            ultimaMensagem: resumoUltima(lista),
+            possoResponder: false,
+          };
+        })
+        .sort((a, b) =>
+          (b.ultimaMensagem?.em || "").localeCompare(a.ultimaMensagem?.em || "")
+        );
+    }
+
+    if (conexao?.conectado) {
+      await Promise.all(
+        grupos.map(async (g) => {
+          const f = await fotoDoChat(g.jid);
+          if (f) g.fotoUrl = f;
+        })
+      );
+    }
+
+    const euRow = await localUsersService.findById(u.id).catch(() => null);
+    return res.json({
+      ok: true,
+      eu: {
+        id: u.id,
+        nome: euRow?.profile?.nome || u.email || null,
+        isAdmin: u.isAdmin,
+        podeVerClientes: verClientes,
+      },
+      conexao: conexao
+        ? {
+            configurada: conexao.configurada,
+            conectado: conexao.conectado,
+            estado: conexao.estado,
+            numero: conexao.numero || null,
+            mensagem: conexao.mensagem,
+          }
+        : null,
+      selecaoConfigurada: !!selecao?.configurada,
+      persistenciaConfigurada: registrosDb !== null,
+      grupos,
+      clientes,
+      geradoEm: new Date().toISOString(),
+    });
+  });
+
+  // ── Mensagens de uma conversa ───────────────────────────────
+  router.get(
+    "/monitoramento/whatsapp/conversas/:jid/mensagens",
+    async (req: any, res: any) => {
+      const u = exigirUsuario(req, res);
+      if (!u) return;
+      const jid = String(req.params.jid || "");
+      const limite = Math.max(
+        1,
+        Math.min(500, Number(req.query?.limite) || 200)
+      );
+      if (jid.endsWith("@s.whatsapp.net")) {
+        // CLIENTE (1:1): a checagem é NO SERVIDOR — sem a permissão,
+        // a conversa nem é entregue, nem pela API.
+        if (!(await podeVerClientes(u))) {
+          return res.status(403).json({
+            error:
+              "Você não tem permissão para ver conversas de clientes. Quem libera é o administrador, na tela de permissões do Monitor.",
+          });
+        }
+        const msgs = await lerRegistrosDaConversa(jid, limite);
+        const nomeMsg = msgs.find((m) => !m.deMim && m.remetenteNome);
+        return res.json({
+          ok: true,
+          conversa: {
+            jid,
+            tipo: "cliente",
+            nome: nomeMsg?.remetenteNome || jid.split("@")[0],
+            numero: jid.split("@")[0],
+            possoResponder: false,
+          },
+          mensagens: msgs,
+        });
+      }
+      const selecao = await lerSelecaoGrupos().catch(() => null);
+      if (!jid.endsWith("@g.us") || !selecao?.jids.has(jid)) {
+        return res.status(404).json({
+          error: "Conversa não encontrada entre os grupos monitorados.",
+        });
+      }
+      const responder = await lerResponder().catch(
+        () => ({}) as Record<string, string[]>
+      );
+      const nomes = await nomesDosGrupos([jid]);
+      const vinculo = selecao.vinculos?.[jid] || "";
+      const msgs = await lerRegistrosDaConversa(jid, limite);
+      return res.json({
+        ok: true,
+        conversa: {
+          jid,
+          tipo: "grupo",
+          nome: rotuloGrupo(jid, nomes),
+          empreendimento:
+            vinculo && vinculo !== VINCULO_MULTI ? vinculo : null,
+          multi: vinculo === VINCULO_MULTI,
+          possoResponder: podeResponderEm(u, responder, jid),
+        },
+        mensagens: msgs,
+      });
+    }
+  );
+
+  // ── Responder num grupo (permissão + trava do lote vendido) ─
+  router.post("/monitoramento/whatsapp/enviar", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const texto = typeof req.body?.texto === "string" ? req.body.texto.trim() : "";
+    if (!jid.endsWith("@g.us")) {
+      return res.status(400).json({
+        error: "O envio é só para GRUPOS monitorados (conversas de cliente são somente leitura nesta tela).",
+      });
+    }
+    if (!texto) {
+      return res.status(400).json({ error: "Escreva a mensagem antes de enviar." });
+    }
+    if (texto.length > 4096) {
+      return res.status(400).json({ error: "Mensagem muito longa (máximo 4096 caracteres)." });
+    }
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+    if (!selecao?.jids.has(jid)) {
+      return res.status(404).json({
+        error: "Este grupo não está entre os monitorados — nada foi enviado.",
+      });
+    }
+    const responder = await lerResponder().catch(
+      () => ({}) as Record<string, string[]>
+    );
+    if (!podeResponderEm(u, responder, jid)) {
+      return res.status(403).json({
+        error:
+          "Você não tem permissão para responder neste grupo. Quem libera é o administrador, na tela de permissões do Monitor.",
+      });
+    }
+
+    // Trava do lote já vendido: se a mensagem é SOBRE um lote, o
+    // servidor confere o status no cadastro antes de enviar.
+    const loteBody = req.body?.lote;
+    let loteVerificado = false;
+    if (loteBody?.quadra && loteBody?.lote) {
+      const vinculo = selecao.vinculos?.[jid] || "";
+      const empreendimento =
+        typeof loteBody.empreendimento === "string" && loteBody.empreendimento
+          ? loteBody.empreendimento
+          : vinculo && vinculo !== VINCULO_MULTI
+            ? vinculo
+            : "";
+      if (empreendimento) {
+        const supabase = clienteServicoSupabase();
+        if (supabase) {
+          const { data } = await supabase
+            .from("empreendimentos")
+            .select("id, data");
+          const av = avaliarLoteNoCadastro(
+            (data || []) as Array<{ data: any }>,
+            empreendimento,
+            String(loteBody.quadra),
+            String(loteBody.lote)
+          );
+          loteVerificado = av.encontrado;
+          if (
+            av.encontrado &&
+            av.status &&
+            STATUS_LOTE_VENDIDO.has(av.status) &&
+            req.body?.confirmadoVendido !== true
+          ) {
+            return res.status(409).json({
+              error: "lote_ja_vendido",
+              mensagem:
+                "Este lote já está vendido no cadastro. Confira o aviso e confirme para enviar mesmo assim.",
+              lote: {
+                empreendimento,
+                quadra: String(loteBody.quadra),
+                lote: String(loteBody.lote),
+                status: av.status,
+                ...(av.clienteNome ? { clienteNome: av.clienteNome } : {}),
+                ...(av.dataVenda ? { dataVenda: av.dataVenda } : {}),
+              },
+            });
+          }
+        }
+      }
+    }
+
+    const base = evolutionBase();
+    if (!base) {
+      return res.status(503).json({
+        error:
+          "A Evolution do Monitoramento não está configurada no servidor (EVOLUTION_API_URL/EVOLUTION_API_KEY) — nada foi enviado.",
+      });
+    }
+    const conexao = await estadoConexaoEvolution();
+    if (!conexao.conectado) {
+      return res.status(409).json({
+        error: "whatsapp_nao_conectado",
+        mensagem:
+          "O WhatsApp do Monitoramento não está conectado agora — nada foi enviado. Conecte na seção Conexão e tente de novo.",
+      });
+    }
+    let resposta: { ok: boolean; status: number; json: any };
+    try {
+      resposta = await evolutionPost(
+        `/message/sendText/${encodeURIComponent(base.instancia)}`,
+        { number: jid, text: texto },
+        15000
+      );
+    } catch (e: any) {
+      return res.status(502).json({
+        error: `Falha ao falar com a Evolution para enviar: ${descreverFalhaEvolution(e)}`,
+      });
+    }
+    if (!resposta.ok) {
+      return res.status(502).json({
+        error: `A Evolution recusou o envio (HTTP ${resposta.status}) — a mensagem NÃO foi enviada.`,
+      });
+    }
+    const mensagemId: string =
+      resposta.json?.key?.id || `env-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    // Registra a resposta no histórico da conversa (aparece na tela
+    // e fica no mesmo banco das demais mensagens).
+    const euRow = await localUsersService.findById(u.id).catch(() => null);
+    const meuNome = euRow?.profile?.nome || u.email || "Você";
+    const grupo = estadoDoGrupo(jid);
+    if (!grupo.ids.has(mensagemId)) {
+      grupo.ids.add(mensagemId);
+      grupo.mensagens.push({
+        id: mensagemId,
+        grupoId: jid,
+        remetenteNome: meuNome,
+        texto,
+        dataHora: new Date(),
+      });
+    }
+    deMimPorMensagem.set(chaveDeMim(jid, mensagemId), true);
+    await persistirMensagemBruta({
+      id: `${jid}:${mensagemId}`,
+      grupoJid: jid,
+      mensagemId,
+      remetenteNome: meuNome,
+      texto,
+      tipoMidia: "texto",
+      recebidaEm: new Date(),
+      deMim: true,
+      resultado: { tipo: "resposta_manual", autorId: u.id },
+    });
+    return res.json({
+      ok: true,
+      mensagemId,
+      loteVerificado,
+      mensagem: "Mensagem enviada ao grupo.",
+    });
+  });
+
+  // ── Permissões da tela de WhatsApp (só admin) ───────────────
+  router.get("/monitoramento/whatsapp/permissoes", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const [selecao, responder, usuarios] = await Promise.all([
+      lerSelecaoGrupos().catch(() => null),
+      lerResponder().catch(() => ({}) as Record<string, string[]>),
+      localUsersService.listAll().catch(() => []),
+    ]);
+    const jids = selecao ? [...selecao.jids] : [];
+    const nomes = jids.length
+      ? await nomesDosGrupos(jids)
+      : new Map<string, string>();
+    return res.json({
+      ok: true,
+      usuarios: usuarios.map((usr: any) => ({
+        id: usr.id,
+        nome: usr.profile?.nome || usr.email,
+        email: usr.email,
+        isAdmin: !!usr.is_admin,
+        verClientes:
+          !!usr.is_admin ||
+          usr.permissions?.[CHAVE_PERM_VER_CLIENTES] === true,
+      })),
+      grupos: jids.map((jid) => {
+        const vinculo = selecao?.vinculos?.[jid] || "";
+        return {
+          jid,
+          nome: rotuloGrupo(jid, nomes),
+          empreendimento:
+            vinculo && vinculo !== VINCULO_MULTI ? vinculo : null,
+          multi: vinculo === VINCULO_MULTI,
+          responder: responder[jid] || [],
+        };
+      }),
+      geradoEm: new Date().toISOString(),
+    });
+  });
+
+  router.post("/monitoramento/whatsapp/permissoes", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+    let atualizadosVerClientes = 0;
+    const verClientesBody = req.body?.verClientes;
+    if (verClientesBody && typeof verClientesBody === "object") {
+      for (const [userId, valor] of Object.entries(verClientesBody)) {
+        const row = await localUsersService.findById(userId).catch(() => null);
+        if (!row || row.is_admin) continue;
+        const merged = {
+          ...(row.permissions || {}),
+          [CHAVE_PERM_VER_CLIENTES]: valor === true,
+        };
+        await localUsersService.updatePermissions(userId, merged);
+        atualizadosVerClientes++;
+      }
+    }
+    let persistidoResponder: boolean | null = null;
+    const responderBody = req.body?.responder;
+    if (responderBody && typeof responderBody === "object") {
+      const limpo: Record<string, string[]> = {};
+      for (const [jid, lista] of Object.entries(responderBody)) {
+        if (!jid.endsWith("@g.us")) continue;
+        if (selecao && !selecao.jids.has(jid)) continue;
+        if (!Array.isArray(lista)) continue;
+        limpo[jid] = [
+          ...new Set(
+            lista.filter((x: unknown): x is string => typeof x === "string" && !!x)
+          ),
+        ];
+      }
+      responderMemoria = limpo;
+      responderCache = { valor: limpo, expira: Date.now() + 30_000 };
+      persistidoResponder = await gravarChaveConfigCompartilhada(
+        CHAVE_RESPONDER,
+        limpo
+      );
+    }
+    return res.json({
+      ok: true,
+      atualizadosVerClientes,
+      persistidoResponder,
+      mensagem:
+        persistidoResponder === false
+          ? "Permissões aplicadas neste servidor, mas a parte de responder NÃO foi salva no banco (persistência indisponível) — ela se perde se o servidor reiniciar."
+          : "Permissões salvas.",
+    });
+  });
+
+  // ── Modo colar: aplicar a conversa colada ───────────────────
+  router.post(
+    "/monitoramento/whatsapp/aplicar-colagem",
+    async (req: any, res: any) => {
+      const u = exigirUsuario(req, res);
+      if (!u) return;
+      const grupoJid =
+        typeof req.body?.grupoJid === "string" ? req.body.grupoJid : "";
+      const texto =
+        typeof req.body?.texto === "string" ? req.body.texto : "";
+      if (!grupoJid.endsWith("@g.us") || !texto.trim()) {
+        return res.status(400).json({
+          error: "Envie { grupoJid, texto } com a conversa colada.",
+        });
+      }
+      if (texto.length > 200_000) {
+        return res.status(400).json({ error: "Conversa colada muito longa." });
+      }
+      const selecao = await lerSelecaoGrupos().catch(() => null);
+      if (!selecao?.jids.has(grupoJid)) {
+        return res.status(404).json({
+          error:
+            "Este grupo não está entre os monitorados — nada foi gravado. Selecione o grupo na seção Grupos monitorados.",
+        });
+      }
+      const analise = analisarConversaColada(texto, grupoJid);
+      if (analise.mensagens.length === 0) {
+        return res.status(400).json({
+          error:
+            "Não reconheci nenhuma mensagem nessa colagem. Copie a conversa do WhatsApp com nome e horário de cada mensagem.",
+          linhasOrfas: analise.linhasOrfas.slice(0, 5),
+        });
+      }
+      const contexto = contextoDoGrupo(selecao, grupoJid);
+      const interp = interpretarColagem(analise.mensagens, contexto);
+
+      const grupo = estadoDoGrupo(grupoJid);
+      const novas = analise.mensagens.filter((m) => !grupo.ids.has(m.id));
+      for (const m of analise.mensagens) {
+        if (grupo.ids.has(m.id)) continue;
+        grupo.ids.add(m.id);
+        grupo.mensagens.push(m);
+      }
+      if (grupo.mensagens.length > 5000) {
+        grupo.mensagens.splice(0, grupo.mensagens.length - 5000);
+      }
+
+      const marcPorMsg = new Map<string, (typeof interp.marcacoes)[number]>();
+      for (const m of interp.marcacoes) {
+        if (!marcPorMsg.has(m.mensagemId)) marcPorMsg.set(m.mensagemId, m);
+      }
+      const dupMsgs = new Set(
+        interp.duplicidades.flatMap((d) => d.repetidas.map((r) => r.mensagemId))
+      );
+      const revPorMsg = new Map(interp.revisao.map((r) => [r.mensagemId, r]));
+      let persistidas = 0;
+      for (const msg of novas) {
+        const marc = marcPorMsg.get(msg.id);
+        const rev = revPorMsg.get(msg.id);
+        const resultado = marc
+          ? {
+              tipo: marc.tipo,
+              confianca: marc.confianca,
+              chave: marc.chave,
+              ...(marc.empreendimento
+                ? { empreendimento: marc.empreendimento }
+                : {}),
+              ...(interp.idsDeIncompletas.includes(marc.id)
+                ? { incompleta: true }
+                : {}),
+              origem: "colagem",
+              autorColagemId: u.id,
+            }
+          : dupMsgs.has(msg.id)
+            ? { tipo: "duplicidade_colagem", origem: "colagem", autorColagemId: u.id }
+            : rev
+              ? {
+                  tipo: "revisao",
+                  motivo: rev.motivo,
+                  ...(rev.candidatos ? { candidatos: rev.candidatos } : {}),
+                  origem: "colagem",
+                  autorColagemId: u.id,
+                }
+              : { tipo: "sem_marcacao", origem: "colagem", autorColagemId: u.id };
+        const ok = await persistirMensagemBruta({
+          id: `${grupoJid}:${msg.id}`,
+          grupoJid,
+          mensagemId: msg.id,
+          remetenteNome: msg.remetenteNome,
+          remetenteJid: msg.remetenteJid,
+          texto: msg.texto,
+          tipoMidia: "texto",
+          recebidaEm: new Date(msg.dataHora),
+          resultado,
+        });
+        if (ok) persistidas++;
+      }
+
+      return res.json({
+        ok: true,
+        novas: novas.length,
+        jaExistiam: analise.mensagens.length - novas.length,
+        persistidas,
+        persistenciaConfigurada: !!(
+          clienteServicoSupabase() && process.env.MONITORAMENTO_USER_ID
+        ),
+        interpretacao: {
+          marcacoes: interp.marcacoes,
+          duplicidades: interp.duplicidades,
+          naoEntendidas: interp.naoEntendidas,
+          revisao: interp.revisao,
+          consultas: interp.consultas,
+          totalMensagens: interp.totalMensagens,
+          idsDeIncompletas: interp.idsDeIncompletas,
+        },
+      });
+    }
+  );
 
   return router;
 }

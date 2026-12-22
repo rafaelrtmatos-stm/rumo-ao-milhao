@@ -13,6 +13,7 @@ import {
   Layers,
   MessageSquare,
   MoreHorizontal,
+  ShieldCheck,
   RotateCcw,
   Settings,
   X,
@@ -86,6 +87,7 @@ import {
   type SeloStatusConexao,
 } from "./ConexaoWhatsapp";
 import { FilaPdfs } from "./FilaPdfs";
+import { WhatsappMonitor, PermissoesWhatsappMonitor } from "./WhatsappMonitor";
 import {
   avaliarMarcacaoMapa,
   criarMarcacaoMapa,
@@ -1829,11 +1831,11 @@ export function MonitoramentoApp({
             ) : (
               <>
             <p className="text-sm text-slate-600 leading-snug">
-              É aqui que a conexão vai ser configurada. Quando o servidor estiver no ar, o WhatsApp
-              entra como <strong>aparelho conectado</strong> (igual ao WhatsApp Web), por{" "}
-              <strong>QR Code</strong> ou por <strong>código de pareamento com o número</strong> — sem
-              nenhuma tela de WhatsApp aberta e em modo <strong>somente leitura</strong>: o monitor
-              não envia, não responde e não apaga nada.
+              É aqui que a conexão é configurada pelo administrador. O WhatsApp entra como{" "}
+              <strong>aparelho conectado</strong> (igual ao WhatsApp Web), por <strong>QR Code</strong>.
+              O monitor lê as marcações dos grupos selecionados; responder num grupo acontece
+              só pela tela <strong>Conversas do WhatsApp</strong>, por quem o administrador
+              liberar — nada é enviado fora dela.
             </p>
             <div className="space-y-1.5">
               <label
@@ -1978,6 +1980,35 @@ export function MonitoramentoApp({
             </div>
           )}
 
+          {/* ── Seção 4: Conversas do WhatsApp (22/12/2026) ──────
+              A tela com a cara do WhatsApp: grupos selecionados +
+              conversas de clientes (estas só pra quem o admin
+              liberar — a checagem é no servidor). Responder num
+              grupo só com a permissão de responder naquele grupo;
+              o modo Colar conversa funciona sem a conexão ao vivo. */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+              <MessageSquare size={15} /> Conversas do WhatsApp
+            </h3>
+            <p className="text-sm text-slate-600 leading-snug">
+              As conversas dos <strong>grupos monitorados</strong> e dos{" "}
+              <strong>clientes</strong> que chegam no WhatsApp do Monitoramento aparecem
+              aqui, na mesma tela. Responder num grupo só quem tiver a permissão
+              liberada pelo administrador — e antes de enviar sobre um lote, a tela
+              avisa se ele <strong>já está vendido</strong>. Sem conexão, o modo{" "}
+              <strong>Colar conversa</strong> continua funcionando.
+            </p>
+            <WhatsappMonitor empreendimentosAoVivo={empreendimentosAoVivo} />
+            {isAdmin && (
+              <div className="border-t border-slate-100 pt-3 space-y-2">
+                <h4 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+                  <ShieldCheck size={15} /> Permissões do WhatsApp
+                </h4>
+                <PermissoesWhatsappMonitor />
+              </div>
+            )}
+          </div>
+
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4">
             <div>
               <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
@@ -2114,9 +2145,12 @@ export function MonitoramentoApp({
               <Eye size={15} /> Como vai funcionar
             </h3>
             <p className="text-sm text-slate-600 leading-snug">
-              Somente leitura: o monitor lê as marcações, baixa os mapas novos dos grupos, confere a cor de
-              cada lote no mapa oficial e levanta os alertas de duplicidade e divergência. Ele não envia,
-              apaga nem altera mensagens, reservas ou vendas.
+              O monitor lê as marcações, baixa os mapas novos dos grupos, confere a cor de
+              cada lote no mapa oficial e levanta os alertas de duplicidade e divergência.
+              Ele não apaga mensagens nem altera reservas ou vendas sozinho. A única saída
+              de mensagem é a resposta manual na tela Conversas do WhatsApp, por quem o
+              administrador liberar, grupo a grupo — e antes de enviar sobre um lote, a
+              tela avisa se ele já está vendido.
             </p>
           </div>
         </div>
