@@ -24,6 +24,7 @@ import {
   type SugestaoEmpreendimento,
   type ViaCasamentoEmpreendimento,
 } from "../../lib/cadastroTexto";
+import { derivarVarianteExclusividade } from "./civilStatus";
 
 const emptyParty: PartyDetailedInfo = {
   nome: "",
@@ -196,15 +197,36 @@ export function buildContratoPrefillFromVenda(
     });
   }
 
-  // Parcelas geradas a partir da venda (1ª um mês após a venda, como
-  // no fluxo antigo do Rumo); o usuário confere/ajusta no formulário.
+  // 1º vencimento (correção 22/12/2026 — auditoria item 7): a data
+  // de vencimento DIGITADA na venda manda. Antes o builder ignorava
+  // venda.dataVencimento e usava sempre venda + 1 mês (20/03/2027
+  // digitado virava hoje+1 mês no contrato). Sem data digitada,
+  // mantém a regra antiga (1ª parcela um mês após a venda).
+  const vencimentoDigitado = /^\d{4}-\d{2}-\d{2}/.test(venda.dataVencimento || "")
+    ? (venda.dataVencimento as string).split("T")[0]
+    : "";
+  const primeiroVencimento = vencimentoDigitado || addMonthsISO(venda.dataVenda, 1);
+
+  // Parcelas geradas a partir do 1º vencimento (o digitado, quando
+  // existe); o usuário confere/ajusta no formulário.
   const parcelas = parcelado
     ? Array.from({ length: venda.quantidadeParcelas }, (_, i) => ({
         numero: i + 1,
         valor: venda.valorParcela || 0,
-        dataVencimento: addMonthsISO(venda.dataVenda, i + 1),
+        dataVencimento: addMonthsISO(primeiroVencimento, i),
       }))
     : undefined;
+
+  // Forma da entrada: a palavra "Parcelado" (o TIPO da venda) não é
+  // forma de pagamento — quando é só isso que a venda carrega, o
+  // campo nasce VAZIO pro usuário preencher a forma real no
+  // formulário (auditoria: o prefill unificado nascia com a forma
+  // da entrada = "Parcelado").
+  const formaEntradaBruta = (venda.formaPagamento || "").trim();
+  const formaPagamentoEntrada =
+    formaEntradaBruta && !/^parcelado$/i.test(formaEntradaBruta)
+      ? formaEntradaBruta
+      : "";
 
   const formaVista = mapFormaPagamentoVista(venda);
 
@@ -270,12 +292,12 @@ export function buildContratoPrefillFromVenda(
     vendaParcelada: parcelado
       ? {
           valorEntrada: venda.valorEntrada || 0,
-          formaPagamentoEntrada: venda.formaPagamento || "",
+          formaPagamentoEntrada,
           dataEntrada: venda.dataVenda || "",
           numeroParcelas: venda.quantidadeParcelas || 0,
           valorParcela: venda.valorParcela || 0,
           periodicidade: "Mensal",
-          dataPrimeiroVencimento: addMonthsISO(venda.dataVenda, 1),
+          dataPrimeiroVencimento: primeiroVencimento,
           formaPagamentoParcelas: "Boleto Bancário",
           multaAtrasoPercentual: 2,
           jurosMoraMensalPercentual: 1,
@@ -619,6 +641,23 @@ export interface UnificadoInput {
   proprietarios?: Proprietario[];
   /** Nome da "outra parte" (vendedor / locador / contratado). */
   outraParteNome: string;
+  /**
+   * Parte SALVA escolhida no seletor de vendedores do cartão
+   * (correção 22/12/2026 — item 1): quando presente, os dados
+   * completos dela preenchem a "outra parte" do contrato
+   * (vendedor no terreno/objeto e na locação; contratado na
+   * exclusividade), em vez de só o nome casado com proprietário.
+   */
+  outraParteSalva?: PartyDetailedInfo | null;
+  /**
+   * Lista de lados do terreno editada no cartão em modo contrato
+   * (correção 22/12/2026 — item 2): a MESMA lista editável do
+   * ContractForm (adicionar/remover/renomear/editar medida —
+   * terreno triangular é só a lista com 3 lados). Quando
+   * presente, substitui os 4 lados derivados das medidas e
+   * sincroniza os campos legados de metragem.
+   */
+  lados?: { rotulo: string; medida: string }[];
   foroCidade?: string;
   foroUf?: string;
   quadra?: string;
@@ -648,6 +687,28 @@ export interface UnificadoInput {
   } | null;
   exclusividade?: ExclusividadeUnificadoInput | null;
   locacao?: LocacaoUnificadoInput | null;
+}
+
+/** Deriva os 4 campos legados de metragem da lista de lados —
+ *  mesma regra do ContractForm (legadoDosLados): casa pelo rótulo
+ *  normalizado (Frente / Lateral Direita / Lateral Esquerda /
+ *  Fundos|Fundo); lados com outro nome vivem só na lista. */
+function legadoDosLadosUnificado(lados: { rotulo: string; medida: string }[]) {
+  const norm = (s: string) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const legado = {
+    metragemFrente: "",
+    metragemLateralDireita: "",
+    metragemLateralEsquerda: "",
+    metragemFundos: "",
+  };
+  for (const lado of lados) {
+    const r = norm(lado.rotulo);
+    if (r === "frente" && !legado.metragemFrente) legado.metragemFrente = lado.medida;
+    else if (r === "lateral direita" && !legado.metragemLateralDireita) legado.metragemLateralDireita = lado.medida;
+    else if (r === "lateral esquerda" && !legado.metragemLateralEsquerda) legado.metragemLateralEsquerda = lado.medida;
+    else if ((r === "fundos" || r === "fundo") && !legado.metragemFundos) legado.metragemFundos = lado.medida;
+  }
+  return legado;
 }
 
 /** Resolve uma parte pelo NOME contra os proprietários cadastrados
@@ -749,6 +810,33 @@ export function buildContratoPrefillUnificado(
       };
     }
 
+    // Vendedor escolhido no SELETOR de partes salvas (item 1):
+    // os dados completos da parte escolhida mandam no vendedor
+    // do contrato — acima do casamento por nome e do logado.
+    if (input.outraParteSalva?.nome) {
+      prefill.vendedor = { ...input.outraParteSalva };
+    }
+
+    // Lados do terreno editados no cartão (item 2): a lista
+    // editável substitui os 4 lados derivados das medidas e os
+    // campos legados são sincronizados a partir dela.
+    if (!objeto && input.lados && input.lados.length > 0 && prefill.imovel) {
+      const ladosLimpos = input.lados
+        .map((l) => ({ rotulo: (l.rotulo || "").trim(), medida: (l.medida || "").trim() }))
+        .filter((l) => l.rotulo || l.medida);
+      if (ladosLimpos.length > 0) {
+        const legado = legadoDosLadosUnificado(ladosLimpos);
+        prefill.imovel = {
+          ...prefill.imovel,
+          lados: ladosLimpos,
+          metragemFrente: legado.metragemFrente,
+          metragemLateralDireita: legado.metragemLateralDireita,
+          metragemLateralEsquerda: legado.metragemLateralEsquerda,
+          metragemFundos: legado.metragemFundos,
+        };
+      }
+    }
+
     if (objeto && input.bem) {
       prefill.subcategoria = "outros_bens";
       prefill.bemOutros = { ...input.bem };
@@ -812,10 +900,9 @@ export function buildContratoPrefillUnificado(
     const unidade = ex?.unidadePrazo || "meses";
     const pct = ex?.percentualComissao || 0;
     const contratante = partyFromCliente(input.cliente);
-    const contratado = resolvePartePorNome(
-      input.outraParteNome,
-      proprietarios
-    );
+    const contratado = input.outraParteSalva?.nome
+      ? { ...input.outraParteSalva }
+      : resolvePartePorNome(input.outraParteNome, proprietarios);
     const tituloExcl =
       finalidade === "locacao"
         ? "Contrato de Exclusividade para Locação de Imóvel"
@@ -837,6 +924,11 @@ export function buildContratoPrefillUnificado(
       ufAssinatura: ufBase,
       vendedor: contratante,
       comprador: contratado,
+      // Variante com/sem cônjuge (correção 22/12/2026 — item 6):
+      // derivada do estado civil do CONTRATANTE. Antes o campo
+      // nunca era preenchido e toda exclusividade saía no padrão
+      // 'sem_conjuge', mesmo com contratante casado.
+      varianteExclusividade: derivarVarianteExclusividade(contratante.estadoCivil),
       imovel: imovelBase,
       valorTotal: input.valorTotal || 0,
       exclusividade: {
@@ -891,7 +983,9 @@ export function buildContratoPrefillUnificado(
   const prazoMeses = loc?.prazoMeses || 12;
   const dataInicio = loc?.dataInicio || hoje;
   const locatario = partyFromCliente(input.cliente);
-  const locador = resolvePartePorNome(input.outraParteNome, proprietarios);
+  const locador = input.outraParteSalva?.nome
+    ? { ...input.outraParteSalva }
+    : resolvePartePorNome(input.outraParteNome, proprietarios);
   const prefillLoc: ContractData & Record<string, any> = {
     id: "",
     tipo: "locacao",

@@ -30,15 +30,34 @@ export function parseFicha(text: string): Record<string, any> {
   // (sem sobrescrever o que um rótulo explícito já deu).
   const RE_FONE_COM_DDD = /^\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}$/;
   const RE_FONE_SEM_DDD = /^9\d{4}[-\s]?\d{4}$/;
+  // Fixo/celular antigo SEM DDD e SEM o 9: 8 dígitos COM separador
+  // (ex.: "3522-1234", "9243 6963"). O separador é exigido pra não
+  // confundir com RG/CEP soltos de 8 dígitos sem formatação.
+  const RE_FONE_8_DIGITOS = /^\d{4}[-\s]\d{4}$/;
+  const ehTelefoneSolto = (p: string) =>
+    RE_FONE_COM_DDD.test(p) || RE_FONE_SEM_DDD.test(p) || RE_FONE_8_DIGITOS.test(p);
   const registrarTelefonesDaLinha = (linha: string) => {
-    const partes = linha.split("/").map((p) => p.trim()).filter(Boolean);
+    const partes = linha.split(/[/,]/).map((p) => p.trim()).filter(Boolean);
     if (!partes.length) return;
-    if (!partes.every((p) => RE_FONE_COM_DDD.test(p) || RE_FONE_SEM_DDD.test(p))) return;
+    if (!partes.every(ehTelefoneSolto)) return;
     for (const p of partes) {
       if (!result.telefone1) result.telefone1 = p;
       else if (!result.telefone2) result.telefone2 = p;
     }
   };
+
+  // Extrai TODOS os telefones de um texto livre (valor da linha
+  // CONTATO), na ordem em que aparecem: com DDD (com/sem parêntese,
+  // com/sem o 9), sem DDD com o 9, e 8 dígitos com separador.
+  // Auditoria 22/12/2026 (item 10): a divisão ingênua por "/" fazia
+  // "CONTATO: (93) 99243-6963, (93) 99167-4003" virar UM telefone
+  // só com a frase inteira — os dois números se perdiam pro
+  // formulário. Quem chama usa esta extração e só cai pro texto
+  // cru quando NENHUM padrão casa (formato exótico digitado à mão).
+  const RE_FONES_NO_TEXTO =
+    /\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|9\d{4}[-\s]?\d{4}|\d{4}[-\s]\d{4}/g;
+  const extrairTelefones = (texto: string): string[] =>
+    (String(texto || "").match(RE_FONES_NO_TEXTO) || []).map((p) => p.trim());
 
   // Converte DD/MM/AAAA ou DD/MM/AA → YYYY-MM-DD (formato do input type="date")
   const toISODate = (v: string): string => {
@@ -75,7 +94,14 @@ export function parseFicha(text: string): Record<string, any> {
     else if (key === "BAIRRO") { result.bairro = val; }
     else if (key === "CEP") { result.cep = val; }
     else if (["CONTATO", "TELEFONE", "FONE", "TEL", "CONTATO PRINCIPAL"].includes(key)) {
-      const phones = val.split("/").map((p) => p.trim()).filter(Boolean);
+      // Extração por padrão (item 10): separa os números mesmo com
+      // "/", "," ou " - " entre eles. Sem nenhum padrão reconhecido,
+      // mantém o comportamento antigo (divide por "/") pra não
+      // perder formato exótico nenhum.
+      const encontrados = extrairTelefones(val);
+      const phones = encontrados.length
+        ? encontrados
+        : val.split("/").map((p) => p.trim()).filter(Boolean);
       if (phones[0]) result.telefone1 = phones[0];
       if (phones[1]) result.telefone2 = phones[1];
     }

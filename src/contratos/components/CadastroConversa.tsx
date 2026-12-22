@@ -446,8 +446,33 @@ const juntarLista = (itens: string[]) =>
     ? itens.join('')
     : `${itens.slice(0, -1).join(', ')} e ${itens[itens.length - 1]}`;
 
-const SAUDACAO =
-  'Olá! Pode colar o cadastro completo ou ir mandando os dados em pedaços — por texto, foto do documento ou áudio. Eu junto tudo aqui e te digo **tudo que falta**. O **valor da parcela** eu calculo do total, da entrada e do plano.';
+// Apresentação da conversa (ajuste 11 — 22/12/2026): a primeira
+// bolha do sistema saúda pelo horário de America/Santarem —
+// Bom dia (05:00–11:59), Boa tarde (12:00–17:59), Boa noite
+// (18:00–04:59) — e convida a colar os dados. É a mensagem
+// INICIAL padrão: nasce com a conversa nova e NÃO se repete na
+// reabertura (a memória da conversa, ajuste 8, guarda as
+// mensagens como estão).
+function saudacaoPorHorario(): string {
+  let hora = new Date().getHours();
+  try {
+    const parte = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Santarem',
+      hour: 'numeric',
+      hour12: false,
+    }).formatToParts(new Date()).find((p) => p.type === 'hour');
+    const h = parte ? parseInt(parte.value, 10) : NaN;
+    if (!isNaN(h)) hora = h % 24;
+  } catch {
+    // Sem Intl/timezone, usa a hora local do aparelho.
+  }
+  if (hora >= 5 && hora < 12) return 'Bom dia';
+  if (hora >= 12 && hora < 18) return 'Boa tarde';
+  return 'Boa noite';
+}
+
+const textoSaudacao = () =>
+  `Olá, **${saudacaoPorHorario().toLowerCase()}**! Pode colar o cadastro completo ou ir mandando os dados em pedaços — por texto, foto do documento ou áudio. Eu junto tudo aqui e te digo **tudo que falta**. O **valor da parcela** eu calculo do total, da entrada e do plano.`;
 
 export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   isOpen,
@@ -458,7 +483,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   onPreencher,
 }) => {
   const [msgs, setMsgs] = useState<MsgConversa[]>(() => [
-    { id: 1, autor: 'sistema', tipo: 'texto', texto: SAUDACAO, hora: horaAgora() },
+    { id: 1, autor: 'sistema', tipo: 'texto', texto: textoSaudacao(), hora: horaAgora() },
   ]);
   const [dados, setDados] = useState<Record<string, any>>({});
   const [devEscolhidoId, setDevEscolhidoId] = useState<string | null>(null);
@@ -504,7 +529,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   const limparConversa = () => {
     idRef.current = 1;
     setMsgs([
-      { id: 1, autor: 'sistema', tipo: 'texto', texto: SAUDACAO, hora: horaAgora() },
+      { id: 1, autor: 'sistema', tipo: 'texto', texto: textoSaudacao(), hora: horaAgora() },
     ]);
     setDados({});
     setDevEscolhidoId(null);

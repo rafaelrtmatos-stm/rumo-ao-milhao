@@ -26,6 +26,7 @@ import {
   ChevronLeft,
   ChevronDown,
   ChevronUp,
+  BookUser,
   TrendingUp,
   DollarSign,
   Crop,
@@ -158,12 +159,13 @@ import { OfflineStatusBar } from "./components/OfflineStatusBar";
 const ContratosApp = React.lazy(() =>
   import("./contratos/ContratosApp").then((m) => ({ default: m.ContratosApp }))
 );
-import type { ContractData } from "./contratos/types/contract";
+import type { ContractData, SavedParty } from "./contratos/types/contract";
 import {
   buildContratoPrefillFromVenda,
   buildContratoPrefillUnificado,
   type OrigemLoteContrato,
 } from "./contratos/utils/vendaPrefill";
+import { fetchSavedParties } from "./contratos/utils/savedPartiesRepository";
 import { CadastroConversa } from "./contratos/components/CadastroConversa";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
@@ -19710,6 +19712,74 @@ const VendasSection = ({
   const [foroUf, setForoUf] = useState("");
   const [outraParteAberta, setOutraParteAberta] = useState(false);
 
+  // SELETOR DE VENDEDOR (correção 22/12/2026 — item 1): no MODO
+  // CONTRATO, a "outra parte" pode ser escolhida da lista de
+  // partes SALVAS (a mesma de Configurações → contatos salvos,
+  // via GET /api/saved-parties) — escolher uma preenche os dados
+  // completos do vendedor/contratado/locador do contrato. Sem
+  // escolha, vale o padrão de sempre (nome digitado ou usuário
+  // logado). No modo VENDA nada muda (vendedor travado no logado).
+  const [partesSalvas, setPartesSalvas] = useState<SavedParty[]>([]);
+  const [parteSalvaId, setParteSalvaId] = useState("");
+  const [carregandoPartesSalvas, setCarregandoPartesSalvas] = useState(false);
+  useEffect(() => {
+    if (!modoContratoAtivo) return;
+    let vivo = true;
+    setCarregandoPartesSalvas(true);
+    fetchSavedParties()
+      .then((ps) => { if (vivo) setPartesSalvas(Array.isArray(ps) ? ps : []); })
+      .catch(() => { if (vivo) setPartesSalvas([]); })
+      .finally(() => { if (vivo) setCarregandoPartesSalvas(false); });
+    return () => { vivo = false; };
+  }, [modoContratoAtivo]);
+
+  // LADOS DO TERRENO no modo contrato (correção 22/12/2026 —
+  // item 2): a MESMA lista editável do ContractForm — começa com
+  // os lados vindos do cadastro do lote/empreendimento e dá pra
+  // adicionar, remover, renomear e editar a medida de cada lado
+  // (um terreno triangular é só a lista com 3 lados; não há modo
+  // nem preset de formato). Trocar de empreendimento/quadra/lote
+  // (ou as medidas vindas do plano) reinicia a lista das medidas
+  // novas; editar a lista NÃO mexe nas medidas da venda.
+  const [ladosContrato, setLadosContrato] = useState<{ rotulo: string; medida: string }[]>([
+    { rotulo: "Frente", medida: "" },
+    { rotulo: "Lateral Direita", medida: "" },
+    { rotulo: "Lateral Esquerda", medida: "" },
+    { rotulo: "Fundos", medida: "" },
+  ]);
+  const ladosSigRef = useRef("");
+  useEffect(() => {
+    if (!modoContratoAtivo || !ehTerrenoUI) return;
+    const sd = saleData as any;
+    const sig = [
+      saleData.empreendimentoId, saleData.quadra, saleData.numeroLote,
+      sd.medidaFrente || "", sd.medidaFundos || "", sd.medidaLateralDir || "", sd.medidaLateralEsq || "",
+    ].join("|");
+    if (sig === ladosSigRef.current) return;
+    ladosSigRef.current = sig;
+    setLadosContrato([
+      { rotulo: "Frente", medida: sd.medidaFrente || "" },
+      { rotulo: "Lateral Direita", medida: sd.medidaLateralDir || "" },
+      { rotulo: "Lateral Esquerda", medida: sd.medidaLateralEsq || "" },
+      { rotulo: "Fundos", medida: sd.medidaFundos || "" },
+    ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    modoContratoAtivo, ehTerrenoUI,
+    saleData.empreendimentoId, saleData.quadra, saleData.numeroLote,
+    (saleData as any).medidaFrente, (saleData as any).medidaFundos,
+    (saleData as any).medidaLateralDir, (saleData as any).medidaLateralEsq,
+  ]);
+  const sugerirRotuloLadoContrato = (lados: { rotulo: string; medida: string }[]): string => {
+    const norm = (s: string) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const usados = new Set(lados.map((l) => norm(l.rotulo)));
+    if (!usados.has("frente 2")) return "Frente 2";
+    if (!usados.has("fundos 2")) return "Fundos 2";
+    let n = lados.length + 1;
+    while (usados.has(`lado ${n}`)) n++;
+    return `Lado ${n}`;
+  };
+
   // AJUSTE 22/12/2026: aplica a abertura pedida pela origem quando o
   // formulário já está montado (novo pedido com nonce novo) e consome
   // o pedido — no modo contrato, a etapa "Outra parte e Foro" já abre
@@ -19796,13 +19866,20 @@ const VendasSection = ({
       nome: nomePrincipal,
     } as Cliente;
     const outraParte = (outraParteNome || "").trim() || vendedorLogado;
+    // Parte salva escolhida no seletor (item 1): os dados dela
+    // preenchem a outra parte do contrato; o nome acompanha.
+    const parteSalvaSel = parteSalvaId
+      ? partesSalvas.find((p) => p.id === parteSalvaId)
+      : undefined;
     const prefill = buildContratoPrefillUnificado({
       tipo: tipoUnificado,
       cliente: clienteSintetico,
       comprador2: hasSecondBuyer && (ehTerreno || ehObjeto) ? (secondBuyerData as any) : null,
       dev: devSel,
       proprietarios: (appConfig as any)?.proprietarios || [],
-      outraParteNome: outraParte,
+      outraParteNome: parteSalvaSel?.nome || outraParte,
+      outraParteSalva: parteSalvaSel ? parteSalvaSel.data : null,
+      lados: ehTerreno ? ladosContrato : undefined,
       foroCidade,
       foroUf,
       quadra: saleData.quadra || "",
@@ -24078,6 +24155,100 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           </div>
         </div>
 
+        {/* LADOS DO TERRENO (correção 22/12/2026 — item 2, só MODO
+            CONTRATO de terreno): a mesma lista editável do
+            formulário de contratos — nasce com os lados do
+            cadastro do lote e dá pra adicionar, remover, renomear
+            e editar a medida de cada um (terreno triangular = a
+            lista com 3 lados; sem modo/preset de formato). No
+            modo VENDA esta seção não existe: as medidas da venda
+            vêm do cadastro, sem digitar. */}
+        {modoContratoAtivo && ehTerrenoUI && (
+          <div className="bg-surface-card p-6 sm:p-8 rounded-3xl border border-border-subtle shadow-sm">
+            <div className="flex items-center justify-between gap-3 mb-1">
+              <span className="font-display font-bold text-slate-800">
+                Dimensões e Metragens do Terreno
+              </span>
+              <button
+                type="button"
+                onClick={() => setLadosContrato((prev) => [...prev, { rotulo: sugerirRotuloLadoContrato(prev), medida: "" }])}
+                className="flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-lg transition-all cursor-pointer shrink-0"
+              >
+                <Plus size={14} />
+                Adicionar lado
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 mb-3">
+              Um terreno tem quantos lados você definir: remova um lado num terreno triangular ou adicione lados em terrenos com mais cantos. O nome do lado é livre (ex.: Frente 2).
+            </p>
+            <div className="space-y-2">
+              {ladosContrato.map((lado, idx) => (
+                <div key={idx} className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Lado {idx + 1} — nome
+                    </label>
+                    <input
+                      type="text"
+                      value={lado.rotulo}
+                      list="sugestoes-rotulo-lado-contrato"
+                      onChange={(e) => {
+                        const lados = [...ladosContrato];
+                        lados[idx] = { ...lados[idx], rotulo: e.target.value };
+                        setLadosContrato(lados);
+                      }}
+                      placeholder="Ex: Frente"
+                      className="input-field"
+                    />
+                  </div>
+                  <div className="w-28 sm:w-36">
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Medida (metros)
+                    </label>
+                    <input
+                      type="text"
+                      value={lado.medida}
+                      onChange={(e) => {
+                        const lados = [...ladosContrato];
+                        lados[idx] = { ...lados[idx], medida: e.target.value };
+                        setLadosContrato(lados);
+                      }}
+                      placeholder="12,00"
+                      className="input-field"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    title="Remover este lado"
+                    disabled={ladosContrato.length <= 1}
+                    onClick={() => setLadosContrato(ladosContrato.filter((_, i) => i !== idx))}
+                    className="flex items-center justify-center w-10 h-10 min-h-[40px] text-red-600 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <datalist id="sugestoes-rotulo-lado-contrato">
+              {["Frente", "Frente 2", "Lateral Direita", "Lateral Esquerda", "Fundos", "Fundos 2", "Lado"].map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+            <div className="mt-4 max-w-[220px]">
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                Área Total (m²)
+              </label>
+              <input
+                type="text"
+                value={(saleData as any).areaTotal || ""}
+                onChange={(e) => setSaleData({ ...saleData, areaTotal: e.target.value } as any)}
+                placeholder="360,00"
+                className="input-field"
+              />
+            </div>
+          </div>
+        )}
+
         {/* UNIFICAÇÃO — etapa "Outra parte e Foro" (default 1 do
             desenho): no modo VENDA nasce RECOLHIDA e pré-preenchida
             (outra parte = usuário logado; foro = cidade do
@@ -24130,6 +24301,49 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   <p className="text-[10px] text-slate-400 font-bold mt-1">
                     Em branco = usuário logado ({vendedorLogado || "—"}). Se o nome casar com um proprietário cadastrado, os dados dele entram no contrato.
                   </p>
+                  {/* SELETOR DE PARTES SALVAS (item 1 — só modo contrato):
+                      escolher uma parte salva preenche os dados
+                      completos dela no contrato. */}
+                  {modoContratoAtivo && (
+                    <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 bg-blue-50/60 border border-blue-100 rounded-lg p-2.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-blue-900 shrink-0">
+                        <BookUser size={14} />
+                        Vendedores salvos
+                      </div>
+                      <div className="relative flex-1 min-w-0">
+                        <select
+                          value={parteSalvaId}
+                          disabled={carregandoPartesSalvas || partesSalvas.length === 0}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            setParteSalvaId(id);
+                            const sel = partesSalvas.find((p) => p.id === id);
+                            if (sel) setOutraParteNome(sel.nome);
+                          }}
+                          className="w-full appearance-none px-3 py-2 pr-8 text-xs font-medium border border-blue-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          <option value="">
+                            {carregandoPartesSalvas
+                              ? "Carregando..."
+                              : partesSalvas.length === 0
+                                ? "Nenhum vendedor salvo ainda"
+                                : `Padrão — usuário logado (${vendedorLogado || "—"})`}
+                          </option>
+                          {partesSalvas.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.nome}{p.cpfCnpj ? ` — ${p.cpfCnpj}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-blue-400 pointer-events-none" />
+                      </div>
+                      {parteSalvaId && (
+                        <span className="text-[10px] font-bold text-blue-800">
+                          Os dados completos desta parte entram no contrato.
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="label">Cidade do foro</label>

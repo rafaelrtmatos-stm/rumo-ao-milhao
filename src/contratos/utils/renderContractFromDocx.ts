@@ -12,9 +12,18 @@ import {
   PartySignatureInfo,
 } from './signatureTagProcessor';
 import { appendAuditManifestPage } from './auditManifestPage';
-import { generateContractPdfBlob } from './contractGenerators';
+import { generateContractPdfBlob, generateContractLegalText } from './contractGenerators';
 import { processarBlocoTestemunhas } from './witnessBlockProcessor';
-import { garantirDocxSemPlaceholders, ehErroDePlaceholders } from './placeholderGuard';
+import {
+  garantirDocxSemPlaceholders,
+  garantirTextoSemPlaceholders,
+  ehErroDePlaceholders,
+} from './placeholderGuard';
+import {
+  garantirCamposObrigatorios,
+  ehErroDeCamposObrigatorios,
+} from './camposObrigatorios';
+import { Document, Packer, Paragraph, TextRun, AlignmentType } from 'docx';
 
 /**
  * Fonte única de verdade para qualquer exibição do contrato fora do
@@ -96,7 +105,96 @@ export function resolvePartySignatures(contract: ContractData) {
   };
 }
 
+/**
+ * FALLBACK DE ENTREGA (correção 22/12/2026 — auditoria item 5):
+ * quando o modelo .docx oficial não é encontrado no bucket (os 3
+ * arquivos de LOCAÇÃO retornam 404), em vez de lançar erro e não
+ * entregar documento nenhum, monta um .docx a partir do gerador
+ * de texto embutido — o mesmo texto que o PDF client-side usa e
+ * que a auditoria provou renderizar completo e correto. Se o
+ * modelo oficial existir, o caminho principal segue preferido e
+ * este fallback nunca roda. O documento gerado passa pelas
+ * MESMAS travas (obrigatórios + placeholders) antes de sair.
+ */
+export async function buildDocxFromEmbeddedText(contract: ContractData): Promise<ArrayBuffer> {
+  const legal = generateContractLegalText(contract);
+  garantirTextoSemPlaceholders([
+    legal.titulo,
+    legal.preambulo,
+    legal.foro,
+    legal.dataLocal,
+    ...legal.clausulas.map((c) => c.conteudo),
+  ]);
+
+  const paragrafoTexto = (texto: string, opts?: { bold?: boolean; center?: boolean; right?: boolean; size?: number }) =>
+    new Paragraph({
+      alignment: opts?.center
+        ? AlignmentType.CENTER
+        : opts?.right
+          ? AlignmentType.RIGHT
+          : AlignmentType.JUSTIFIED,
+      spacing: { after: 200 },
+      children: [
+        new TextRun({
+          text: texto,
+          bold: !!opts?.bold,
+          size: opts?.size ?? 24,
+          font: 'Times New Roman',
+        }),
+      ],
+    });
+
+  const filhos: Paragraph[] = [];
+  filhos.push(
+    new Paragraph({
+      alignment: AlignmentType.RIGHT,
+      spacing: { after: 200 },
+      children: [new TextRun({ text: `Ref: Contrato nº ${contract.numeroContrato}`, size: 20, font: 'Times New Roman', color: '555555' })],
+    })
+  );
+  filhos.push(paragrafoTexto((legal.titulo || '').toUpperCase(), { bold: true, center: true, size: 26 }));
+  for (const trecho of (legal.preambulo || '').split(/\n+/).filter((t) => t.trim())) {
+    filhos.push(paragrafoTexto(trecho.trim()));
+  }
+  for (const clausula of legal.clausulas) {
+    filhos.push(paragrafoTexto(`${clausula.numero} – ${clausula.titulo}`.toUpperCase(), { bold: true }));
+    for (const trecho of (clausula.conteudo || '').split(/\n+/).filter((t) => t.trim())) {
+      filhos.push(paragrafoTexto(trecho.trim()));
+    }
+  }
+  if (legal.foro) filhos.push(paragrafoTexto(legal.foro));
+  if (legal.dataLocal) filhos.push(paragrafoTexto(legal.dataLocal, { right: true, bold: true }));
+
+  // Linhas de assinatura das duas partes (sem selos digitais —
+  // no fluxo assinado, a página de manifesto de auditoria é
+  // anexada ao PDF como nos demais contratos).
+  const nomeA = contract.vendedor?.nome || '';
+  const nomeB = contract.comprador?.nome || '';
+  const linhaAssinatura = (nome: string) => [
+    new Paragraph({ spacing: { before: 600 }, children: [new TextRun({ text: '________________________________________', size: 24, font: 'Times New Roman' })] }),
+    new Paragraph({ children: [new TextRun({ text: nome, bold: true, size: 24, font: 'Times New Roman' })] }),
+  ];
+  if (nomeA) filhos.push(...linhaAssinatura(nomeA));
+  if (nomeB) filhos.push(...linhaAssinatura(nomeB));
+  filhos.push(new Paragraph({ spacing: { before: 600 }, children: [new TextRun({ text: 'TESTEMUNHAS:', bold: true, size: 24, font: 'Times New Roman' })] }));
+  filhos.push(...linhaAssinatura(contract.testemunha1?.nome || ''));
+  filhos.push(...linhaAssinatura(contract.testemunha2?.nome || ''));
+
+  const doc = new Document({ sections: [{ children: filhos }] });
+  const blob = await Packer.toBlob(doc);
+  const buffer = await blob.arrayBuffer();
+  await garantirDocxSemPlaceholders(buffer);
+  return buffer;
+}
+
 export async function buildFilledDocx(contract: ContractData): Promise<ArrayBuffer> {
+  // TRAVA DE OBRIGATÓRIOS (correção 22/12/2026 — item 8): campo
+  // obrigatório vazio bloqueia a geração nomeando o campo, em
+  // TODOS os canais que passam por aqui (prévia, PDF e Word) —
+  // antes um CPF vazio, por exemplo, saía em branco no DOCX sem
+  // ninguém perceber.
+  garantirCamposObrigatorios(contract);
+
   const isExcl = contract.tipo === 'exclusividade';
 
   const {
@@ -137,7 +235,14 @@ export async function buildFilledDocx(contract: ContractData): Promise<ArrayBuff
 
   const { sucesso, blob, erro } = await downloadTemplateWithCache(templateResolved.arquivo);
   if (!sucesso || !blob) {
-    throw new Error(erro || 'Falha ao carregar o template do contrato.');
+    // Modelo oficial não encontrado no bucket (caso conhecido da
+    // LOCAÇÃO: os 3 .docx retornam 404): cai pro gerador embutido
+    // em vez de quebrar a entrega (correção 22/12/2026 — item 5).
+    console.warn(
+      `Template ${templateResolved.arquivo} não encontrado (${erro || 'sem detalhe'}). ` +
+        'Gerando o documento pelo gerador embutido.'
+    );
+    return buildDocxFromEmbeddedText(contract);
   }
 
   let docxBuffer = await blob.arrayBuffer();
@@ -284,11 +389,12 @@ export async function renderContractDocumentPdf(contract: ContractData): Promise
       'Acionando gerador client-side jsPDF integrado...'
     );
   } catch (edgeErr) {
-    // A TRAVA de placeholders NÃO pode cair no fallback: se o documento
-    // principal foi bloqueado por campo sem preencher, gerar o PDF pelo
-    // gerador alternativo entregaria um contrato por outro caminho e a
-    // regra (nenhum contrato sai com {...} sem preencher) seria furada.
-    if (ehErroDePlaceholders(edgeErr)) {
+    // As TRAVAS (placeholders e campos obrigatórios) NÃO podem cair
+    // no fallback: se o documento principal foi bloqueado por campo
+    // sem preencher, gerar o PDF pelo gerador alternativo entregaria
+    // um contrato por outro caminho e a regra (nenhum contrato sai
+    // sem preencher o que é obrigatório) seria furada.
+    if (ehErroDePlaceholders(edgeErr) || ehErroDeCamposObrigatorios(edgeErr)) {
       throw edgeErr;
     }
     console.warn(

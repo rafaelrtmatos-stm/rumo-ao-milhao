@@ -38,7 +38,7 @@ import { CEPSearch } from './CEPSearch';
 import { GenderSelect } from './GenderSelect';
 import { EstadoCivilSelect } from './EstadoCivilSelect';
 import { NacionalidadeSelect } from './NacionalidadeSelect';
-import { convertEstadoCivilToGenero } from '../utils/civilStatus';
+import { convertEstadoCivilToGenero, derivarVarianteExclusividade } from '../utils/civilStatus';
 import { convertNacionalidadeToGenero } from '../utils/nacionalidade';
 import { SavedPartyPicker } from './SavedPartyPicker';
 import { SavedParty } from '../types/contract';
@@ -125,6 +125,17 @@ const sugerirRotuloLado = (lados: LadoTerreno[]): string => {
 };
 
 const SUGESTOES_ROTULO_LADO = ['Frente', 'Frente 2', 'Lateral Direita', 'Lateral Esquerda', 'Fundos', 'Fundos 2', 'Lado'];
+
+// Soma meses a uma data ISO (YYYY-MM-DD) — mesma regra do builder
+// da venda (vendaPrefill.addMonthsISO), pra regenerar a lista de
+// parcelas quando o 1º vencimento/nº de parcelas muda no formulário.
+const addMonthsISOForm = (baseISO: string, months: number): string => {
+  const d = baseISO ? new Date(`${baseISO}T12:00:00`) : new Date();
+  if (isNaN(d.getTime())) return '';
+  const out = new Date(d.getTime());
+  out.setMonth(out.getMonth() + months);
+  return out.toISOString().split('T')[0];
+};
 
 const emptyGoods: VehicleOrGoodsDetails = {
   tipoBem: 'carro',
@@ -319,6 +330,32 @@ export const ContractForm: React.FC<ContractFormProps> = ({
   const [clausulaReservaDominio, setClausulaReservaDominio] = useState<boolean>(
     initialData?.clausulaReservaDominio !== false
   );
+  // Forma da entrada e 1º vencimento REAIS (correção 22/12/2026 —
+  // auditoria item 1): antes o buildContractData gravava as
+  // constantes 'Transferência / PIX' e '30 dias após a assinatura'
+  // e DESCARTAVA a lista de parcelas do prefill — nenhum contrato
+  // parcelado vindo de venda saía com a forma nem com a data real.
+  // Agora são estados do formulário, nascidos do prefill/contrato
+  // salvo e editáveis na aba financeira.
+  const [formaPagamentoEntrada, setFormaPagamentoEntrada] = useState<string>(
+    initialData?.vendaParcelada?.formaPagamentoEntrada ||
+      (initialData as any)?.formaPagamentoEntrada ||
+      ''
+  );
+  const [dataPrimeiroVencimento, setDataPrimeiroVencimento] = useState<string>(
+    initialData?.vendaParcelada?.dataPrimeiroVencimento ||
+      (initialData as any)?.dataPrimeiroVencimento ||
+      ''
+  );
+  const [dataEntrada, setDataEntrada] = useState<string>(
+    initialData?.vendaParcelada?.dataEntrada || ''
+  );
+  // Lista de parcelas que veio do prefill (venda/cadastro): é
+  // preservada na íntegra quando continua batendo com o nº de
+  // parcelas e com o 1º vencimento atuais (é ela que carrega, por
+  // exemplo, a última parcela ajustada da ficha); se o usuário
+  // mexer nesses campos, a lista é regenerada no salvar.
+  const [parcelasDoPrefill] = useState(initialData?.vendaParcelada?.parcelas || null);
 
   // Exclusividade
   const [finalidadeExclusividade, setFinalidadeExclusividade] = useState<'venda' | 'locacao' | 'ambos'>(
@@ -752,6 +789,25 @@ export const ContractForm: React.FC<ContractFormProps> = ({
       }
     }
 
+    if (tipo === 'venda_parcelada') {
+      // D7 (correção 22/12/2026 — auditoria): parcelado NÃO salva
+      // com entrada/parcelas zeradas. Era esse buraco que fazia o
+      // gerador inventar "1 parcela de R$ X" no documento final.
+      if (!valorEntrada || valorEntrada <= 0) {
+        missing.push({ label: 'Valor da Entrada', tab: 'financeiro' });
+      }
+      req(formaPagamentoEntrada, 'Forma de Pagamento da Entrada', 'financeiro');
+      if (!numeroParcelas || numeroParcelas < 1) {
+        missing.push({ label: 'Quantidade de Parcelas', tab: 'financeiro' });
+      }
+      if (!valorParcela || valorParcela <= 0) {
+        missing.push({ label: 'Valor da Parcela', tab: 'financeiro' });
+      }
+      if (!/^\d{4}-\d{2}-\d{2}/.test(dataPrimeiroVencimento || '')) {
+        missing.push({ label: 'Data do Primeiro Vencimento', tab: 'financeiro' });
+      }
+    }
+
     req(cidadeForo, 'Cidade do Foro', 'foro');
     req(ufForo, 'UF do Foro', 'foro');
     req(cidadeAssinatura, 'Cidade da Assinatura', 'foro');
@@ -773,6 +829,34 @@ export const ContractForm: React.FC<ContractFormProps> = ({
   // aqui no JSX pra montar as mesmas chaves passadas pro errCls().
   const vLabelUI = tipo === 'exclusividade' ? 'Contratante' : tipo === 'locacao' ? 'Locador' : 'Vendedor';
   const cLabelUI = tipo === 'exclusividade' ? 'Contratado' : tipo === 'locacao' ? 'Locatário' : 'Comprador';
+
+  // Lista de parcelas que vai SALVA no contrato (correção
+  // 22/12/2026 — auditoria item 1): a do prefill é preservada
+  // quando continua coerente (mesmo nº de parcelas e mesmo 1º
+  // vencimento) — é ela que guarda ajustes como a última parcela
+  // absorvendo a diferença da ficha. Mexeu no nº de parcelas ou
+  // no 1º vencimento, a lista é regenerada mês a mês da data real.
+  const montarParcelasParaSalvar = () => {
+    if (tipo !== 'venda_parcelada' || numeroParcelas < 1) return undefined;
+    const primeira = (dataPrimeiroVencimento || '').split('T')[0];
+    const primeiraEhISO = /^\d{4}-\d{2}-\d{2}$/.test(primeira);
+    if (
+      parcelasDoPrefill &&
+      parcelasDoPrefill.length === numeroParcelas &&
+      primeiraEhISO &&
+      (parcelasDoPrefill[0]?.dataVencimento || '').split('T')[0] === primeira
+    ) {
+      return parcelasDoPrefill;
+    }
+    if (primeiraEhISO) {
+      return Array.from({ length: numeroParcelas }, (_, i) => ({
+        numero: i + 1,
+        valor: valorParcela,
+        dataVencimento: addMonthsISOForm(primeira, i),
+      }));
+    }
+    return parcelasDoPrefill || undefined;
+  };
 
   const buildContractData = (): ContractData => ({
     id: contractId,
@@ -808,16 +892,20 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     } : undefined,
     vendaParcelada: tipo === 'venda_parcelada' ? {
       valorEntrada,
-      formaPagamentoEntrada: 'Transferência / PIX',
-      dataEntrada: `${diaAssinatura}/${mesExtensoAssinatura}/${anoAssinatura}`,
+      // Dados REAIS do formulário/prefill (correção 22/12/2026):
+      // nada de constante 'Transferência / PIX' nem '30 dias após
+      // a assinatura' — e a lista de parcelas datadas vai junto.
+      formaPagamentoEntrada,
+      dataEntrada: dataEntrada || `${diaAssinatura}/${mesExtensoAssinatura}/${anoAssinatura}`,
       numeroParcelas,
       valorParcela,
       periodicidade: 'Mensal',
-      dataPrimeiroVencimento: '30 dias após a assinatura',
+      dataPrimeiroVencimento,
       formaPagamentoParcelas: formaPagamentoParcelas as any,
       multaAtrasoPercentual: 2,
       jurosMoraMensalPercentual: 1,
       clausulaReservaDominio,
+      parcelas: montarParcelasParaSalvar(),
     } : undefined,
     exclusividade: tipo === 'exclusividade' ? {
       tipoExclusividade: finalidadeExclusividade === 'locacao' ? 'Locação de Imóvel' : finalidadeExclusividade === 'ambos' ? 'Venda e Locação' : 'Venda de Imóvel',
@@ -869,6 +957,13 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     } : undefined,
     clausulasExtras,
     assinaturas: initialData?.assinaturas || [],
+    // Variante da exclusividade (correção 22/12/2026 — item 6):
+    // derivada do estado civil do CONTRATANTE (vendedor neste
+    // formulário) a cada salvamento; nos demais tipos, preserva
+    // o que já estava salvo.
+    varianteExclusividade: tipo === 'exclusividade'
+      ? derivarVarianteExclusividade(vendedor.estadoCivil)
+      : initialData?.varianteExclusividade,
     modalidadeAssinatura: initialData?.modalidadeAssinatura,
     testemunha1: initialData?.testemunha1,
     testemunha2: initialData?.testemunha2,
@@ -932,6 +1027,13 @@ export const ContractForm: React.FC<ContractFormProps> = ({
     condicoesPagamento,
     valorTotal,
     valorTotalExtenso,
+    valorEntrada,
+    numeroParcelas,
+    valorParcela,
+    formaPagamentoEntrada,
+    dataPrimeiroVencimento,
+    formaPagamentoVista,
+    detalhesPagamentoMesclado,
     dadosBancariosRecebedor,
     dataInicioExcl,
     cidadeForo,
@@ -3033,6 +3135,41 @@ export const ContractForm: React.FC<ContractFormProps> = ({
                         <option value="Transferência">Transferência Bancária</option>
                         <option value="Promissórias">Notas Promissórias</option>
                       </select>
+                    </div>
+
+                    {/* Forma da entrada e 1º vencimento REAIS (correção
+                        22/12/2026): eram constantes no salvamento —
+                        agora são campos do formulário, nascidos do
+                        prefill da venda e editáveis aqui. */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">Forma de Pagamento da Entrada</label>
+                        <input
+                          type="text"
+                          value={formaPagamentoEntrada}
+                          onChange={(e) => setFormaPagamentoEntrada(e.target.value)}
+                          list="sugestoes-forma-entrada"
+                          placeholder="Ex: PIX, Transferência, Dinheiro"
+                          className={`w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-yellow-400 ${errCls('Forma de Pagamento da Entrada')}`}
+                        />
+                        <datalist id="sugestoes-forma-entrada">
+                          <option value="PIX" />
+                          <option value="Transferência" />
+                          <option value="Dinheiro" />
+                          <option value="Cheque" />
+                          <option value="Cartão" />
+                          <option value="Boleto" />
+                        </datalist>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">Data do Primeiro Vencimento</label>
+                        <input
+                          type="date"
+                          value={/^\d{4}-\d{2}-\d{2}/.test(dataPrimeiroVencimento || '') ? dataPrimeiroVencimento.split('T')[0] : ''}
+                          onChange={(e) => setDataPrimeiroVencimento(e.target.value)}
+                          className={`w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-yellow-400 ${errCls('Data do Primeiro Vencimento')}`}
+                        />
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-2 pt-2">

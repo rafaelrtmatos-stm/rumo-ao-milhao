@@ -40,6 +40,26 @@ export function getEstadoCivilOptions(genero: string): CivilStatusOption[] {
 }
 
 /**
+ * Variante do contrato de EXCLUSIVIDADE derivada do estado civil
+ * do CONTRATANTE (correção 22/12/2026): casado(a) ou em união
+ * estável → 'normal' (a variante COM cônjuge); qualquer outro
+ * estado (ou vazio) → 'sem_conjuge'. Antes esta variante nunca
+ * era preenchida em caminho nenhum e todo documento de
+ * exclusividade saía no padrão 'sem_conjuge', mesmo pra
+ * contratante casado.
+ */
+export function derivarVarianteExclusividade(
+  estadoCivil?: string | null
+): 'normal' | 'sem_conjuge' {
+  const t = (estadoCivil || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (t.includes('casad') || t.includes('uniao estavel')) return 'normal';
+  return 'sem_conjuge';
+}
+
+/**
  * Dado um valor de estado civil já preenchido (possivelmente na forma errada de gênero,
  * ou neutra "solteiro(a)"), converte para a forma correspondente ao novo gênero.
  * Se o valor não corresponder a nenhuma raiz conhecida, retorna o valor original.

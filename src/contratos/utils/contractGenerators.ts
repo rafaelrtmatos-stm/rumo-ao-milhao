@@ -11,6 +11,7 @@ import {
 } from '../types/contract';
 import { numeroPorExtensoReais, numeroPorExtensoInteiro, percentualPorExtenso } from './numberToWords';
 import { garantirTextoSemPlaceholders } from './placeholderGuard';
+import { garantirCamposObrigatorios } from './camposObrigatorios';
 import jsPDF from 'jspdf';
 import { drawDigitalSignatureStamp, STAMP_HEIGHT } from './pdfSignatureStamp';
 import { buildDocFileName, buildPdfFileName } from './pdfFileName';
@@ -1793,6 +1794,8 @@ function travarSeSobrarPlaceholder(legal: ReturnType<typeof generateContractLega
 
 // Exportação para DOC (.doc) compatível com Word e Google Docs
 export function exportToDoc(contract: ContractData): void {
+  // Trava de obrigatórios na geração (correção 22/12/2026 — item 8)
+  garantirCamposObrigatorios(contract);
   const legal = generateContractLegalText(contract);
   travarSeSobrarPlaceholder(legal);
   const tags = legal.tagsMapping as unknown as Record<string, string>;
@@ -1939,6 +1942,8 @@ function buildValidationUrl(numeroContrato: string, signatureId: string): string
 
 // Gerador de PDF em formato Blob via jsPDF
 export async function generateContractPdfBlob(contract: ContractData): Promise<Blob> {
+  // Trava de obrigatórios na geração (correção 22/12/2026 — item 8)
+  garantirCamposObrigatorios(contract);
   const legal = generateContractLegalText(contract);
   travarSeSobrarPlaceholder(legal);
   const tags = legal.tagsMapping;
