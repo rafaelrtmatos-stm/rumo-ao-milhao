@@ -126,11 +126,16 @@ function extractLocallyFromText(rawText: string) {
 
 // Prepara o arquivo pra envio à leitura (IA). Foto de celular sai com
 // 3–6 MB e o base64 infla ~33%: sem reduzir, o corpo passava do limite da
-// Vercel (4,5 MB) e a leitura morria antes de chegar no servidor. Foto
-// grande é reduzida pro lado maior de 1600px em JPEG 0,85 — documento
-// continua legível e o envio fica bem abaixo do limite. Se qualquer passo
-// falhar (ou a redução não valer a pena), vai o arquivo original. Arquivo
-// que não é imagem (ex.: PDF) vai como está.
+// Vercel (4,5 MB) e a leitura morria antes de chegar no servidor — e foto
+// pesada também deixa a leitura lenta até estourar o tempo da função.
+// MECANISMO (22/12/2026): TODA imagem de documento é encolhida no
+// aparelho antes do envio — lado maior de no máximo 1600px e recompressão
+// JPEG 0,8 (texto de documento segue legível; upload e leitura ficam
+// muito mais rápidos). Imagem já pequena E leve (print nítido) vai como
+// está. Se qualquer passo falhar (ou a redução não valer a pena), vai o
+// arquivo original. Arquivo que não é imagem (ex.: PDF) vai como está.
+// Vale pros dois caminhos de leitura: Cadastro por Conversa e Cadastro
+// Colado — os dois chamam extractFromFiles, que passa por aqui.
 async function arquivoParaBase64(file: File): Promise<{ base64: string; mimeType: string }> {
   const lerComoBase64 = (blob: Blob, mimeType: string) =>
     new Promise<{ base64: string; mimeType: string }>((resolve) => {
@@ -142,11 +147,11 @@ async function arquivoParaBase64(file: File): Promise<{ base64: string; mimeType
   try {
     const bmp = await createImageBitmap(file);
     const maior = Math.max(bmp.width, bmp.height);
-    if (maior <= 1600) {
+    if (maior <= 1600 && file.size <= 900 * 1024) {
       bmp.close?.();
       return lerComoBase64(file, file.type);
     }
-    const escala = 1600 / maior;
+    const escala = maior > 1600 ? 1600 / maior : 1;
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(bmp.width * escala);
     canvas.height = Math.round(bmp.height * escala);
@@ -157,7 +162,7 @@ async function arquivoParaBase64(file: File): Promise<{ base64: string; mimeType
     }
     ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
     bmp.close?.();
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
     if (!blob || blob.size >= file.size) return lerComoBase64(file, file.type);
     return lerComoBase64(blob, 'image/jpeg');
   } catch {

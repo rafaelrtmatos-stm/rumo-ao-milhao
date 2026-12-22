@@ -12,6 +12,16 @@
 // escolhido, não é exigido do usuário. A regra dispara pelo
 // FORMATO DOS DADOS (≥2 planos com totais distintos nas
 // condições cadastradas), nunca por nome de empreendimento.
+//
+// CORREÇÃO 22/12/2026 (defeito ao vivo, print das 13:19): nos
+// registros reais do Mararu Ville, Mararu Ville 2 e Bela Vista
+// do Mararu, `precosRegras` são regras de PINTURA por cor (com
+// campo `cor` e script = lista de lotes), NÃO planos — e as
+// duas regras têm parcelas=180. A extração as colapsava num
+// "plano" só e a resolução nunca caía pras tabelas: a conversa
+// exigia o valor total. Agora: regra com `cor` fica fora da
+// extração, e conjunto do registro que não dispara a regra
+// cede lugar à tabela conhecida do empreendimento.
 // ============================================================
 
 export interface PlanoEmpreendimento {
@@ -146,6 +156,15 @@ export function extrairPlanosDoRegistro(dev: any): PlanoCondicao[] {
   const regras: any[] = Array.isArray(dev.precosRegras) ? dev.precosRegras : [];
   for (const r of regras) {
     if (!r) continue;
+    // Regra de PINTURA do mapa NÃO é plano de pagamento: a regra
+    // com campo `cor` é o preço por cor/faixa do lote (o script
+    // dela é a LISTA DE LOTES daquela cor). Tratá-la como plano
+    // colapsava as faixas num "plano" só — as duas regras do
+    // Mararu/Bela Vista têm parcelas=180, então a extração
+    // devolvia um único plano (180 → valor da 1ª regra) e a
+    // conversa exigia o valor total (defeito ao vivo de
+    // 22/12/2026 13:19, print do Rafael no Mararu Ville 2).
+    if (r.cor != null && String(r.cor).trim() !== '') continue;
     const script = String(r.script || '');
     const doScript = (re: RegExp) => script.match(re)?.[1];
     add(
@@ -191,21 +210,32 @@ export function extrairPlanosDoRegistro(dev: any): PlanoCondicao[] {
   return [...out.values()].sort((a, b) => a.parcelas - b.parcelas);
 }
 
-// Todos os planos conhecidos do empreendimento: primeiro os
-// do registro cadastrado; se o registro não trouxer planos,
-// cai pras tabelas que o app já usa (TABELAS_EMPREENDIMENTOS,
-// resolvidas pelo nome cadastrado — mecanismo existente).
+// Todos os planos conhecidos do empreendimento. Quem manda:
+// 1) o REGISTRO, quando os planos extraídos dele formam o
+//    conjunto que dispara a regra (≥2 planos, totais distintos)
+//    — plano estruturado cadastrado é a fonte mais fiel;
+// 2) a TABELA do app (TABELAS_EMPREENDIMENTOS, resolvida pelo
+//    nome cadastrado — mecanismo existente), quando o registro
+//    não traz planos OU traz um conjunto que NÃO dispara a
+//    regra (ex.: um plano só, resíduo de regra de preço por
+//    faixa). Antes, qualquer plano extraído — mesmo um só —
+//    impedia a queda pra tabela e a regra nunca disparava
+//    (defeito de 22/12/2026 no Mararu/Bela Vista);
+// 3) o que o registro trouxe (plano único segue plano único:
+//    a conversa continua exigindo o valor total, como sempre).
 export function resolverPlanosEmpreendimento(dev: any): PlanoCondicao[] {
   const doRegistro = extrairPlanosDoRegistro(dev);
-  if (doRegistro.length > 0) return doRegistro;
+  if (temPlanosMultiplosComTotaisDistintos(doRegistro)) return doRegistro;
   const tab = dev?.nome ? getTabelaPlanosEmpreendimento(dev.nome) : null;
-  if (!tab) return [];
-  return tab.planosLista.map((p) => ({
-    parcelas: p.meses,
-    total: p.total,
-    entrada: p.entrada,
-    valorParcela: p.valorParcela,
-  }));
+  if (tab) {
+    return tab.planosLista.map((p) => ({
+      parcelas: p.meses,
+      total: p.total,
+      entrada: p.entrada,
+      valorParcela: p.valorParcela,
+    }));
+  }
+  return doRegistro;
 }
 
 // A regra do reajuste dispara SÓ pelo formato: 2+ planos com
@@ -223,4 +253,33 @@ export function planoPorNumeroParcelas(
   const n = Math.round(numDe(numeroParcelas));
   if (!(n > 0)) return null;
   return planos.find((p) => p.parcelas === n) || null;
+}
+
+// SEGUNDA VIA DE RECONHECIMENTO (refino do Rafael, 22/12/2026
+// 13:43): sem o nº de parcelas, o plano também é identificado
+// pelo VALOR DA PARCELA — casamento em centavos com tolerância
+// (padrão ±R$ 0,05, pra absorver arredondamento de ficha).
+// Um casamento só → esse plano. Dois ou mais planos com o
+// MESMO valor de parcela → ambíguo: quem chama NÃO chuta —
+// pergunta o nº de parcelas. Nenhum → sem correspondência.
+export interface PlanoPorValorParcela {
+  plano: PlanoCondicao | null;
+  ambiguo: boolean;
+  candidatos: PlanoCondicao[];
+}
+
+export function planoPorValorParcela(
+  planos: PlanoCondicao[],
+  valorParcela: any,
+  toleranciaCentavos = 5
+): PlanoPorValorParcela {
+  const alvo = Math.round(numDe(valorParcela) * 100);
+  if (!(alvo > 0)) return { plano: null, ambiguo: false, candidatos: [] };
+  const candidatos = (planos || []).filter(
+    (p) => Math.abs(Math.round(p.valorParcela * 100) - alvo) <= toleranciaCentavos
+  );
+  if (candidatos.length === 1) {
+    return { plano: candidatos[0], ambiguo: false, candidatos };
+  }
+  return { plano: null, ambiguo: candidatos.length > 1, candidatos };
 }

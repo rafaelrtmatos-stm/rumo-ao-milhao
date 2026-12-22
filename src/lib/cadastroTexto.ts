@@ -117,6 +117,12 @@ export function parseFicha(text: string): Record<string, any> {
     else if (key === "QUADRA") { result.quadra = val; }
     else if (key === "EMPREENDIMENTO") { result.empreendimento = val; }
     else if (["VALOR TOTAL", "VALOR"].includes(key)) { result.valorTotal = cleanCurrency(val); }
+    else if (["VALOR DA PARCELA", "VALOR PARCELA", "PARCELA"].includes(key)) {
+      // Linha solta do valor da parcela (refino 22/12/2026): é a
+      // SEGUNDA VIA de reconhecer o plano — sem o nº de parcelas,
+      // o sistema identifica o plano por este valor.
+      result.valorParcela = cleanCurrency(val);
+    }
     else if (key === "ENTRADA") { result.entrada = cleanCurrency(val); }
     else if (["PARCELAS", "QUANTIDADE DE PARCELAS"].includes(key)) {
       // CORREÇÃO 22/12/2026: o padrão "Nx de V" exige o separador

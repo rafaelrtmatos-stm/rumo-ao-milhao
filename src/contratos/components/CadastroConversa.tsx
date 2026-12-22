@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Paperclip,
+  ClipboardPaste,
   Camera,
   Image as ImageIcon,
   Mic,
@@ -20,6 +21,7 @@ import {
 import { fetchAddressByCEP, fetchAddressByStreet } from '../utils/validators';
 import {
   planoPorNumeroParcelas,
+  planoPorValorParcela,
   resolverPlanosEmpreendimento,
   temPlanosMultiplosComTotaisDistintos,
 } from '../utils/planosEmpreendimento';
@@ -418,7 +420,44 @@ export function derivarDoPlano(
   const planos = resolverPlanosEmpreendimento(dev as any);
   if (!temPlanosMultiplosComTotaisDistintos(planos)) return { dados: d, nota: null };
   const n = Number(d.numeroParcelas) || 0;
-  if (n <= 0) return { dados: d, nota: null };
+  if (n <= 0) {
+    // SEGUNDA VIA (refino do Rafael, 22/12/2026 13:43): sem o nº
+    // de parcelas, mas COM o valor da parcela, o plano é
+    // identificado pelo valor (tolerância de centavos) e o nº +
+    // o total vêm dele. Valor em mais de um plano → ambíguo:
+    // NÃO deriva e a nota pede o nº — nunca chuta. Total
+    // digitado diferente do plano identificado manda (não mexe).
+    const vp = Number(d.valorParcela) || 0;
+    if (vp > 0) {
+      const porValor = planoPorValorParcela(planos, vp);
+      if (porValor.plano) {
+        const plano = porValor.plano;
+        const totalAtual = Number(d.valorTotal) || 0;
+        if (totalAtual > 0 && totalAtual !== plano.total) {
+          return { dados: d, nota: null };
+        }
+        return {
+          dados: {
+            ...d,
+            numeroParcelas: plano.parcelas,
+            valorTotal: plano.total,
+            valorParcela: plano.valorParcela,
+            __planoCadastrado: true,
+            __parcelaDoPlano: true,
+          },
+          nota: `Pelo valor da parcela (**${fmtValor(plano.valorParcela)}**), identifiquei o plano de **${plano.parcelas} parcelas** desse empreendimento: valor total **${fmtValor(plano.total)}** (é o total do plano, já com o reajuste dele). ✔`,
+        };
+      }
+      if (porValor.ambiguo) {
+        const lista = porValor.candidatos.map((p) => `${p.parcelas} parcelas`).join(' e ');
+        return {
+          dados: d,
+          nota: `O valor da parcela (**${fmtValor(vp)}**) aparece em mais de um plano desse empreendimento (${lista}) — me confirma o nº de parcelas pra eu pegar o total certo.`,
+        };
+      }
+    }
+    return { dados: d, nota: null };
+  }
   const plano = planoPorNumeroParcelas(planos, n);
   if (!plano) return { dados: d, nota: null };
   const totalAtual = Number(d.valorTotal) || 0;
@@ -596,6 +635,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   // o sistema pergunta em vez de chutar; a resposta dele com
   // o nome do campo resolve usando este valor guardado).
   const valorPendenteRef = useRef<{ valor: number; valorTexto: string; campos: string[] } | null>(null);
+  // Botão COLAR (pedido do Rafael, 22/12 13:38): no iPhone o
+  // toque longo no campo web falha pra colar — o botão lê a
+  // área de transferência com um toque. Se o navegador negar
+  // a leitura, aparece esta dica temporária sobre a barra e o
+  // campo ganha foco pro toque longo.
+  const [dicaColar, setDicaColar] = useState<string | null>(null);
+  const dicaColarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Folha inferior da câmera: "Tirar foto" × "Escolher da
   // galeria" (o input com capture força só a câmera e a
   // galeria nunca aparecia — defeito achado por ele no iPhone).
@@ -901,7 +947,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         const planosDev = resolverPlanosEmpreendimento(match as any);
         if (temPlanosMultiplosComTotaisDistintos(planosDev)) {
           partes.push(
-            `Nesse empreendimento o **valor total sai do plano**: me diz o nº de parcelas (${planosDev.map((p) => p.parcelas).join(', ')}) que eu pego o total do plano cadastrado.`
+            `Nesse empreendimento o **valor total sai do plano**: me diz o nº de parcelas (${planosDev.map((p) => p.parcelas).join(', ')}) ou o **valor da parcela** que eu identifico o plano e pego o total cadastrado.`
           );
         }
       }
@@ -916,6 +962,32 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       });
     }
     setMsgs((prev) => [...prev, ...novas]);
+  };
+
+  // Botão COLAR da barra: um toque lê o texto da área de
+  // transferência e o processa como envio de texto — o MESMO
+  // caminho do colar manual + enviar de hoje (a ficha colada
+  // entra como mensagem dele e o sistema responde o que
+  // falta). Negou a leitura (permissão/contexto do navegador)
+  // ou área vazia → dica temporária + foco no campo, sem travar.
+  const colarDaAreaDeTransferencia = async () => {
+    const mostrarDica = (texto: string) => {
+      setDicaColar(texto);
+      if (dicaColarTimerRef.current) clearTimeout(dicaColarTimerRef.current);
+      dicaColarTimerRef.current = setTimeout(() => setDicaColar(null), 5000);
+      textareaRef.current?.focus();
+    };
+    try {
+      const texto = await navigator.clipboard.readText();
+      if (texto && texto.trim()) {
+        setDicaColar(null);
+        enviarTexto(texto);
+        return;
+      }
+      mostrarDica('A área de transferência está vazia: copie a ficha e toque em Colar de novo.');
+    } catch {
+      mostrarDica('Não consegui ler a área de transferência. Toque e segure no campo de texto e escolha Colar.');
+    }
   };
 
   const enviarTexto = (textoBruto?: string) => {
@@ -1411,6 +1483,16 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         )}
       </div>
 
+      {/* Dica do botão Colar (leitura negada/vazia): faixa
+          temporária sobre a barra, some sozinha em 5s. */}
+      {dicaColar && (
+        <div className="px-2 pt-2 shrink-0" style={{ backgroundColor: '#f0f0f0' }}>
+          <div className="bg-[#fdf3c6] text-[#54656f] text-[12.5px] px-3 py-2 rounded-lg shadow-sm">
+            {dicaColar}
+          </div>
+        </div>
+      )}
+
       {/* Barra de digitação (igual à do WhatsApp) */}
       <div
         className="px-2 pt-2 flex items-end gap-2 shrink-0"
@@ -1430,6 +1512,16 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
             className="flex-1 resize-none outline-none text-[15px] max-h-28 py-1.5 bg-transparent text-[#111] placeholder:text-[#667781] min-w-0"
             aria-label="Digite ou cole os dados do cadastro"
           />
+          <button
+            type="button"
+            onClick={colarDaAreaDeTransferencia}
+            disabled={!!processando || gravando || digitando}
+            aria-label="Colar da área de transferência"
+            className="flex items-center gap-1 pl-1.5 pr-2 py-1.5 rounded-full text-[12.5px] font-medium text-[#54656f] hover:text-[#075e54] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            <ClipboardPaste className="w-[20px] h-[20px]" />
+            Colar
+          </button>
           <button
             type="button"
             onClick={() => galeriaRef.current?.click()}

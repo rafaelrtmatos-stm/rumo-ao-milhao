@@ -258,7 +258,9 @@ function groqFormatoAudio(contentType: string): { ext: string; mime: string } {
   const mime = String(contentType || "").split(";")[0].trim().toLowerCase();
   if (/(ogg|opus|ogx)/.test(mime)) return { ext: "ogg", mime: "audio/ogg" };
   if (/(mpeg|mp3|mpga)/.test(mime)) return { ext: "mp3", mime: "audio/mpeg" };
-  if (/(mp4|m4a|aac)/.test(mime)) return { ext: "m4a", mime: "audio/mp4" };
+  // Família MP4: extensão VERDADEIRA do contêiner do iPhone —
+  // "mp4", não "m4a" (correção 22/12/2026; ver transcreverAudioGroq).
+  if (/(mp4|m4a|aac)/.test(mime)) return { ext: "mp4", mime: "audio/mp4" };
   if (/(wav|wave)/.test(mime)) return { ext: "wav", mime: "audio/wav" };
   if (/webm/.test(mime)) return { ext: "webm", mime: "audio/webm" };
   if (/flac/.test(mime)) return { ext: "flac", mime: "audio/flac" };
@@ -301,30 +303,43 @@ async function transcreverAudioGroq(buffer: Buffer, contentType: string): Promis
   }
 
   const { ext, mime } = groqFormatoAudio(contentType);
-  const form = new FormData();
-  form.append("file", new Blob([new Uint8Array(buffer)], { type: mime }), `audio.${ext}`);
-  form.append("model", GROQ_TRANSCRICAO_MODELO);
-  // Fixar "pt" melhora precisão/velocidade e garante a transcrição em português.
-  form.append("language", "pt");
-  form.append("response_format", "verbose_json");
-  form.append("temperature", "0");
+  const tentar = async (extEnvio: string): Promise<Response> => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(buffer)], { type: mime }), `audio.${extEnvio}`);
+    form.append("model", GROQ_TRANSCRICAO_MODELO);
+    // Fixar "pt" melhora precisão/velocidade e garante a transcrição em português.
+    form.append("language", "pt");
+    form.append("response_format", "verbose_json");
+    form.append("temperature", "0");
+    try {
+      return await fetch(GROQ_TRANSCRICAO_URL, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` }, // sem Content-Type: o fetch monta o multipart com o boundary
+        body: form,
+        signal: AbortSignal.timeout(GROQ_TRANSCRICAO_TIMEOUT_MS),
+      });
+    } catch (err: any) {
+      const timeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+      console.error(`[transcricao][groq] ${timeout ? `timeout (${GROQ_TRANSCRICAO_TIMEOUT_MS / 1000}s)` : "falha de rede"}:`, err?.message || err);
+      throw new ErroTranscricao(timeout ? 504 : 502, timeout ? "O serviço de transcrição demorou demais para responder." : "Não foi possível falar com o serviço de transcrição.", true);
+    }
+  };
 
-  let resp: Response;
-  try {
-    resp = await fetch(GROQ_TRANSCRICAO_URL, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` }, // sem Content-Type: o fetch monta o multipart com o boundary
-      body: form,
-      signal: AbortSignal.timeout(GROQ_TRANSCRICAO_TIMEOUT_MS),
-    });
-  } catch (err: any) {
-    const timeout = err?.name === "TimeoutError" || err?.name === "AbortError";
-    console.error(`[transcricao][groq] ${timeout ? `timeout (${GROQ_TRANSCRICAO_TIMEOUT_MS / 1000}s)` : "falha de rede"}:`, err?.message || err);
-    throw new ErroTranscricao(timeout ? 504 : 502, timeout ? "O serviço de transcrição demorou demais para responder." : "Não foi possível falar com o serviço de transcrição.", true);
-  }
-
+  let resp = await tentar(ext);
   if (!resp.ok) {
-    throw groqErroTranscricao(resp.status, await resp.text().catch(() => ""));
+    const erro = groqErroTranscricao(resp.status, await resp.text().catch(() => ""));
+    // Formato recusado na família MP4 (o caso do iPhone): tenta a
+    // extensão irmã (mp4 ↔ m4a) UMA vez antes de devolver o 422.
+    if (erro.status === 422 && (ext === "mp4" || ext === "m4a")) {
+      const alternativa = ext === "mp4" ? "m4a" : "mp4";
+      console.error(`[transcricao][groq] formato recusado como .${ext} — tentando .${alternativa}`);
+      resp = await tentar(alternativa);
+      if (!resp.ok) {
+        throw groqErroTranscricao(resp.status, await resp.text().catch(() => ""));
+      }
+    } else {
+      throw erro;
+    }
   }
 
   let json: any;

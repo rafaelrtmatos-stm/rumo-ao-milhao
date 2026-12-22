@@ -27,6 +27,7 @@ import {
 import { derivarVarianteExclusividade } from "./civilStatus";
 import {
   planoPorNumeroParcelas,
+  planoPorValorParcela,
   resolverPlanosEmpreendimento,
   temPlanosMultiplosComTotaisDistintos,
 } from "./planosEmpreendimento";
@@ -466,19 +467,30 @@ export function buildContratoPrefillFromCadastro(
     if (match) vendedorNome = match.nome || vendedorLimpo;
   }
 
-  const numeroParcelas = Number(parsed.numeroParcelas) || 0;
+  let numeroParcelas = Number(parsed.numeroParcelas) || 0;
   // REAJUSTE PELO PLANO (22/12/2026): mesmo gargalo do Cadastro
   // por Conversa — empreendimento com vários planos cadastrados
   // de totais diferentes NÃO exige valor total na ficha: o nº de
   // parcelas identifica o plano e o total/parcela vêm dele.
   // Dispara pelo formato dos dados, nunca por nome.
+  // SEGUNDA VIA (refino 22/12/2026 13:43): sem o nº, o VALOR da
+  // parcela também identifica o plano (tolerância de centavos);
+  // valor ambíguo (em 2+ planos) NÃO chuta — o formulário abre
+  // sem nº/total pra conferência manual.
   let valorTotal = Number(parsed.valorTotal) || 0;
   const valorEntrada = Number(parsed.entrada) || 0;
   let valorParcela = Number(parsed.valorParcela) || 0;
-  if (dev && numeroParcelas > 0 && !(valorTotal > 0)) {
+  if (dev && !(valorTotal > 0) && (numeroParcelas > 0 || valorParcela > 0)) {
     const planos = resolverPlanosEmpreendimento(dev);
     if (temPlanosMultiplosComTotaisDistintos(planos)) {
-      const plano = planoPorNumeroParcelas(planos, numeroParcelas);
+      let plano = numeroParcelas > 0 ? planoPorNumeroParcelas(planos, numeroParcelas) : null;
+      if (!plano && numeroParcelas <= 0 && valorParcela > 0) {
+        const porValor = planoPorValorParcela(planos, valorParcela);
+        if (porValor.plano) {
+          plano = porValor.plano;
+          numeroParcelas = plano.parcelas;
+        }
+      }
       if (plano) {
         valorTotal = plano.total;
         if (!(valorParcela > 0) && plano.valorParcela > 0) {

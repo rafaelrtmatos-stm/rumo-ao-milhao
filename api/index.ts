@@ -173,6 +173,27 @@ const GEMINI_MODELOS: string[] = Array.from(
   )
 );
 
+// Fila da EXTRAÇÃO DE DOCUMENTOS (rota extract-files, a leitura de
+// foto/documento do Cadastro por Conversa e do Cadastro Colado): o
+// modelo LEVE (classe Lite) tenta PRIMEIRO — leitura de documento é
+// tarefa rápida e o Lite responde em poucos segundos; os Flash
+// completos ficam de reserva, na ordem da fila geral.
+const GEMINI_MODELOS_EXTRACAO: string[] = Array.from(
+  new Set(["gemini-flash-lite-latest", ...GEMINI_MODELOS].filter(Boolean) as string[])
+);
+
+// MECANISMO ANTI-TRAVAMENTO (22/12/2026): teto POR TENTATIVA de 9s —
+// nenhum modelo segura a função (o limite total na Vercel é 30s,
+// vercel.json). Estourou o teto, respondeu 503/429/5xx ou caiu a
+// rede → cai pro PRÓXIMO modelo da fila. Em 503, UMA nova tentativa
+// rápida no mesmo modelo antes de desistir dele. Antes: sem teto
+// (um modelo lento estourava os 30s da função = 504 pro cliente) e
+// qualquer erro que não fosse 404 devolvia 502 NA HORA, sem tentar
+// o resto da fila (foi assim no 503 "high demand" das 00:39 e na
+// falha das 13:39 — a mensagem ao cliente era a mesma).
+const GEMINI_TENTATIVA_TIMEOUT_MS = 9000;
+const GEMINI_RETRY_503_MS = 600;
+
 function geminiUrl(modelo: string): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${GEMINI_KEY}`;
 }
@@ -184,48 +205,60 @@ function geminiUrl(modelo: string): string {
 // Cadastro por Conversa. Aqui: registra o detalhe no log do servidor e
 // devolve 502 com mensagem clara. Retorna o JSON da resposta, ou null
 // quando já respondeu o erro.
-async function chamarGemini(body: any, rota: string, res: any): Promise<any | null> {
+async function chamarGemini(body: any, rota: string, res: any, modelos: string[] = GEMINI_MODELOS): Promise<any | null> {
   if (!GEMINI_KEY) {
     console.error(`[gemini] ${rota}: nenhuma chave configurada (GEMINI_API_KEY/GOOGLE_API_KEY ausentes no ambiente)`);
     res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
     return null;
   }
-  for (let i = 0; i < GEMINI_MODELOS.length; i++) {
-    const modelo = GEMINI_MODELOS[i];
-    let response: Response;
-    try {
-      response = await fetch(geminiUrl(modelo), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    } catch (e: any) {
-      console.error(`[gemini] ${rota}: falha de rede chamando o modelo ${modelo}: ${e?.message || e}`);
-      res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
-      return null;
-    }
-    const raw = await response.text().catch(() => "");
-    if (response.ok) {
+  // Tipo da ÚLTIMA falha da fila — decide a mensagem final ao cliente.
+  let ultimaFalha: "limite" | "invalida" | "indisponivel" = "indisponivel";
+  for (let i = 0; i < modelos.length; i++) {
+    const modelo = modelos[i];
+    // Em 503 (modelo sobrecarregado), UMA nova tentativa rápida no
+    // MESMO modelo antes de cair pro próximo da fila.
+    for (let tentativa = 0; tentativa < 2; tentativa++) {
+      let response: Response;
       try {
-        return JSON.parse(raw || "{}");
-      } catch {
-        console.error(`[gemini] ${rota}: resposta 200 sem JSON válido (${modelo}): ${raw.slice(0, 200)}`);
-        res.status(502).json({ error: "O serviço de leitura (IA) devolveu uma resposta inválida. Tente novamente." });
-        return null;
+        response = await fetch(geminiUrl(modelo), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(GEMINI_TENTATIVA_TIMEOUT_MS),
+        });
+      } catch (e: any) {
+        const timeout = e?.name === "TimeoutError" || e?.name === "AbortError";
+        console.error(`[gemini] ${rota}: ${timeout ? `timeout de ${GEMINI_TENTATIVA_TIMEOUT_MS / 1000}s` : "falha de rede"} no modelo ${modelo}: ${e?.message || e} — tentando o próximo da fila`);
+        ultimaFalha = "indisponivel";
+        break;
       }
+      const raw = await response.text().catch(() => "");
+      if (response.ok) {
+        try {
+          return JSON.parse(raw || "{}");
+        } catch {
+          console.error(`[gemini] ${rota}: resposta 200 sem JSON válido (${modelo}): ${raw.slice(0, 200)} — tentando o próximo da fila`);
+          ultimaFalha = "invalida";
+          break;
+        }
+      }
+      if (response.status === 503 && tentativa === 0) {
+        console.error(`[gemini] ${rota}: modelo ${modelo} respondeu 503 (sobrecarregado) — uma nova tentativa rápida`);
+        await new Promise((r) => setTimeout(r, GEMINI_RETRY_503_MS));
+        continue;
+      }
+      // 404 (modelo aposentado), 429, 5xx: cai pro próximo da fila.
+      console.error(`[gemini] ${rota}: API externa respondeu HTTP ${response.status} (${modelo}): ${raw.slice(0, 300)} — tentando o próximo da fila`);
+      ultimaFalha = response.status === 429 ? "limite" : "indisponivel";
+      break;
     }
-    // 404 = modelo inexistente/aposentado: tenta o próximo da fila.
-    if (response.status === 404 && i < GEMINI_MODELOS.length - 1) {
-      console.error(`[gemini] ${rota}: modelo ${modelo} indisponível (HTTP 404) — tentando o próximo da fila`);
-      continue;
-    }
-    console.error(`[gemini] ${rota}: API externa respondeu HTTP ${response.status} (${modelo}): ${raw.slice(0, 300)}`);
-    if (response.status === 429) {
-      res.status(502).json({ error: "O serviço de leitura (IA) está com muitas solicitações no momento. Aguarde alguns instantes e tente novamente." });
-    } else {
-      res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
-    }
-    return null;
+  }
+  if (ultimaFalha === "limite") {
+    res.status(502).json({ error: "O serviço de leitura (IA) está com muitas solicitações no momento. Aguarde alguns instantes e tente novamente." });
+  } else if (ultimaFalha === "invalida") {
+    res.status(502).json({ error: "O serviço de leitura (IA) devolveu uma resposta inválida. Tente novamente." });
+  } else {
+    res.status(502).json({ error: "O serviço de leitura (IA) está indisponível no momento. Tente novamente em instantes." });
   }
   return null;
 }
@@ -252,11 +285,16 @@ class ErroTranscricao extends Error {
 // A Groq descobre o formato pela extensão do nome do arquivo (flac, mp3, mp4,
 // mpeg, mpga, m4a, ogg, wav, webm). Gravação do navegador: OGG/Opus ou
 // WebM/Opus no Chrome/Android; MP4/AAC no Safari do iPhone — todos aceitos.
+// CORREÇÃO 22/12/2026 (áudio do iPhone rejeitado ao vivo): a família MP4
+// vai com a extensão VERDADEIRA do contêiner que o iPhone entrega —
+// "mp4", não "m4a". E se a Groq ainda assim recusar o formato, o envio
+// tenta a extensão irmã (mp4 ↔ m4a) antes de devolver o 422 — ver
+// transcreverAudioGroq.
 function groqFormatoAudio(contentType: string): { ext: string; mime: string } {
   const mime = String(contentType || "").split(";")[0].trim().toLowerCase();
   if (/(ogg|opus|ogx)/.test(mime)) return { ext: "ogg", mime: "audio/ogg" };
   if (/(mpeg|mp3|mpga)/.test(mime)) return { ext: "mp3", mime: "audio/mpeg" };
-  if (/(mp4|m4a|aac)/.test(mime)) return { ext: "m4a", mime: "audio/mp4" };
+  if (/(mp4|m4a|aac)/.test(mime)) return { ext: "mp4", mime: "audio/mp4" };
   if (/(wav|wave)/.test(mime)) return { ext: "wav", mime: "audio/wav" };
   if (/webm/.test(mime)) return { ext: "webm", mime: "audio/webm" };
   if (/flac/.test(mime)) return { ext: "flac", mime: "audio/flac" };
@@ -299,30 +337,44 @@ async function transcreverAudioGroq(buffer: Buffer, contentType: string): Promis
   }
 
   const { ext, mime } = groqFormatoAudio(contentType);
-  const form = new FormData();
-  form.append("file", new Blob([new Uint8Array(buffer)], { type: mime }), `audio.${ext}`);
-  form.append("model", GROQ_TRANSCRICAO_MODELO);
-  // Fixar "pt" melhora precisão/velocidade e garante a transcrição em português.
-  form.append("language", "pt");
-  form.append("response_format", "verbose_json");
-  form.append("temperature", "0");
+  const tentar = async (extEnvio: string): Promise<Response> => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(buffer)], { type: mime }), `audio.${extEnvio}`);
+    form.append("model", GROQ_TRANSCRICAO_MODELO);
+    // Fixar "pt" melhora precisão/velocidade e garante a transcrição em português.
+    form.append("language", "pt");
+    form.append("response_format", "verbose_json");
+    form.append("temperature", "0");
+    try {
+      return await fetch(GROQ_TRANSCRICAO_URL, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` }, // sem Content-Type: o fetch monta o multipart com o boundary
+        body: form,
+        signal: AbortSignal.timeout(GROQ_TRANSCRICAO_TIMEOUT_MS),
+      });
+    } catch (err: any) {
+      const timeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+      console.error(`[transcricao][groq] ${timeout ? `timeout (${GROQ_TRANSCRICAO_TIMEOUT_MS / 1000}s)` : "falha de rede"}:`, err?.message || err);
+      throw new ErroTranscricao(timeout ? 504 : 502, timeout ? "O serviço de transcrição demorou demais para responder." : "Não foi possível falar com o serviço de transcrição.", true);
+    }
+  };
 
-  let resp: Response;
-  try {
-    resp = await fetch(GROQ_TRANSCRICAO_URL, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` }, // sem Content-Type: o fetch monta o multipart com o boundary
-      body: form,
-      signal: AbortSignal.timeout(GROQ_TRANSCRICAO_TIMEOUT_MS),
-    });
-  } catch (err: any) {
-    const timeout = err?.name === "TimeoutError" || err?.name === "AbortError";
-    console.error(`[transcricao][groq] ${timeout ? `timeout (${GROQ_TRANSCRICAO_TIMEOUT_MS / 1000}s)` : "falha de rede"}:`, err?.message || err);
-    throw new ErroTranscricao(timeout ? 504 : 502, timeout ? "O serviço de transcrição demorou demais para responder." : "Não foi possível falar com o serviço de transcrição.", true);
-  }
-
+  let resp = await tentar(ext);
   if (!resp.ok) {
-    throw groqErroTranscricao(resp.status, await resp.text().catch(() => ""));
+    const erro = groqErroTranscricao(resp.status, await resp.text().catch(() => ""));
+    // Formato recusado na família MP4 (o caso do iPhone): tenta a
+    // extensão irmã (mp4 ↔ m4a) UMA vez antes de devolver o 422 —
+    // a Groq aceita as duas, mas é sensível à extensão do envio.
+    if (erro.status === 422 && (ext === "mp4" || ext === "m4a")) {
+      const alternativa = ext === "mp4" ? "m4a" : "mp4";
+      console.error(`[transcricao][groq] formato recusado como .${ext} — tentando .${alternativa}`);
+      resp = await tentar(alternativa);
+      if (!resp.ok) {
+        throw groqErroTranscricao(resp.status, await resp.text().catch(() => ""));
+      }
+    } else {
+      throw erro;
+    }
   }
 
   let json: any;
@@ -1233,7 +1285,7 @@ app.post("/api/gemini/extract-files", isAuthenticated, async (req, res) => {
       return res.status(400).json({ error: "Nenhum arquivo enviado" });
     const parts: any[] = files.map((f: any) => ({ inlineData: { mimeType: f.mimeType, data: f.base64 } }));
     parts.push({ text: `Extraia os dados dos documentos e responda SOMENTE em JSON puro, sem markdown, no formato: {"nomeComprador":"","cpf":"","rg":"","nascimento":"YYYY-MM-DD ou vazio","estadoCivil":"","profissao":"","nacionalidade":"","endereco":"","numero":"","bairro":"","cidade":"","estado":"","cep":"","telefone1":"","telefone2":"","numeroLote":"","quadra":"","valorLote":null,"valorEntrada":null,"quantidadeParcelas":null,"valorParcela":null,"dataVencimento":"YYYY-MM-DD ou vazio","vendedor":""}. Campos não encontrados: "" ou null.` });
-    const data = await chamarGemini({ contents: [{ role: "user", parts }] }, "extract-files", res);
+    const data = await chamarGemini({ contents: [{ role: "user", parts }] }, "extract-files", res, GEMINI_MODELOS_EXTRACAO);
     if (data === null) return;
     res.json(safeParseJson(data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}"));
   } catch (err: any) {
