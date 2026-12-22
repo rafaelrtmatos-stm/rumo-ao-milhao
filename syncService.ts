@@ -54,7 +54,24 @@ export async function enqueue(
     createdAt: Date.now(),
     attempts: 0,
   });
+
+  // SINCRONIZAÇÃO AUTOMÁTICA (22/12/2026 à noite): enfileirou com
+  // internet = tenta subir NA HORA, sem depender de quem chamou
+  // lembrar de processar a fila (o saveEmpreendimentos em lote,
+  // por exemplo, enfileirava e NÃO processava — o item ficava
+  // esperando o próximo boot/intervalo). O processSyncQueue tem
+  // trava de concorrência, então a chamada extra é segura.
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    setTimeout(() => { void processSyncQueue(); }, 0);
+  }
 }
+
+// ── Prepara o corpo de envio de um item da fila ─────────────────────────────
+// A função pura mora em src/lib/syncPayload.ts (sem dependências,
+// testável isolada) e é reexportada aqui por conveniência.
+export { prepararEnvioSync } from './src/lib/syncPayload';
+export type { EnvioSyncPreparado } from './src/lib/syncPayload';
+import { prepararEnvioSync } from './src/lib/syncPayload';
 
 // ── Processa fila de sync ─────────────────────────────────────────────────────
 
@@ -85,6 +102,22 @@ export async function processSyncQueue(): Promise<{ synced: number; errors: numb
 
           if (item.operation === 'delete') {
             res = await apiFetch(`${endpoint}/${item.entityId}`, { method: 'DELETE' });
+          } else if (item.entity === 'empreendimento') {
+            // Corpo LIMPO (sem base64) — ver prepararEnvioSync. A
+            // imagem, se houver, sobe depois pela rota /mapa, como
+            // no caminho direto; falha dela não segura o item
+            // (mesmo comportamento do salvamento direto).
+            const prep = prepararEnvioSync(item);
+            res = await apiFetch(`${endpoint}/${encodeURIComponent(item.entityId)}`, {
+              method: 'PUT',
+              body: JSON.stringify(prep.corpo),
+            });
+            if (res.ok && prep.mapaBase64) {
+              await apiFetch(`${endpoint}/${encodeURIComponent(item.entityId)}/mapa`, {
+                method: 'PUT',
+                body: JSON.stringify({ mapaImagemBase64: prep.mapaBase64 }),
+              }).catch(() => undefined);
+            }
           } else {
             res = await apiFetch(`${endpoint}/${item.entityId}`, {
               method: 'PUT',
@@ -223,6 +256,17 @@ export function initSyncListeners() {
 
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
+
+  // Voltou pro app (a aba/janela voltou ao primeiro plano) com
+  // internet: processa o que estiver pendente. Era um furo real —
+  // a fila só andava no boot, no evento 'online' e no intervalo;
+  // quem deixava o app aberto ao fundo com item travado só via o
+  // banner sair se fechasse e abrisse de novo.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && navigator.onLine) {
+      void processSyncQueue();
+    }
+  });
 
   // Sync periódico a cada 2 minutos quando online
   setInterval(async () => {

@@ -11,6 +11,7 @@ import {
   Eye,
   FileText,
   Layers,
+  MessageCircle,
   MessageSquare,
   MoreHorizontal,
   ShieldCheck,
@@ -273,15 +274,19 @@ function fmt(v: number) {
 export function MonitoramentoApp({
   empreendimentosAoVivo,
   isAdmin,
+  onAbrirWhatsapp,
 }: {
   /** Cadastro vivo (mapaPontos + lotesInfo) que o Rumo já carregou do
    *  Supabase — a MESMA lista que a aba Empreendimentos exibe. É a fonte
    *  da situação base dos lotes; o bolinhas.json estático é só reserva. */
   empreendimentosAoVivo?: EmpreendimentoAoVivoMon[];
-  /** Admin (o Rafael): só ele vê a conexão REAL do WhatsApp dentro
-   *  do sistema (QR Code + escolha de grupos, aba Monitor). Pros
-   *  demais usuários, a aba Monitor segue com o visual de sempre. */
+  /** Admin (o Rafael). Mantido por compatibilidade: desde o
+   *  Monitoramento enxuto (22/12/2026 à noite) a tela é a mesma pra
+   *  todos — só os números + o atalho pro WhatsApp. */
   isAdmin?: boolean;
+  /** Atalho pra aba WhatsApp (decisão do Rafael, 22/12/2026 à
+   *  noite): conversas e conexão moram lá, não mais aqui. */
+  onAbrirWhatsapp?: () => void;
 } = {}) {
   const [aba, setAba] = useState<AbaMon>("painel");
   const [dadosEstaticos, setDadosEstaticos] = useState<BolinhasPorMapa | null>(null);
@@ -1183,1001 +1188,87 @@ export function MonitoramentoApp({
     </div>
   );
 
+  // ── MONITORAMENTO ENXUTO (decisão do Rafael, 22/12/2026 à noite) ──
+  // Esta seção mostra SÓ OS NÚMEROS (o painel de contadores de
+  // sempre) + um atalho pra aba WhatsApp. Conexão, Conversas,
+  // Grupos, PDFs e Revisão SAÍRAM desta tela — a casa deles é a aba
+  // WhatsApp. Os dados e as configs gravadas NÃO foram apagados;
+  // a máquina (pipeline, alertas, mapa, relatórios) segue neste
+  // arquivo, dormente, sem renderizar.
   return (
     <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
-      {/* Cabeçalho */}
+      {/* Cabeçalho + atalho pro WhatsApp */}
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <h2 className="text-xl sm:text-2xl font-display font-bold text-slate-900 flex items-center gap-2">
             <Radar className="text-primary-main" size={24} /> Monitoramento
           </h2>
           <p className="text-sm text-slate-500 font-medium">
-            Marcações dos grupos conferidas contra o mapa oficial.
+            Só os números dos mapas. As conversas e a conexão do WhatsApp
+            ficam na aba WhatsApp.
           </p>
         </div>
-        {/* Selo do cabeçalho = status REAL da conexão (22/12/2026: o
-            ramo da simulação, que fingia "Conectado", foi removido —
-            quem alimenta é o ConexaoWhatsappLive via statusConexaoReal;
-            sem leitura ainda, o estado honesto é "Aguardando conexão"). */}
-        {isAdmin && statusConexaoReal ? (
-          <span
-            className={`inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide border rounded-full px-3 py-1.5 ${statusConexaoReal.classe}`}
-          >
-            {statusConexaoReal.rotulo}
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-3 py-1.5">
-            <WifiOff size={13} /> Aguardando conexão
-          </span>
-        )}
-      </div>
-
-      {/* Abas internas */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
-        {ABAS.map((a) => {
-          const Icon = a.icon;
-          const ativa = aba === a.id;
-          return (
-            <button
-              key={a.id}
-              onClick={() => {
-                setCorretorSel(null);
-                setAba(a.id);
-              }}
-              className={`flex shrink-0 items-center gap-1.5 px-3.5 py-2 rounded-full text-sm font-bold whitespace-nowrap active:scale-95 transition-all ${
-                ativa
-                  ? "bg-primary-main text-primary-contrast shadow-md shadow-primary-main/20"
-                  : "bg-white text-slate-600 border border-slate-200 hover:text-primary-main"
-              }`}
-            >
-              <Icon size={15} />
-              {a.label}
-              {a.id === "alertas" && pendentes.length > 0 && (
-                <span className="min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-black flex items-center justify-center">
-                  {pendentes.length}
-                </span>
-              )}
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          onClick={() => onAbrirWhatsapp?.()}
+          className="inline-flex items-center gap-2 rounded-full bg-[#075e54] text-white text-sm font-bold px-4 py-2.5 shadow-md shadow-emerald-900/20 active:scale-95 transition-all"
+        >
+          <MessageCircle size={16} /> Abrir WhatsApp
+        </button>
       </div>
 
       {erroDados && !dados && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl p-4 text-sm font-semibold">
-          Não foi possível carregar os mapas desta prévia. Confira a conexão e recarregue a página.
+          Não foi possível carregar os mapas. Confira a conexão e recarregue a página.
         </div>
       )}
 
-      {/* ── PAINEL ─────────────────────────────────────────────────────────── */}
-      {/* ── FICHA DO CORRETOR (a partir do ranking) ─────────────────────── */}
-      {corretorSel && renderFichaCorretor()}
-
-      {aba === "painel" && !corretorSel && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-            {[
-              { rotulo: "Lotes nos mapas", valor: totais.lotes, cor: "text-slate-900" },
-              { rotulo: "Disponíveis", valor: totais.disponivel, cor: "text-blue-600" },
-              { rotulo: "Reservados", valor: totais.reservado, cor: "text-amber-600" },
-              { rotulo: "Vendidos no mapa", valor: totais.vendido, cor: "text-red-600" },
-              { rotulo: "Alertas pendentes", valor: pendentes.length, cor: "text-amber-600" },
-            ].map((c) => (
-              <div key={c.rotulo} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-                <p className={`text-2xl font-black ${c.cor}`}>{dados ? c.valor : "…"}</p>
-                <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">{c.rotulo}</p>
-              </div>
-            ))}
+      {/* NÚMEROS — o painel de contadores */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {[
+          { rotulo: "Lotes nos mapas", valor: totais.lotes, cor: "text-slate-900" },
+          { rotulo: "Disponíveis", valor: totais.disponivel, cor: "text-blue-600" },
+          { rotulo: "Reservados", valor: totais.reservado, cor: "text-amber-600" },
+          { rotulo: "Vendidos no mapa", valor: totais.vendido, cor: "text-red-600" },
+          { rotulo: "Alertas pendentes", valor: pendentes.length, cor: "text-amber-600" },
+        ].map((c) => (
+          <div key={c.rotulo} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+            <p className={`text-2xl font-black ${c.cor}`}>{dados ? c.valor : "…"}</p>
+            <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">{c.rotulo}</p>
           </div>
+        ))}
+      </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500">
-              Por empreendimento
-            </h3>
-            <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-3 gap-y-1 text-xs font-bold text-slate-400 uppercase tracking-wide">
-              <span>Mapa</span>
-              <span className="text-blue-600">Disp.</span>
-              <span className="text-amber-600">Res.</span>
-              <span className="text-red-600">Vend.</span>
-            </div>
-            {mapasOrdenados.map((m) => {
-              const c = contagemMapa(m.nome);
-              return (
-                <button
-                  key={m.nome}
-                  onClick={() => {
-                    setMapaSel(m.nome);
-                    setFicha(null);
-                    setAba("mapa");
-                  }}
-                  className="w-full grid grid-cols-[1fr_auto_auto_auto] gap-x-3 items-center text-left py-1 rounded-lg hover:bg-slate-50 active:scale-[0.99] transition-all"
-                >
-                  <span className="text-sm font-bold text-slate-800 truncate">
-                    {m.nome} <span className="text-slate-400 font-semibold">· {c.total}</span>
-                  </span>
-                  <span className="text-sm font-black text-blue-600 min-w-[2ch] text-right">{c.disponivel}</span>
-                  <span className="text-sm font-black text-amber-600 min-w-[2ch] text-right">{c.reservado}</span>
-                  <span className="text-sm font-black text-red-600 min-w-[2ch] text-right">{c.vendido}</span>
-                </button>
-              );
-            })}
-            <p className="text-[11px] text-slate-400 font-semibold">
-              Contagem calculada das bolinhas oficiais de cada mapa. Toque num empreendimento para abrir o mapa.
-            </p>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 mb-2">
-              Alertas pendentes
-            </h3>
-            {pendentes.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-4 text-sm font-semibold text-slate-500 flex items-center gap-2">
-                <Check className="text-emerald-600" size={18} /> Nenhum alerta pendente.
-              </div>
-            ) : (
-              <div className="space-y-3">{pendentes.map((a) => renderAlerta(a, false))}</div>
-            )}
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-              <Clock size={15} /> Aguardando confirmação
-            </h3>
-            <div className="space-y-2">
-              {aguardandoTodos.map((item) => (
-                <div key={item.id} className="flex items-center gap-2 flex-wrap">
-                  <p className="text-sm font-bold text-slate-700 min-w-0 flex-1">
-                    Q{item.quadra} L{item.lote} · {item.corretorNome}
-                    {item.clienteNome ? ` → ${item.clienteNome}` : ""}
-                  </p>
-                  <ContagemRegressiva
-                    marcadaEmISO={item.marcadaEmISO}
-                    prazoHoras={config.prazoConfirmacaoHoras}
-                  />
-                </div>
-              ))}
-            </div>
-            <p className="text-[11px] text-slate-400 font-semibold">
-              Demonstração — o cronômetro mostra quanto falta para o prazo de confirmação acabar.
-            </p>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-              <Users size={15} /> Grupos monitorados
-            </h3>
-            {GRUPOS_MONITORADOS.map((g) => (
-              <div key={g.grupo} className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-800 truncate">{g.grupo}</p>
-                  <p className="text-xs text-slate-500 font-semibold">{g.empreendimento}</p>
-                </div>
-                <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5 shrink-0">
-                  {g.estado}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-                <Trophy size={15} /> Ranking de corretores · {rotuloPeriodo}
-              </h3>
-              <button
-                onClick={() => setAba("relatorios")}
-                className="text-xs font-black text-primary-main uppercase tracking-wide"
-              >
-                Ver relatórios
-              </button>
-            </div>
-            {renderRanking(ranking, true)}
-            <p className="text-[11px] text-slate-400 font-semibold mt-2">
-              Estimativa — na prévia, os números do ranking são de exemplo. O período (inclusive um
-              intervalo personalizado) se escolhe na aba Relatórios.
-            </p>
-          </div>
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+        <h3 className="text-sm font-black uppercase tracking-wide text-slate-500">
+          Por empreendimento
+        </h3>
+        <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-3 gap-y-1 text-xs font-bold text-slate-400 uppercase tracking-wide">
+          <span>Mapa</span>
+          <span className="text-blue-600">Disp.</span>
+          <span className="text-amber-600">Res.</span>
+          <span className="text-red-600">Vend.</span>
         </div>
-      )}
-
-      {/* ── MAPA ───────────────────────────────────────────────────────────── */}
-      {aba === "mapa" && !corretorSel && (
-        <div className="space-y-3">
-          {/* Lista de empreendimentos em FILEIRA ÚNICA (pedido do
-              Rafael em 22/12/2026): um empreendimento por linha,
-              linha inteira clicável, no estilo da lista do GEO
-              CORRETOR — nada de grade de cartões/chips em colunas.
-              Nome + total + DISP./RES./VEND. legíveis na linha; a
-              linha do mapa aberto fica destacada. */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500">
-              Empreendimentos
-            </h3>
-            <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-3 gap-y-1 text-xs font-bold text-slate-400 uppercase tracking-wide">
-              <span>Mapa</span>
-              <span className="text-blue-600">Disp.</span>
-              <span className="text-amber-600">Res.</span>
-              <span className="text-red-600">Vend.</span>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {mapasOrdenados.map((m) => {
-                const c = contagemMapa(m.nome);
-                const selecionado = mapaSel === m.nome;
-                return (
-                  <button
-                    key={m.nome}
-                    onClick={() => {
-                      setMapaSel(m.nome);
-                      setFicha(null);
-                    }}
-                    aria-current={selecionado ? "true" : undefined}
-                    className={`w-full grid grid-cols-[1fr_auto_auto_auto] gap-x-3 items-center text-left py-2.5 px-2 -mx-2 rounded-xl active:scale-[0.99] transition-all ${
-                      selecionado ? "bg-primary-main/10" : "hover:bg-slate-50"
-                    }`}
-                  >
-                    <span className="text-sm font-bold text-slate-800 truncate flex items-center gap-1.5 min-w-0">
-                      {selecionado && (
-                        <span className="w-2 h-2 rounded-full bg-primary-main shrink-0" />
-                      )}
-                      <span className="truncate">
-                        {m.nome}{" "}
-                        <span className="text-slate-400 font-semibold">· {c.total}</span>
-                      </span>
-                    </span>
-                    <span className="text-sm font-black text-blue-600 min-w-[2ch] text-right">{c.disponivel}</span>
-                    <span className="text-sm font-black text-amber-600 min-w-[2ch] text-right">{c.reservado}</span>
-                    <span className="text-sm font-black text-red-600 min-w-[2ch] text-right">{c.vendido}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-[11px] text-slate-400 font-semibold">
-              Toque num empreendimento para abrir o mapa dele aqui embaixo.
-            </p>
-          </div>
-
-          {mapaSel === "PAES DE CARVALHO" && pendentes.some((a) => a.empreendimento === mapaSel) && (
-            <button
-              onClick={() => setSheetDup(true)}
-              className="w-full flex items-center justify-between gap-2 bg-red-600 text-white rounded-2xl px-4 py-3 font-black text-sm shadow-md active:scale-[0.99] transition-all"
+        {mapasOrdenados.map((m) => {
+          const c = contagemMapa(m.nome);
+          return (
+            <div
+              key={m.nome}
+              className="w-full grid grid-cols-[1fr_auto_auto_auto] gap-x-3 items-center py-1"
             >
-              <span className="flex items-center gap-2">
-                <AlertTriangle size={17} />
-                {pendentes.filter((a) => a.empreendimento === mapaSel).length} duplicidades neste mapa
+              <span className="text-sm font-bold text-slate-800 truncate">
+                {m.nome} <span className="text-slate-400 font-semibold">· {c.total}</span>
               </span>
-              <span className="text-xs uppercase tracking-wide">Toque para ver ›</span>
-            </button>
-          )}
-
-          <div className="flex items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2.5">
-            <span className="text-sm font-bold text-slate-700 flex items-center gap-2">
-              <Layers size={15} className="text-slate-400" /> Camada de bolinhas
-            </span>
-            <button
-              onClick={() => setMostrarBolinhas((v) => !v)}
-              className={`px-3 py-1.5 rounded-full text-xs font-black uppercase tracking-wide active:scale-95 transition-all ${
-                mostrarBolinhas
-                  ? "bg-primary-main text-primary-contrast"
-                  : "bg-slate-100 text-slate-500"
-              }`}
-            >
-              {mostrarBolinhas ? "Ligada" : "Desligada"}
-            </button>
-          </div>
-
-          {infoMapa ? (
-            <div className="flex flex-col" style={{ height: "58vh", minHeight: 340 }}>
-              <MapaLeafletViewer
-                key={mapaSel}
-                imageUrl={infoMapa.tilesUrl ? undefined : infoMapa.imagemUrl}
-                tilesUrl={infoMapa.tilesUrl}
-                tilesW={infoMapa.tilesW}
-                tilesH={infoMapa.tilesH}
-                tilesMaxNativeZoom={6}
-                pontos={mostrarBolinhas ? viewerPontos : []}
-                raioFracaoLargura={raioBolinhaMapa}
-                foco={foco}
-                onSelect={(p) => {
-                  if (p.raw) setFicha({ mapa: mapaSel, quadra: p.raw.quadra, lote: p.raw.lote, status: p.raw.status });
-                }}
-              />
+              <span className="text-sm font-black text-blue-600 min-w-[2ch] text-right">{c.disponivel}</span>
+              <span className="text-sm font-black text-amber-600 min-w-[2ch] text-right">{c.reservado}</span>
+              <span className="text-sm font-black text-red-600 min-w-[2ch] text-right">{c.vendido}</span>
             </div>
-          ) : (
-            <div className="bg-white rounded-2xl border border-slate-200 p-6 text-sm font-semibold text-slate-500">
-              Mapa sem imagem oficial cadastrada.
-            </div>
-          )}
-
-          <div className="space-y-1">
-            <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs font-bold text-slate-600">
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-full" style={{ background: coresMapa.disponivel }} /> Disponível
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-full" style={{ background: coresMapa.reservado }} /> Marcado no
-                grupo, aguardando o mapa oficial
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-full" style={{ background: coresMapa.vendido }} /> Confirmado
-                vendido no mapa oficial
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-400 font-semibold">
-              Legenda pelo perfil do empreendimento: {coresMapa.legendaTexto}. Dá para trocar a cor de
-              disponível deste mapa na aba Monitor, em Configurações.
-            </p>
-          </div>
-
-          {semPosicao.length > 0 && (
-            <p className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-              Sem posição no mapa:{" "}
-              {semPosicao.map((p) => `Q${p[0]} L${p[1]}`).join(", ")} — a coordenada guardada cai fora da
-              imagem; nada foi inventado.
-            </p>
-          )}
-
-          {renderFicha()}
-        </div>
-      )}
-
-      {/* ── ALERTAS ────────────────────────────────────────────────────────── */}
-      {aba === "alertas" && !corretorSel && (
-        <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-              <Clock size={15} /> Aguardando confirmação no mapa
-            </h3>
-            <p className="text-xs font-semibold text-slate-500">
-              Marcações ainda dentro do prazo de {config.prazoConfirmacaoHoras}h — as do grupo e as
-              suas, feitas direto no mapa. Quando o cronômetro zera e o lote segue livre no mapa
-              oficial mais recente, a marcação não se confirma e vira o alerta{" "}
-              <strong>Lote livre</strong>.
-            </p>
-            <div className="space-y-2">
-              {aguardandoTodos.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center gap-2 flex-wrap rounded-xl bg-slate-50 border border-slate-100 px-3 py-2"
-                >
-                  <p className="text-sm font-bold text-slate-700 min-w-0 flex-1">
-                    Quadra {item.quadra}, Lote {item.lote} · {item.corretorNome}
-                    {item.clienteNome ? ` para ${item.clienteNome}` : ""}{" "}
-                    <span className="text-slate-400 font-semibold">
-                      · marcada às{" "}
-                      {new Date(item.marcadaEmISO).toLocaleTimeString("pt-BR", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  </p>
-                  <ContagemRegressiva
-                    marcadaEmISO={item.marcadaEmISO}
-                    prazoHoras={config.prazoConfirmacaoHoras}
-                  />
-                </div>
-              ))}
-            </div>
-            <p className="text-[11px] text-slate-400 font-semibold">
-              Demonstração local — com a conexão viva, esta lista vem das marcações reais aguardando
-              confirmação.
-            </p>
-          </div>
-          <div>
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 mb-2">Pendentes</h3>
-            {pendentes.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-4 text-sm font-semibold text-slate-500 flex items-center gap-2">
-                <Check className="text-emerald-600" size={18} /> Nenhum alerta pendente.
-              </div>
-            ) : (
-              <div className="space-y-3">{pendentes.map((a) => renderAlerta(a, true))}</div>
-            )}
-          </div>
-          <div>
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 mb-2">
-              Histórico de resolvidos
-            </h3>
-            {historico.length === 0 ? (
-              <p className="text-sm font-semibold text-slate-400">Nada resolvido ainda.</p>
-            ) : (
-              <div className="space-y-3">{historico.map((a) => renderAlerta(a, true))}</div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ── RELATÓRIOS ─────────────────────────────────────────────────────── */}
-      {aba === "relatorios" && !corretorSel && (
-        <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-              <Trophy size={15} /> Ranking de corretores
-            </h3>
-            <div className="flex gap-1.5 flex-wrap">
-              {(
-                [
-                  ["hoje", "Hoje"],
-                  ["7dias", "7 dias"],
-                  ["30dias", "30 dias"],
-                  ["personalizado", "Personalizado"],
-                ] as const
-              ).map(([id, rotulo]) => (
-                <button
-                  key={id}
-                  onClick={() => setPeriodo(id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-black uppercase tracking-wide active:scale-95 transition-all ${
-                    periodo === id
-                      ? "bg-primary-main text-primary-contrast"
-                      : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  {rotulo}
-                </button>
-              ))}
-            </div>
-            {periodo === "personalizado" && (
-              <div className="flex items-end gap-2 flex-wrap">
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-black uppercase tracking-wide text-slate-400">
-                    Data inicial
-                  </span>
-                  <input
-                    type="date"
-                    value={dataInicio}
-                    max={dataFim}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (!v) return;
-                      setDataInicio(v);
-                      if (v > dataFim) setDataFim(v);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold bg-white"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-black uppercase tracking-wide text-slate-400">
-                    Data final
-                  </span>
-                  <input
-                    type="date"
-                    value={dataFim}
-                    min={dataInicio}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (!v) return;
-                      setDataFim(v);
-                      if (v < dataInicio) setDataInicio(v);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold bg-white"
-                  />
-                </label>
-                <p className="text-sm font-bold text-slate-600 pb-1.5">
-                  {diasIntervalo} dia(s) — o ranking recalcula para esse intervalo, com a mesma regra
-                  das {config.prazoConfirmacaoHoras}h.
-                </p>
-              </div>
-            )}
-            <div className="flex items-center gap-2 flex-wrap">
-              <Clock size={15} className="text-slate-400" />
-              <label className="text-sm font-bold text-slate-600" htmlFor="prazo-ranking">
-                Prazo de confirmação no mapa:
-              </label>
-              <input
-                id="prazo-ranking"
-                type="number"
-                min={1}
-                max={48}
-                value={config.prazoConfirmacaoHoras}
-                onChange={(e) => mudarPrazo(Number(e.target.value))}
-                className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 text-sm font-bold text-center"
-              />
-              <span className="text-sm font-bold text-slate-600">horas</span>
-              {[2, 4, 8, 12].map((h) => (
-                <button
-                  key={h}
-                  onClick={() => mudarPrazo(h)}
-                  className={`px-2 py-1 rounded-full text-xs font-black ${
-                    config.prazoConfirmacaoHoras === h
-                      ? "bg-primary-main text-primary-contrast"
-                      : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  {h}h
-                </button>
-              ))}
-            </div>
-            <p className="text-xs text-slate-500 font-medium leading-snug">
-              Só entra no ranking a venda confirmada no mapa oficial (bolinha vermelha). Marcação no grupo
-              fica em "aguardando mapa"; se o prazo vence e o mapa novo volta sem atualizar o lote, a venda
-              aparece como "não entrou". Se nenhum mapa novo chegar no prazo, ninguém é punido.
-            </p>
-          </div>
-
-          {renderRanking(ranking, false)}
-          <p className="text-[11px] text-slate-400 font-semibold">
-            Estimativa — na prévia, os números do ranking são de exemplo. A contagem real começa quando os
-            grupos forem conectados.
-          </p>
-
-          {/* ── Cruzamento mapa × cadastro (relatório, sem gravar) ─────────── */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-                <FileText size={15} /> Cruzamento mapa × cadastro
-              </h3>
-              <span className="text-[11px] font-black uppercase tracking-wide bg-sky-50 text-sky-700 border border-sky-200 rounded-full px-2 py-0.5">
-                Relatório · demonstração local
-              </span>
-            </div>
-            <p className="text-sm text-slate-600 leading-snug">
-              O relatório compara a leitura do mapa com o cadastro e prepara as três listas para a sua
-              aprovação — <strong>nada é gravado</strong>. Nesta demonstração, a "leitura" usa o retrato
-              atual do cadastro como se fosse o mapa mais recente
-              {relEmp === EMPREENDIMENTO_DEMO
-                ? ", cruzado com as marcações de demonstração do grupo REALIZA ALENQUER"
-                : ""}
-              .
-            </p>
-            <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
-              {mapasOrdenados.map((m) => (
-                <button
-                  key={m.nome}
-                  onClick={() => setRelEmp(m.nome)}
-                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap active:scale-95 transition-all ${
-                    relEmp === m.nome
-                      ? "bg-primary-main text-primary-contrast"
-                      : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  {m.nome}
-                </button>
-              ))}
-            </div>
-
-            {relatorioDemo ? (
-              relatorioDemo.mapaDivergente ? (
-                <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-sm font-semibold text-red-700">
-                  Leitura parada: {relatorioDemo.motivoDivergencia} Nada foi proposto e nada foi gravado.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <p className="text-sm font-bold text-slate-800">
-                    {relatorioDemo.totais.mudam} lote(s) mudam se você aprovar · Como fica: disponíveis{" "}
-                    {relatorioDemo.totais.disponiveisAntes} → {relatorioDemo.totais.disponiveisDepois};
-                    vendidos {relatorioDemo.totais.vendidosAntes} → {relatorioDemo.totais.vendidosDepois}.
-                  </p>
-                  {renderListaRelatorio(
-                    "Marcar como vendido",
-                    relatorioDemo.marcarComoVendido,
-                    "bg-red-50 text-red-700 border-red-200"
-                  )}
-                  {renderListaRelatorio(
-                    "Já estava vendido",
-                    relatorioDemo.jaEstavaVendido,
-                    "bg-slate-100 text-slate-600 border-slate-200"
-                  )}
-                  {renderListaRelatorio(
-                    "Só avisar",
-                    relatorioDemo.soAvisar,
-                    "bg-amber-50 text-amber-700 border-amber-200"
-                  )}
-                  {relatorioDemo.incertos.length > 0 &&
-                    renderListaRelatorio(
-                      'Incertos "?" — conferir manualmente',
-                      relatorioDemo.incertos,
-                      "bg-violet-50 text-violet-700 border-violet-200"
-                    )}
-                  {relatorioDemo.naoExistemNoCadastro.length > 0 &&
-                    renderListaRelatorio(
-                      "Não existem no cadastro",
-                      relatorioDemo.naoExistemNoCadastro,
-                      "bg-violet-50 text-violet-700 border-violet-200"
-                    )}
-                  {relatorioDemo.marcacoesAntigasIgnoradas > 0 && (
-                    <p className="text-xs font-semibold text-slate-500">
-                      {relatorioDemo.marcacoesAntigasIgnoradas} marcação(ões) anterior(es) ao mapa mais
-                      recente ficaram só no histórico — o mapa mais novo prevalece.
-                    </p>
-                  )}
-                  <pre className="whitespace-pre-wrap break-words text-xs leading-relaxed bg-slate-50 border border-slate-100 rounded-xl p-3 max-h-72 overflow-y-auto font-sans text-slate-700">
-                    {relatorioDemo.texto}
-                  </pre>
-                  <button
-                    disabled
-                    className="w-full py-2.5 rounded-xl bg-slate-100 text-slate-400 text-sm font-black uppercase tracking-wide cursor-not-allowed"
-                  >
-                    Gravar alterações
-                  </button>
-                  <p className="text-[11px] text-slate-400 font-semibold">
-                    Gravar só acontece com o seu ok, um a um — nesta prévia o botão fica desligado e nada
-                    é escrito no cadastro.
-                  </p>
-                </div>
-              )
-            ) : (
-              <p className="text-sm font-semibold text-slate-400">Carregando os mapas…</p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ── MONITOR ────────────────────────────────────────────────────────── */}
-      {aba === "monitor" && !corretorSel && (
-        <div className="space-y-4">
-          {/* (O cartão do "Modo demonstração" foi removido em 22/12/2026:
-              a aba Monitor abre direto nas seções reais.) */}
-
-          {/* ── Seção 1: Conexão do WhatsApp ─────────────────────────────── */}
-          <div
-            id="mon-conexao"
-            className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3 scroll-mt-4"
-          >
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-                <Smartphone size={15} /> Conexão do WhatsApp
-              </h3>
-              {isAdmin && statusConexaoReal ? (
-                <span
-                  className={`text-[11px] font-black uppercase tracking-wide border rounded-full px-2 py-0.5 ${statusConexaoReal.classe}`}
-                >
-                  {statusConexaoReal.rotulo}
-                </span>
-              ) : (
-                <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5">
-                  Não conectado — aguardando o servidor
-                </span>
-              )}
-            </div>
-            {isAdmin ? (
-              <ConexaoWhatsappLive onStatus={setStatusConexaoReal} />
-            ) : (
-              <>
-            <p className="text-sm text-slate-600 leading-snug">
-              É aqui que a conexão é configurada pelo administrador. O WhatsApp entra como{" "}
-              <strong>aparelho conectado</strong> (igual ao WhatsApp Web), por <strong>QR Code</strong>.
-              O monitor lê as marcações dos grupos selecionados; responder num grupo acontece
-              só pela tela <strong>Conversas do WhatsApp</strong>, por quem o administrador
-              liberar — nada é enviado fora dela.
-            </p>
-            <div className="space-y-1.5">
-              <label
-                htmlFor="mon-numero-whats"
-                className="text-sm font-bold text-slate-700 block"
-              >
-                Número que será conectado
-              </label>
-              <input
-                id="mon-numero-whats"
-                type="tel"
-                inputMode="tel"
-                value={numeroWhats}
-                onChange={(e) => setNumeroWhats(e.target.value)}
-                placeholder="+55 93 90000-0000"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold bg-white"
-              />
-              <p className="text-xs text-slate-500 font-medium leading-snug">
-                É o número da conta que participa dos grupos monitorados. Quem confirma a conexão no
-                celular é você — o número fica salvo neste aparelho até o servidor existir.
-              </p>
-            </div>
-            <button
-              onClick={() => setAvisoConexao(true)}
-              className="w-full py-2.5 rounded-xl bg-primary-main text-primary-contrast text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all flex items-center justify-center gap-2"
-            >
-              <QrCode size={16} /> Conectar WhatsApp
-            </button>
-            {avisoConexao && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-1">
-                <p className="text-xs text-amber-800 font-bold leading-snug flex items-start gap-1.5">
-                  <WifiOff size={14} className="shrink-0 mt-px" />
-                  Ainda não dá para conectar: falta o servidor.
-                </p>
-                <p className="text-xs text-amber-700 font-medium leading-snug">
-                  É preciso concluir a Verificação Segura (MFA) da Oracle, criar o servidor e instalar
-                  a Evolution API. Assim que estiver no ar, este botão gera o QR Code — ou o código de
-                  pareamento — aqui mesmo. Nada foi conectado por enquanto.
-                </p>
-              </div>
-            )}
-            <div className="border-t border-slate-100 pt-3 space-y-3">
-              <h4 className="text-xs font-black uppercase tracking-wide text-slate-400">
-                O que falta para conectar
-              </h4>
-              {CHECKLIST_CONEXAO.map((item) => (
-                <div key={item.rotulo} className="flex gap-2.5 items-start">
-                  {item.estado === "pronto" ? (
-                    <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <Clock size={18} className="text-amber-500 shrink-0 mt-0.5" />
-                  )}
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-slate-800">
-                      {item.rotulo}{" "}
-                      <span
-                        className={`ml-1 text-[10px] font-black uppercase tracking-wide rounded-full px-1.5 py-0.5 align-middle ${
-                          item.estado === "pronto"
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : "bg-amber-50 text-amber-700 border border-amber-200"
-                        }`}
-                      >
-                        {item.estado === "pronto" ? "Pronto" : "Pendente"}
-                      </span>
-                    </p>
-                    <p className="text-xs text-slate-500 font-medium leading-snug">{item.detalhe}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-              </>
-            )}
-          </div>
-
-          {/* ── Seção 2: Grupos monitorados ──────────────────────────────── */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-              <Users size={15} /> Grupos monitorados
-            </h3>
-            <p className="text-sm text-slate-600 leading-snug">
-              Depois de conectar, marque os grupos que o Monitoramento deve acompanhar e vincule
-              cada um ao empreendimento. A lista vem da conta conectada.
-            </p>
-            {isAdmin && (
-              <GruposWhatsappLive
-                opcoesEmpreendimento={Object.keys(MAPAS_MON).sort((a, b) =>
-                  a.localeCompare(b)
-                )}
-                intencoes={gruposInt}
-              />
-            )}
-            {!isAdmin && (
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-1">
-                <p className="text-sm text-slate-700 font-bold leading-snug">
-                  Conecte o WhatsApp para ver os grupos da conta
-                </p>
-                <p className="text-xs text-slate-500 font-medium leading-snug">
-                  A conexão é feita pelo administrador. Quando a lista carregar,{" "}
-                  <strong>REALIZA ALENQUER</strong> e <strong>Agenda &amp; Cadastros</strong>{" "}
-                  já vêm marcados pro <strong>Paes de Carvalho</strong>.
-                </p>
-              </div>
-            )}
-            {/* ACRÉSCIMO 3 (22/12/2026): as cartas de intenção e o
-                formulário "Adicionar grupo (intenção)" SAÍRAM desta tela —
-                antes de conectar, a seção mostra só a carta simples de
-                conectar (no GruposWhatsappLive). As intenções continuam
-                SALVAS (lerGruposIntencao/salvarGruposIntencao) e são
-                aplicadas pelo nome sobre a lista real ao conectar. */}
-          </div>
-
-          {/* ── Seção 2b: Revisão de grupos multi (só admin) ─────── */}
-          {isAdmin && (
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-                <ClipboardList size={15} /> Revisão — sem empreendimento identificado
-              </h3>
-              <p className="text-sm text-slate-600 leading-snug">
-                Nos grupos de <strong>vários empreendimentos</strong>, a marcação só
-                entra se a mensagem disser o empreendimento. O que chegou com lote
-                e <strong>sem o nome</strong> (ou com nome que combina com mais de
-                um) fica aqui pra você classificar — <strong>nada foi marcado</strong>.
-              </p>
-              <RevisaoLive />
-            </div>
-          )}
-
-          {/* ── Seção 3: Fila de PDFs dos grupos (só admin) ─────── */}
-          {isAdmin && (
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-                <FileText size={15} /> PDFs recebidos dos grupos
-              </h3>
-              <p className="text-sm text-slate-600 leading-snug">
-                As marcações também chegam como <strong>PDFs nos grupos</strong>. Cada PDF de um
-                grupo monitorado é <strong>baixado e guardado</strong> automaticamente e entra
-                nesta fila como <strong>pendente</strong>. Você abre, lê e lança as marcações à
-                mão — depois marca aqui como <strong>processado</strong>. O sistema{" "}
-                <strong>não lê o PDF sozinho</strong> nem cria marcação a partir dele.
-              </p>
-              <FilaPdfs />
-            </div>
-          )}
-
-          {/* ── Seção 4: Conversas do WhatsApp (22/12/2026) ──────
-              A tela com a cara do WhatsApp: grupos selecionados +
-              conversas de clientes (estas só pra quem o admin
-              liberar — a checagem é no servidor). Responder num
-              grupo só com a permissão de responder naquele grupo;
-              o modo Colar conversa funciona sem a conexão ao vivo. */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-              <MessageSquare size={15} /> Conversas do WhatsApp
-            </h3>
-            <p className="text-sm text-slate-600 leading-snug">
-              As conversas dos <strong>grupos monitorados</strong> e dos{" "}
-              <strong>clientes</strong> que chegam no WhatsApp do Monitoramento aparecem
-              aqui, na mesma tela. Responder num grupo só quem tiver a permissão
-              liberada pelo administrador — e antes de enviar sobre um lote, a tela
-              avisa se ele <strong>já está vendido</strong>. Sem conexão, o modo{" "}
-              <strong>Colar conversa</strong> continua funcionando.
-            </p>
-            <WhatsappMonitor empreendimentosAoVivo={empreendimentosAoVivo} />
-            {isAdmin && (
-              <div className="border-t border-slate-100 pt-3 space-y-2">
-                <h4 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-                  <ShieldCheck size={15} /> Permissões do WhatsApp
-                </h4>
-                <PermissoesWhatsappMonitor />
-              </div>
-            )}
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4">
-            <div>
-              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-                <Settings size={15} /> Configurações do monitoramento
-              </h3>
-              <p className="text-[11px] text-slate-400 font-semibold mt-1">
-                Nesta prévia, as configurações ficam salvas só neste aparelho. Quando a migration 002 for
-                aplicada, elas passam a morar no banco (mon_config) e valem para todos os aparelhos.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-sm font-bold text-slate-700">Validade da reserva (marcação no grupo)</p>
-              <div className="flex items-center gap-2 flex-wrap">
-                <select
-                  value={config.reservaModo}
-                  onChange={(e) =>
-                    setConfig((c) => ({
-                      ...c,
-                      reservaModo: e.target.value as ConfigLocalMon["reservaModo"],
-                    }))
-                  }
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold bg-white"
-                >
-                  <option value="horas">Horas</option>
-                  <option value="dias">Dias</option>
-                  <option value="fim_do_dia">Até o fim do dia</option>
-                </select>
-                {config.reservaModo !== "fim_do_dia" && (
-                  <>
-                    <input
-                      type="number"
-                      min={1}
-                      max={720}
-                      value={config.reservaValor}
-                      onChange={(e) =>
-                        setConfig((c) => ({
-                          ...c,
-                          reservaValor: Math.max(1, Math.min(720, Number(e.target.value) || 1)),
-                        }))
-                      }
-                      className="w-20 px-2 py-1.5 rounded-lg border border-slate-300 text-sm font-bold text-center"
-                    />
-                    <span className="text-sm font-bold text-slate-600">
-                      {config.reservaModo === "horas" ? "hora(s)" : "dia(s)"}
-                    </span>
-                  </>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 font-medium leading-snug">
-                Vencida a validade sem cadastro confirmado, a reserva vira "vencida — a confirmar" e gera
-                alerta. O sistema nunca libera o lote sozinho.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-sm font-bold text-slate-700">Prazo de confirmação no mapa (ranking)</p>
-              <div className="flex items-center gap-2 flex-wrap">
-                <input
-                  type="number"
-                  min={1}
-                  max={48}
-                  value={config.prazoConfirmacaoHoras}
-                  onChange={(e) => mudarPrazo(Number(e.target.value))}
-                  className="w-20 px-2 py-1.5 rounded-lg border border-slate-300 text-sm font-bold text-center"
-                />
-                <span className="text-sm font-bold text-slate-600">horas</span>
-                {[2, 4, 8, 12].map((h) => (
-                  <button
-                    key={h}
-                    onClick={() => mudarPrazo(h)}
-                    className={`px-2 py-1 rounded-full text-xs font-black ${
-                      config.prazoConfirmacaoHoras === h
-                        ? "bg-primary-main text-primary-contrast"
-                        : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    {h}h
-                  </button>
-                ))}
-              </div>
-              <p className="text-xs text-slate-500 font-medium leading-snug">
-                É o mesmo prazo usado na aba Relatórios: só conta no ranking a venda confirmada no mapa
-                oficial dentro dele.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-sm font-bold text-slate-700">Legenda — cor de "disponível" por mapa</p>
-              <div className="space-y-1.5">
-                {Object.keys(MAPAS_MON)
-                  .sort((a, b) => a.localeCompare(b))
-                  .map((nome) => {
-                    const atual =
-                      config.disponivelPorMapa[nome] ?? perfilLegendaPara(nome).corDisponivel;
-                    return (
-                      <div key={nome} className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-slate-700 truncate">{nome}</span>
-                        <div className="flex gap-1 shrink-0">
-                          {(["azul", "verde"] as const).map((cor) => (
-                            <button
-                              key={cor}
-                              onClick={() =>
-                                setConfig((c) => ({
-                                  ...c,
-                                  disponivelPorMapa: { ...c.disponivelPorMapa, [nome]: cor },
-                                }))
-                              }
-                              className={`px-2.5 py-1 rounded-full text-xs font-black uppercase tracking-wide active:scale-95 transition-all ${
-                                atual === cor
-                                  ? cor === "azul"
-                                    ? "bg-blue-600 text-white"
-                                    : "bg-green-600 text-white"
-                                  : "bg-slate-100 text-slate-500"
-                              }`}
-                            >
-                              {cor}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-              <p className="text-xs text-slate-500 font-medium leading-snug">
-                A legenda varia por mapa: Mararu e Vitória Régia usam AZUL para disponível; os demais,
-                VERDE. Vermelho é vendido em todos. A troca vale na hora para as bolinhas da aba Mapa.
-              </p>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
-            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
-              <Eye size={15} /> Como vai funcionar
-            </h3>
-            <p className="text-sm text-slate-600 leading-snug">
-              O monitor lê as marcações, baixa os mapas novos dos grupos, confere a cor de
-              cada lote no mapa oficial e levanta os alertas de duplicidade e divergência.
-              Ele não apaga mensagens nem altera reservas ou vendas sozinho. A única saída
-              de mensagem é a resposta manual na tela Conversas do WhatsApp, por quem o
-              administrador liberar, grupo a grupo — e antes de enviar sobre um lote, a
-              tela avisa se ele já está vendido.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Folha de duplicidades do mapa */}
-      {sheetDup && (
-        <div className="fixed inset-0 z-[300] flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-6">
-          <div className="bg-slate-50 w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-black text-slate-900">
-                Duplicidades · Paes de Carvalho
-              </h3>
-              <button
-                onClick={() => setSheetDup(false)}
-                className="p-1.5 rounded-lg bg-slate-200 text-slate-600 active:scale-95"
-                aria-label="Fechar"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            {alertas
-              .filter((a) => a.empreendimento === "PAES DE CARVALHO")
-              .map((a) => renderAlerta(a, true))}
-          </div>
-        </div>
-      )}
+          );
+        })}
+        <p className="text-[11px] text-slate-400 font-semibold">
+          Contagem calculada das bolinhas oficiais de cada mapa.
+        </p>
+      </div>
     </div>
   );
 }

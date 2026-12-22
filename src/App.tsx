@@ -30628,12 +30628,12 @@ const ConfigSection = ({
             Sincronização de Dados
           </h4>
           <p className="text-xs text-slate-400 mb-3">
-            Se você editou dados em um dispositivo e não estão aparecendo em outros, use o botão abaixo para forçar o reenvio de todos os dados locais para o servidor.
+            A sincronização é automática: salvou com internet, o dado sobe sozinho (ao salvar, ao voltar a conexão e com o app aberto). O botão abaixo é só uma reserva, pra forçar o reenvio de todos os dados locais se algo ficar preso.
           </p>
           <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl mb-3">
             <p className="text-xs font-bold text-amber-800 flex items-center gap-2">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-              Abra este navegador/dispositivo que tem os dados salvos e clique em Forçar Sincronização. Os dados serão enviados ao servidor e aparecerão em todos os outros dispositivos.
+              Se algum dado ficar preso neste dispositivo, use o Forçar Sincronização: ele reenvia tudo ao servidor e os dados aparecem em todos os outros dispositivos.
             </p>
           </div>
           <SyncButton dbService={dbService} />
@@ -30662,6 +30662,8 @@ const ConfigSection = ({
                   { id: "aniversarios", label: "Aniversários" },
                   { id: "proprietarios", label: "Proprietários" },
                   { id: "calculadora", label: "Calculadora" },
+                  { id: "monitoramento", label: "Monitoramento" },
+                  { id: "whatsapp", label: "WhatsApp" },
                 ];
                 const order = menuOrder.length > 0 ? menuOrder : allItems.map(i => i.id);
                 const sorted = [...order.map(id => allItems.find(i => i.id === id)).filter(Boolean),
@@ -31678,6 +31680,8 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
     config: "Configurações",
     usuarios: "Usuários",
     editar_mapas: "Editar Mapas",
+    monitoramento: "Monitoramento",
+    whatsapp: "WhatsApp",
   };
 
   // Seções que têm diferença entre leitor (ver) e editor (editar)
@@ -31692,9 +31696,11 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
     calculadora: false,
     config: true,
     editar_mapas: true,
+    monitoramento: false, // só liga/desliga a página (os números)
+    whatsapp: false,      // só liga/desliga a página (as conversas têm liberação própria, no bloco WhatsApp abaixo)
   };
 
-  const ALL_SECTIONS_LIST = ["dashboard","vendas","empreendimentos","proprietarios","contratos","clientes","aniversarios","calculadora","config","editar_mapas"];
+  const ALL_SECTIONS_LIST = ["dashboard","vendas","empreendimentos","proprietarios","contratos","clientes","aniversarios","calculadora","config","monitoramento","whatsapp","editar_mapas"];
 
   const [users, setUsers] = useState<{ id: string; email: string; isAdmin: boolean; createdAt: string; permissions: Record<string, boolean>; profile: { nome?: string; creci?: string; telefone?: string; assinaturaUrl?: string; logoUrl?: string; assinaturaReciboUrl?: string; senhaVisivel?: string } }[]>([]);
 
@@ -31796,6 +31802,77 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
   const [editProfileData, setEditProfileData] = useState<{ nome: string; creci: string; telefone: string; assinaturaUrl: string; logoUrl: string; assinaturaReciboUrl: string }>({ nome: "", creci: "", telefone: "", assinaturaUrl: "", logoUrl: "", assinaturaReciboUrl: "" });
   const [savingUserProfile, setSavingUserProfile] = useState(false);
   const { request: requestDelete, Modal: DeleteModal } = useDeleteConfirm();
+
+  // ── WhatsApp: aceites + liberação por usuário ──────────────────
+  // Decisão do Rafael (22/12/2026 à noite): TUDO do WhatsApp se
+  // escolhe AQUI, em Configurações → Usuários — quais grupos
+  // existem (aceite do admin), o que cada usuário vê (grupos e
+  // clientes) e onde cada um pode responder. A aba WhatsApp só
+  // mostra as conversas; o painel "Aceites" que vivia dentro dela
+  // saiu. Por baixo, as configs são as MESMAS de sempre
+  // (monitoramentoWhatsappAceites / monitoramentoWhatsappResponder
+  // + a chave monitoramento_clientes nas permissões) — nada migrou
+  // nem se perdeu; só a SUPERFÍCIE de decisão mudou de lugar.
+  type WaPermissoes = {
+    usuarios: { id: string; nome: string; email: string; isAdmin: boolean }[];
+    gruposInstancia: { jid: string; nome: string; participantes?: number; aceito: boolean; monitorado: boolean }[];
+    gruposConhecidos: { jid: string; nome: string; participantes?: number; aceito: boolean; monitorado: boolean }[];
+    clientesConhecidos: { jid: string; nome: string }[];
+    gruposAceitos: string[];
+    visibilidade: Record<string, string[]>;
+    responder: Record<string, string[]>;
+  };
+  const [waDados, setWaDados] = useState<WaPermissoes | null>(null);
+  const [waErro, setWaErro] = useState("");
+  const [waAceitos, setWaAceitos] = useState<Set<string>>(new Set());
+  const [waSalvandoAceites, setWaSalvandoAceites] = useState(false);
+  const [waMsgAceites, setWaMsgAceites] = useState("");
+  // Do usuário em edição no painel de permissões:
+  const [waVis, setWaVis] = useState<Set<string>>(new Set());
+  const [waResp, setWaResp] = useState<Set<string>>(new Set());
+
+  const carregarWaPermissoes = async (): Promise<WaPermissoes | null> => {
+    try {
+      const r = await authFetch("/api/whatsapp/permissoes");
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      const d = j as WaPermissoes;
+      setWaDados(d);
+      setWaAceitos(new Set(d.gruposAceitos || []));
+      setWaErro("");
+      return d;
+    } catch (e: any) {
+      setWaErro(e?.message || "Falha ao carregar os grupos do WhatsApp.");
+      return null;
+    }
+  };
+
+  useEffect(() => { if (isAdmin) void carregarWaPermissoes(); }, [isAdmin]);
+
+  const waNomeGrupo = (jid: string): string => {
+    const g = [...(waDados?.gruposInstancia || []), ...(waDados?.gruposConhecidos || [])].find((x) => x.jid === jid);
+    return g?.nome || jid;
+  };
+
+  const handleSalvarAceitesWa = async () => {
+    setWaSalvandoAceites(true);
+    setWaMsgAceites("");
+    try {
+      const r = await authFetch("/api/whatsapp/permissoes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gruposAceitos: [...waAceitos] }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      setWaMsgAceites(j?.mensagem || "Aceites salvos.");
+      await carregarWaPermissoes();
+    } catch (e: any) {
+      setWaMsgAceites(e?.message || "Falha ao salvar os aceites.");
+    } finally {
+      setWaSalvandoAceites(false);
+    }
+  };
 
   const loadUsers = async () => {
     setLoading(true);
@@ -31910,15 +31987,29 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
     });
   };
 
-  const handleOpenPerms = (u: typeof users[0]) => {
+  const handleOpenPerms = async (u: typeof users[0]) => {
     const defaults: Record<string, boolean> = {
       dashboard: true, vendas: true, empreendimentos: false, proprietarios: false,
       contratos: true, clientes: true, aniversarios: true, calculadora: true, config: false, editar_mapas: false,
+      monitoramento: false, whatsapp: false,
     };
-    // Se o usuário já tem permissões salvas, usa elas; senão usa os defaults
-    const saved = u.permissions && Object.keys(u.permissions).length > 0 ? u.permissions : defaults;
-    setPendingPerms(saved);
+    // Salvas mandam; o que falta entra com o default (assim
+    // monitoramento/whatsapp ganham valor explícito ao salvar, em
+    // vez de ficarem ausentes — ausência no menu = visível).
+    const saved = u.permissions && Object.keys(u.permissions).length > 0 ? u.permissions : {};
+    setPendingPerms({ ...defaults, ...saved });
     setEditingPermUser(u.id);
+    // Bloco WhatsApp: inicializa ver/responder DESTE usuário a
+    // partir do que está salvo no servidor.
+    const dados = waDados || (await carregarWaPermissoes());
+    if (dados) {
+      setWaVis(new Set(dados.visibilidade[u.id] || []));
+      const resp = new Set<string>();
+      for (const [jid, lista] of Object.entries(dados.responder || {})) {
+        if (Array.isArray(lista) && lista.includes(u.id)) resp.add(jid);
+      }
+      setWaResp(resp);
+    }
   };
 
   const handleSavePerms = async () => {
@@ -31932,6 +32023,41 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
+      // Bloco WhatsApp (só pra usuário comum; admin vê tudo): grava
+      // visibilidade e responder DESTE usuário nas configs
+      // compartilhadas, sem tocar nas dos outros. A chave
+      // monitoramento_clientes (ver clientes) já foi no PATCH acima
+      // via pendingPerms; aqui ela é espelhada na visibilidade —
+      // ligado = todos os clientes conhecidos entram; desligado =
+      // todos saem.
+      const alvo = users.find((x) => x.id === editingPermUser);
+      if (waDados && alvo && !alvo.isAdmin) {
+        const aceitosSet = new Set(waDados.gruposAceitos || []);
+        const verClientes = pendingPerms["monitoramento_clientes"] === true;
+        const meus = new Set(waVis);
+        for (const c of waDados.clientesConhecidos || []) {
+          if (verClientes) meus.add(c.jid);
+          else meus.delete(c.jid);
+        }
+        const visibilidade: Record<string, string[]> = { ...(waDados.visibilidade || {}) };
+        visibilidade[editingPermUser] = [...meus].filter(
+          (jid) => !jid.endsWith("@g.us") || aceitosSet.has(jid)
+        );
+        const responder: Record<string, string[]> = {};
+        for (const jid of aceitosSet) {
+          const outros = (waDados.responder[jid] || []).filter((uid) => uid !== editingPermUser);
+          if (waResp.has(jid)) outros.push(editingPermUser);
+          if (outros.length) responder[jid] = outros;
+        }
+        const r2 = await authFetch("/api/whatsapp/permissoes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ visibilidade, responder }),
+        });
+        const j2 = await r2.json().catch(() => ({}));
+        if (!r2.ok) throw new Error(j2?.error || "Falha ao salvar as liberações do WhatsApp.");
+        await carregarWaPermissoes();
+      }
       await loadUsers();
       setEditingPermUser(null);
     } catch (err: any) {
@@ -32134,6 +32260,72 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
             {creating ? "Criando..." : "Criar Usuário"}
           </button>
         </form>
+      </div>
+
+      {/* WhatsApp — aceite de grupos (admin). A liberação por
+          pessoa fica nas permissões de cada usuário, na lista
+          abaixo. Grupo sem aceite não aparece pra ninguém na aba
+          WhatsApp (nem pro admin) — é o "represado" do CRM. */}
+      <div className="bg-surface-card rounded-3xl p-5 sm:p-8 shadow-sm border border-border-subtle space-y-4">
+        <h2 className="text-[11px] font-black uppercase tracking-widest text-slate-400">
+          WhatsApp — Grupos aceitos na aba
+        </h2>
+        <p className="text-xs text-slate-400 font-semibold leading-relaxed">
+          Grupo novo <strong>não aparece pra ninguém</strong> até você aceitar aqui. Depois do aceite,
+          ele aparece pra você — e, pras outras pessoas, só o que você marcar nas permissões de cada
+          usuário (ver grupos, ver clientes e responder). A trava é no servidor.
+        </p>
+        {waErro ? (
+          <p className="text-xs font-bold text-red-500">{waErro}</p>
+        ) : !waDados ? (
+          <p className="text-slate-400 text-sm">Carregando grupos do WhatsApp…</p>
+        ) : (
+          <>
+            <div className="space-y-2">
+              {[...waDados.gruposInstancia, ...waDados.gruposConhecidos].length === 0 && (
+                <p className="text-xs text-slate-400 font-semibold">
+                  Nenhum grupo encontrado. Com o WhatsApp conectado, os grupos aparecem aqui.
+                </p>
+              )}
+              {[...waDados.gruposInstancia, ...waDados.gruposConhecidos].map((g) => {
+                const aceito = waAceitos.has(g.jid);
+                return (
+                  <div key={g.jid} className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3 ${aceito ? 'border-primary-main/30 bg-primary-main/5' : 'border-slate-100 bg-slate-50'}`}>
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-sm font-bold truncate ${aceito ? 'text-slate-800' : 'text-slate-400'}`}>{g.nome}</p>
+                      <p className="text-[10px] text-slate-400 font-semibold">
+                        {g.participantes ? `${g.participantes} participantes · ` : ""}{g.monitorado ? "também está no Monitor" : "só na aba WhatsApp"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWaAceitos((prev) => {
+                        const novo = new Set(prev);
+                        if (novo.has(g.jid)) novo.delete(g.jid);
+                        else novo.add(g.jid);
+                        return novo;
+                      })}
+                      className={`px-4 py-2 rounded-xl text-[11px] font-black uppercase tracking-wide transition-all ${aceito ? 'bg-slate-200 text-slate-600' : 'bg-[#00a884] text-white'}`}
+                    >
+                      {aceito ? "Aceito ✓ · retirar" : "Aceitar"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-end gap-3">
+              {waMsgAceites && <span className="text-xs font-bold text-slate-500 flex-1">{waMsgAceites}</span>}
+              <button
+                onClick={handleSalvarAceitesWa}
+                disabled={waSalvandoAceites}
+                className="btn-primary px-6 py-2 text-xs flex items-center gap-2"
+              >
+                {waSalvandoAceites ? <RefreshCw size={12} className="animate-spin" /> : <Check size={12} />}
+                Salvar aceites
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* User list */}
@@ -32366,6 +32558,100 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
                             );
                           })}
                         </div>
+                        {!u.isAdmin && (
+                          <div className="rounded-2xl border-2 border-emerald-600/25 bg-emerald-50/50 p-4 space-y-4">
+                            <p className="text-[10px] font-black uppercase tracking-widest text-emerald-800">
+                              WhatsApp — o que {u.profile?.nome || u.email.split("@")[0]} vê e faz
+                            </p>
+                            {!waDados && !waErro && (
+                              <p className="text-xs text-slate-400 font-semibold">Carregando grupos do WhatsApp…</p>
+                            )}
+                            {waErro && <p className="text-xs font-bold text-red-500">{waErro}</p>}
+                            {waDados && (
+                              <>
+                                <label className="flex items-center gap-3 cursor-pointer">
+                                  <div
+                                    className={`w-10 h-6 rounded-full transition-all flex items-center px-0.5 ${pendingPerms["monitoramento_clientes"] === true ? 'bg-primary-main' : 'bg-slate-300'}`}
+                                    onClick={() => {
+                                      const novoValor = pendingPerms["monitoramento_clientes"] !== true;
+                                      setPendingPerms((prev: any) => ({ ...prev, monitoramento_clientes: novoValor }));
+                                      setWaVis((prev) => {
+                                        const novo = new Set(prev);
+                                        for (const c of waDados.clientesConhecidos || []) {
+                                          if (novoValor) novo.add(c.jid);
+                                          else novo.delete(c.jid);
+                                        }
+                                        return novo;
+                                      });
+                                    }}
+                                  >
+                                    <div className={`w-5 h-5 bg-white rounded-full shadow transition-transform ${pendingPerms["monitoramento_clientes"] === true ? 'translate-x-4' : 'translate-x-0'}`} />
+                                  </div>
+                                  <span className={`text-sm font-bold flex-1 ${pendingPerms["monitoramento_clientes"] === true ? 'text-slate-800' : 'text-slate-400'}`}>
+                                    Ver conversas de clientes (1:1)
+                                  </span>
+                                </label>
+                                <div>
+                                  <p className="text-[11px] font-black uppercase tracking-wide text-slate-400 mb-1.5">Grupos que ele vê</p>
+                                  {(waDados.gruposAceitos || []).length === 0 ? (
+                                    <p className="text-xs text-slate-400 font-semibold">Nenhum grupo aceito ainda — aceite no cartão “WhatsApp — Grupos aceitos na aba”, acima da lista de usuários.</p>
+                                  ) : (
+                                    <div className="space-y-1.5">
+                                      {(waDados.gruposAceitos || []).map((jid) => {
+                                        const marcado = waVis.has(jid);
+                                        return (
+                                          <label key={jid} className="flex items-center gap-2.5 cursor-pointer bg-white rounded-xl border border-slate-200 px-3 py-2">
+                                            <input
+                                              type="checkbox"
+                                              checked={marcado}
+                                              onChange={() => setWaVis((prev) => {
+                                                const novo = new Set(prev);
+                                                if (novo.has(jid)) novo.delete(jid);
+                                                else novo.add(jid);
+                                                return novo;
+                                              })}
+                                              className="w-4 h-4 accent-emerald-600"
+                                            />
+                                            <span className="text-sm font-bold text-slate-700 flex-1 truncate">{waNomeGrupo(jid)}</span>
+                                          </label>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                                <div>
+                                  <p className="text-[11px] font-black uppercase tracking-wide text-slate-400 mb-1.5">Pode responder nos grupos</p>
+                                  {(waDados.gruposAceitos || []).length === 0 ? (
+                                    <p className="text-xs text-slate-400 font-semibold">Sem grupo aceito, não há onde responder.</p>
+                                  ) : (
+                                    <div className="space-y-1.5">
+                                      {(waDados.gruposAceitos || []).map((jid) => {
+                                        const marcado = waResp.has(jid);
+                                        return (
+                                          <label key={jid} className="flex items-center gap-2.5 cursor-pointer bg-white rounded-xl border border-slate-200 px-3 py-2">
+                                            <input
+                                              type="checkbox"
+                                              checked={marcado}
+                                              onChange={() => setWaResp((prev) => {
+                                                const novo = new Set(prev);
+                                                if (novo.has(jid)) novo.delete(jid);
+                                                else novo.add(jid);
+                                                return novo;
+                                              })}
+                                              className="w-4 h-4 accent-emerald-600"
+                                            />
+                                            <span className="text-sm font-bold text-slate-700 flex-1 truncate">{waNomeGrupo(jid)}</span>
+                                          </label>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                  <p className="text-[11px] text-slate-400 font-semibold mt-1.5">Responder exige também que ele VEJA o grupo (marque nas duas listas).</p>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
                         <div className="flex justify-end gap-3 pt-1">
                           <button onClick={() => setEditingPermUser(null)} className="btn-secondary px-5 py-2 text-xs">Cancelar</button>
                           <button
@@ -34279,7 +34565,14 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         // (interface completa; a conexão com os grupos entra por último).
         return (
           <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm font-bold text-slate-400">Carregando Monitoramento…</div>}>
-            <MonitoramentoApp empreendimentosAoVivo={developments} isAdmin={isAdmin} />
+            <MonitoramentoApp
+              empreendimentosAoVivo={developments}
+              isAdmin={isAdmin}
+              onAbrirWhatsapp={() => {
+                setSection("whatsapp");
+                try { localStorage.setItem('lastSection', 'whatsapp'); } catch {}
+              }}
+            />
           </React.Suspense>
         );
       case "whatsapp":

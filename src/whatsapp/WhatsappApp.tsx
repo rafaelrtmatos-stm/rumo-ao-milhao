@@ -18,7 +18,9 @@
 // A diferença do Rafael (camada de aceite): grupo só aparece
 // depois que o ADMIN aceita, e cada usuário só vê as conversas
 // que o admin aceitou pra ele. A trava é do SERVIDOR (rotas
-// /api/whatsapp/*) — esta tela só reflete. Painel em "Aceites".
+// /api/whatsapp/*) — esta tela só reflete. Aceites e liberações
+// por usuário moram em Configurações → Usuários (decisão do
+// Rafael em 22/12/2026 à noite — a aba NÃO tem painel próprio).
 //
 // A instância é a `monitoramento` da Evolution (8081) — a mesma
 // que o Monitor usa; a seção Conexão do Monitor NÃO é tocada.
@@ -54,6 +56,7 @@ import {
   X,
 } from "lucide-react";
 import { ConexaoWhatsappLive } from "../monitoramento/ConexaoWhatsapp";
+import { authFetch } from "../lib/authFetch";
 
 // ── Tipos (espelho das rotas /api/whatsapp/*) ──────────────────
 interface UltimaMsg {
@@ -112,38 +115,17 @@ interface ConversaResp {
   conectado: boolean;
   mensagens: MensagemItem[];
 }
-interface PermissoesResp {
-  ok: boolean;
-  usuarios: Array<{ id: string; nome: string; email: string; isAdmin: boolean }>;
-  gruposInstancia: Array<{
-    jid: string;
-    nome: string;
-    participantes?: number;
-    aceito: boolean;
-    monitorado: boolean;
-  }>;
-  gruposConhecidos: Array<{
-    jid: string;
-    nome: string;
-    participantes?: number;
-    aceito: boolean;
-    monitorado: boolean;
-  }>;
-  clientesConhecidos: Array<{ jid: string; nome: string }>;
-  gruposAceitos: string[];
-  visibilidade: Record<string, string[]>;
-  responder: Record<string, string[]>;
-}
+
 
 // ── Utilidades ─────────────────────────────────────────────────
-function authHeaders(): Record<string, string> {
-  try {
-    const token = localStorage.getItem("localUsersAuthToken");
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  } catch {
-    return {};
-  }
-}
+// AUTENTICAÇÃO (correção de 22/12/2026 à noite): esta aba usava um
+// authHeaders próprio que lia o token da chave "localUsersAuthToken"
+// — chave que NENHUM código do app grava (o login grava em
+// "rumo_auth_token"). Resultado: as chamadas /api/whatsapp/* saíam
+// SEM o cabeçalho Authorization, o servidor respondia 401 "Não
+// autenticado.", a lista nunca carregava e o selo ficava preso em
+// "Verificando…". Agora TODAS as chamadas usam o authFetch do app
+// (src/lib/authFetch), o mesmo do restante do sistema.
 
 const CORES_AVATAR = [
   "#00a884",
@@ -486,326 +468,6 @@ function Bolha({
   );
 }
 
-// ── Painel de Aceites (só admin) ────────────────────────────────
-// O mecanismo do CRM: grupo novo fica REPRESADO até o admin
-// aceitar; depois, pessoa por pessoa, o admin marca o que cada
-// um pode VER e em qual grupo cada um pode RESPONDER.
-function PainelAceites() {
-  const [dados, setDados] = useState<PermissoesResp | null>(null);
-  const [erro, setErro] = useState("");
-  const [aceitos, setAceitos] = useState<Set<string>>(new Set());
-  const [vis, setVis] = useState<Record<string, Set<string>>>({});
-  const [resp, setResp] = useState<Record<string, Set<string>>>({});
-  const [salvando, setSalvando] = useState(false);
-  const [msg, setMsg] = useState("");
-
-  const carregar = useCallback(async () => {
-    const r = await fetch("/api/whatsapp/permissoes", {
-      headers: authHeaders(),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
-    const d = j as PermissoesResp;
-    setDados(d);
-    setAceitos(new Set(d.gruposAceitos || []));
-    const v: Record<string, Set<string>> = {};
-    for (const [uid, l] of Object.entries(d.visibilidade || {})) {
-      v[uid] = new Set(l as string[]);
-    }
-    setVis(v);
-    const rp: Record<string, Set<string>> = {};
-    for (const [jid, l] of Object.entries(d.responder || {})) {
-      rp[jid] = new Set(l as string[]);
-    }
-    setResp(rp);
-  }, []);
-
-  useEffect(() => {
-    carregar().catch((e: any) => setErro(e?.message || "Falha ao carregar."));
-  }, [carregar]);
-
-  const alternar = (
-    mapa: Record<string, Set<string>>,
-    setMapa: React.Dispatch<React.SetStateAction<Record<string, Set<string>>>>,
-    chave: string,
-    valor: string
-  ) => {
-    setMapa((prev) => {
-      const novo = { ...prev };
-      const conj = new Set(novo[chave] || []);
-      if (conj.has(valor)) conj.delete(valor);
-      else conj.add(valor);
-      novo[chave] = conj;
-      return novo;
-    });
-  };
-
-  const salvar = async () => {
-    setSalvando(true);
-    setMsg("");
-    try {
-      const visibilidade: Record<string, string[]> = {};
-      for (const [uid, conj] of Object.entries(vis)) {
-        visibilidade[uid] = [...conj].filter(
-          (jid) => !jid.endsWith("@g.us") || aceitos.has(jid)
-        );
-      }
-      const responder: Record<string, string[]> = {};
-      for (const jid of aceitos) {
-        if (resp[jid] && resp[jid].size > 0) responder[jid] = [...resp[jid]];
-      }
-      const r = await fetch("/api/whatsapp/permissoes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
-        body: JSON.stringify({
-          gruposAceitos: [...aceitos],
-          visibilidade,
-          responder,
-        }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
-      setMsg(j?.mensagem || "Salvo.");
-      await carregar();
-    } catch (e: any) {
-      setMsg(e?.message || "Falha ao salvar.");
-    } finally {
-      setSalvando(false);
-    }
-  };
-
-  if (erro) {
-    return (
-      <div className="rounded-md bg-red-50 border border-red-200 text-red-800 text-sm px-4 py-3">
-        {erro}
-      </div>
-    );
-  }
-  if (!dados) {
-    return <div className="text-sm text-neutral-500 py-6">Carregando aceites…</div>;
-  }
-
-  const gruposTodos = [
-    ...dados.gruposInstancia.map((g) => ({ ...g, origem: "Na instância agora" })),
-    ...dados.gruposConhecidos.map((g) => ({ ...g, origem: "Com mensagens gravadas" })),
-  ];
-  const usuariosComuns = dados.usuarios.filter((u) => !u.isAdmin);
-  const gruposAceitosLista = gruposTodos.filter((g) => aceitos.has(g.jid));
-
-  const caixa = (marcado: boolean) => (
-    <span
-      className="inline-flex items-center justify-center w-[18px] h-[18px] rounded-[4px] border shrink-0"
-      style={{
-        backgroundColor: marcado ? "#00a884" : "transparent",
-        borderColor: marcado ? "#00a884" : "#8696a0",
-        color: "#fff",
-      }}
-    >
-      {marcado && <Check size={13} strokeWidth={3.2} />}
-    </span>
-  );
-
-  return (
-    <div className="max-w-3xl space-y-5">
-      <div
-        className="rounded-md px-4 py-3 text-[13.5px] leading-relaxed"
-        style={{ backgroundColor: "#e7f6f0", color: "#075e54" }}
-      >
-        <strong>Como funciona:</strong> grupo novo <strong>não aparece pra
-        ninguém</strong> até você aceitar aqui. Depois do aceite, ele aparece
-        pra você — e, pras outras pessoas, <strong>só as conversas que você
-        marcar</strong> pra cada uma. Responder é outra liberação, grupo por
-        grupo. A trava é no servidor: quem não foi aceito nem recebe a
-        conversa.
-      </div>
-
-      {/* 1) Aceite de grupos */}
-      <section className="rounded-md border border-black/10 bg-white overflow-hidden">
-        <header
-          className="px-4 py-3 text-white font-semibold text-[15px] flex items-center gap-2"
-          style={{ backgroundColor: "#075e54" }}
-        >
-          <ShieldCheck size={17} /> 1 · Grupos — aceite
-        </header>
-        {gruposTodos.length === 0 && (
-          <p className="px-4 py-3 text-sm text-neutral-500">
-            Nenhum grupo encontrado. Com o WhatsApp conectado, os grupos da
-            instância aparecem aqui; grupos com mensagens gravadas também.
-          </p>
-        )}
-        <ul className="divide-y divide-[#e9edef]">
-          {gruposTodos.map((g) => {
-            const aceito = aceitos.has(g.jid);
-            return (
-              <li key={g.jid} className="flex items-center gap-3 px-4 py-2.5">
-                <Avatar nome={g.nome} size={40} grupo />
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14.5px] font-medium truncate">{g.nome}</div>
-                  <div className="text-[12px] text-[#667781]">
-                    {g.origem}
-                    {g.participantes ? ` · ${g.participantes} participantes` : ""}
-                    {g.monitorado ? " · também está no Monitor" : ""}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAceitos((prev) => {
-                      const novo = new Set(prev);
-                      if (novo.has(g.jid)) novo.delete(g.jid);
-                      else novo.add(g.jid);
-                      return novo;
-                    })
-                  }
-                  className="rounded-full px-3.5 py-1.5 text-[13px] font-semibold shrink-0"
-                  style={
-                    aceito
-                      ? { backgroundColor: "#e9edef", color: "#3b4a54" }
-                      : { backgroundColor: "#00a884", color: "#ffffff" }
-                  }
-                >
-                  {aceito ? "Aceito ✓ · retirar" : "Aceitar"}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-
-      {/* 2) Visibilidade por pessoa */}
-      <section className="rounded-md border border-black/10 bg-white overflow-hidden">
-        <header
-          className="px-4 py-3 text-white font-semibold text-[15px] flex items-center gap-2"
-          style={{ backgroundColor: "#075e54" }}
-        >
-          <Users size={17} /> 2 · Quem vê o quê
-        </header>
-        <p className="px-4 pt-3 text-[13px] text-[#54656f]">
-          Você (administrador) vê tudo que está aceito. Pras outras pessoas,
-          marque as conversas que cada uma pode abrir:
-        </p>
-        {usuariosComuns.length === 0 && (
-          <p className="px-4 py-3 text-sm text-neutral-500">
-            Nenhum outro usuário cadastrado.
-          </p>
-        )}
-        <div className="p-4 space-y-4">
-          {usuariosComuns.map((u) => (
-            <div key={u.id} className="rounded-md border border-[#e9edef] p-3">
-              <div className="font-semibold text-[14.5px] mb-2">
-                {u.nome}{" "}
-                <span className="font-normal text-[12px] text-[#667781]">
-                  {u.email}
-                </span>
-              </div>
-              <div className="grid sm:grid-cols-2 gap-x-4 gap-y-1.5">
-                {gruposAceitosLista.map((g) => {
-                  const marcado = vis[u.id]?.has(g.jid) === true;
-                  return (
-                    <button
-                      key={g.jid}
-                      type="button"
-                      className="flex items-center gap-2 text-left text-[13.5px] py-0.5"
-                      onClick={() => alternar(vis, setVis, u.id, g.jid)}
-                    >
-                      {caixa(marcado)}
-                      <span className="truncate">{g.nome}</span>
-                    </button>
-                  );
-                })}
-                {dados.clientesConhecidos.map((c) => {
-                  const marcado = vis[u.id]?.has(c.jid) === true;
-                  return (
-                    <button
-                      key={c.jid}
-                      type="button"
-                      className="flex items-center gap-2 text-left text-[13.5px] py-0.5"
-                      onClick={() => alternar(vis, setVis, u.id, c.jid)}
-                    >
-                      {caixa(marcado)}
-                      <span className="truncate">{c.nome} (cliente)</span>
-                    </button>
-                  );
-                })}
-              </div>
-              {gruposAceitosLista.length === 0 &&
-                dados.clientesConhecidos.length === 0 && (
-                  <p className="text-[12.5px] text-[#8696a0]">
-                    Nada pra liberar ainda — aceite um grupo no passo 1.
-                  </p>
-                )}
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* 3) Responder por grupo */}
-      <section className="rounded-md border border-black/10 bg-white overflow-hidden">
-        <header
-          className="px-4 py-3 text-white font-semibold text-[15px] flex items-center gap-2"
-          style={{ backgroundColor: "#075e54" }}
-        >
-          <Send size={16} /> 3 · Quem pode responder
-        </header>
-        <div className="p-4 space-y-4">
-          {gruposAceitosLista.length === 0 && (
-            <p className="text-sm text-neutral-500">
-              Aceite um grupo no passo 1 pra liberar respostas nele.
-            </p>
-          )}
-          {gruposAceitosLista.map((g) => (
-            <div key={g.jid} className="rounded-md border border-[#e9edef] p-3">
-              <div className="font-semibold text-[14.5px] mb-2">{g.nome}</div>
-              <div className="flex flex-wrap gap-x-5 gap-y-1.5">
-                {usuariosComuns.map((u) => {
-                  const marcado = resp[g.jid]?.has(u.id) === true;
-                  return (
-                    <button
-                      key={u.id}
-                      type="button"
-                      className="flex items-center gap-2 text-[13.5px] py-0.5"
-                      onClick={() => alternar(resp, setResp, g.jid, u.id)}
-                    >
-                      {caixa(marcado)}
-                      {u.nome}
-                    </button>
-                  );
-                })}
-                {usuariosComuns.length === 0 && (
-                  <span className="text-[12.5px] text-[#8696a0]">
-                    Só você responde (administrador).
-                  </span>
-                )}
-              </div>
-            </div>
-          ))}
-          <p className="text-[12.5px] text-[#8696a0]">
-            Você (administrador) responde em qualquer grupo aceito. Editar e
-            apagar mensagem seguem a mesma permissão de responder.
-          </p>
-        </div>
-      </section>
-
-      <div className="sticky bottom-3 flex items-center gap-3">
-        <button
-          type="button"
-          disabled={salvando}
-          onClick={salvar}
-          className="rounded-full px-6 py-2.5 text-white font-semibold text-[14.5px] shadow-md disabled:opacity-60"
-          style={{ backgroundColor: "#00a884" }}
-        >
-          {salvando ? "Salvando…" : "Salvar aceites e permissões"}
-        </button>
-        {msg && (
-          <span className="text-[13px] bg-white rounded-md px-3 py-2 shadow border border-black/5">
-            {msg}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
-
 // ── Painel de Conexão da aba ───────────────────────────────────
 function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
   const [confirmando, setConfirmando] = useState(false);
@@ -815,9 +477,8 @@ function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
     setDesconectando(true);
     setMsg("");
     try {
-      const r = await fetch("/api/whatsapp/conexao/desconectar", {
+      const r = await authFetch("/api/whatsapp/conexao/desconectar", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({}),
       });
       const j = await r.json().catch(() => ({}));
@@ -883,9 +544,7 @@ function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
 
 // ── Componente principal da aba ────────────────────────────────
 export default function WhatsappApp() {
-  const [vista, setVista] = useState<"conversas" | "conexao" | "aceites">(
-    "conversas"
-  );
+  const [vista, setVista] = useState<"conversas" | "conexao">("conversas");
   const [lista, setLista] = useState<ListaResp | null>(null);
   const [erroLista, setErroLista] = useState("");
   const [busca, setBusca] = useState("");
@@ -958,9 +617,7 @@ export default function WhatsappApp() {
       const qs = new URLSearchParams({
         vistos: JSON.stringify(vistosRef.current),
       });
-      const r = await fetch(`/api/whatsapp/conversas?${qs.toString()}`, {
-        headers: authHeaders(),
-      });
+      const r = await authFetch(`/api/whatsapp/conversas?${qs.toString()}`);
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
       setLista(j as ListaResp);
@@ -987,9 +644,8 @@ export default function WhatsappApp() {
       const el = scrollRef.current;
       const distFim = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0;
       try {
-        const r = await fetch(
-          `/api/whatsapp/conversas/${encodeURIComponent(jid)}/mensagens?limite=300`,
-          { headers: authHeaders() }
+        const r = await authFetch(
+          `/api/whatsapp/conversas/${encodeURIComponent(jid)}/mensagens?limite=300`
         );
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
@@ -1065,9 +721,8 @@ export default function WhatsappApp() {
     setEnviando(true);
     setErroEnvio("");
     try {
-      const r = await fetch("/api/whatsapp/enviar", {
+      const r = await authFetch("/api/whatsapp/enviar", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({
           jid: selJid,
           texto: txt,
@@ -1105,9 +760,8 @@ export default function WhatsappApp() {
     setEnviando(true);
     setErroEnvio("");
     try {
-      const r = await fetch("/api/whatsapp/editar", {
+      const r = await authFetch("/api/whatsapp/editar", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({ jid: selJid, mensagemId: editando.id, texto: txt }),
       });
       const j = await r.json().catch(() => ({}));
@@ -1127,9 +781,8 @@ export default function WhatsappApp() {
     setEnviando(true);
     setErroEnvio("");
     try {
-      const r = await fetch("/api/whatsapp/apagar", {
+      const r = await authFetch("/api/whatsapp/apagar", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({ jid: selJid, mensagemId: msg.id }),
       });
       const j = await r.json().catch(() => ({}));
@@ -1195,42 +848,48 @@ export default function WhatsappApp() {
             <QrCode size={14} /> Conexão
           </span>
         )}
-        {eu?.isAdmin &&
-          botaoVista(
-            "aceites",
-            <span className="inline-flex items-center gap-1.5">
-              <ShieldCheck size={14} /> Aceites
-              {totalPendentes > 0 && (
-                <span
-                  className="rounded-full px-1.5 text-[11px] font-bold"
-                  style={{ backgroundColor: "#25d366", color: "#ffffff" }}
-                >
-                  {totalPendentes}
-                </span>
-              )}
-            </span>
-          )}
         <span
           className="ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
           style={{
-            backgroundColor: conectado ? "#e7f6f0" : "#fef3c7",
-            color: conectado ? "#075e54" : "#92400e",
+            backgroundColor: lista
+              ? conectado
+                ? "#e7f6f0"
+                : "#fef3c7"
+              : erroLista
+                ? "#fdecec"
+                : "#fef3c7",
+            color: lista
+              ? conectado
+                ? "#075e54"
+                : "#92400e"
+              : erroLista
+                ? "#b42318"
+                : "#92400e",
           }}
         >
           <span
             className="w-2 h-2 rounded-full"
-            style={{ backgroundColor: conectado ? "#25d366" : "#f59e0b" }}
+            style={{
+              backgroundColor: lista
+                ? conectado
+                  ? "#25d366"
+                  : "#f59e0b"
+                : erroLista
+                  ? "#ea0038"
+                  : "#f59e0b",
+            }}
           />
           {lista
             ? conectado
               ? `Conectado${lista.conexao.numero ? ` · ${lista.conexao.numero}` : ""}`
               : "Não conectado"
-            : "Verificando…"}
+            : erroLista
+              ? "Erro ao verificar"
+              : "Verificando…"}
         </span>
       </div>
 
       {vista === "conexao" && <PainelConexao isAdmin={!!eu?.isAdmin} />}
-      {vista === "aceites" && eu?.isAdmin && <PainelAceites />}
 
       {vista === "conversas" && (
         <div
@@ -1254,7 +913,7 @@ export default function WhatsappApp() {
                 </div>
                 <div className="text-[12px] text-[#667781]">
                   {eu?.isAdmin
-                    ? "Administrador — aceita os grupos em Aceites"
+                    ? "Administrador — grupos e liberações em Configurações → Usuários"
                     : "Só aparece o que o administrador liberou pra você"}
                 </div>
               </div>
@@ -1282,16 +941,14 @@ export default function WhatsappApp() {
               </button>
             )}
             {eu?.isAdmin && totalPendentes > 0 && (
-              <button
-                type="button"
-                onClick={() => setVista("aceites")}
+              <div
                 className="text-left px-4 py-2.5 text-[12.8px] font-medium shrink-0"
                 style={{ backgroundColor: "#e7f6f0", color: "#075e54" }}
               >
                 {totalPendentes}{" "}
                 {totalPendentes === 1 ? "grupo esperando" : "grupos esperando"}{" "}
-                aceite — tocar pra liberar
-              </button>
+                aceite — libere em Configurações → Usuários
+              </div>
             )}
 
             <div className="px-3 py-2 shrink-0 bg-white">
@@ -1333,7 +990,7 @@ export default function WhatsappApp() {
                   </p>
                   <p className="text-[12.8px] text-[#667781] mt-1 leading-relaxed">
                     {eu?.isAdmin
-                      ? "Aceite os grupos na aba Aceites pra eles aparecerem nesta lista."
+                      ? "Os grupos são aceitos em Configurações → Usuários pra aparecerem nesta lista."
                       : "O administrador ainda não liberou nenhuma conversa pra você."}
                   </p>
                 </div>
@@ -1573,7 +1230,8 @@ export default function WhatsappApp() {
                       style={{ backgroundColor: "#fef3c7", color: "#92400e" }}
                     >
                       Você pode ver esta conversa, mas não responder nela —
-                      quem libera a resposta é o administrador, em Aceites.
+                      quem libera a resposta é o administrador, em
+                      Configurações → Usuários.
                     </div>
                   )}
                 {erroEnvio && (

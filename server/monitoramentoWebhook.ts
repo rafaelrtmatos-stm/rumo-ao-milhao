@@ -2884,7 +2884,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       if (ehGrupo && !aceites.grupos.includes(jid)) {
         return res.status(404).json({
           error:
-            "Este grupo não está aceito na aba WhatsApp. Quem aceita é o administrador, em WhatsApp → Aceites.",
+            "Este grupo não está aceito na aba WhatsApp. Quem aceita é o administrador, em Configurações → Usuários.",
         });
       }
       // TRAVA 2: sem aceite de visibilidade pra este usuário = 403
@@ -2975,7 +2975,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     if (!aceites.grupos.includes(jid)) {
       return res.status(404).json({
         error:
-          "Este grupo não está aceito na aba WhatsApp — nada foi enviado. Quem aceita é o administrador, em WhatsApp → Aceites.",
+          "Este grupo não está aceito na aba WhatsApp — nada foi enviado. Quem aceita é o administrador, em Configurações → Usuários.",
       });
     }
     if (!podeVerConversaAba(u, aceites, jid)) {
@@ -2987,7 +2987,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     if (!podeResponderEm(u, responder, jid)) {
       return res.status(403).json({
         error:
-          "Você pode ver este grupo, mas não responder nele. Quem libera a resposta é o administrador, em WhatsApp → Aceites.",
+          "Você pode ver este grupo, mas não responder nele. Quem libera a resposta é o administrador, em Configurações → Usuários.",
       });
     }
     const r = await executarEnvioGrupo(u, {
@@ -3027,7 +3027,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       return {
         status: 403,
         error:
-          "Editar/apagar exige a permissão de responder neste grupo. Quem libera é o administrador, em WhatsApp → Aceites.",
+          "Editar/apagar exige a permissão de responder neste grupo. Quem libera é o administrador, em Configurações → Usuários.",
       };
     }
     return null;
@@ -3341,7 +3341,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       mensagem:
         persistidoAceites === false || persistidoResponder === false
           ? "Aplicado neste servidor, mas parte NÃO foi salva no banco (persistência indisponível) — pode se perder se o servidor reiniciar."
-          : "Aceites e permissões da aba WhatsApp salvos.",
+          : "Aceites e permissões da aba WhatsApp salvos (Configurações → Usuários).",
     });
   });
 
