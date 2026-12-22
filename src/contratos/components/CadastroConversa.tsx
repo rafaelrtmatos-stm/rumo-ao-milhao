@@ -1,0 +1,1027 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Paperclip,
+  Camera,
+  Mic,
+  Send,
+  Square,
+  Loader2,
+  CheckCheck,
+} from 'lucide-react';
+import type { Empreendimento } from '../../types';
+import { parseFicha, normalizarDadosChat, limparCargoDoNome } from '../../lib/cadastroTexto';
+import { geminiService } from '../../geminiService';
+import {
+  analisarDivergenciaParcelas,
+  sugerirEmpreendimentoDetalhado,
+} from '../utils/vendaPrefill';
+import { fetchAddressByCEP } from '../utils/validators';
+
+// ============================================================
+// CADASTRO POR CONVERSA (22/12/2026) — substitui o modal do
+// Cadastro Colado, no desenho aprovado pelo Rafael prévia a
+// prévia nesta conversa:
+//
+// - NÃO abre sozinho: abrir a Nova Venda ou o formulário de
+//   contrato mostra o formulário; a conversa só abre quando ele
+//   toca na entrada "Cadastro Colado" do formulário unificado
+//   (a mesma nos dois modos — venda e contrato).
+// - TELA CHEIA estilo WhatsApp dentro do app: cabeçalho verde
+//   com seta de voltar (volta ao formulário sem perder o que já
+//   foi coletado), avatar de ATENDENTE DE HEADSET (sem foto),
+//   bolhas dele à direita (verde) e do sistema à esquerda
+//   (branca), barra de digitação com clipe + câmera e botão
+//   redondo que é MICROFONE com o campo vazio e vira ENVIAR
+//   quando há texto; Enter envia.
+// - Ele manda os dados EM PEDAÇOS, como conversa (texto colado
+//   no formato da ficha, texto livre, foto do documento ou
+//   áudio); o sistema ACUMULA o que entendeu e responde
+//   listando TUDO QUE FALTA (a lista completa, nunca um dado
+//   só), sem empurrar foto de documento — foto é entrada
+//   opcional dele, não pedido do sistema.
+// - Extração é a MESMA do Cadastro Colado: parseFicha (texto),
+//   geminiService.extractFromFiles + normalizarDadosChat
+//   (foto) e geminiService.transcribeAudio (áudio). O texto
+//   livre curto ("quadra 07 lote 12", "total 25.500 entrada
+//   500", "180") passa pela mesma interpretação de frases do
+//   antigo Cadastro por Conversa (regras nomeadas + fragmento
+//   contextual pelo que falta).
+// - EMPREENDIMENTO: nome do jeito que ele escrever, com a
+//   busca tolerante que já existe (sugerirEmpreendimento
+//   Detalhado). Empate entre dois (ex.: etapa 1ª/2ª) NÃO é
+//   chute: fica pendente na lista e ele toca no certo.
+// - PAGAMENTO: ele informa valor total, entrada e o PLANO
+//   (nº de parcelas); o VALOR DA PARCELA é CALCULADO pelo
+//   sistema ((total − entrada) ÷ parcelas, última ajustada —
+//   a regra do cadastro) e NUNCA entra na lista do que falta.
+// - VENDEDOR: é o usuário logado (nome do perfil) — nunca é
+//   pedido na conversa.
+// - Quando NÃO falta nada: cartão de conclusão com o cadastro
+//   no PADRÃO DE TEXTO dele (CAIXA ALTA, ordem exata da ficha,
+//   sem linhas em branco; a parcela calculada vai como
+//   observação FORA do bloco) e o botão PREENCHER O
+//   FORMULÁRIO, que aplica os dados no formulário de origem
+//   (venda ou contrato) e volta pra ele.
+// ============================================================
+
+interface CadastroConversaProps {
+  isOpen: boolean;
+  onClose: () => void;
+  developments: Empreendimento[];
+  // Só muda o contexto exibido no cabeçalho: o formulário de
+  // origem é o mesmo (o unificado), nos dois modos.
+  modo: 'venda' | 'contrato';
+  // Nome do usuário logado — é o VENDEDOR do cadastro.
+  vendedorNome: string;
+  // Botão "Preencher o formulário": entrega os dados finais
+  // (empreendimento já resolvido pro nome oficial quando casa;
+  // valorParcela já calculado quando a ficha só trouxe o
+  // plano) pra aplicar no formulário de origem e voltar.
+  onPreencher: (parsed: Record<string, any>) => void;
+}
+
+type MsgConversa =
+  | { id: number; autor: 'eu'; tipo: 'texto'; texto: string; hora: string }
+  | { id: number; autor: 'eu'; tipo: 'foto'; imagens: string[]; hora: string }
+  | {
+      id: number;
+      autor: 'sistema';
+      tipo: 'texto';
+      texto: string;
+      hora: string;
+      candidatos?: Empreendimento[];
+    }
+  | {
+      id: number;
+      autor: 'sistema';
+      tipo: 'conclusao';
+      hora: string;
+      obs: string;
+      bloco: string;
+      parsedFinal: Record<string, any>;
+    };
+
+const horaAgora = () =>
+  new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+// Número no padrão do cadastro (25.500 · 500 · 138,89), sem R$.
+const fmtValor = (v: number) =>
+  new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: Number.isInteger(v) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(v || 0);
+
+const fmtDataBR = (v: any): string => {
+  const s = String(v || '').trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return s;
+};
+
+const round2 = (v: number) => Math.round(v * 100) / 100;
+
+// Campos da conversa, na ordem da lista do que falta (a mesma
+// da prévia aprovada). "valorParcela" e "vendedor" NÃO estão
+// aqui de propósito: a parcela é calculada e o vendedor é o
+// usuário logado.
+const CAMPOS_FALTA: { chave: string; rotulo: string; rotuloRecebido?: string }[] = [
+  { chave: 'nome', rotulo: 'nome' },
+  { chave: 'rg', rotulo: 'RG' },
+  { chave: 'cpf', rotulo: 'CPF' },
+  { chave: 'estadoCivil', rotulo: 'estado civil' },
+  { chave: 'nascimento', rotulo: 'data de aniversário' },
+  { chave: 'endereco', rotulo: 'endereço' },
+  { chave: 'numero', rotulo: 'nº' },
+  { chave: 'bairro', rotulo: 'bairro' },
+  { chave: 'cep', rotulo: 'CEP' },
+  { chave: 'contato', rotulo: 'contato (telefone)', rotuloRecebido: 'telefone' },
+  { chave: 'quadra', rotulo: 'quadra' },
+  { chave: 'lote', rotulo: 'lote' },
+  { chave: 'empreendimento', rotulo: 'empreendimento' },
+  { chave: 'valorTotal', rotulo: 'valor total' },
+  { chave: 'entrada', rotulo: 'entrada' },
+  { chave: 'plano', rotulo: 'plano (nº de parcelas)' },
+  { chave: 'vencimento', rotulo: 'data de vencimento' },
+];
+
+type StatusEmpreendimento = 'vazio' | 'resolvido' | 'ambiguo' | 'naoEncontrado';
+
+const textoPreenchido = (v: any) => !!String(v ?? '').trim();
+
+// O plano está satisfeito quando: é à vista, tem a quantidade
+// de parcelas, ou a entrada cobre o total (à vista implícito).
+const planoSatisfeito = (d: Record<string, any>) =>
+  !!d.avista ||
+  Number(d.numeroParcelas) > 0 ||
+  (Number(d.valorTotal) > 0 &&
+    d.entrada !== undefined &&
+    d.entrada !== null &&
+    Number(d.entrada) >= Number(d.valorTotal));
+
+function campoPreenchido(
+  d: Record<string, any>,
+  chave: string,
+  statusEmp: StatusEmpreendimento
+): boolean {
+  switch (chave) {
+    case 'contato':
+      return textoPreenchido(d.telefone1);
+    case 'empreendimento':
+      // Ambíguo (duas etapas parecidas) fica PENDENTE — ele
+      // escolhe; nome não encontrado conta como informado (vai
+      // como ele escreveu, igual ao painel antigo), com aviso.
+      return statusEmp === 'resolvido' || statusEmp === 'naoEncontrado';
+    case 'valorTotal':
+      return Number(d.valorTotal) > 0;
+    case 'entrada':
+      if (d.avista) return true;
+      return d.entrada !== undefined && d.entrada !== null && String(d.entrada) !== '';
+    case 'plano':
+      return planoSatisfeito(d);
+    case 'vencimento':
+      return textoPreenchido(d.dataVencimento) || textoPreenchido(d.diaVencimento);
+    default:
+      return textoPreenchido(d[chave]);
+  }
+}
+
+const calcularFaltantes = (d: Record<string, any>, statusEmp: StatusEmpreendimento) =>
+  CAMPOS_FALTA.filter((c) => !campoPreenchido(d, c.chave, statusEmp));
+
+// Mescla o que chegou de novo no acumulado: texto novo
+// sobrescreve, número só entra se for > 0 (uma linha ilegível
+// não apaga o que já estava certo), entrada aceita 0 (linha
+// presente na ficha é informação, mesmo zerada).
+function mesclarDados(
+  base: Record<string, any>,
+  novo: Record<string, any>
+): Record<string, any> {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(novo || {})) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string' && v.trim() === '') continue;
+    if (k === 'valorTotal' || k === 'numeroParcelas' || k === 'valorParcela') {
+      if (Number(v) > 0) out[k] = v;
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+// Interpretação do texto livre curto — as MESMAS regras
+// nomeadas do antigo Cadastro por Conversa (interpretarTexto
+// Chat), adaptadas: em vez de responder ao "campo atual", o
+// fragmento é lido pelo que AINDA FALTA (ex.: "180" sozinho =
+// o plano, quando só falta ele).
+function interpretarMensagemLivre(
+  texto: string,
+  faltantesChaves: string[]
+): Record<string, any> {
+  const t = texto.trim();
+  const falta = (c: string) => faltantesChaves.includes(c);
+
+  // Ficha rotulada (várias linhas CHAVE: valor ou o título).
+  const linhasChave = t
+    .split(/\r?\n/)
+    .filter((l) => /^[A-Za-zÀ-Ú][^:\n]{1,30}:/.test(l.trim())).length;
+  if (linhasChave >= 2 || /cadastro do comprador/i.test(t)) {
+    return parseFicha(t);
+  }
+
+  const out: Record<string, any> = {};
+  if (/à\s*vista|a\s*vista/i.test(t)) out.avista = true;
+
+  const sintetico: string[] = [];
+  const regras: [RegExp, string][] = [
+    [/\bvalor\s+total\s*(?:é|eh|:|para|de)?\s*(?:R\$\s*)?([\d.,]+)/i, 'VALOR TOTAL'],
+    [/\btotal\s*(?:é|eh|:)?\s*(?:R\$\s*)?([\d.,]+)/i, 'VALOR TOTAL'],
+    [/\blote\s*(?::|\s)\s*(?:é|eh|para|pra|por)?\s*([0-9A-Za-z]+)/i, 'LOTE'],
+    [/\bquadra\s*(?::|\s)\s*(?:é|eh|para|pra|por)?\s*([0-9A-Za-z]+)/i, 'QUADRA'],
+    [/\bcpf\s*(?:é|eh|:)?\s*([\d.\-\s]{11,16})/i, 'CPF'],
+    [/\brg\s*(?:é|eh|:)?\s*([\d.\-]{5,15})/i, 'RG'],
+    [/\bcep\s*(?:é|eh|:)?\s*(\d{5}-?\d{3})/i, 'CEP'],
+    [/\bentrada\s*(?:é|eh|:|de)?\s*(?:R\$\s*)?([\d.,]+)/i, 'ENTRADA'],
+    [/\bvencimento\s*(?:é|eh|:)?\s*(?:dia\s*)?(\d{1,2})\b/i, 'DATA DE VENCIMENTO'],
+    [/\b(?:nascimento|anivers[aá]rio)\s*(?:é|eh|:)?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})/i, 'DATA DE ANIVERSARIO'],
+    [/\bbairro\b\s*(?:é|eh|:)?\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú0-9 ]{1,40})/i, 'BAIRRO'],
+    [/\bnome\b\s*(?:é|eh|:)?\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú ]{2,60})/i, 'NOME'],
+    [/\bempreendimento\b\s*(?:é|eh|:)?\s*([A-Za-zÀ-Ú0-9][A-Za-zÀ-Ú0-9 ]{1,60})/i, 'EMPREENDIMENTO'],
+  ];
+  for (const [re, chave] of regras) {
+    const m = t.match(re);
+    if (m) sintetico.push(`${chave}: ${m[1].trim()}`);
+  }
+  if (sintetico.length) {
+    Object.assign(out, parseFicha(sintetico.join('\n')));
+  }
+
+  // "180x de 350" — quantidade e valor da parcela juntos.
+  const mComplex = t.match(/(\d+)\s*[xX]\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)/);
+  if (mComplex) {
+    out.numeroParcelas = parseInt(mComplex[1]);
+    out.valorParcela =
+      parseFloat(mComplex[2].replace(/\./g, '').replace(',', '.')) || undefined;
+  }
+
+  // Endereço completo numa linha: "Rua das Flores, 123, Maracanã"
+  // (o CEP, se estiver na linha, já saiu pela regra nomeada).
+  if (!out.endereco) {
+    const semCep = t.replace(/\bcep\s*:?\s*\d{5}-?\d{3}/i, '').trim();
+    const mEnd = semCep.match(/^(.+?),\s*(\d+|s\/n)\s*,\s*(.+)$/i);
+    if (mEnd && !sintetico.length) {
+      out.endereco = mEnd[1].trim();
+      out.numero = mEnd[2].trim();
+      out.bairro = mEnd[3].replace(/[,\s]+$/, '').trim();
+    }
+  }
+
+  const temAlgo = Object.keys(out).some(
+    (k) => k !== 'avista' && out[k] !== undefined && out[k] !== ''
+  );
+
+  // Fragmentos contextuais — só quando mais nada casou.
+  if (!temAlgo) {
+    const soNumero = t.match(/^\d{1,4}$/);
+    if (/^(solteir[oa]|casad[oa]|divorciad[oa]|viuv[oa]|viúv[oa]|união estável|uniao estavel)$/i.test(t) && falta('estadoCivil')) {
+      out.estadoCivil = t;
+    } else if (/^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/.test(t) && falta('cpf')) {
+      out.cpf = t;
+    } else if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(t) && falta('nascimento')) {
+      Object.assign(out, parseFicha(`DATA DE ANIVERSARIO: ${t}`));
+    } else if (/^\(?\d{2}\)?\s?\d{4,5}-?\d{4}$/.test(t) && falta('contato')) {
+      out.telefone1 = t;
+    } else if (soNumero && falta('plano')) {
+      // "180" sozinho, faltando o plano = quantidade de parcelas.
+      out.numeroParcelas = parseInt(t);
+    } else if (soNumero && falta('vencimento') && parseInt(t) <= 31) {
+      out.diaVencimento = t;
+    } else if (falta('empreendimento') && t.length <= 60 && !/\d{4,}/.test(t)) {
+      // Só o nome do empreendimento, do jeito que ele escreve.
+      out.empreendimento = t;
+    }
+  }
+  return out;
+}
+
+// Bloco do cadastro no PADRÃO DE TEXTO do Rafael: CAIXA ALTA,
+// ordem exata da ficha, sem linhas em branco.
+function montarBlocoCadastro(
+  d: Record<string, any>,
+  nomeEmpreendimentoFinal: string,
+  vendedorNome: string
+): string {
+  const up = (v: any) => String(v ?? '').toUpperCase();
+  const contato = [d.telefone1, d.telefone2].filter(Boolean).join(' / ');
+  const venc = d.dataVencimento
+    ? String(new Date(`${d.dataVencimento}T12:00:00`).getDate())
+    : String(d.diaVencimento || '');
+  return [
+    'CADASTRO DO COMPRADOR',
+    `NOME: ${up(d.nome)}`,
+    `RG: ${d.rg || ''}`,
+    `CPF: ${d.cpf || ''}`,
+    `ESTADO CIVIL: ${up(d.estadoCivil)}`,
+    `DATA DE ANIVERSÁRIO: ${fmtDataBR(d.nascimento)}`,
+    `ENDEREÇO: ${up(d.endereco)}`,
+    `Nº: ${d.numero || ''}`,
+    `BAIRRO: ${up(d.bairro)}`,
+    `CEP: ${d.cep || ''}`,
+    `CONTATO: ${contato}`,
+    `LOTE: ${d.lote || ''}`,
+    `QUADRA: ${d.quadra || ''}`,
+    `EMPREENDIMENTO: ${up(nomeEmpreendimentoFinal)}`,
+    `VALOR TOTAL: ${fmtValor(Number(d.valorTotal) || 0)}`,
+    `ENTRADA: ${fmtValor(Number(d.entrada) || 0)}`,
+    d.avista
+      ? 'QUANTIDADE DE PARCELAS: À VISTA'
+      : `QUANTIDADE DE PARCELAS: ${d.numeroParcelas || ''}`,
+    `DATA DE VENCIMENTO: ${venc}`,
+    `VENDEDOR: ${up(limparCargoDoNome(vendedorNome))}`,
+  ].join('\n');
+}
+
+// Observação do plano (FORA do bloco) + valor da parcela final:
+// a da ficha quando ela fecha; a CALCULADA quando a ficha só
+// trouxe o plano; divergência da ficha aparece com os números,
+// como no painel antigo — nada é ajustado em silêncio.
+function calcularPlano(d: Record<string, any>): { obs: string; valorParcela: number } {
+  if (d.avista) return { obs: 'Pagamento à vista — sem parcelas.', valorParcela: 0 };
+  const n = Number(d.numeroParcelas) || 0;
+  const total = Number(d.valorTotal) || 0;
+  const entrada = Number(d.entrada) || 0;
+  const vpFicha = Number(d.valorParcela) || 0;
+  if (n <= 0) return { obs: '', valorParcela: vpFicha };
+  const divergencia = analisarDivergenciaParcelas(d);
+  if (vpFicha > 0 && !divergencia) {
+    return { obs: `Plano da ficha: ${n}x de ${fmtValor(vpFicha)}.`, valorParcela: vpFicha };
+  }
+  if (vpFicha > 0 && divergencia) {
+    return {
+      obs:
+        `A conta da ficha não fecha: entrada de ${fmtValor(divergencia.valorEntrada)} + ` +
+        `${n}x de ${fmtValor(vpFicha)} = ${fmtValor(divergencia.somaFicha)}, mas o total é ` +
+        `${fmtValor(total)}. Pela regra (total = entrada + parcelas), a última parcela sai por ` +
+        `${fmtValor(divergencia.ultimaParcelaAjustada)}.`,
+      valorParcela: vpFicha,
+    };
+  }
+  if (total > entrada) {
+    const vp = round2((total - entrada) / n);
+    const ultima = round2(total - entrada - vp * (n - 1));
+    return {
+      obs:
+        `Plano calculado pelo sistema: ${n}x de ${fmtValor(vp)}` +
+        (ultima !== vp ? ' (última ajustada)' : '') +
+        '.',
+      valorParcela: vp,
+    };
+  }
+  return { obs: '', valorParcela: vpFicha };
+}
+
+// Texto com **negrito** simples (as respostas do sistema).
+const renderTexto = (texto: string) =>
+  texto.split(/(\*\*[^*]+\*\*)/g).map((parte, i) =>
+    parte.startsWith('**') ? (
+      <strong key={i}>{parte.slice(2, -2)}</strong>
+    ) : (
+      <React.Fragment key={i}>{parte}</React.Fragment>
+    )
+  );
+
+const juntarLista = (itens: string[]) =>
+  itens.length <= 1
+    ? itens.join('')
+    : `${itens.slice(0, -1).join(', ')} e ${itens[itens.length - 1]}`;
+
+const SAUDACAO =
+  'Olá! Pode colar o cadastro completo ou ir mandando os dados em pedaços — por texto, foto do documento ou áudio. Eu junto tudo aqui e te digo **tudo que falta**. O **valor da parcela** eu calculo do total, da entrada e do plano.';
+
+export const CadastroConversa: React.FC<CadastroConversaProps> = ({
+  isOpen,
+  onClose,
+  developments,
+  modo,
+  vendedorNome,
+  onPreencher,
+}) => {
+  const [msgs, setMsgs] = useState<MsgConversa[]>(() => [
+    { id: 1, autor: 'sistema', tipo: 'texto', texto: SAUDACAO, hora: horaAgora() },
+  ]);
+  const [dados, setDados] = useState<Record<string, any>>({});
+  const [devEscolhidoId, setDevEscolhidoId] = useState<string | null>(null);
+  const [input, setInput] = useState('');
+  const [processando, setProcessando] = useState<string | null>(null);
+  const [gravando, setGravando] = useState(false);
+  const idRef = useRef(1);
+  const chatRef = useRef<HTMLDivElement>(null);
+  const galeriaRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const novoId = () => ++idRef.current;
+
+  // Resolução do empreendimento a partir do acumulado (mesma
+  // régua do painel antigo: sugerirEmpreendimentoDetalhado).
+  const sugestaoEmp = dados.empreendimento
+    ? sugerirEmpreendimentoDetalhado(dados.empreendimento, developments)
+    : null;
+  const devEscolhido =
+    sugestaoEmp?.candidatos.find((d) => d.id === devEscolhidoId) || null;
+  const devMatch = devEscolhido || sugestaoEmp?.match || null;
+  const statusEmp: StatusEmpreendimento = !String(dados.empreendimento || '').trim()
+    ? 'vazio'
+    : devMatch
+      ? 'resolvido'
+      : sugestaoEmp?.via === 'ambiguo'
+        ? 'ambiguo'
+        : 'naoEncontrado';
+  const nomeEmpFinal = devMatch?.nome || String(dados.empreendimento || '');
+
+  const faltantes = calcularFaltantes(dados, statusEmp);
+  const completo = faltantes.length === 0;
+  const coletados = CAMPOS_FALTA.length - faltantes.length;
+
+  useEffect(() => {
+    const el = chatRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [msgs, processando]);
+
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (ta) {
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.min(ta.scrollHeight, 112)}px`;
+    }
+  }, [input]);
+
+  if (!isOpen) return null;
+
+  const empEnriquecerCep = (d: Record<string, any>) => {
+    // CEP sem cidade/UF: resolve pelo ViaCEP (mesma cortesia do
+    // painel antigo) — silêncio se falhar, nada trava.
+    const cepDigitos = String(d.cep || '').replace(/\D/g, '');
+    if (cepDigitos.length === 8 && (!d.cidade || !d.estado)) {
+      fetchAddressByCEP(cepDigitos)
+        .then((addr) => {
+          if (!addr) return;
+          setDados((prev) => {
+            if (String(prev.cep || '').replace(/\D/g, '') !== cepDigitos) return prev;
+            if (prev.cidade && prev.estado) return prev;
+            return {
+              ...prev,
+              cidade: prev.cidade || addr.localidade || '',
+              estado: prev.estado || addr.uf || '',
+            };
+          });
+        })
+        .catch(() => {});
+    }
+  };
+
+  // Núcleo da conversa: junta o que chegou, recalcula o que
+  // falta e responde (lista completa) ou conclui (cartão).
+  const processarNovosDados = (
+    novoParsed: Record<string, any>,
+    dadosAnteriores: Record<string, any>,
+    escolhaDevId: string | null
+  ) => {
+    const merged = mesclarDados(dadosAnteriores, novoParsed);
+    if (novoParsed.empreendimento && novoParsed.empreendimento !== dadosAnteriores.empreendimento) {
+      escolhaDevId = null;
+      setDevEscolhidoId(null);
+    }
+    setDados(merged);
+    empEnriquecerCep(merged);
+
+    const sugestao = merged.empreendimento
+      ? sugerirEmpreendimentoDetalhado(merged.empreendimento, developments)
+      : null;
+    const escolhido =
+      sugestao?.candidatos.find((d) => d.id === escolhaDevId) || null;
+    const match = escolhido || sugestao?.match || null;
+    const status: StatusEmpreendimento = !String(merged.empreendimento || '').trim()
+      ? 'vazio'
+      : match
+        ? 'resolvido'
+        : sugestao?.via === 'ambiguo'
+          ? 'ambiguo'
+          : 'naoEncontrado';
+    const nomeFinal = match?.nome || String(merged.empreendimento || '');
+    const faltam = calcularFaltantes(merged, status);
+
+    // Rótulos do que ESTA mensagem trouxe (pro "Recebi ✓ ...").
+    const recebidos: string[] = [];
+    for (const campo of CAMPOS_FALTA) {
+      const chaveReal =
+        campo.chave === 'contato'
+          ? 'telefone1'
+          : campo.chave === 'plano'
+            ? 'numeroParcelas'
+            : campo.chave === 'vencimento'
+              ? 'dataVencimento'
+              : campo.chave;
+      const veio =
+        campo.chave === 'vencimento'
+          ? novoParsed.dataVencimento !== undefined || novoParsed.diaVencimento !== undefined
+          : campo.chave === 'plano'
+            ? Number(novoParsed.numeroParcelas) > 0 || !!novoParsed.avista
+            : novoParsed[chaveReal] !== undefined &&
+              novoParsed[chaveReal] !== null &&
+              String(novoParsed[chaveReal]).trim() !== '';
+      if (!veio) continue;
+      if (campo.chave === 'empreendimento') {
+        recebidos.push(match ? `empreendimento (${match.nome})` : 'empreendimento');
+      } else {
+        recebidos.push(campo.rotuloRecebido || campo.rotulo);
+      }
+    }
+
+    const novas: MsgConversa[] = [];
+    if (faltam.length === 0) {
+      const plano = calcularPlano(merged);
+      const parsedFinal: Record<string, any> = {
+        ...merged,
+        empreendimento: nomeFinal,
+      };
+      if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
+      novas.push({
+        id: novoId(),
+        autor: 'sistema',
+        tipo: 'conclusao',
+        hora: horaAgora(),
+        obs: plano.obs,
+        bloco: montarBlocoCadastro(merged, nomeFinal, vendedorNome),
+        parsedFinal,
+      });
+    } else {
+      const partes: string[] = [];
+      if (recebidos.length) {
+        partes.push(`Recebi ✓ ${juntarLista(recebidos)}.`);
+      } else {
+        partes.push(
+          'Não consegui identificar dados de cadastro nessa mensagem. Pode mandar no formato da ficha (NOME:, CPF:, ...) ou os dados soltos que tiver.'
+        );
+      }
+      if (sugestao?.via === 'fuzzy' && match) {
+        partes.push(
+          `O nome "${merged.empreendimento}" é parecido com o cadastrado **${match.nome}** — confira; se não for ele, me corrija.`
+        );
+      }
+      if (status === 'naoEncontrado') {
+        partes.push(
+          `⚠️ Não encontrei **"${merged.empreendimento}"** nos empreendimentos cadastrados — vai como você escreveu; confira no formulário.`
+        );
+      }
+      if (status === 'ambiguo' && sugestao) {
+        partes.push(
+          `Encontrei **mais de um** empreendimento parecido com "${merged.empreendimento}" — toque no certo:`
+        );
+      }
+      if (faltam.length === 1) {
+        partes.push(`**Falta só 1 dado:** ${faltam[0].rotulo}.`);
+      } else {
+        partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
+      }
+      if (faltam.some((f) => f.chave === 'plano')) {
+        partes.push('O **valor da parcela não precisa**: eu calculo do total, da entrada e do plano.');
+      }
+      novas.push({
+        id: novoId(),
+        autor: 'sistema',
+        tipo: 'texto',
+        texto: partes.join('\n\n'),
+        hora: horaAgora(),
+        candidatos: status === 'ambiguo' ? sugestao?.candidatos : undefined,
+      });
+    }
+    setMsgs((prev) => [...prev, ...novas]);
+  };
+
+  const enviarTexto = (textoBruto?: string) => {
+    const texto = (textoBruto ?? input).trim();
+    if (!texto || processando) return;
+    if (textoBruto === undefined) setInput('');
+    setMsgs((prev) => [
+      ...prev,
+      { id: novoId(), autor: 'eu', tipo: 'texto', texto, hora: horaAgora() },
+    ]);
+    const faltamChaves = calcularFaltantes(dados, statusEmp).map((f) => f.chave);
+    const parsed = interpretarMensagemLivre(texto, faltamChaves);
+    processarNovosDados(parsed, dados, devEscolhidoId);
+  };
+
+  const escolherDev = (dev: Empreendimento) => {
+    setDevEscolhidoId(dev.id);
+    // A escolha dele resolve o empreendimento na hora: recalcula
+    // com o acumulado atual (sem mensagem nova dele).
+    const merged = { ...dados, empreendimento: dev.nome };
+    setDados(merged);
+    const faltam = calcularFaltantes(merged, 'resolvido');
+    if (faltam.length === 0) {
+      const plano = calcularPlano(merged);
+      const parsedFinal: Record<string, any> = { ...merged, empreendimento: dev.nome };
+      if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
+      setMsgs((prev) => [
+        ...prev,
+        {
+          id: novoId(),
+          autor: 'sistema',
+          tipo: 'conclusao',
+          hora: horaAgora(),
+          obs: plano.obs,
+          bloco: montarBlocoCadastro(merged, dev.nome, vendedorNome),
+          parsedFinal,
+        },
+      ]);
+    } else {
+      const partes = [`Empreendimento: **${dev.nome}** ✓`];
+      if (faltam.length === 1) {
+        partes.push(`**Falta só 1 dado:** ${faltam[0].rotulo}.`);
+      } else {
+        partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
+      }
+      if (faltam.some((f) => f.chave === 'plano')) {
+        partes.push('O **valor da parcela não precisa**: eu calculo do total, da entrada e do plano.');
+      }
+      setMsgs((prev) => [
+        ...prev,
+        {
+          id: novoId(),
+          autor: 'sistema',
+          tipo: 'texto',
+          texto: partes.join('\n\n'),
+          hora: horaAgora(),
+        },
+      ]);
+    }
+  };
+
+  const processarFotos = async (files: FileList | null) => {
+    const lista = Array.from(files || []).slice(0, 2);
+    if (galeriaRef.current) galeriaRef.current.value = '';
+    if (cameraRef.current) cameraRef.current.value = '';
+    if (!lista.length || processando) return;
+    const imagens = lista.map((f) => URL.createObjectURL(f));
+    setMsgs((prev) => [
+      ...prev,
+      { id: novoId(), autor: 'eu', tipo: 'foto', imagens, hora: horaAgora() },
+    ]);
+    setProcessando('Lendo a foto...');
+    try {
+      const data = await geminiService.extractFromFiles(lista);
+      processarNovosDados(normalizarDadosChat(data || {}), dados, devEscolhidoId);
+    } catch (err: any) {
+      setMsgs((prev) => [
+        ...prev,
+        {
+          id: novoId(),
+          autor: 'sistema',
+          tipo: 'texto',
+          texto: `Não consegui ler a foto (${err?.message || 'erro na leitura'}). Você pode colar o texto do cadastro ou mandar os dados aqui.`,
+          hora: horaAgora(),
+        },
+      ]);
+    } finally {
+      setProcessando(null);
+    }
+  };
+
+  const alternarGravacao = async () => {
+    if (gravando) {
+      recorderRef.current?.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const tipos = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'];
+      const mime =
+        tipos.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) || '';
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      chunksRef.current = [];
+      rec.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        setGravando(false);
+        const blob = new Blob(chunksRef.current, { type: rec.mimeType || mime || 'audio/webm' });
+        if (blob.size === 0) return;
+        setProcessando('Transcrevendo o áudio...');
+        try {
+          const transcrito = (await geminiService.transcribeAudio(blob)).trim();
+          if (transcrito) enviarTexto(transcrito);
+        } catch (err: any) {
+          setMsgs((prev) => [
+            ...prev,
+            {
+              id: novoId(),
+              autor: 'sistema',
+              tipo: 'texto',
+              texto: `Não consegui transcrever o áudio (${err?.message || 'serviço indisponível'}). Você pode digitar ou colar os dados aqui.`,
+              hora: horaAgora(),
+            },
+          ]);
+        } finally {
+          setProcessando(null);
+        }
+      };
+      recorderRef.current = rec;
+      rec.start();
+      setGravando(true);
+    } catch {
+      setMsgs((prev) => [
+        ...prev,
+        {
+          id: novoId(),
+          autor: 'sistema',
+          tipo: 'texto',
+          texto: 'Não consegui acessar o microfone. Verifique a permissão do navegador ou digite os dados aqui.',
+          hora: horaAgora(),
+        },
+      ]);
+    }
+  };
+
+  const ultimaMsgId = msgs.length ? msgs[msgs.length - 1].id : 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-[200] flex flex-col"
+      style={{ height: '100dvh', backgroundColor: '#ece5dd' }}
+      role="dialog"
+      aria-label="Cadastro por conversa"
+    >
+      {/* Cabeçalho (verde WhatsApp, com a área segura no topo) */}
+      <div style={{ backgroundColor: '#075e54', paddingTop: 'env(safe-area-inset-top)' }}>
+        <div className="flex items-center gap-2.5 px-3 py-2.5 text-white">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Voltar ao formulário"
+            className="p-1.5 -ml-1 rounded-full hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-6 h-6" />
+          </button>
+          <div
+            className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
+            style={{ backgroundColor: '#25d366' }}
+            aria-hidden
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#075e54" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+              <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+              <path d="M19.5 21.5c-.6 1-1.9 1.6-3.5 1.6h-2.5" />
+            </svg>
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="font-semibold text-[16px] leading-tight">Cadastro por conversa</div>
+            <div className="text-[12px] text-white/85 truncate">
+              {modo === 'venda' ? 'Nova Venda' : 'Contrato'} · voltar leva ao formulário
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Faixa de progresso */}
+      <div
+        className="text-center text-[12.5px] px-3 py-1.5 shrink-0"
+        style={{ backgroundColor: '#dcf8c6', color: '#075e54', borderBottom: '1px solid #cfe3bb' }}
+      >
+        {completo ? (
+          <strong>Cadastro completo ✓</strong>
+        ) : (
+          <>
+            Dados coletados: <strong>{coletados} de {CAMPOS_FALTA.length}</strong> — o valor da
+            parcela eu calculo do plano
+          </>
+        )}
+      </div>
+
+      {/* Área da conversa */}
+      <div
+        ref={chatRef}
+        className="flex-1 overflow-y-auto px-3 py-3.5 flex flex-col gap-2"
+        style={{
+          backgroundImage: 'radial-gradient(#d8cfc0 1px, transparent 1px)',
+          backgroundSize: '18px 18px',
+        }}
+      >
+        {msgs.map((m) => {
+          if (m.autor === 'eu' && m.tipo === 'texto') {
+            return (
+              <div key={m.id} className="flex justify-end">
+                <div
+                  className="max-w-[84%] px-2.5 pt-2 pb-1.5 shadow-sm text-[14.5px] leading-[1.45] text-[#111] whitespace-pre-wrap break-words"
+                  style={{ backgroundColor: '#d9fdd3', borderRadius: '10px', borderTopRightRadius: '2px' }}
+                >
+                  {m.texto}
+                  <span className="flex items-center justify-end gap-1 text-[11px] text-[#667781] mt-0.5">
+                    {m.hora}
+                    <CheckCheck className="w-4 h-4" style={{ color: '#53bdeb' }} />
+                  </span>
+                </div>
+              </div>
+            );
+          }
+          if (m.autor === 'eu' && m.tipo === 'foto') {
+            return (
+              <div key={m.id} className="flex justify-end">
+                <div
+                  className="max-w-[62%] p-1.5 shadow-sm"
+                  style={{ backgroundColor: '#d9fdd3', borderRadius: '10px', borderTopRightRadius: '2px' }}
+                >
+                  <div className="flex flex-col gap-1.5">
+                    {m.imagens.map((src, i) => (
+                      <img
+                        key={i}
+                        src={src}
+                        alt="Foto do documento"
+                        className="rounded-lg w-full max-h-56 object-cover"
+                      />
+                    ))}
+                  </div>
+                  <span className="flex items-center justify-end gap-1 text-[11px] text-[#667781] mt-1 px-0.5">
+                    {m.hora}
+                    <CheckCheck className="w-4 h-4" style={{ color: '#53bdeb' }} />
+                  </span>
+                </div>
+              </div>
+            );
+          }
+          if (m.tipo === 'conclusao') {
+            return (
+              <div key={m.id} className="flex">
+                <div
+                  className="max-w-[92%] bg-white shadow-sm px-3 py-3 w-full"
+                  style={{ borderRadius: '10px', borderTopLeftRadius: '2px' }}
+                >
+                  <h4 className="text-[14.5px] font-bold mb-1.5" style={{ color: '#075e54' }}>
+                    ✓ Cadastro completo — não falta nada
+                  </h4>
+                  {m.obs && <div className="text-[13px] text-[#444] mb-2">{m.obs}</div>}
+                  <pre
+                    className="font-mono text-[12px] leading-[1.5] text-[#111] rounded-md px-2.5 py-2 whitespace-pre-wrap break-words"
+                    style={{ backgroundColor: '#f6f6f0', border: '1px solid #e3ddc8' }}
+                  >
+                    {m.bloco}
+                  </pre>
+                  {m.id === ultimaMsgId && (
+                    <button
+                      type="button"
+                      onClick={() => onPreencher(m.parsedFinal)}
+                      className="mt-2.5 w-full text-white text-center font-semibold text-[15px] py-3 rounded-lg transition-colors cursor-pointer"
+                      style={{ backgroundColor: '#00a884' }}
+                    >
+                      Preencher o formulário
+                    </button>
+                  )}
+                  <span className="block text-right text-[11px] text-[#667781] mt-1">{m.hora}</span>
+                </div>
+              </div>
+            );
+          }
+          // Mensagem do sistema (texto)
+          return (
+            <div key={m.id} className="flex">
+              <div className="max-w-[84%]">
+                <div
+                  className="bg-white px-2.5 pt-2 pb-1.5 shadow-sm text-[14.5px] leading-[1.45] text-[#111] whitespace-pre-wrap break-words"
+                  style={{ borderRadius: '10px', borderTopLeftRadius: '2px' }}
+                >
+                  {renderTexto(m.texto)}
+                  <span className="block text-right text-[11px] text-[#667781] mt-0.5">{m.hora}</span>
+                </div>
+                {m.candidatos && m.candidatos.length > 0 && (
+                  <div className="flex flex-col gap-1.5 mt-1.5">
+                    {m.candidatos.map((cand) => (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        onClick={() => escolherDev(cand)}
+                        className="bg-white border font-semibold text-[14px] py-2.5 px-3 rounded-lg text-left shadow-sm transition-colors cursor-pointer"
+                        style={{ borderColor: '#00a884', color: '#075e54' }}
+                      >
+                        {cand.nome}
+                        {cand.cidade ? ` — ${cand.cidade}${cand.estado ? `/${cand.estado}` : ''}` : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {processando && (
+          <div className="flex">
+            <div
+              className="bg-white px-3 py-2.5 shadow-sm text-[13.5px] text-[#54656f] flex items-center gap-2"
+              style={{ borderRadius: '10px', borderTopLeftRadius: '2px' }}
+            >
+              <Loader2 className="w-4 h-4 animate-spin" /> {processando}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Barra de digitação (igual à do WhatsApp) */}
+      <div
+        className="px-2 pt-2 flex items-end gap-2 shrink-0"
+        style={{
+          backgroundColor: '#f0f0f0',
+          paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+        }}
+      >
+        <div className="flex-1 bg-white rounded-[22px] flex items-end pl-4 pr-1.5 py-1.5 gap-0.5 shadow-sm min-w-0">
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                enviarTexto();
+              }
+            }}
+            placeholder={gravando ? 'Gravando áudio...' : 'Digite ou cole aqui...'}
+            disabled={gravando || !!processando}
+            className="flex-1 resize-none outline-none text-[15px] max-h-28 py-1.5 bg-transparent text-[#111] placeholder:text-[#667781] min-w-0"
+            aria-label="Digite ou cole os dados do cadastro"
+          />
+          <button
+            type="button"
+            onClick={() => galeriaRef.current?.click()}
+            disabled={!!processando || gravando}
+            aria-label="Anexar foto ou documento"
+            className="p-2 text-[#54656f] hover:text-[#075e54] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            <Paperclip className="w-[22px] h-[22px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => cameraRef.current?.click()}
+            disabled={!!processando || gravando}
+            aria-label="Tirar foto do documento"
+            className="p-2 text-[#54656f] hover:text-[#075e54] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            <Camera className="w-[23px] h-[23px]" />
+          </button>
+        </div>
+        <input
+          ref={galeriaRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={(e) => processarFotos(e.target.files)}
+        />
+        <input
+          ref={cameraRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(e) => processarFotos(e.target.files)}
+        />
+        {gravando ? (
+          <button
+            type="button"
+            onClick={alternarGravacao}
+            aria-label="Parar e enviar o áudio"
+            className="w-[46px] h-[46px] rounded-full bg-red-600 text-white flex items-center justify-center shrink-0 shadow-md cursor-pointer animate-pulse"
+          >
+            <Square className="w-5 h-5" />
+          </button>
+        ) : input.trim() ? (
+          <button
+            type="button"
+            onClick={() => enviarTexto()}
+            disabled={!!processando}
+            aria-label="Enviar"
+            className="w-[46px] h-[46px] rounded-full text-white flex items-center justify-center shrink-0 shadow-md transition-colors cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: '#00a884' }}
+          >
+            <Send className="w-5 h-5 translate-x-[1px]" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={alternarGravacao}
+            disabled={!!processando}
+            aria-label="Gravar áudio"
+            className="w-[46px] h-[46px] rounded-full text-white flex items-center justify-center shrink-0 shadow-md transition-colors cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: '#00a884' }}
+          >
+            <Mic className="w-[22px] h-[22px]" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};

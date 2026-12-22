@@ -164,7 +164,7 @@ import {
   buildContratoPrefillUnificado,
   type OrigemLoteContrato,
 } from "./contratos/utils/vendaPrefill";
-import { ColarCadastroModal } from "./contratos/components/ColarCadastroModal";
+import { CadastroConversa } from "./contratos/components/CadastroConversa";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
 // Vite empacota o worker como asset local (sem depender de CDN externo como cdnjs.cloudflare.com,
@@ -20822,18 +20822,14 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
   ];
 
   const [showChatCadastro, setShowChatCadastro] = useState(false);
-  // Painel de Cadastro Colado na Nova Venda (21/12/2026): o MESMO
-  // ColarCadastroModal do "Contrato por Cadastro Colado", em modo
-  // "venda" — um padrão só pros dois lugares (pedido do Rafael).
-  // 21/12/2026 (noite): vira a ÚNICA entrada de cadastro rápido da
-  // Nova Venda — o botão "Cadastro por Conversa" foi removido (o
-  // Rafael achou os dois duplicados) — e o painel já abre por
-  // padrão numa venda nova. NÃO abre sozinho ao editar uma venda
-  // nem quando a venda vem pré-preenchida (mapa/dashboard), pra
-  // não cobrir o formulário nesses casos.
-  const [showColarVenda, setShowColarVenda] = useState(
-    () => !editingEntry && !initialSaleData
-  );
+  // Cadastro por Conversa (22/12/2026): substitui o modal do
+  // Cadastro Colado — tela cheia estilo WhatsApp dentro do
+  // formulário unificado (modos venda e contrato), no desenho
+  // aprovado pelo Rafael prévia a prévia. O modal NÃO abre mais
+  // sozinho (ele reclamou expressamente): abrir a Nova Venda ou
+  // o formulário de contrato mostra o formulário; a conversa só
+  // abre quando ele toca no botão "Cadastro Colado" abaixo.
+  const [showColarVenda, setShowColarVenda] = useState(false);
   const [chatMsgs, setChatMsgs] = useState<ChatCadastroMsg[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatDados, setChatDados] = useState<Record<string, any>>({});
@@ -21368,41 +21364,18 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     setTimeout(() => { autoCopyResumoRef.current = false; }, 60000);
   };
 
-  // ── Cadastro Colado na Nova Venda (21/12/2026) ─────────────────────
-  // O painel (ColarCadastroModal em modo "venda") lê o cadastro
-  // (texto/foto/áudio) e entrega os dados aqui. O registro é o
-  // MESMO do Cadastro por Conversa: aplica ao formulário pelo
-  // aplicarDadosChat (com preço salvo do lote), confere os campos
-  // obrigatórios com a mesma régua do concluirChatCadastro e
-  // dispara o submit do formulário (handleSubmit) — que valida,
-  // pede a confirmação de lote já vendido, marca o lote, salva e
-  // copia o resumo (autoCopyResumoRef). Retorna a mensagem do que
-  // falta pro painel mostrar, ou null quando disparou o registro.
-  const registrarVendaDoPainel = (parsed: Record<string, any>): string | null => {
-    const { next } = aplicarDadosChat(snapshotChatDoFormulario(), parsed);
-    const faltando: string[] = [];
-    if (!chatCampoPreenchido(next, "nome")) faltando.push("Nome");
-    if (!chatCampoPreenchido(next, "cpf")) faltando.push("CPF");
-    if (!chatCampoPreenchido(next, "rg")) faltando.push("RG");
-    if (!chatCampoPreenchido(next, "empreendimento")) faltando.push("Empreendimento");
-    if (!chatCampoPreenchido(next, "lote")) faltando.push("Lote");
-    if (!chatCampoPreenchido(next, "quadra")) faltando.push("Quadra");
-    if (!chatCampoPreenchido(next, "valorTotal")) faltando.push("Valor Total");
-    if (!next.avista) {
-      if (!chatCampoPreenchido(next, "entrada")) faltando.push("Entrada");
-      if (!chatCampoPreenchido(next, "parcelas")) faltando.push("Parcelas (quantidade e valor)");
-    }
-    if (faltando.length > 0) {
-      return `Ainda falta: ${faltando.join(", ")}. Complete no cadastro colado — ou feche o painel: os dados lidos já foram aplicados no formulário.`;
-    }
-    autoCopyResumoRef.current = true;
-    setResumoCopiadoAuto(null);
+  // ── Cadastro por Conversa (22/12/2026) ────────────────────────────
+  // A conversa (tela cheia estilo WhatsApp, componente
+  // CadastroConversa) junta os dados em pedaços e, quando não falta
+  // nada, entrega o cadastro final aqui pelo botão "Preencher o
+  // formulário". Diferente do painel antigo, NÃO registra sozinha:
+  // aplica os dados no formulário pelo aplicarDadosChat (com preço
+  // salvo do lote) e volta pra ele — o Rafael confere e salva pelo
+  // fluxo normal do formulário (venda ou contrato, conforme o modo
+  // em que o formulário está).
+  const preencherFormularioDaConversa = (parsed: Record<string, any>) => {
+    aplicarDadosChat(snapshotChatDoFormulario(), parsed);
     setShowColarVenda(false);
-    setTimeout(() => { vendasFormRef.current?.requestSubmit(); }, 80);
-    // Se o registro não acontecer (ex.: validação do formulário), a cópia
-    // automática não fica armada indefinidamente.
-    setTimeout(() => { autoCopyResumoRef.current = false; }, 60000);
-    return null;
   };
 
   const chatPreenchidosCount = CHAT_CAMPOS.filter((c) => chatCampoPreenchido(chatDados, c.chave)).length;
@@ -21885,13 +21858,11 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         </div>
       </div>
 
-      {/* Única entrada de cadastro rápido da Nova Venda: o Cadastro
-          Colado (21/12/2026 — o botão "Cadastro por Conversa" foi
-          removido a pedido do Rafael, que achou os dois duplicados;
-          o painel já abre por padrão numa venda nova e este botão o
-          reabre depois de fechado). O modal da conversa e suas
-          funções ficam no código porque o registro pelo painel usa
-          o mesmo caminho (aplicarDadosChat/resumo automático). */}
+      {/* Única entrada de cadastro rápido do formulário unificado
+          (venda e contrato): o botão abre a tela cheia do Cadastro
+          por Conversa (22/12/2026). NÃO abre sozinho — só pelo
+          toque (o modal antigo abria por padrão numa venda nova e
+          o Rafael reclamou expressamente). */}
       <div className="flex justify-end gap-2 flex-wrap">
         <button
           type="button"
@@ -21903,15 +21874,18 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         </button>
       </div>
 
-      {/* Modal: Cadastro Colado (o MESMO painel do Contrato por
-          Cadastro Colado, em modo "venda" — um padrão só) */}
+      {/* Tela cheia: Cadastro por Conversa (substitui o modal do
+          Cadastro Colado; a conversa acumula os dados e o botão
+          "Preencher o formulário" aplica no formulário de origem
+          — venda ou contrato, conforme o modo atual). */}
       {showColarVenda && (
-        <ColarCadastroModal
+        <CadastroConversa
           isOpen={showColarVenda}
           onClose={() => setShowColarVenda(false)}
           developments={developments || []}
-          modo="venda"
-          onRegistrarVenda={registrarVendaDoPainel}
+          modo={modoContratoAtivo ? "contrato" : "venda"}
+          vendedorNome={limparCargoDoNome(vendedorLogado)}
+          onPreencher={preencherFormularioDaConversa}
         />
       )}
 

@@ -6,6 +6,7 @@ import { createAuditStamp, getClientIpAddress, AuditStamp } from '../utils/signa
 import { renderContractDocumentPdf, renderContractDocumentPlainText } from '../utils/renderContractFromDocx';
 import { ehErroDePlaceholders } from '../utils/placeholderGuard';
 import { buildPdfFileName } from '../utils/pdfFileName';
+import { saveGeneratedContractPdfToSupabase } from '../utils/contractDocumentsStorage';
 import { GenerateSignatureCodeModal } from './GenerateSignatureCodeModal';
 import { Lock, CheckCircle2, AlertCircle, Loader, X, FileDown, KeyRound } from 'lucide-react';
 
@@ -102,6 +103,18 @@ export const DigitalSignatureFlowModal: React.FC<DigitalSignatureFlowModalProps>
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+
+      // Cópia automática na Pasta de Contratos (22/12/2026): o MESMO
+      // PDF gerado é salvo na camada de arquivos, em segundo plano —
+      // falha ao salvar não bloqueia nem atrasa o download.
+      if (contract.id) {
+        void saveGeneratedContractPdfToSupabase(contract.id, buildPdfFileName(contract), pdfBlob, {
+          tipo: contract.tipo,
+          vendedor: contract.vendedor?.nome,
+          comprador: contract.comprador?.nome,
+          valor: contract.valorTotal,
+        });
+      }
     } catch (err) {
       console.error('Erro ao gerar PDF:', err);
       // Trava de placeholders: mostrar quais campos faltam preencher.

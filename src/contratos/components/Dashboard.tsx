@@ -7,6 +7,7 @@ import {
 } from '../utils/contractGenerators';
 import { renderContractDocumentPdf } from '../utils/renderContractFromDocx';
 import { buildPdfFileName } from '../utils/pdfFileName';
+import { saveGeneratedContractPdfToSupabase } from '../utils/contractDocumentsStorage';
 import { startSimulatedPdfProgress } from '../utils/pdfProgressSimulator';
 import { fetchSignatures } from '../utils/contractsRepository';
 import {
@@ -56,7 +57,6 @@ import {
   AlertCircle,
   CalendarRange,
   UserPlus,
-  ClipboardPaste,
   ListChecks,
   CheckCheck,
   RotateCcw,
@@ -70,9 +70,6 @@ interface DashboardProps {
   onDeleteContract: (contractId: string) => void;
   onSignContractDirect: (contract: ContractData) => void;
   onOpenWordTemplates?: () => void;
-  // Contrato por Cadastro Colado (21/12/2026): abre o modal que
-  // gera contrato AVULSO a partir do cadastro colado, sem venda.
-  onPasteCadastro?: () => void;
   // Pasta de Contratos (21/12/2026): abre a tela INTERNA da pasta
   // (gerenciador do próprio sistema, por cidade e empreendimento).
   onOpenPasta?: () => void;
@@ -378,7 +375,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onDeleteContract,
   onSignContractDirect,
   onOpenWordTemplates,
-  onPasteCadastro,
   onOpenPasta,
   onIniciarContratoUnificado,
   canDeleteContracts = true,
@@ -459,6 +455,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+
+      // Cópia automática na Pasta de Contratos (22/12/2026): o MESMO
+      // PDF gerado é salvo na camada de arquivos, em segundo plano —
+      // falha ao salvar não bloqueia nem atrasa o download. (O lote
+      // em massa passa por aqui também: cada PDF do lote ganha a
+      // sua cópia.)
+      if (contractToRender.id) {
+        void saveGeneratedContractPdfToSupabase(
+          contractToRender.id,
+          buildPdfFileName(contractToRender),
+          pdfBlob,
+          {
+            tipo: contractToRender.tipo,
+            vendedor: contractToRender.vendedor?.nome,
+            comprador: contractToRender.comprador?.nome,
+            valor: contractToRender.valorTotal,
+          }
+        );
+      }
     } catch (err) {
       console.error('Erro ao gerar PDF:', err);
     } finally {
@@ -814,38 +829,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
 
-            {/* Card 6: Contrato por Cadastro Colado — contrato AVULSO, sem venda (21/12/2026) */}
-            {onPasteCadastro && (
-              <div
-                onClick={onPasteCadastro}
-                className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-emerald-700 via-emerald-600 to-emerald-700 text-white shadow-md shadow-emerald-700/20 hover:shadow-lg hover:shadow-emerald-700/30 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-emerald-600"
-                role="button"
-                title="Colar o cadastro do comprador e gerar o contrato sem registrar venda"
-              >
-                <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                  <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-white text-emerald-700 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
-                    <ClipboardPaste className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-                  </div>
-                  <div className="min-w-0 text-left">
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
-                        Contrato por Cadastro Colado
-                      </h2>
-                      <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-emerald-800 text-emerald-200 text-[10px] font-bold border border-emerald-500/50">
-                        Sem registrar venda
-                      </span>
-                    </div>
-                    <p className="text-emerald-100 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
-                      Cole o cadastro do comprador (ou foto/áudio) e gere o contrato — o lote não é marcado no mapa
-                    </p>
-                  </div>
-                </div>
+            {/* AJUSTE 22/12/2026 (pedido do Rafael): o cartão "Contrato
+                por Cadastro Colado" que ficava aqui foi REMOVIDO — a
+                entrada de colar/conversa fica só dentro do formulário
+                unificado (botão "Cadastro Colado"), nos dois modos. */}
 
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-emerald-700 flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
-                  <ChevronRight className="w-5 h-5 stroke-[2.8]" />
-                </div>
-              </div>
-            )}
           </div>
         )}
       </section>

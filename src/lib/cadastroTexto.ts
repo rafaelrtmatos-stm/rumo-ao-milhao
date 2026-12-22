@@ -67,7 +67,12 @@ export function parseFicha(text: string): Record<string, any> {
     else if (["VALOR TOTAL", "VALOR"].includes(key)) { result.valorTotal = cleanCurrency(val); }
     else if (key === "ENTRADA") { result.entrada = cleanCurrency(val); }
     else if (["PARCELAS", "QUANTIDADE DE PARCELAS"].includes(key)) {
-      const m = val.match(/^(\d+)[xX]?\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)/i);
+      // CORREÇÃO 22/12/2026: o padrão "Nx de V" exige o separador
+      // ("x" ou " de ") — sem ele, "180" sozinho casava como 18x de
+      // 0 (o \d+ recuava pra deixar o último dígito pro valor da
+      // parcela) e a ficha perdia um dígito da quantidade.
+      const m = val.match(/^(\d+)\s*[xX]\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)/i)
+        || val.match(/^(\d+)\s+de\s+(?:R\$\s*)?([\d.,]+)/i);
       if (m) { result.numeroParcelas = parseInt(m[1]); result.valorParcela = cleanCurrency(m[2]); }
       else { result.numeroParcelas = parseInt(val.replace(/\D/g, "")) || 0; }
     }

@@ -25,7 +25,7 @@ import {
   generateContractTags,
   substituirTagsNoDocx,
 } from '../utils/dataTagsProcessor';
-import { saveContractDocumentToSupabase } from '../utils/contractDocumentsStorage';
+import { saveContractDocumentToSupabase, saveGeneratedContractPdfToSupabase } from '../utils/contractDocumentsStorage';
 import { processarBlocoTestemunhas } from '../utils/witnessBlockProcessor';
 import { buildPdfFileName, buildDocxFileName } from '../utils/pdfFileName';
 import { startSimulatedPdfProgress } from '../utils/pdfProgressSimulator';
@@ -251,6 +251,18 @@ export const ContractViewer: React.FC<ContractViewerProps> = ({
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+
+      // Cópia automática na Pasta de Contratos (22/12/2026): o MESMO
+      // PDF gerado é salvo na camada de arquivos, em segundo plano —
+      // falha ao salvar não bloqueia nem atrasa o download.
+      if (contract.id) {
+        void saveGeneratedContractPdfToSupabase(contract.id, buildPdfFileName(contract), pdfBlob, {
+          tipo: contract.tipo,
+          vendedor: contract.vendedor?.nome,
+          comprador: contract.comprador?.nome,
+          valor: contract.valorTotal,
+        });
+      }
     } catch (err) {
       console.error('Erro ao gerar PDF:', err);
       // Trava de placeholders: o bloqueio precisa aparecer pro usuário

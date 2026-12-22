@@ -93,11 +93,20 @@ export const ShareClientRegistrationModal: React.FC<ShareClientRegistrationModal
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
-      <div className="bg-white rounded-3xl max-w-lg w-full shadow-2xl overflow-hidden border border-slate-200 text-slate-900">
-        
+    <div className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-xs flex items-center justify-center app-sheet-safe animate-in fade-in">
+      {/* AJUSTE 22/12/2026: o painel NÃO tinha limite de altura — com
+          cabeçalho + miolo em max-h-[80vh] + rodapé, a soma estourava
+          a tela do iPhone (título cortado no topo, conteúdo atrás da
+          barra inferior; print do Rafael de 22/12 01:58). Agora o
+          overlay respeita a área segura (app-sheet-safe), o painel é
+          flex com max-h-full e só o miolo rola por dentro. O z subiu
+          de 50 pra 100 (padrão dos overlays do app) porque a barra de
+          navegação inferior também é z-50 e vencia no desempate,
+          cobrindo o rodapé do modal. */}
+      <div className="bg-white rounded-3xl max-w-lg w-full shadow-2xl overflow-hidden border border-slate-200 text-slate-900 flex flex-col max-h-full">
+
         {/* Header */}
-        <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50/70">
+        <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50/70 shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-2xl bg-yellow-400/20 text-yellow-700">
               <UserPlus className="w-5 h-5" />
@@ -122,7 +131,7 @@ export const ShareClientRegistrationModal: React.FC<ShareClientRegistrationModal
         </div>
 
         {/* Content */}
-        <div className="p-5 sm:p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+        <div className="p-5 sm:p-6 space-y-5 flex-1 min-h-0 overflow-y-auto">
           
           {/* Card do Contrato */}
           {contract && (
@@ -251,7 +260,7 @@ export const ShareClientRegistrationModal: React.FC<ShareClientRegistrationModal
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-slate-100 bg-slate-50 flex items-center justify-end">
+        <div className="p-4 border-t border-slate-100 bg-slate-50 flex items-center justify-end shrink-0">
           <button
             type="button"
             onClick={onClose}

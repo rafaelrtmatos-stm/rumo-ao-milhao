@@ -10,7 +10,6 @@ import { DigitalSignatureFlowModal } from './components/DigitalSignatureFlowModa
 import { AuditStamp } from './utils/signatureOtpUtils';
 
 import { WordTemplateModal } from './components/WordTemplateModal';
-import { ColarCadastroModal } from './components/ColarCadastroModal';
 import { TrashModal } from './components/TrashModal';
 import { SettingsPanel } from './components/SettingsPanel';
 import { RumoAuthProvider, useAuth, hasPermission, type RumoUserForContratos } from './utils/authContext';
@@ -145,7 +144,7 @@ export function ContratosPublicRoutes() {
   );
 }
 
-function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, proprietarios, onIniciarContratoUnificado }: ContratosPrefillProps) {
+function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, onIniciarContratoUnificado }: ContratosPrefillProps) {
   const { profile, signOut } = useAuth();
   const [contracts, setContracts] = useState<ContractData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -163,9 +162,6 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
   const [isWordTemplateModalOpen, setIsWordTemplateModalOpen] = useState(false);
   const [isTrashModalOpen, setIsTrashModalOpen] = useState(false);
   const [isSettingsPanelOpen, setIsSettingsPanelOpen] = useState(false);
-
-  // Modal do Contrato por Cadastro Colado (contrato avulso, sem venda)
-  const [isColarCadastroOpen, setIsColarCadastroOpen] = useState(false);
 
   // UNIFICAÇÃO (Etapa 3 mínima): lote de origem do prefill vindo do
   // cartão unificado da Nova Venda (modo contrato). Fica pendente
@@ -222,26 +218,6 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
     onPrefillConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillNonce, isLoading]);
-
-  // CONTRATO POR CADASTRO COLADO: abre o formulário com o
-  // pré-preenchimento vindo do cadastro colado (contrato AVULSO —
-  // nenhuma venda é criada, nenhum lote é marcado). Igual à
-  // ponte da venda: nada é salvo até o usuário salvar no
-  // formulário (handleSaveContractFromForm).
-  const handleGerarContratoDoCadastro = (prefill: ContractData) => {
-    if (!hasPermission(profile, 'gerenciar_contratos')) {
-      alert('Você não tem permissão para criar contratos. Fale com um administrador.');
-      return;
-    }
-    setIsColarCadastroOpen(false);
-    setLoadError(null);
-    setOrigemLotePendente(null);
-    setSelectedContract({ ...prefill, id: '', assinaturas: [] });
-    setFormDefaultType(prefill.tipo);
-    setFormEscolherTipo(false);
-    setCurrentView('form');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
 
   const handleCreateNewContract = (type?: ContractType) => {
     if (!hasPermission(profile, 'gerenciar_contratos')) {
@@ -519,7 +495,6 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
               setQuickSignContract(contract);
             }}
             onOpenWordTemplates={() => setIsWordTemplateModalOpen(true)}
-            onPasteCadastro={() => setIsColarCadastroOpen(true)}
             onOpenPasta={() => {
               setCurrentView('pasta');
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -584,16 +559,10 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
         )}
       </main>
 
-      {/* Modal do Contrato por Cadastro Colado (contrato avulso, sem venda) */}
-      {isColarCadastroOpen && (
-        <ColarCadastroModal
-          isOpen={isColarCadastroOpen}
-          onClose={() => setIsColarCadastroOpen(false)}
-          developments={developments || []}
-          proprietarios={proprietarios || []}
-          onGerar={handleGerarContratoDoCadastro}
-        />
-      )}
+      {/* AJUSTE 22/12/2026 (pedido do Rafael): o modal do "Contrato por
+          Cadastro Colado" saiu daqui junto com o cartão do Dashboard —
+          a entrada de colar/conversa fica só dentro do formulário
+          unificado (Cadastro por Conversa), nos dois modos. */}
 
       {/* Modal Unificado de Modelos Contratuais Word (.docx) & Nuvem */}
       {isWordTemplateModalOpen && (

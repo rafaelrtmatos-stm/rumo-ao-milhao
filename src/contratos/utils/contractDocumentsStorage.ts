@@ -229,6 +229,84 @@ export async function saveClientSignedPdfToSupabase(
 }
 
 /**
+ * Salva automaticamente o PDF GERADO pelo corretor (22/12/2026 — item
+ * pedido pelo Rafael): toda geração de contrato (novo, editado ou
+ * duplicado) baixa o PDF pro aparelho E deixa uma cópia na camada da
+ * Pasta de Contratos (bucket contract-documents, pasta do corretor —
+ * a mesma camada de arquivos que a Pasta usa por trás), sem ocupar
+ * armazenamento local do aparelho.
+ *
+ * NUNCA lança: falha ao salvar NÃO pode bloquear a geração/download
+ * do contrato — registra no console, avisa de forma discreta e segue
+ * (retorna false). O registro na tabela contract_documents é
+ * best-effort, igual ao do DOCX.
+ */
+export async function saveGeneratedContractPdfToSupabase(
+  contractId: string,
+  fileName: string,
+  pdfBlob: Blob,
+  metadata?: {
+    tipo?: string;
+    vendedor?: string;
+    comprador?: string;
+    valor?: number;
+  }
+): Promise<boolean> {
+  try {
+    if (!contractId || !pdfBlob || pdfBlob.size === 0) return false;
+
+    const timestamp = Date.now();
+    const filePath = `${BROKER_FOLDER}/${contractId}/${timestamp}_${fileName}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from(DOCUMENTS_BUCKET)
+      .upload(filePath, pdfBlob, {
+        cacheControl: '3600',
+        upsert: false,
+        contentType: 'application/pdf',
+      });
+
+    if (uploadError) {
+      throw new Error(`Erro ao fazer upload do PDF gerado: ${uploadError.message}`);
+    }
+
+    console.log(`✅ PDF do contrato salvo na Pasta de Contratos: ${filePath}`);
+
+    // Registro best-effort na tabela de documentos (auditoria) — se
+    // falhar, o arquivo já está no Storage e nada trava.
+    try {
+      const { data: signedUrlData } = await supabase.storage
+        .from(DOCUMENTS_BUCKET)
+        .createSignedUrl(filePath, 60 * 60 * 24 * 7);
+      const { error: dbError } = await supabase.from('contract_documents').insert({
+        contract_id: contractId,
+        file_name: fileName,
+        storage_path: filePath,
+        public_url: signedUrlData?.signedUrl || '',
+        size_bytes: pdfBlob.size,
+        tipo_contrato: metadata?.tipo,
+        vendedor_nome: metadata?.vendedor,
+        comprador_nome: metadata?.comprador,
+        valor_contrato: metadata?.valor,
+        created_at: new Date().toISOString(),
+      });
+      if (dbError) {
+        console.warn('Aviso: PDF salvo no Storage mas não registrado na tabela:', dbError.message);
+      }
+    } catch (regErr: any) {
+      console.warn('Aviso: PDF salvo no Storage mas o registro falhou:', regErr?.message);
+    }
+
+    return true;
+  } catch (error: any) {
+    // Aviso discreto e segue: o download do contrato já aconteceu (ou
+    // vai acontecer) independentemente desta cópia.
+    console.warn('Aviso: não foi possível salvar a cópia do PDF na Pasta de Contratos:', error.message);
+    return false;
+  }
+}
+
+/**
  * Deleta TODOS os documentos salvos de um contrato - tanto os .docx do
  * corretor quanto os PDFs salvos automaticamente quando o cliente assina.
  * Chamar sempre que o contrato for excluído do painel, pra não deixar
