@@ -20,6 +20,9 @@
 //          assinado (1h) pra abrir/baixar o PDF guardado
 //   POST /api/monitoramento/pdfs/:id/processado → (só admin)
 //          marca/desmarca o PDF como processado (manual)
+//   GET  /api/monitoramento/revisao  → (só admin) área de revisão:
+//          mensagens de grupos MULTI com lote e sem empreendimento
+//          identificado (ou ambíguo) — nada foi marcado por elas
 //
 // Enquanto a Evolution não existir (Oracle), o status responde
 // "aguardando_conexao" e o webhook responde 503 "não
@@ -57,6 +60,8 @@ import { timingSafeEqual } from "crypto";
 import {
   processarMensagens,
   CONFIG_PADRAO,
+  VINCULO_MULTI,
+  type ContextoGrupoMotor,
   type MensagemEntrada,
 } from "../src/monitoramento/motor.js";
 import {
@@ -264,6 +269,10 @@ interface SelecaoGrupos {
   configurada: boolean;
   jids: Set<string>;
   vinculos: Record<string, string>;
+  /** Nomes de empreendimentos conhecidos (a tela envia ao salvar a
+   *  seleção): é a lista que o motor usa pra identificar o
+   *  empreendimento NA MENSAGEM dos grupos MULTI (22/12/2026). */
+  empreendimentosConhecidos: string[];
 }
 let selecaoCache: { valor: SelecaoGrupos; expira: number } | null = null;
 let selecaoMemoria: SelecaoGrupos | null = null;
@@ -276,6 +285,7 @@ async function lerSelecaoGrupos(forcar = false): Promise<SelecaoGrupos> {
     configurada: false,
     jids: new Set<string>(),
     vinculos: {},
+    empreendimentosConhecidos: [],
   };
   const cfg = await lerConfigCompartilhada();
   const bruto: any = cfg?.[CHAVE_SELECAO_GRUPOS];
@@ -287,6 +297,11 @@ async function lerSelecaoGrupos(forcar = false): Promise<SelecaoGrupos> {
       ),
       vinculos:
         bruto.vinculos && typeof bruto.vinculos === "object" ? bruto.vinculos : {},
+      empreendimentosConhecidos: Array.isArray(bruto.empreendimentosConhecidos)
+        ? bruto.empreendimentosConhecidos.filter(
+            (x: unknown): x is string => typeof x === "string" && !!x
+          )
+        : [],
     };
   }
   selecaoCache = { valor, expira: agora + 30_000 };
@@ -296,6 +311,30 @@ async function lerSelecaoGrupos(forcar = false): Promise<SelecaoGrupos> {
 /** Sugestão inicial de seleção pelo NOME do grupo (antes da 1ª
  *  seleção salva): os dois grupos do Paes de Carvalho já vêm
  *  marcados; os demais (BASE GEO, GRUPO EXCLUSIVO...) desmarcados. */
+/** Contexto do motor pra um grupo (22/12/2026): vínculo
+ *  "__MULTI__" (VINCULO_MULTI) → modo multi: o empreendimento é
+ *  identificado NA MENSAGEM, contra a lista de nomes conhecidos da
+ *  seleção (na falta dela, os nomes usados nos vínculos dos outros
+ *  grupos). Nome comum → modo único com aquele empreendimento. */
+function contextoDoGrupo(
+  selecao: SelecaoGrupos | null,
+  jid: string
+): ContextoGrupoMotor {
+  const vinculo = selecao?.vinculos?.[jid];
+  if (vinculo === VINCULO_MULTI) {
+    let conhecidos = selecao?.empreendimentosConhecidos || [];
+    if (conhecidos.length === 0 && selecao) {
+      conhecidos = [
+        ...new Set(
+          Object.values(selecao.vinculos).filter((v) => v && v !== VINCULO_MULTI)
+        ),
+      ];
+    }
+    return { modo: "multi", empreendimentosConhecidos: conhecidos };
+  }
+  return { modo: "unico", empreendimento: vinculo || undefined };
+}
+
 function sugestaoSelecaoPorNome(nome: string): { selecionado: boolean; empreendimento: string } {
   const n = (nome || "").toUpperCase();
   if (n.includes("REALIZA ALENQUER")) return { selecionado: true, empreendimento: "PAES DE CARVALHO" };
@@ -704,7 +743,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const grupos = gruposBrutos
       .filter((g: any) => g && typeof g.id === "string" && g.id.endsWith("@g.us"))
       .map((g: any) => {
-        const nome: string = g.subject || "(grupo sem nome)";
+        // Sem assunto na Evolution: nome vem VAZIO e a tela exibe
+        // "Grupo sem nome" + os dígitos finais do JID pra ele
+        // identificar (ajuste 22/12/2026 — nada de etiqueta crua).
+        const nome: string = g.subject || "";
         const salvo = selecao.configurada ? selecao.jids.has(g.id) : undefined;
         const sugestao = sugestaoSelecaoPorNome(nome);
         return {
@@ -722,7 +764,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             : sugestao.empreendimento,
         };
       })
-      .sort((a: any, b: any) => a.nome.localeCompare(b.nome, "pt-BR"));
+      .sort((a: any, b: any) => {
+        // Grupos sem nome vão pro FIM da lista (ajuste 22/12/2026).
+        if (!a.nome && b.nome) return 1;
+        if (a.nome && !b.nome) return -1;
+        return a.nome.localeCompare(b.nome, "pt-BR");
+      });
     return res.json({
       ok: true,
       configurada: true,
@@ -752,12 +799,25 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         vinculos[jid] = item.empreendimento;
       }
     }
-    const nova: SelecaoGrupos = { configurada: true, jids: new Set(jids), vinculos };
+    const empreendimentosConhecidos: string[] = Array.isArray(
+      req.body?.empreendimentosConhecidos
+    )
+      ? req.body.empreendimentosConhecidos.filter(
+          (x: unknown): x is string => typeof x === "string" && !!x
+        )
+      : [];
+    const nova: SelecaoGrupos = {
+      configurada: true,
+      jids: new Set(jids),
+      vinculos,
+      empreendimentosConhecidos,
+    };
     selecaoMemoria = nova;
     selecaoCache = { valor: nova, expira: Date.now() + 30_000 };
     const persistido = await gravarChaveConfigCompartilhada(CHAVE_SELECAO_GRUPOS, {
       jids,
       vinculos,
+      empreendimentosConhecidos,
       atualizadoEm: new Date().toISOString(),
     });
     // Best-effort: reflete a seleção em mon_grupos (migration 002),
@@ -961,6 +1021,48 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     });
   });
 
+  // ── Área de REVISÃO (22/12/2026): mensagens de grupos MULTI com
+  // lote e SEM empreendimento identificado (ou com nome ambíguo).
+  // Nada foi marcado por elas — ficam aqui pra classificação manual
+  // (texto original, grupo, remetente, hora). A lista é recalculada
+  // do histórico em memória desta sessão (a mesma base que o
+  // processamento usa); com persistência, cada item também fica em
+  // mon_mensagens com resultado tipo "revisao".
+  router.get("/monitoramento/revisao", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+    const itens: any[] = [];
+    const vistos = new Set<string>();
+    for (const [jid, grupo] of gruposEstado.entries()) {
+      if (selecao?.configurada && !selecao.jids.has(jid)) continue;
+      const proc = processarMensagens(
+        grupo.mensagens,
+        CONFIG_PADRAO,
+        contextoDoGrupo(selecao, jid)
+      );
+      for (const item of proc.revisao) {
+        const chave = `${jid}:${item.mensagemId}`;
+        if (vistos.has(chave)) continue;
+        vistos.add(chave);
+        itens.push({
+          id: chave,
+          grupoJid: jid,
+          mensagemId: item.mensagemId,
+          remetenteNome: item.remetenteNome || null,
+          texto: item.textoOriginal,
+          dataHora:
+            item.dataHora instanceof Date
+              ? item.dataHora.toISOString()
+              : item.dataHora,
+          motivo: item.motivo,
+          ...(item.candidatos ? { candidatos: item.candidatos } : {}),
+        });
+      }
+    }
+    itens.sort((a, b) => String(b.dataHora).localeCompare(String(a.dataHora)));
+    return res.json({ ok: true, itens });
+  });
+
   router.post("/monitoramento/webhook", async (req: any, res: any) => {
     if (!process.env.MONITORAMENTO_WEBHOOK_SECRET) {
       return res.status(503).json({
@@ -1022,8 +1124,18 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // Roda o motor sobre o histórico do grupo (deduplicado por ID, por
       // citação e sem mensagens apagadas). A marcação é localizada pelo
       // mensagemId — uma mensagem pode gerar várias (vários lotes).
-      const processamento = processarMensagens(grupo.mensagens, CONFIG_PADRAO);
+      // Grupo MULTI (22/12/2026): o motor só marca se a mensagem
+      // identificar o empreendimento; senão, a mensagem cai na lista
+      // de REVISÃO do processamento (nada é marcado).
+      const processamento = processarMensagens(
+        grupo.mensagens,
+        CONFIG_PADRAO,
+        contextoDoGrupo(selecao, m.grupoJid)
+      );
       const marcacao = processamento.marcacoes.find(
+        (x) => x.mensagemId === m.mensagemId
+      );
+      const itemRevisao = processamento.revisao.find(
         (x) => x.mensagemId === m.mensagemId
       );
       // Fila de PDFs: documento PDF (de grupo já filtrado pela
@@ -1044,14 +1156,31 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           ? (documentoFila as unknown as Record<string, unknown>)
           : undefined,
         resultado: marcacao
-          ? { tipo: marcacao.tipo, confianca: marcacao.confianca, chave: marcacao.chave }
-          : {
-              tipo: m.apagada
-                ? "apagada"
-                : m.tipoMidia === "documento"
-                  ? "documento_mapa"
-                  : "sem_marcacao",
-            },
+          ? {
+              tipo: marcacao.tipo,
+              confianca: marcacao.confianca,
+              chave: marcacao.chave,
+              ...(marcacao.empreendimento
+                ? { empreendimento: marcacao.empreendimento }
+                : {}),
+            }
+          : itemRevisao
+            ? {
+                // Área de revisão: texto/remetente/grupo/hora ficam na
+                // própria linha de mon_mensagens pra classificação manual.
+                tipo: "revisao",
+                motivo: itemRevisao.motivo,
+                ...(itemRevisao.candidatos
+                  ? { candidatos: itemRevisao.candidatos }
+                  : {}),
+              }
+            : {
+                tipo: m.apagada
+                  ? "apagada"
+                  : m.tipoMidia === "documento"
+                    ? "documento_mapa"
+                    : "sem_marcacao",
+              },
       });
 
       resultados.push({
@@ -1067,8 +1196,21 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               cliente: marcacao.clienteNome,
               confianca: marcacao.confianca,
               estado: marcacao.estado,
+              ...(marcacao.empreendimento
+                ? { empreendimento: marcacao.empreendimento }
+                : {}),
             }
           : null,
+        ...(itemRevisao
+          ? {
+              revisao: {
+                motivo: itemRevisao.motivo,
+                ...(itemRevisao.candidatos
+                  ? { candidatos: itemRevisao.candidatos }
+                  : {}),
+              },
+            }
+          : {}),
         persistidaNoBanco: persistida,
         ...(documentoFila
           ? {

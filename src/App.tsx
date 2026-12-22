@@ -19542,6 +19542,8 @@ const VendasSection = ({
   isOnline = true,
   appConfig = {},
   currentUserName = "",
+  modoAbertura,
+  onModoAberturaConsumido,
 }: {
   developments: Empreendimento[];
   sales?: Venda[];
@@ -19562,6 +19564,15 @@ const VendasSection = ({
   appConfig?: any;
   isOnline?: boolean;
   currentUserName?: string;
+  // AJUSTE 22/12/2026 (pedido do Rafael): o MODO do formulário
+  // (venda × contrato) NÃO é mais escolhido num seletor na tela —
+  // ele vem da ORIGEM: a aba Venda abre sempre em "venda"; o botão
+  // "Iniciar contrato" do Dashboard de Contratos abre em "contrato"
+  // via esta abertura (nonce muda a cada pedido). Depois de aplicada,
+  // a abertura é consumida (volta a valer "venda" nas próximas
+  // montagens do formulário).
+  modoAbertura?: { modo: "venda" | "contrato"; nonce: number };
+  onModoAberturaConsumido?: () => void;
 }) => {
   // Vendedor da venda = usuário logado (automático e travado) — desenho
   // aprovado pelo Rafael em 20/12/2026 para a Nova Venda/conversa.
@@ -19632,7 +19643,12 @@ const VendasSection = ({
     | "objeto_parcelado"
     | "exclusividade"
     | "locacao";
-  const [modoFormulario, setModoFormulario] = useState<"venda" | "contrato">("venda");
+  // AJUSTE 22/12/2026: sem seletor na tela — o modo inicial vem da
+  // abertura pedida pela origem (botão "Iniciar contrato" do
+  // Dashboard de Contratos); abertura comum da aba Venda = "venda".
+  const [modoFormulario, setModoFormulario] = useState<"venda" | "contrato">(
+    () => (modoAbertura && modoAbertura.nonce > 0 ? modoAbertura.modo : "venda")
+  );
   const [tipoUnificado, setTipoUnificado] = useState<TipoUnificadoUI>("terreno_vista");
   const modoContratoAtivo = modoFormulario === "contrato" && !editingEntry;
   const ehObjetoUI = modoContratoAtivo && (tipoUnificado === "objeto_vista" || tipoUnificado === "objeto_parcelado");
@@ -19693,6 +19709,18 @@ const VendasSection = ({
   const [foroCidade, setForoCidade] = useState("");
   const [foroUf, setForoUf] = useState("");
   const [outraParteAberta, setOutraParteAberta] = useState(false);
+
+  // AJUSTE 22/12/2026: aplica a abertura pedida pela origem quando o
+  // formulário já está montado (novo pedido com nonce novo) e consome
+  // o pedido — no modo contrato, a etapa "Outra parte e Foro" já abre
+  // expandida, como fazia o antigo botão do seletor.
+  useEffect(() => {
+    if (!modoAbertura || modoAbertura.nonce <= 0) return;
+    setModoFormulario(modoAbertura.modo);
+    setOutraParteAberta(modoAbertura.modo === "contrato");
+    onModoAberturaConsumido?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modoAbertura?.nonce]);
 
   const trocarTipoUnificado = (t: TipoUnificadoUI) => {
     setTipoUnificado(t);
@@ -22204,38 +22232,11 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       </AnimatePresence>
 
       <form ref={vendasFormRef} onSubmit={modoContratoAtivo ? handleSubmitContrato : handleSubmit} noValidate className="space-y-8">
-        {/* UNIFICAÇÃO (Etapa 2): seletor de MODO do cartão — Venda
-            (registra a venda, como sempre) × Contrato (gera SÓ o
-            contrato; nenhuma venda é registrada e o lote NÃO é
-            marcado como vendido). Some na edição de venda. */}
-        {!editingEntry && (
-          <div className="space-y-3">
-            <div className="flex rounded-2xl overflow-hidden border border-slate-200 w-fit text-sm font-black shadow-sm">
-              <button
-                type="button"
-                onClick={() => { setModoFormulario("venda"); setOutraParteAberta(false); }}
-                className={`px-6 py-3 transition-colors ${modoFormulario === "venda" ? "bg-primary-main text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}
-              >
-                🛒 Venda
-              </button>
-              <button
-                type="button"
-                onClick={() => { setModoFormulario("contrato"); setOutraParteAberta(true); }}
-                className={`px-6 py-3 transition-colors ${modoFormulario === "contrato" ? "bg-primary-main text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}
-              >
-                📄 Contrato
-              </button>
-            </div>
-            {modoContratoAtivo && (
-              <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-2xl p-4">
-                <AlertCircle size={18} className="text-amber-500 mt-0.5 shrink-0" />
-                <p className="text-xs text-amber-800 font-semibold leading-relaxed">
-                  <strong>Modo contrato:</strong> ao finalizar, abre o módulo de Contratos já preenchido e gera <strong>somente o contrato</strong> — <strong>nenhuma venda é registrada</strong> e o lote <strong>não</strong> é marcado como vendido nem reservado (fica só a anotação “Contrato gerado” no histórico do lote).
-                </p>
-              </div>
-            )}
-          </div>
-        )}
+        {/* AJUSTE 22/12/2026 (pedido do Rafael): o seletor "Venda |
+            Contrato" e a caixa amarela "Modo contrato" SAÍRAM daqui.
+            O formulário aberto pela aba Venda é sempre VENDA; o modo
+            contrato só entra pela origem (botão "Iniciar contrato"
+            do Dashboard de Contratos), via prop modoAbertura. */}
         {!isOnline && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-800 flex items-start gap-3">
             <AlertTriangle size={20} className="mt-0.5 shrink-0" />
@@ -32738,6 +32739,20 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     venda: Venda;
     cliente: Cliente | null;
   } | null>(null);
+  // AJUSTE 22/12/2026: abertura do formulário unificado em MODO
+  // CONTRATO pedida pela origem (botão "Iniciar contrato" do
+  // Dashboard de Contratos). nonce=0 = nenhuma abertura pendente
+  // (o formulário abre em modo venda, como sempre na aba Venda).
+  const [vendasAbertura, setVendasAbertura] = useState<{
+    modo: "venda" | "contrato";
+    nonce: number;
+  }>({ modo: "venda", nonce: 0 });
+  const handleIniciarContratoUnificado = () => {
+    setPrefilledSale(undefined);
+    setEditingVendaEntry(null);
+    setVendasAbertura({ modo: "contrato", nonce: Date.now() });
+    setSection("vendas");
+  };
   const [openAddEmpreendimentoTrigger, setOpenAddEmpreendimentoTrigger] = useState(false);
   const handleNovoEmpreendimento = () => {
     setSection("empreendimentos");
@@ -33324,6 +33339,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   const handleStartSale = (data: Partial<Venda>) => {
     setPrefilledSale(data);
     setEditingVendaEntry(null);
+    // Fluxo de venda sempre abre o formulário em modo VENDA.
+    setVendasAbertura({ modo: "venda", nonce: 0 });
     setSection("vendas");
   };
 
@@ -33331,6 +33348,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     const cliente = clients.find((c) => c.id === venda.clienteId) || null;
     setEditingVendaEntry({ venda, cliente });
     setPrefilledSale(undefined);
+    setVendasAbertura({ modo: "venda", nonce: 0 });
     setSection("vendas");
   };
 
@@ -33877,6 +33895,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onGerarContratoUnificado={handleGerarContratoUnificado}
             onGoToContractsRecibo={handleGoToContractsRecibo}
             initialSaleData={prefilledSale}
+            modoAbertura={vendasAbertura}
+            onModoAberturaConsumido={() => setVendasAbertura({ modo: "venda", nonce: 0 })}
             onSaveDev={saveDev}
             vendedores={[...(appUsers.filter(function(u) { return u.profile?.nome; }).map(function(u) { return { id: u.id, nome: u.profile.nome || u.email }; })), ...((config.vendedores || []).filter(function(v) { return !appUsers.some(function(u) { return u.profile?.nome === v.nome; }); }))]}
             clients={clients}
@@ -33922,7 +33942,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               onContratoGeradoParaLote={handleContratoGeradoParaLote}
               developments={developments}
               proprietarios={config.proprietarios || []}
-              onIniciarVenda={() => setSection("vendas")}
+              onIniciarContratoUnificado={handleIniciarContratoUnificado}
             />
           </React.Suspense>
         );

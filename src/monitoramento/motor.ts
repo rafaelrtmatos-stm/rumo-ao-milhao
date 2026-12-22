@@ -122,6 +122,11 @@ export interface Marcacao {
   chave: string;
   tipo: "marcacao" | "venda";
   confianca: Confianca;
+  /** Empreendimento resolvido da marcação (22/12/2026, grupo multi):
+   *  no grupo de empreendimento único é o vínculo do grupo; no grupo
+   *  MULTI é o nome identificado NA MENSAGEM. Sem ele, a marcação não
+   *  sabe em qual mapa conferir. */
+  empreendimento?: string;
   /** Mensagem original, guardada como evidência. */
   textoOriginal: string;
   dataHora: Date;
@@ -174,6 +179,133 @@ export function chaveLote(quadra: string | number, lote: string | number): strin
   const q = parseInt(String(quadra), 10);
   const l = parseInt(String(lote), 10);
   return `${Number.isNaN(q) ? quadra : q}-${Number.isNaN(l) ? lote : l}`;
+}
+
+/** Vínculo especial de grupo (22/12/2026): o grupo é GERAL e carrega
+ *  marcações de VÁRIOS empreendimentos — o empreendimento de cada
+ *  marcação é identificado NA MENSAGEM. Mora no vínculo do grupo
+ *  (mon_config) no lugar do nome de um empreendimento. */
+export const VINCULO_MULTI = "__MULTI__";
+
+/** Item da área de REVISÃO: mensagem com lote de um grupo MULTI cujo
+ *  empreendimento NÃO foi identificado (ou ficou ambíguo). Nada é
+ *  marcado — o item guarda o texto original pra classificação manual. */
+export interface ItemRevisao {
+  mensagemId: string;
+  grupoId: string;
+  remetenteNome?: string;
+  textoOriginal: string;
+  dataHora: Date;
+  motivo: "sem_empreendimento_identificado" | "empreendimento_ambiguo";
+  /** No motivo ambíguo: os empreendimentos que casaram com o texto. */
+  candidatos?: string[];
+}
+
+/** Contexto do grupo dono das mensagens (22/12/2026). Sem contexto,
+ *  o motor se comporta como sempre (grupo comum). */
+export interface ContextoGrupoMotor {
+  modo: "unico" | "multi";
+  /** Modo único: empreendimento do grupo (etiqueta as marcações). */
+  empreendimento?: string;
+  /** Modo multi: nomes conhecidos pra identificar na mensagem. */
+  empreendimentosConhecidos?: string[];
+}
+
+/** Distância de edição (Levenshtein) — tolerância a erro de digitação
+ *  na identificação do empreendimento ("pais" → PAES). */
+function distanciaEdicao(a: string, b: string): number {
+  if (a === b) return 0;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 2) return 99;
+  let anterior: number[] = Array.from({ length: lb + 1 }, (_, j) => j);
+  for (let i = 1; i <= la; i++) {
+    const atual: number[] = [i];
+    for (let j = 1; j <= lb; j++) {
+      atual[j] = Math.min(
+        anterior[j] + 1,
+        atual[j - 1] + 1,
+        anterior[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    anterior = atual;
+  }
+  return anterior[lb];
+}
+
+const PALAVRAS_LIGACAO_EMP = new Set(["DE", "DO", "DA", "DOS", "DAS", "E"]);
+
+/** Palavras significativas de um nome de empreendimento: fora as de
+ *  ligação; valem palavras com 3+ letras e os números ("2" da etapa). */
+function palavrasSignificativas(nomeNormalizado: string): string[] {
+  return nomeNormalizado
+    .split(" ")
+    .filter((p) => p && !PALAVRAS_LIGACAO_EMP.has(p) && (p.length >= 3 || /^\d+$/.test(p)));
+}
+
+function palavraCasa(palavraTexto: string, alvo: string): boolean {
+  if (palavraTexto === alvo) return true;
+  // Número de etapa não tem tolerância: "2" não é "3".
+  if (/^\d+$/.test(alvo) || /^\d+$/.test(palavraTexto)) return false;
+  return alvo.length >= 4 && distanciaEdicao(palavraTexto, alvo) <= 1;
+}
+
+export type IdentificacaoEmpreendimento =
+  | { nome: string }
+  | { ambiguo: string[] }
+  | null;
+
+/**
+ * Identifica o empreendimento citado numa mensagem (grupo MULTI).
+ * Casa quando: (a) TODAS as palavras significativas do nome aparecem
+ * no texto; ou (b) UMA palavra DISTINTIVA aparece — palavra que só
+ * existe naquele empreendimento entre os conhecidos ("paes"/"pais"
+ * → PAES DE CARVALHO; "mararu" sozinho NÃO identifica, porque mora
+ * em vários). Tolerância de 1 erro de digitação em palavras de 4+
+ * letras. Casando mais de um, vale o de nome mais específico (o
+ * conjunto de palavras contém o do outro: "MARARU VILLE 2" sobre
+ * "MARARU VILLE"); sem um único mais específico → ambíguo (nunca
+ * chutar). Sem casamento → null.
+ */
+export function identificarEmpreendimentoNoTexto(
+  texto: string,
+  empreendimentos: string[]
+): IdentificacaoEmpreendimento {
+  const nomes = [...new Set((empreendimentos || []).filter(Boolean))];
+  if (nomes.length === 0) return null;
+  const textoNorm = normalizarTexto(texto);
+  const palavrasTexto = textoNorm.split(" ").filter(Boolean);
+
+  const infos = nomes.map((nome) => {
+    const sig = palavrasSignificativas(normalizarTexto(nome));
+    return { nome, sig };
+  });
+  // Palavra distintiva: aparece nas significativas de UM só nome.
+  const contagem = new Map<string, number>();
+  for (const info of infos) {
+    for (const p of new Set(info.sig)) contagem.set(p, (contagem.get(p) || 0) + 1);
+  }
+
+  const presentes = (alvo: string) => palavrasTexto.some((pt) => palavraCasa(pt, alvo));
+  const casados: { nome: string; sig: string[] }[] = [];
+  for (const info of infos) {
+    if (info.sig.length === 0) continue;
+    const todas = info.sig.every(presentes);
+    const distintiva = info.sig.some((p) => contagem.get(p) === 1 && presentes(p));
+    if (todas || distintiva) casados.push(info);
+  }
+  if (casados.length === 0) return null;
+  if (casados.length === 1) return { nome: casados[0].nome };
+  // Mais específico: o conjunto de palavras contém o de TODOS os
+  // outros casados (e é estritamente maior que pelo menos um).
+  const maior = casados.find(
+    (c) =>
+      casados.every(
+        (o) => o === c || o.sig.every((p) => c.sig.includes(p))
+      ) && casados.some((o) => o !== c && o.sig.length < c.sig.length)
+  );
+  if (maior) return { nome: maior.nome };
+  return { ambiguo: casados.map((c) => c.nome) };
 }
 
 function horaCurta(d: Date): string {
@@ -449,11 +581,16 @@ export interface ResultadoProcessamento {
   ignoradasApagadas: number;
   /** Leituras de baixa confiança que pedem conferência humana. */
   baixaConfianca: { mensagem: MensagemEntrada; classificacao: Classificacao }[];
+  /** Grupo MULTI (22/12/2026): mensagens com lote cujo empreendimento
+   *  não foi identificado (ou ficou ambíguo) — NADA foi marcado; os
+   *  itens vão pra área de revisão, pra classificação manual. */
+  revisao: ItemRevisao[];
 }
 
 export function processarMensagens(
   mensagens: MensagemEntrada[],
-  config: ConfigMonitoramento = CONFIG_PADRAO
+  config: ConfigMonitoramento = CONFIG_PADRAO,
+  contexto?: ContextoGrupoMotor
 ): ResultadoProcessamento {
   const ordenadas = [...mensagens].sort(
     (a, b) => new Date(a.dataHora).getTime() - new Date(b.dataHora).getTime()
@@ -465,6 +602,7 @@ export function processarMensagens(
   const consultas: Classificacao[] = [];
   const incompletas: Classificacao[] = [];
   const baixaConfianca: ResultadoProcessamento["baixaConfianca"] = [];
+  const revisao: ItemRevisao[] = [];
   let ignoradasDuplicadas = 0;
   let ignoradasPorCitacao = 0;
   let ignoradasApagadas = 0;
@@ -523,12 +661,51 @@ export function processarMensagens(
     }
     if (c.lotes.length === 0) continue;
 
+    // ── GRUPO MULTI (22/12/2026): a mensagem só é processada se
+    // IDENTIFICAR o empreendimento (nome/abreviação reconhecível no
+    // texto). Sem identificação — ou com o nome casando com mais de
+    // um empreendimento — NADA é marcado: a mensagem vai pra área de
+    // revisão, com o texto original, pra classificação manual. Grupo
+    // de empreendimento único não passa por aqui (comportamento de
+    // sempre: o nome não precisa estar na mensagem).
+    let empreendimentoResolvido: string | undefined =
+      contexto?.modo === "unico" ? contexto.empreendimento : undefined;
+    if (contexto?.modo === "multi") {
+      const ident = identificarEmpreendimentoNoTexto(
+        msg.texto,
+        contexto.empreendimentosConhecidos || []
+      );
+      if (!ident || "ambiguo" in ident) {
+        revisao.push({
+          mensagemId: msg.id,
+          grupoId: msg.grupoId,
+          remetenteNome: msg.remetenteNome,
+          textoOriginal: msg.texto,
+          dataHora,
+          motivo:
+            ident && "ambiguo" in ident
+              ? "empreendimento_ambiguo"
+              : "sem_empreendimento_identificado",
+          ...(ident && "ambiguo" in ident ? { candidatos: ident.ambiguo } : {}),
+        });
+        continue;
+      }
+      empreendimentoResolvido = ident.nome;
+    }
+
     if (c.tipo === "cancelamento" || c.tipo === "liberacao") {
       // Altera o estado da marcação vigente de CADA lote citado (a do
       // cliente citado, se houver; senão a mais recente), PRESERVANDO o
       // histórico.
       for (const item of c.lotes) {
-        const candidatas = ativasDaChave(chaveLote(item.quadra, item.lote));
+        let candidatas = ativasDaChave(chaveLote(item.quadra, item.lote));
+        // Grupo multi: o cancelamento/liberação só alcança marcação
+        // do MESMO empreendimento identificado na mensagem.
+        if (contexto?.modo === "multi" && empreendimentoResolvido) {
+          candidatas = candidatas.filter(
+            (m) => !m.empreendimento || m.empreendimento === empreendimentoResolvido
+          );
+        }
         const alvo =
           (c.clienteNome &&
             candidatas.find(
@@ -574,6 +751,7 @@ export function processarMensagens(
           chave: chaveItem,
           tipo: "marcacao",
           confianca: c.confianca,
+          empreendimento: empreendimentoResolvido,
           textoOriginal: msg.texto,
           dataHora,
           estado: "aguardando_confirmacao",
@@ -604,6 +782,7 @@ export function processarMensagens(
         chave: chaveItem,
         tipo: c.tipo as "marcacao" | "venda",
         confianca: c.confianca,
+        empreendimento: empreendimentoResolvido,
         textoOriginal: msg.texto,
         dataHora,
         estado: "aguardando_confirmacao",
@@ -631,6 +810,7 @@ export function processarMensagens(
     ignoradasPorCitacao,
     ignoradasApagadas,
     baixaConfianca,
+    revisao,
   };
 }
 

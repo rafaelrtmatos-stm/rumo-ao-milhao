@@ -364,6 +364,101 @@ async function main() {
     JSON.stringify(fila)
   );
 
+  // 16) GRUPO MULTI (22/12/2026): admin salva a seleção com o grupo
+  // geral ...222 vinculado como "__MULTI__" + a lista de nomes
+  const salvouMulti = await (
+    await fetch(`${base2}/grupos`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-teste-user": "admin" },
+      body: JSON.stringify({
+        grupos: [
+          { jid: "120363111111111111@g.us", empreendimento: "PAES DE CARVALHO" },
+          { jid: "120363222222222222@g.us", empreendimento: "__MULTI__" },
+        ],
+        todos: ["120363111111111111@g.us", "120363222222222222@g.us"],
+        empreendimentosConhecidos: ["PAES DE CARVALHO", "JARDIM CIPOAL", "MARARU VILLE 2"],
+      }),
+    })
+  ).json();
+  teste(
+    "seleção com grupo multi (__MULTI__) salva com 2 grupos",
+    salvouMulti.ok === true && salvouMulti.totalSelecionados === 2,
+    JSON.stringify(salvouMulti)
+  );
+
+  const eventoMulti = (id: string, texto: string) => ({
+    event: "messages.upsert",
+    data: {
+      key: { id, remoteJid: "120363222222222222@g.us", fromMe: false, participant: "5593999999999@s.whatsapp.net" },
+      pushName: "Daniel Andrade",
+      message: { conversation: texto },
+      messageTimestamp: Math.floor(Date.now() / 1000),
+    },
+  });
+  const postWebhook2 = async (corpo: unknown) =>
+    (
+      await fetch(`${base2}/webhook`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-monitoramento-secret": "segredo-de-teste" },
+        body: JSON.stringify(corpo),
+      })
+    ).json();
+
+  // 17) MULTI (k): mensagem nomeando o empreendimento marca nele
+  const multiComNome = await postWebhook2(
+    eventoMulti("MSG-MULTI-1", "Paes de Carvalho Q16 L06 vendido para Cristiane")
+  );
+  teste(
+    "grupo multi: mensagem com o nome marca no empreendimento identificado",
+    multiComNome.resultados?.[0]?.marcacao?.quadra === "16" &&
+      multiComNome.resultados?.[0]?.marcacao?.empreendimento === "PAES DE CARVALHO",
+    JSON.stringify(multiComNome.resultados)
+  );
+
+  // 18) MULTI (l): mensagem com lote e SEM nome → nada marcado + revisão
+  const multiSemNome = await postWebhook2(eventoMulti("MSG-MULTI-2", "Q10 L05 vendido para Alguem"));
+  teste(
+    "grupo multi: sem o nome, nada marca e a mensagem cai na revisão",
+    multiSemNome.resultados?.[0]?.marcacao === null &&
+      multiSemNome.resultados?.[0]?.revisao?.motivo === "sem_empreendimento_identificado",
+    JSON.stringify(multiSemNome.resultados)
+  );
+
+  // 19) A área de revisão (GET, admin) lista o item com texto/remetente
+  const revisao = await (
+    await fetch(`${base2}/revisao`, { headers: { "x-teste-user": "admin" } })
+  ).json();
+  teste(
+    "GET /revisao lista a mensagem sem empreendimento (texto e remetente)",
+    Array.isArray(revisao.itens) &&
+      revisao.itens.some(
+        (i: any) =>
+          i.mensagemId === "MSG-MULTI-2" &&
+          i.texto === "Q10 L05 vendido para Alguem" &&
+          i.remetenteNome === "Daniel Andrade" &&
+          i.motivo === "sem_empreendimento_identificado"
+      ),
+    JSON.stringify(revisao)
+  );
+
+  // 20) ÚNICO (m): o grupo de um empreendimento só segue SEM precisar
+  // do nome na mensagem (comportamento de sempre)
+  const unicoSemNome = await postWebhook2({
+    event: "messages.upsert",
+    data: {
+      key: { id: "MSG-UNICO-1", remoteJid: "120363111111111111@g.us", fromMe: false, participant: "5593999999999@s.whatsapp.net" },
+      pushName: "Daniel Andrade",
+      message: { conversation: "Q15 L06 reservado para Ze" },
+      messageTimestamp: Math.floor(Date.now() / 1000),
+    },
+  });
+  teste(
+    "grupo único: sem nome na mensagem, marca como sempre",
+    unicoSemNome.resultados?.[0]?.marcacao?.quadra === "15" &&
+      unicoSemNome.resultados?.[0]?.marcacao?.lote === "06",
+    JSON.stringify(unicoSemNome.resultados)
+  );
+
   server2.close();
   server.close();
   console.log(`\n${total - falhas}/${total} testes do webhook passaram.`);

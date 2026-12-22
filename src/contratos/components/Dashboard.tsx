@@ -58,7 +58,6 @@ import {
   UserPlus,
   ClipboardPaste,
   ListChecks,
-  ShoppingCart,
   CheckCheck,
   RotateCcw,
   Download,
@@ -77,11 +76,14 @@ interface DashboardProps {
   // Pasta de Contratos (21/12/2026): abre a tela INTERNA da pasta
   // (gerenciador do próprio sistema, por cidade e empreendimento).
   onOpenPasta?: () => void;
-  // Iniciar Venda (21/12/2026, noite): leva pra Nova Venda do Rumo,
-  // que é quem registra a venda de verdade. A navegação vem do
-  // hospedeiro (App do Rumo via ContratosApp); sem ela, o cartão
-  // "Iniciar Venda" nem é exibido.
-  onIniciarVenda?: () => void;
+  // Iniciar contrato UNIFICADO (22/12/2026): o cartão "Iniciar
+  // contrato" navega pro formulário unificado do Rumo já em MODO
+  // CONTRATO (modo definido pela origem, sem seletor na tela). A
+  // navegação vem do hospedeiro (App do Rumo via ContratosApp); sem
+  // ela, o cartão cai no formulário do próprio módulo (onNewContract).
+  // AJUSTE 22/12/2026: o cartão "Iniciar Venda" que existia aqui foi
+  // REMOVIDO a pedido do Rafael — venda se inicia só na aba Venda.
+  onIniciarContratoUnificado?: () => void;
   canDeleteContracts?: boolean;
   canViewFinanceiro?: boolean;
 }
@@ -378,7 +380,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenWordTemplates,
   onPasteCadastro,
   onOpenPasta,
-  onIniciarVenda,
+  onIniciarContratoUnificado,
   canDeleteContracts = true,
   canViewFinanceiro = true,
 }) => {
@@ -391,7 +393,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [isTimeFilterOpen, setIsTimeFilterOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'inicio' | 'contratos' | 'vendas' | 'monitor'>('inicio');
   // Estados de Recolher/Expandir Seções do Dashboard (Toggle Acordeão)
-  const [isBannerCollapsed, setIsBannerCollapsed] = useState(false);
+  // (o estado do banner saiu junto com o cartão de apresentação —
+  // removido em 22/12/2026 a pedido do Rafael)
   const [isNewActionsCollapsed, setIsNewActionsCollapsed] = useState(false);
   const [isSummaryCollapsed, setIsSummaryCollapsed] = useState(false);
   const [isQuickActionsCollapsed, setIsQuickActionsCollapsed] = useState(false);
@@ -706,95 +709,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className={`space-y-5 sm:space-y-6 max-w-7xl mx-auto ${selectionMode ? 'pb-80 lg:pb-44' : 'pb-40 lg:pb-12'}`}>
-      {/* 1. CARD PRINCIPAL (PAINEL PRINCIPAL) */}
-      <section className="bg-white rounded-[2rem] p-5 sm:p-7 border border-slate-200 shadow-sm relative overflow-hidden transition-all">
-        {/* Barra de controle / Header com Botão de Recolher */}
-        <div className="flex items-center justify-between gap-3 relative z-20">
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] sm:text-xs font-extrabold text-yellow-600 uppercase tracking-wider block">
-              PAINEL PRINCIPAL
-            </span>
-            {isBannerCollapsed && (
-              <span className="text-xs sm:text-sm font-extrabold text-slate-800 ml-1 truncate">
-                • Dashboard de Contratos & Vendas
-              </span>
-            )}
-          </div>
-          <button
-            onClick={() => setIsBannerCollapsed(!isBannerCollapsed)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100/90 hover:bg-slate-200/80 text-slate-700 text-xs font-bold transition-all cursor-pointer shadow-2xs shrink-0"
-            title={isBannerCollapsed ? 'Expandir painel principal' : 'Recolher painel principal'}
-          >
-            <span className="hidden xs:inline text-[11px]">
-              {isBannerCollapsed ? 'Expandir' : 'Recolher'}
-            </span>
-            {isBannerCollapsed ? (
-              <ChevronDown className="w-3.5 h-3.5 stroke-[2.5]" />
-            ) : (
-              <ChevronUp className="w-3.5 h-3.5 stroke-[2.5]" />
-            )}
-          </button>
-        </div>
+      {/* AJUSTE 22/12/2026 (pedido do Rafael): o cartão de apresentação
+          "PAINEL PRINCIPAL — Dashboard de Contratos & Vendas" (hero com
+          ilustração) foi REMOVIDO. A tela abre direta no conteúdo,
+          no mesmo padrão da aba Venda: cabeçalho de seção + lista
+          de ações, sem apresentação. */}
 
-        {!isBannerCollapsed && (
-          <div className="flex flex-col md:flex-row items-center justify-between gap-6 relative z-10 mt-3 pt-1 animate-in fade-in duration-200">
-            <div className="flex-1 space-y-2.5 max-w-xl text-left">
-              <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-slate-950 tracking-tight leading-tight">
-                Dashboard de Contratos & Vendas
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-normal">
-                Gere contratos de venda, acompanhe suas negociações e gerencie prazos de exclusividade de forma ágil, segura e profissional.
-              </p>
-            </div>
-
-            {/* Elemento Visual 3D de Contrato & Assinatura */}
-            <div className="relative w-44 h-40 sm:w-56 sm:h-44 flex items-center justify-center shrink-0">
-              {/* Folha do Contrato com Linhas e Sombra Suave */}
-              <div className="relative w-32 sm:w-36 h-40 sm:h-44 bg-gradient-to-b from-white to-slate-50 rounded-2xl border border-slate-200 shadow-xl shadow-slate-300/40 p-3.5 flex flex-col justify-between transform rotate-2 hover:rotate-0 transition-transform duration-300">
-                <div className="space-y-2">
-                  {/* Linhas de cabeçalho do documento */}
-                  <div className="h-2 w-12 bg-yellow-300 rounded-full"></div>
-                  <div className="h-1.5 w-full bg-slate-200 rounded-full"></div>
-                  <div className="h-1.5 w-4/5 bg-slate-200 rounded-full"></div>
-                  <div className="h-1.5 w-full bg-slate-200 rounded-full"></div>
-                  <div className="h-1.5 w-3/4 bg-slate-200 rounded-full"></div>
-                </div>
-
-                {/* Linha de Assinatura com Tinta Grafite */}
-                <div className="pt-2 border-t border-slate-100">
-                  <div className="h-5 flex items-center">
-                    <svg viewBox="0 0 100 25" className="w-20 h-5 text-yellow-600">
-                      <path
-                        d="M 5,18 Q 15,4 25,12 T 45,8 T 65,16 T 85,10"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </div>
-                  <div className="h-1 w-full bg-slate-200 rounded-full mt-0.5"></div>
-                </div>
-              </div>
-
-              {/* Escudo Amarelo Ouro Efeito Dourado com Checkmark */}
-              <div className="absolute -bottom-1 -left-2 sm:-left-4 w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-yellow-300 via-yellow-400 to-yellow-600 text-slate-950 flex items-center justify-center shadow-lg shadow-yellow-500/30 border-2 border-white transform -rotate-6">
-                <ShieldCheck className="w-8 h-8 sm:w-9 sm:h-9 text-slate-950 stroke-[2.5]" />
-              </div>
-
-              {/* Caneta Inclinada Grafite com Ponta Ouro */}
-              <div className="absolute -top-1 -right-1 sm:right-1 transform rotate-45">
-                <div className="w-4 h-14 bg-gradient-to-b from-slate-800 to-slate-950 rounded-full shadow-md flex flex-col items-center justify-between p-0.5 border border-white">
-                  <div className="w-2 h-3 bg-white/30 rounded-full"></div>
-                  <div className="w-0 h-0 border-l-[3px] border-l-transparent border-r-[3px] border-r-transparent border-t-[6px] border-t-yellow-400"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* 2. TRÊS AÇÕES PRINCIPAIS DE CRIAÇÃO (DIRETAS E VISÍVEIS) */}
+      {/* 1. AÇÕES PRINCIPAIS DE CRIAÇÃO (DIRETAS E VISÍVEIS) */}
       <section className="space-y-3.5 sm:space-y-4">
         {/* Cabeçalho com botão de recolher/expandir */}
         <div className="flex items-center justify-between px-1">
@@ -817,17 +738,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         {!isNewActionsCollapsed && (
           <div className="space-y-3.5 sm:space-y-4 animate-in fade-in duration-200">
-            {/* ETAPA 1 DA UNIFICAÇÃO (21/12/2026): entrada única
-                "Iniciar contrato" — abre o formulário SEM tipo
-                pré-escolhido; o tipo é escolhido dentro, na etapa
-                Financeiro (seletor "Tipo de contrato:" com os 4 tipos).
-                ETAPA 6 (21/12/2026, noite, pedido do Rafael): os 4
-                cartões de tipo que ficavam abaixo foram APOSENTADOS —
-                nada se perde, os 4 tipos seguem criáveis pelo seletor
-                dentro do "Iniciar contrato". No lugar deles entra um
-                único cartão "Iniciar Venda", logo após este. */}
+            {/* ENTRADA ÚNICA "Iniciar contrato" — AJUSTE 22/12/2026
+                (pedido do Rafael): abre o FORMULÁRIO UNIFICADO do Rumo
+                já em MODO CONTRATO (o modo vem da origem — este botão —
+                sem seletor na tela); os tipos (terreno à vista/parcelado,
+                objeto à vista/parcelado, exclusividade, aluguel) são
+                escolhidos dentro, na seção Negociação e Pagamento.
+                Sem a navegação do hospedeiro, cai no formulário do
+                próprio módulo (comportamento anterior). */}
             <div
-              onClick={() => onNewContract()}
+              onClick={() => (onIniciarContratoUnificado ? onIniciarContratoUnificado() : onNewContract())}
               className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-emerald-800 via-emerald-700 to-emerald-800 text-white shadow-md shadow-emerald-900/25 hover:shadow-lg hover:shadow-emerald-900/35 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-emerald-900"
               role="button"
               title="Iniciar contrato — escolha o tipo dentro do formulário"
@@ -856,45 +776,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
 
-            {/* INICIAR VENDA (21/12/2026, noite — pedido do Rafael:
-                "esses itens não era para ter, apenas o iniciar venda...
-                igual esse", apontando o botão Nova Venda do módulo de
-                Vendas). Cartão único no mesmo padrão do "Iniciar
-                contrato", verde do Rumo (#2d5016, o do botão Nova
-                Venda), que navega pra Nova Venda — o fluxo que registra
-                a venda de verdade. Só aparece quando o hospedeiro
-                passa a navegação (onIniciarVenda). */}
-            {onIniciarVenda && (
-              <div
-                onClick={onIniciarVenda}
-                className="w-full rounded-[1.75rem] p-4 sm:p-5 bg-gradient-to-r from-[#2d5016] via-[#3a6b1e] to-[#2d5016] text-white shadow-md shadow-green-900/25 hover:shadow-lg hover:shadow-green-900/35 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-between gap-4 group border border-[#22400e]"
-                role="button"
-                title="Iniciar Venda — abre a Nova Venda do Rumo"
-              >
-                <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                  <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-white text-[#2d5016] flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform">
-                    <ShoppingCart className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-                  </div>
-                  <div className="min-w-0 text-left">
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-snug">
-                        Iniciar Venda
-                      </h2>
-                      <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-white/15 text-green-100 text-[10px] font-bold border border-white/25">
-                        Nova Venda
-                      </span>
-                    </div>
-                    <p className="text-green-100/90 text-xs sm:text-sm font-medium line-clamp-1 mt-0.5">
-                      Registra a venda de verdade — lote, cliente e valores, direto na Nova Venda
-                    </p>
-                  </div>
-                </div>
-
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-[#2d5016] flex items-center justify-center shadow-xs shrink-0 group-hover:translate-x-1 transition-transform">
-                  <ChevronRight className="w-5 h-5 stroke-[2.8]" />
-                </div>
-              </div>
-            )}
+            {/* AJUSTE 22/12/2026 (pedido do Rafael): o cartão "Iniciar
+                Venda" que ficava aqui foi REMOVIDO — esta aba é só de
+                contratos; venda se inicia na aba Venda. */}
 
             {/* Card 5: Auto-Cadastro do Cliente (Link WhatsApp com Busca CEP) */}
             <div
@@ -2031,7 +1915,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </div>
                 <div>
                   <h3 className="font-extrabold text-slate-950 text-base">Novo Contrato</h3>
-                  <p className="text-xs text-slate-500">Iniciar contrato ou registrar uma venda</p>
+                  <p className="text-xs text-slate-500">Iniciar um novo contrato</p>
                 </div>
               </div>
               <button
@@ -2043,12 +1927,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
 
             <div className="space-y-2.5">
-              {/* Etapa 1 da unificação: mesma entrada "Iniciar
-                  contrato" do painel — tipo escolhido no formulário. */}
+              {/* Mesma entrada "Iniciar contrato" do painel (ajuste
+                  22/12/2026): abre o formulário unificado já em modo
+                  contrato; tipo escolhido na Negociação e Pagamento. */}
               <button
                 onClick={() => {
                   setIsMobileNewModalOpen(false);
-                  onNewContract();
+                  if (onIniciarContratoUnificado) onIniciarContratoUnificado();
+                  else onNewContract();
                 }}
                 className="w-full p-3.5 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white border border-emerald-800 flex items-center justify-between text-left transition-colors cursor-pointer"
               >
@@ -2064,26 +1950,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <ChevronRight className="w-5 h-5 text-emerald-100" />
               </button>
 
-              {onIniciarVenda && (
-                <button
-                  onClick={() => {
-                    setIsMobileNewModalOpen(false);
-                    onIniciarVenda();
-                  }}
-                  className="w-full p-3.5 rounded-2xl bg-[#2d5016] hover:bg-[#24420f] text-white border border-[#22400e] flex items-center justify-between text-left transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-white text-[#2d5016] flex items-center justify-center shrink-0">
-                      <ShoppingCart className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="font-extrabold text-white text-sm">Iniciar Venda</div>
-                      <div className="text-[11px] text-green-100">Registra a venda na Nova Venda</div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-5 h-5 text-green-100" />
-                </button>
-              )}
             </div>
           </div>
         </div>

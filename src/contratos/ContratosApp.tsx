@@ -60,10 +60,13 @@ export interface ContratosPrefillProps {
   // cadastrado correspondente (e o vendedor pro proprietário).
   developments?: import('../types').Empreendimento[];
   proprietarios?: import('../types').Proprietario[];
-  // INICIAR VENDA (21/12/2026, noite): navegação pra Nova Venda do
-  // Rumo, usada pelo cartão "Iniciar Venda" do Dashboard (o fluxo
-  // de vendas é do hospedeiro; o módulo só pede a navegação).
-  onIniciarVenda?: () => void;
+  // INICIAR CONTRATO UNIFICADO (22/12/2026): navegação pro
+  // formulário unificado do Rumo já em MODO CONTRATO, usada pelo
+  // cartão "Iniciar contrato" do Dashboard (o modo vem da origem;
+  // o módulo só pede a navegação ao hospedeiro). Substitui o antigo
+  // onIniciarVenda — o cartão "Iniciar Venda" saiu do Dashboard a
+  // pedido do Rafael: venda se inicia só na aba Venda.
+  onIniciarContratoUnificado?: () => void;
 }
 
 // CORREÇÃO (20/12/2026) — contratos legados (criados por versões
@@ -87,7 +90,7 @@ function normalizarContrato(c: any): ContractData {
 }
 
 export function ContratosApp(props: RumoUserForContratos & ContratosPrefillProps) {
-  const { prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, proprietarios, onIniciarVenda, ...rumoUser } = props;
+  const { prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, proprietarios, onIniciarContratoUnificado, ...rumoUser } = props;
   return (
     <RumoAuthProvider rumoUser={rumoUser}>
       <MainApp
@@ -98,7 +101,7 @@ export function ContratosApp(props: RumoUserForContratos & ContratosPrefillProps
         onContratoGeradoParaLote={onContratoGeradoParaLote}
         developments={developments}
         proprietarios={proprietarios}
-        onIniciarVenda={onIniciarVenda}
+        onIniciarContratoUnificado={onIniciarContratoUnificado}
       />
     </RumoAuthProvider>
   );
@@ -142,7 +145,7 @@ export function ContratosPublicRoutes() {
   );
 }
 
-function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, proprietarios, onIniciarVenda }: ContratosPrefillProps) {
+function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, proprietarios, onIniciarContratoUnificado }: ContratosPrefillProps) {
   const { profile, signOut } = useAuth();
   const [contracts, setContracts] = useState<ContractData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -523,7 +526,7 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
             }}
             canDeleteContracts={hasPermission(profile, 'excluir_contratos')}
             canViewFinanceiro={hasPermission(profile, 'ver_financeiro')}
-            onIniciarVenda={onIniciarVenda}
+            onIniciarContratoUnificado={onIniciarContratoUnificado}
           />
         )}
 

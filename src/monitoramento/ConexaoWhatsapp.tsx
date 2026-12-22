@@ -19,25 +19,33 @@
 //
 // HONESTIDADE: cada estado é mostrado como ele é — não
 // configurado, servidor inacessível (com o motivo), desconectado
-// ou conectado. Nenhum estado é fingido: a simulação continua
-// sendo o Modo demonstração, com o selo dele.
+// ou conectado. Nenhum estado é fingido (o antigo Modo
+// demonstração/SIMULAÇÃO foi removido em 22/12/2026).
 // ============================================================
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ClipboardList,
+  Loader2,
   QrCode,
   RefreshCw,
   Save,
+  Search,
   Smartphone,
   Wifi,
   WifiOff,
 } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
+import { VINCULO_MULTI } from "./motor";
 
 export interface SeloStatusConexao {
   rotulo: string;
   classe: string;
+  /** true somente quando a Evolution respondeu CONECTADO (22/12/2026:
+   *  a aba Monitor usa isto pra saber quando a lista real de grupos
+   *  está valendo e as intenções podem ser aplicadas). */
+  conectado?: boolean;
 }
 
 interface ConexaoPayload {
@@ -54,14 +62,14 @@ interface ConexaoPayload {
 function seloDoEstado(d: ConexaoPayload | null): SeloStatusConexao | null {
   if (!d) return null;
   if (!d.configurada)
-    return { rotulo: "Não configurado", classe: "bg-slate-50 text-slate-500 border-slate-200" };
+    return { rotulo: "Não configurado", classe: "bg-slate-50 text-slate-500 border-slate-200", conectado: false };
   if (!d.acessivel)
-    return { rotulo: "Servidor inacessível", classe: "bg-red-50 text-red-600 border-red-200" };
+    return { rotulo: "Servidor inacessível", classe: "bg-red-50 text-red-600 border-red-200", conectado: false };
   if (d.conectado)
-    return { rotulo: "Conectado", classe: "bg-emerald-50 text-emerald-700 border-emerald-200" };
+    return { rotulo: "Conectado", classe: "bg-emerald-50 text-emerald-700 border-emerald-200", conectado: true };
   if (d.estado === "conectando")
-    return { rotulo: "Conectando…", classe: "bg-amber-50 text-amber-700 border-amber-200" };
-  return { rotulo: "Não conectado", classe: "bg-amber-50 text-amber-700 border-amber-200" };
+    return { rotulo: "Conectando…", classe: "bg-amber-50 text-amber-700 border-amber-200", conectado: false };
+  return { rotulo: "Não conectado", classe: "bg-amber-50 text-amber-700 border-amber-200", conectado: false };
 }
 
 export function ConexaoWhatsappLive({
@@ -297,7 +305,7 @@ export function ConexaoWhatsappLive({
       )}
       <p className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5">
         <Smartphone size={12} /> Estado conferido no servidor agora há pouco — nada aqui é
-        simulação (a simulação é o Modo demonstração, no topo desta aba).
+        simulação.
       </p>
     </div>
   );
@@ -313,10 +321,34 @@ interface GrupoReal {
   empreendimento: string;
 }
 
+// AJUSTE 22/12/2026 (pedido do Rafael): grupo que a Evolution devolve
+// sem nome aparece como "Grupo sem nome" + os dígitos finais do JID,
+// pra ele conseguir identificar no WhatsApp dele — nunca a etiqueta
+// crua "(grupo sem nome)" sozinha. Esses grupos vão pro fim da lista.
+function grupoSemNome(g: GrupoReal): boolean {
+  const n = (g.nome || "").trim();
+  return n === "" || n.toLowerCase() === "(grupo sem nome)";
+}
+
+function finaisDoJid(jid: string): string {
+  const digitos = (jid || "").split("@")[0].replace(/\D/g, "");
+  return digitos.slice(-4) || "????";
+}
+
+function nomeExibicaoGrupo(g: GrupoReal): string {
+  return grupoSemNome(g) ? `Grupo sem nome · final ${finaisDoJid(g.jid)}` : g.nome;
+}
+
 export function GruposWhatsappLive({
   opcoesEmpreendimento,
+  intencoes,
 }: {
   opcoesEmpreendimento: string[];
+  // Intenções salvas (pré-cadastro de grupos, fora da tela desde o
+  // acréscimo 3 de 22/12/2026): quando a lista real carrega e NÃO há
+  // seleção salva no servidor, elas são aplicadas sobre a lista pelo
+  // NOME do grupo (monitorar + empreendimento) — nada se perde.
+  intencoes?: { nome: string; empreendimento: string; monitorar: boolean }[];
 }) {
   const [estado, setEstado] = useState<"carregando" | "ok" | "indisponivel">("carregando");
   const [mensagem, setMensagem] = useState("");
@@ -324,6 +356,8 @@ export function GruposWhatsappLive({
   const [selecaoSugerida, setSelecaoSugerida] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [retornoSalvar, setRetornoSalvar] = useState("");
+  // Busca por nome no topo da lista (ele participa de muitos grupos).
+  const [busca, setBusca] = useState("");
 
   const carregar = useCallback(async () => {
     setEstado("carregando");
@@ -339,7 +373,22 @@ export function GruposWhatsappLive({
         setEstado("indisponivel");
         return;
       }
-      setGrupos(Array.isArray(j.grupos) ? j.grupos : []);
+      let lista: GrupoReal[] = Array.isArray(j.grupos) ? j.grupos : [];
+      // Sem seleção salva no servidor: as intenções salvas do Rafael
+      // pré-marcam a lista real pelo nome (casamento nome → JID).
+      if (j.selecaoSugerida && intencoes && intencoes.length > 0) {
+        const norm = (s: string) => s.trim().toUpperCase().replace(/\s+/g, " ");
+        lista = lista.map((g) => {
+          const intencao = intencoes.find((i) => norm(i.nome) === norm(g.nome || ""));
+          if (!intencao) return g;
+          return {
+            ...g,
+            selecionado: intencao.monitorar,
+            empreendimento: intencao.empreendimento || g.empreendimento,
+          };
+        });
+      }
+      setGrupos(lista);
       setSelecaoSugerida(!!j.selecaoSugerida);
       setEstado("ok");
     } catch {
@@ -348,7 +397,7 @@ export function GruposWhatsappLive({
       );
       setEstado("indisponivel");
     }
-  }, []);
+  }, [intencoes]);
 
   useEffect(() => {
     carregar();
@@ -373,6 +422,10 @@ export function GruposWhatsappLive({
           })),
           todos: grupos.map((g) => g.jid),
           nomes,
+          // Lista de nomes que o motor usa pra identificar o
+          // empreendimento NA MENSAGEM dos grupos "vários
+          // empreendimentos" (grupo multi, 22/12/2026).
+          empreendimentosConhecidos: opcoesEmpreendimento,
         }),
       });
       const j = await r.json().catch(() => null);
@@ -392,16 +445,32 @@ export function GruposWhatsappLive({
   }
 
   if (estado === "indisponivel") {
+    // ACRÉSCIMO 3 (22/12/2026): antes de conectar, a seção mostra UMA
+    // carta simples — nada de cartas de intenção, toggles ou salvar.
     return (
-      <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1">
-        <p className="text-xs text-slate-600 font-bold leading-snug flex items-start gap-1.5">
-          <WifiOff size={14} className="shrink-0 mt-px" />
-          Grupos reais da conta: ainda não dá para listar.
+      <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2.5">
+        <p className="text-sm text-slate-700 font-bold leading-snug flex items-start gap-1.5">
+          <WifiOff size={15} className="shrink-0 mt-0.5" />
+          Conecte o WhatsApp para ver os grupos da conta
         </p>
-        <p className="text-xs text-slate-500 font-medium leading-snug">{mensagem}</p>
+        {mensagem && (
+          <p className="text-xs text-slate-500 font-medium leading-snug">{mensagem}</p>
+        )}
+        <button
+          type="button"
+          onClick={() =>
+            document
+              .getElementById("mon-conexao")
+              ?.scrollIntoView({ behavior: "smooth", block: "start" })
+          }
+          className="w-full py-2.5 rounded-xl bg-primary-main text-primary-contrast text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+        >
+          <QrCode size={16} /> Conectar o WhatsApp
+        </button>
         <p className="text-xs text-slate-500 font-medium leading-snug">
-          Enquanto isso, as intenções cadastradas abaixo continuam valendo — quando a conexão
-          entrar, a lista real aparece aqui e é casada com elas pelo nome do grupo.
+          Quando a lista carregar, <strong>REALIZA ALENQUER</strong> e{" "}
+          <strong>Agenda &amp; Cadastros</strong> já vêm marcados pro{" "}
+          <strong>Paes de Carvalho</strong>.
         </p>
       </div>
     );
@@ -409,27 +478,65 @@ export function GruposWhatsappLive({
 
   const totalSel = grupos.filter((g) => g.selecionado).length;
 
+  // Ordem de exibição: com nome (A–Z) primeiro; sem nome, no fim.
+  const gruposOrdenados = [...grupos].sort((a, b) => {
+    const sa = grupoSemNome(a) ? 1 : 0;
+    const sb = grupoSemNome(b) ? 1 : 0;
+    if (sa !== sb) return sa - sb;
+    return nomeExibicaoGrupo(a).localeCompare(nomeExibicaoGrupo(b), "pt-BR");
+  });
+  const termoBusca = busca.trim().toLowerCase();
+  const gruposVisiveis = termoBusca
+    ? gruposOrdenados.filter(
+        (g) =>
+          nomeExibicaoGrupo(g).toLowerCase().includes(termoBusca) ||
+          (g.nome || "").toLowerCase().includes(termoBusca)
+      )
+    : gruposOrdenados;
+
   return (
     <div className="space-y-3">
       <div className="rounded-xl bg-emerald-50/60 border border-emerald-200 p-3 space-y-1">
         <p className="text-xs text-emerald-800 font-bold leading-snug flex items-start gap-1.5">
           <CheckCircle2 size={14} className="shrink-0 mt-px" />
-          Grupos reais da conta conectada — marque os que o Monitoramento deve ler.
+          Depois de conectar, marque os grupos que o Monitoramento deve acompanhar e vincule
+          cada um ao empreendimento. A lista vem da conta conectada.
         </p>
         {selecaoSugerida && (
           <p className="text-xs text-emerald-700 font-medium leading-snug">
-            Seleção inicial sugerida pelo nome dos grupos (Realiza Alenquer e Agenda &amp;
-            Cadastros já marcados, pro Paes de Carvalho). Confira e toque em Salvar — só depois
-            de salvar é que o filtro passa a valer.
+            Sugestão inicial pelo nome: Realiza Alenquer e Agenda &amp; Cadastros marcados (Paes
+            de Carvalho). Confira e toque em Salvar — só depois de salvar é que o filtro passa a
+            valer.
           </p>
         )}
       </div>
+      {grupos.length > 0 && (
+        <div className="relative">
+          <Search
+            size={16}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+          />
+          <input
+            type="text"
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            placeholder="Buscar grupo pelo nome"
+            aria-label="Buscar grupo pelo nome"
+            className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold bg-white"
+          />
+        </div>
+      )}
       {grupos.length === 0 && (
         <p className="text-sm text-slate-400 font-semibold">
-          A conta conectada não participa de nenhum grupo.
+          Nenhum grupo encontrado — a conta conectada não participa de nenhum grupo.
         </p>
       )}
-      {grupos.map((g) => (
+      {grupos.length > 0 && gruposVisiveis.length === 0 && (
+        <p className="text-sm text-slate-400 font-semibold">
+          Nenhum grupo encontrado para essa busca.
+        </p>
+      )}
+      {gruposVisiveis.map((g) => (
         <div
           key={g.jid}
           className={`rounded-xl border p-3 space-y-2.5 ${
@@ -438,10 +545,18 @@ export function GruposWhatsappLive({
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-sm font-bold text-slate-800 break-words">{g.nome}</p>
+              <p className="text-sm font-bold text-slate-800 break-words">
+                {nomeExibicaoGrupo(g)}
+              </p>
               {typeof g.participantes === "number" && (
                 <p className="text-[11px] text-slate-500 font-semibold">
                   {g.participantes} participantes
+                </p>
+              )}
+              {grupoSemNome(g) && (
+                <p className="text-[11px] text-slate-500 font-semibold">
+                  A Evolution não devolveu o nome deste grupo — o ID dele termina em{" "}
+                  {finaisDoJid(g.jid)}; confira no seu WhatsApp.
                 </p>
               )}
             </div>
@@ -487,16 +602,28 @@ export function GruposWhatsappLive({
                 className="flex-1 min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white"
               >
                 <option value="">A definir</option>
+                <option value={VINCULO_MULTI}>
+                  Vários empreendimentos (identificar na mensagem)
+                </option>
                 {opcoesEmpreendimento.map((nome) => (
                   <option key={nome} value={nome}>
                     {nome}
                   </option>
                 ))}
-                {g.empreendimento && !opcoesEmpreendimento.includes(g.empreendimento) && (
-                  <option value={g.empreendimento}>{g.empreendimento}</option>
-                )}
+                {g.empreendimento &&
+                  g.empreendimento !== VINCULO_MULTI &&
+                  !opcoesEmpreendimento.includes(g.empreendimento) && (
+                    <option value={g.empreendimento}>{g.empreendimento}</option>
+                  )}
               </select>
             </div>
+          )}
+          {g.selecionado && g.empreendimento === VINCULO_MULTI && (
+            <p className="text-[11px] text-slate-500 font-medium leading-snug">
+              Grupo geral: a marcação só entra se a mensagem disser o
+              empreendimento (nome ou abreviação). Sem o nome, ela cai
+              na área de revisão — nada é marcado.
+            </p>
           )}
         </div>
       ))}
@@ -520,6 +647,118 @@ export function GruposWhatsappLive({
           </p>
         </div>
       )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// REVISÃO AO VIVO (22/12/2026) — mensagens de grupos MULTI com lote e
+// SEM empreendimento identificado (ou nome ambíguo). Nada foi marcado
+// por elas: a lista é a área de revisão pra classificação manual.
+// ─────────────────────────────────────────────────────────────────────────────
+
+interface ItemRevisaoLive {
+  id: string;
+  grupoJid: string;
+  remetenteNome?: string | null;
+  texto: string;
+  dataHora: string;
+  motivo: "sem_empreendimento_identificado" | "empreendimento_ambiguo";
+  candidatos?: string[];
+}
+
+export function RevisaoLive() {
+  const [itens, setItens] = useState<ItemRevisaoLive[] | null>(null);
+  const [erro, setErro] = useState("");
+
+  const carregar = useCallback(async () => {
+    try {
+      const r = await authFetch("/api/monitoramento/revisao");
+      const j = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      setItens(Array.isArray(j?.itens) ? j.itens : []);
+      setErro("");
+    } catch (e: any) {
+      setErro(e?.message || "sem conexão");
+      setItens(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    carregar();
+  }, [carregar]);
+
+  if (erro) {
+    return (
+      <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2">
+        <p className="text-xs text-slate-500 font-medium leading-snug">
+          Não foi possível carregar a revisão agora ({erro}).
+        </p>
+        <button
+          type="button"
+          onClick={carregar}
+          className="text-xs font-black uppercase tracking-wide text-emerald-700 flex items-center gap-1.5"
+        >
+          <RefreshCw size={13} /> Tentar de novo
+        </button>
+      </div>
+    );
+  }
+  if (itens === null) {
+    return (
+      <p className="text-sm font-semibold text-slate-400 flex items-center gap-2">
+        <Loader2 size={15} className="animate-spin" /> Carregando a revisão…
+      </p>
+    );
+  }
+  if (itens.length === 0) {
+    return (
+      <p className="text-sm text-slate-400 font-semibold leading-snug">
+        Nenhuma mensagem aguardando classificação. Quando uma marcação de
+        grupo de vários empreendimentos chegar sem o nome do
+        empreendimento, ela aparece aqui — sem marcar nada.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {itens.map((item) => (
+        <div key={item.id} className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-xs font-black uppercase tracking-wide text-amber-700 flex items-center gap-1.5">
+              <ClipboardList size={13} />
+              {item.motivo === "empreendimento_ambiguo"
+                ? "Empreendimento ambíguo"
+                : "Sem empreendimento identificado"}
+            </p>
+            <span className="text-[11px] font-bold text-slate-400 shrink-0">
+              {new Date(item.dataHora).toLocaleString("pt-BR", {
+                day: "2-digit",
+                month: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </span>
+          </div>
+          <p className="text-sm text-slate-700 font-medium leading-snug break-words">
+            “{item.texto}”
+          </p>
+          <p className="text-[11px] text-slate-500 font-semibold leading-snug">
+            {item.remetenteNome || "Remetente não identificado"} · grupo final{" "}
+            {item.grupoJid.replace("@g.us", "").slice(-4)}
+            {item.candidatos && item.candidatos.length > 0
+              ? ` · pode ser: ${item.candidatos.join(" ou ")}`
+              : ""}
+          </p>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={carregar}
+        className="text-xs font-black uppercase tracking-wide text-emerald-700 flex items-center gap-1.5"
+      >
+        <RefreshCw size={13} /> Atualizar
+      </button>
     </div>
   );
 }

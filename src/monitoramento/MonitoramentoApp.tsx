@@ -7,6 +7,7 @@ import {
   Radar,
   Check,
   CheckCircle2,
+  ClipboardList,
   Eye,
   FileText,
   Layers,
@@ -15,7 +16,6 @@ import {
   RotateCcw,
   Settings,
   X,
-  Wifi,
   WifiOff,
   Users,
   AlertTriangle,
@@ -54,23 +54,16 @@ import {
   CHECKLIST_CONEXAO,
   EMPREENDIMENTO_DEMO,
   AGUARDANDO_DEMO,
-  GRUPOS_DEMO_CONEXAO,
-  MENSAGENS_GRUPO_DEMO,
-  NOMES_COBERTOS_DEMO,
   configParaMotor,
   coresDoMapa,
   gerarRelatorioDemo,
   lerConfigLocal,
-  lerDemoGruposMonitorar,
   lerGruposIntencao,
-  lerModoDemoConexao,
   lerNumeroWhatsapp,
   lerStatusAlertas,
   rodarPipelineLocal,
   salvarConfigLocal,
-  salvarDemoGruposMonitorar,
   salvarGruposIntencao,
-  salvarModoDemoConexao,
   salvarNumeroWhatsapp,
   salvarStatusAlertas,
   type ConfigLocalMon,
@@ -89,6 +82,7 @@ import { formatarTamanhoLote } from "../lib/tamanhoLote";
 import {
   ConexaoWhatsappLive,
   GruposWhatsappLive,
+  RevisaoLive,
   type SeloStatusConexao,
 } from "./ConexaoWhatsapp";
 import { FilaPdfs } from "./FilaPdfs";
@@ -120,12 +114,12 @@ import {
 // WhatsApp" (estado, número que será conectado e o checklist) e "Grupos
 // monitorados" (intenções de grupo × empreendimento, casadas pelo nome
 // quando a conexão existir).
-// MODO DEMONSTRAÇÃO DA CONEXÃO (pipelineLocal.ts) — pedido do Rafael em
-// 19/12/2026: um interruptor no topo da aba Monitor mostra as duas seções
-// "como se já tivesse conectado" (cartão Conectado, os grupos reais da
-// imobiliária e o passo a passo de como a conexão acontece), sempre com
-// o selo SIMULAÇÃO visível. É só visual: nada conecta de verdade, e com
-// o interruptor desligado as seções voltam ao estado real.
+// MODO DEMONSTRAÇÃO DA CONEXÃO — REMOVIDO em 22/12/2026 a pedido do
+// Rafael: a SIMULAÇÃO que existia na aba Monitor (interruptor, cartão de
+// "conectado" fingido e grupos de demonstração com o selo SIMULAÇÃO)
+// saiu por completo. A aba Monitor mostra SOMENTE o estado real da
+// conexão (Evolution) e os grupos reais, com os estados vazios honestos
+// quando não há conexão/dado.
 // MARCAR NO MAPA (marcarMapa.ts) — decisão final do Rafael em
 // 19/12/2026: depois de descartar o envio ao grupo e a tela de digitar,
 // ele simplificou para marcar DIRETO NO MAPA, na ficha do lote. Lote
@@ -238,18 +232,8 @@ function Interruptor({
   );
 }
 
-/**
- * Selo permanente do modo demonstração da conexão: enquanto a simulação
- * estiver ligada, tudo que ela "finge" carrega este selo — nenhum outro
- * usuário confunde o visual com uma conexão real.
- */
-function SeloSimulacao() {
-  return (
-    <span className="text-[10px] font-black uppercase tracking-widest bg-violet-600 text-white rounded-full px-2 py-0.5 shrink-0">
-      Simulação
-    </span>
-  );
-}
+// (O selo "Simulação" saiu junto com o modo demonstração da conexão,
+// removido em 22/12/2026 — a aba Monitor só mostra dados reais.)
 
 // ── Ficha do corretor: rótulos e formatação ─────────────────────────────────
 
@@ -333,21 +317,18 @@ export function MonitoramentoApp({
   const [corretorSel, setCorretorSel] = useState<string | null>(null);
   // Conexão do WhatsApp + grupos pretendidos (aba Monitor, estado local).
   const [numeroWhats, setNumeroWhats] = useState<string>(() => lerNumeroWhatsapp());
-  const [gruposInt, setGruposInt] = useState<GrupoIntencao[]>(() => lerGruposIntencao());
+  // Intenções salvas de grupos: desde o acréscimo 3 (22/12/2026) elas
+  // NÃO aparecem mais como cartas na tela — ficam guardadas aqui e são
+  // passadas ao GruposWhatsappLive, que as aplica pelo nome sobre a
+  // lista real quando a conexão acontece. Sem setter: nada mais as
+  // edita nesta tela, mas o que está salvo continua valendo.
+  const [gruposInt] = useState<GrupoIntencao[]>(() => lerGruposIntencao());
   const [avisoConexao, setAvisoConexao] = useState(false);
-  const [novoGrupoNome, setNovoGrupoNome] = useState("");
-  const [novoGrupoEmp, setNovoGrupoEmp] = useState("PAES DE CARVALHO");
-  // Modo demonstração da conexão (SIMULAÇÃO visual pedida pelo Rafael):
-  // camada sobre as seções Conexão/Grupos da aba Monitor. Ligado por
-  // padrão nesta entrega; desligado, volta o estado real da conexão.
-  const [demoConexao, setDemoConexao] = useState<boolean>(() => lerModoDemoConexao());
-  const [demoMonitorar, setDemoMonitorar] = useState<Record<string, boolean>>(() =>
-    lerDemoGruposMonitorar()
-  );
-  const [avisoDemoDesconectar, setAvisoDemoDesconectar] = useState(false);
+  // (Os estados do modo demonstração da conexão saíram na remoção de
+  // 22/12/2026 — sem simulação, a aba Monitor é só estado real.)
   // Selo de status da conexão REAL (Evolution), alimentado pelo
-  // ConexaoWhatsappLive quando o admin está na aba Monitor sem a
-  // simulação: substitui o selo fixo "aguardando o servidor".
+  // ConexaoWhatsappLive quando o admin está na aba Monitor: substitui
+  // o selo fixo "aguardando o servidor".
   const [statusConexaoReal, setStatusConexaoReal] = useState<SeloStatusConexao | null>(null);
   // Marcações feitas direto no mapa (ficha do lote), em estado local.
   const [marcacoesMapa, setMarcacoesMapa] = useState<MarcacaoMapaLocal[]>(() =>
@@ -410,31 +391,8 @@ export function MonitoramentoApp({
   }, [gruposInt]);
 
   useEffect(() => {
-    salvarModoDemoConexao(demoConexao);
-  }, [demoConexao]);
-
-  useEffect(() => {
-    salvarDemoGruposMonitorar(demoMonitorar);
-  }, [demoMonitorar]);
-
-  useEffect(() => {
     salvarMarcacoesMapa(marcacoesMapa);
   }, [marcacoesMapa]);
-
-  const adicionarGrupoIntencao = () => {
-    const nome = novoGrupoNome.trim();
-    if (!nome) return;
-    setGruposInt((lista) => [
-      ...lista,
-      {
-        id: `grupo-intencao-${Date.now()}`,
-        nome,
-        empreendimento: novoGrupoEmp,
-        monitorar: true,
-      },
-    ]);
-    setNovoGrupoNome("");
-  };
 
   // ── Motor rodando em modo local ──────────────────────────────────────────
   const configMotor = useMemo(() => configParaMotor(config), [config]);
@@ -1235,12 +1193,15 @@ export function MonitoramentoApp({
             Marcações dos grupos conferidas contra o mapa oficial.
           </p>
         </div>
-        {demoConexao ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full px-3 py-1.5">
-              <Wifi size={13} /> Conectado
-            </span>
-            <SeloSimulacao />
+        {/* Selo do cabeçalho = status REAL da conexão (22/12/2026: o
+            ramo da simulação, que fingia "Conectado", foi removido —
+            quem alimenta é o ConexaoWhatsappLive via statusConexaoReal;
+            sem leitura ainda, o estado honesto é "Aguardando conexão"). */}
+        {isAdmin && statusConexaoReal ? (
+          <span
+            className={`inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide border rounded-full px-3 py-1.5 ${statusConexaoReal.classe}`}
+          >
+            {statusConexaoReal.rotulo}
           </span>
         ) : (
           <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-3 py-1.5">
@@ -1839,43 +1800,19 @@ export function MonitoramentoApp({
       {/* ── MONITOR ────────────────────────────────────────────────────────── */}
       {aba === "monitor" && !corretorSel && (
         <div className="space-y-4">
-          {/* ── Modo demonstração da conexão (SIMULAÇÃO) ─────────────────── */}
-          <div className="bg-violet-50 rounded-2xl border border-violet-200 shadow-sm p-4 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-black uppercase tracking-wide text-violet-800 flex items-center gap-2 min-w-0">
-                <Eye size={15} className="shrink-0" /> Modo demonstração
-                {demoConexao && <SeloSimulacao />}
-              </h3>
-              <Interruptor
-                ligado={demoConexao}
-                onChange={setDemoConexao}
-                rotulo="Modo demonstração da conexão"
-              />
-            </div>
-            <p className="text-sm text-violet-900/80 leading-snug">
-              Ligado, as seções <strong>Conexão do WhatsApp</strong> e{" "}
-              <strong>Grupos monitorados</strong> abaixo mostram{" "}
-              <strong>como vai ficar depois de conectar</strong> — com os grupos reais da
-              imobiliária — para você conhecer o visual e como a conexão funciona. É uma{" "}
-              <strong>simulação</strong>: nada está conectado de verdade e nenhum dado sai do
-              aparelho. Desligue para ver o estado real da conexão.
-            </p>
-          </div>
+          {/* (O cartão do "Modo demonstração" foi removido em 22/12/2026:
+              a aba Monitor abre direto nas seções reais.) */}
 
           {/* ── Seção 1: Conexão do WhatsApp ─────────────────────────────── */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+          <div
+            id="mon-conexao"
+            className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3 scroll-mt-4"
+          >
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
                 <Smartphone size={15} /> Conexão do WhatsApp
               </h3>
-              {demoConexao ? (
-                <span className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[11px] font-black uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full px-2 py-0.5">
-                    Conectado
-                  </span>
-                  <SeloSimulacao />
-                </span>
-              ) : isAdmin && statusConexaoReal ? (
+              {isAdmin && statusConexaoReal ? (
                 <span
                   className={`text-[11px] font-black uppercase tracking-wide border rounded-full px-2 py-0.5 ${statusConexaoReal.classe}`}
                 >
@@ -1887,93 +1824,7 @@ export function MonitoramentoApp({
                 </span>
               )}
             </div>
-            {demoConexao ? (
-              <>
-                {/* Visual de conectado — SIMULAÇÃO (modo demonstração ligado) */}
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 space-y-2">
-                  <p className="flex items-center gap-2 text-emerald-800 font-black text-base">
-                    <span className="relative flex h-3 w-3 shrink-0">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500" />
-                    </span>
-                    <Wifi size={18} /> Conectado
-                    <SeloSimulacao />
-                  </p>
-                  <div className="space-y-1 text-sm">
-                    <p className="text-slate-700">
-                      <span className="font-bold text-slate-500">Número conectado:</span>{" "}
-                      <span className="font-black text-slate-800">{numeroWhats}</span>
-                    </p>
-                    <p className="text-slate-700">
-                      <span className="font-bold text-slate-500">Aparelho:</span>{" "}
-                      <span className="font-bold text-slate-800">
-                        aparelho conectado — sem nenhuma tela de WhatsApp aberta
-                      </span>
-                    </p>
-                    <p className="text-slate-700">
-                      <span className="font-bold text-slate-500">Última sincronização:</span>{" "}
-                      <span className="font-bold text-slate-800">agora há pouco</span>
-                    </p>
-                  </div>
-                  <p className="text-xs text-emerald-800/80 font-semibold leading-snug">
-                    Neste visual, os grupos escolhidos na seção abaixo estão sendo lidos em modo
-                    somente leitura: o monitor não envia, não responde e não apaga nada.
-                  </p>
-                </div>
-                <div className="border-t border-slate-100 pt-3 space-y-3">
-                  <h4 className="text-xs font-black uppercase tracking-wide text-slate-400">
-                    Como a conexão acontece
-                  </h4>
-                  {[
-                    {
-                      titulo: "O sistema gera o código",
-                      texto:
-                        "Quando o servidor estiver no ar, é aqui nesta tela que aparece o QR Code — ou o código de pareamento, se preferir conectar pelo número.",
-                    },
-                    {
-                      titulo: "Você confirma no seu celular",
-                      texto:
-                        "No seu WhatsApp: Aparelhos conectados → Conectar um aparelho. Você escaneia o QR Code ou digita o código de pareamento. Só você confirma — ninguém conecta por você.",
-                    },
-                    {
-                      titulo: "Pronto: a leitura começa",
-                      texto:
-                        "Os grupos que você escolheu passam a ser lidos na hora, sem tela de WhatsApp aberta e sem enviar nada. Marcações, mapas novos e duplicidades viram alertas aqui no Monitoramento.",
-                    },
-                  ].map((passo, i) => (
-                    <div key={passo.titulo} className="flex gap-2.5 items-start">
-                      <span className="w-6 h-6 rounded-full bg-primary-main text-primary-contrast text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
-                        {i + 1}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-800">{passo.titulo}</p>
-                        <p className="text-xs text-slate-500 font-medium leading-snug">
-                          {passo.texto}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  onClick={() => setAvisoDemoDesconectar(true)}
-                  className="w-full py-2.5 rounded-xl border border-red-200 bg-white text-red-600 text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all"
-                >
-                  Desconectar
-                </button>
-                {avisoDemoDesconectar && (
-                  <div className="rounded-xl bg-violet-50 border border-violet-200 p-3 space-y-1">
-                    <p className="text-xs text-violet-900 font-bold leading-snug">
-                      Isto é uma demonstração — não há conexão real para desconectar.
-                    </p>
-                    <p className="text-xs text-violet-800/80 font-medium leading-snug">
-                      O visual de "conectado" é a simulação que você pediu para conhecer a tela.
-                      Para voltar ao estado real da conexão, desligue o{" "}
-                      <strong>Modo demonstração</strong> no topo desta aba.
-                    </p>
-                  </div>
-                )}
-              </>
-            ) : isAdmin ? (
+            {isAdmin ? (
               <ConexaoWhatsappLive onStatus={setStatusConexaoReal} />
             ) : (
               <>
@@ -2061,217 +1912,57 @@ export function MonitoramentoApp({
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
             <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
               <Users size={15} /> Grupos monitorados
-              {demoConexao && <SeloSimulacao />}
             </h3>
-            {demoConexao && (
-              <p className="text-sm text-violet-800 leading-snug">
-                <strong>Visual da demonstração:</strong> é assim que os grupos vão aparecer quando
-                a conexão estiver no ar — os nomes reais da imobiliária, com os contadores da
-                leitura de hoje. Os interruptores funcionam (neste aparelho) para você conhecer o
-                comportamento.
-              </p>
-            )}
             <p className="text-sm text-slate-600 leading-snug">
-              É aqui que os grupos aparecem. Depois de conectar, os grupos de que a conta participa
-              são listados nesta seção: você liga ou desliga quais quer monitorar e vincula cada um
-              ao empreendimento dele. Já dá para deixar as intenções cadastradas abaixo — quando a
-              conexão for feita, a lista real vem da conta e as intenções são casadas pelo nome do
-              grupo.
+              Depois de conectar, marque os grupos que o Monitoramento deve acompanhar e vincule
+              cada um ao empreendimento. A lista vem da conta conectada.
             </p>
-            {isAdmin && !demoConexao && (
+            {isAdmin && (
               <GruposWhatsappLive
                 opcoesEmpreendimento={Object.keys(MAPAS_MON).sort((a, b) =>
                   a.localeCompare(b)
                 )}
+                intencoes={gruposInt}
               />
             )}
-            {demoConexao &&
-              GRUPOS_DEMO_CONEXAO.map((g) => {
-                const monitorando = demoMonitorar[g.id] !== false;
-                const marcacoes =
-                  g.marcacoesHoje ?? MENSAGENS_GRUPO_DEMO.length;
-                const alertasG =
-                  g.alertasPendentes ??
-                  alertas.filter(
-                    (a) =>
-                      a.empreendimento === "PAES DE CARVALHO" &&
-                      (a.status === "pendente" || a.status === "aguardando")
-                  ).length;
-                return (
-                  <div
-                    key={g.id}
-                    className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-800 break-words">{g.nome}</p>
-                        {g.nota && (
-                          <p className="text-[11px] text-slate-500 font-semibold">{g.nota}</p>
-                        )}
-                      </div>
-                      <span
-                        className={`text-[11px] font-black uppercase tracking-wide border rounded-full px-2 py-0.5 shrink-0 ${
-                          monitorando
-                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                            : "bg-slate-50 text-slate-500 border-slate-200"
-                        }`}
-                      >
-                        {monitorando ? "Conectado · Monitorando" : "Conectado · Pausado"}
-                      </span>
-                    </div>
-                    <p className="text-xs font-bold text-slate-600">
-                      Empreendimento:{" "}
-                      {g.empreendimento ? (
-                        <span className="text-slate-800">{g.empreendimento}</span>
-                      ) : (
-                        <span className="text-amber-600">a definir</span>
-                      )}
-                    </p>
-                    <p className="text-xs font-semibold text-slate-500">
-                      {marcacoes} {g.rotuloContador} · {alertasG} alerta(s) pendente(s)
-                    </p>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-600 flex items-center gap-2">
-                        Monitorar este grupo
-                        <span
-                          className={`text-[10px] font-black uppercase tracking-wide ${
-                            monitorando ? "text-emerald-600" : "text-slate-400"
-                          }`}
-                        >
-                          {monitorando ? "Sim" : "Não"}
-                        </span>
-                      </span>
-                      <Interruptor
-                        ligado={monitorando}
-                        onChange={(v) =>
-                          setDemoMonitorar((m) => ({ ...m, [g.id]: v }))
-                        }
-                        rotulo={`Monitorar o grupo ${g.nome} (demonstração)`}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            {gruposInt.length === 0 && (
-              <p className="text-sm text-slate-400 font-semibold">
-                Nenhum grupo cadastrado ainda — adicione o primeiro abaixo.
-              </p>
+            {!isAdmin && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-1">
+                <p className="text-sm text-slate-700 font-bold leading-snug">
+                  Conecte o WhatsApp para ver os grupos da conta
+                </p>
+                <p className="text-xs text-slate-500 font-medium leading-snug">
+                  A conexão é feita pelo administrador. Quando a lista carregar,{" "}
+                  <strong>REALIZA ALENQUER</strong> e <strong>Agenda &amp; Cadastros</strong>{" "}
+                  já vêm marcados pro <strong>Paes de Carvalho</strong>.
+                </p>
+              </div>
             )}
-            {gruposInt
-              .filter(
-                (g) =>
-                  !demoConexao ||
-                  !NOMES_COBERTOS_DEMO.has(g.nome.trim().toUpperCase())
-              )
-              .map((g) => (
-              <div key={g.id} className="rounded-xl border border-slate-200 p-3 space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="text-sm font-bold text-slate-800 min-w-0 break-words">{g.nome}</p>
-                  <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5 shrink-0">
-                    Aguardando conexão
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-slate-500 shrink-0">Empreendimento:</span>
-                  <select
-                    value={g.empreendimento}
-                    onChange={(e) =>
-                      setGruposInt((lista) =>
-                        lista.map((x) =>
-                          x.id === g.id ? { ...x, empreendimento: e.target.value } : x
-                        )
-                      )
-                    }
-                    aria-label={`Empreendimento do grupo ${g.nome}`}
-                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm font-bold bg-white"
-                  >
-                    {Object.keys(MAPAS_MON)
-                      .sort((a, b) => a.localeCompare(b))
-                      .map((nome) => (
-                        <option key={nome} value={nome}>
-                          {nome}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-600 flex items-center gap-2">
-                    Monitorar este grupo
-                    <span
-                      className={`text-[10px] font-black uppercase tracking-wide ${
-                        g.monitorar ? "text-emerald-600" : "text-slate-400"
-                      }`}
-                    >
-                      {g.monitorar ? "Sim" : "Não"}
-                    </span>
-                  </span>
-                  <span className="flex items-center gap-1.5 shrink-0">
-                    <Interruptor
-                      ligado={g.monitorar}
-                      onChange={(v) =>
-                        setGruposInt((lista) =>
-                          lista.map((x) => (x.id === g.id ? { ...x, monitorar: v } : x))
-                        )
-                      }
-                      rotulo={`Monitorar o grupo ${g.nome}`}
-                    />
-                    <button
-                      onClick={() =>
-                        setGruposInt((lista) => lista.filter((x) => x.id !== g.id))
-                      }
-                      aria-label={`Remover o grupo ${g.nome}`}
-                      className="p-1.5 rounded-lg bg-slate-100 text-slate-500 active:scale-95"
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </span>
-                </div>
-              </div>
-            ))}
-            <div className="border-t border-slate-100 pt-3 space-y-2">
-              <p className="text-sm font-bold text-slate-700">Adicionar grupo (intenção)</p>
-              <input
-                type="text"
-                value={novoGrupoNome}
-                onChange={(e) => setNovoGrupoNome(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") adicionarGrupoIntencao();
-                }}
-                placeholder="Nome do grupo no WhatsApp"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold bg-white"
-              />
-              <div className="flex gap-2">
-                <select
-                  value={novoGrupoEmp}
-                  onChange={(e) => setNovoGrupoEmp(e.target.value)}
-                  aria-label="Empreendimento do novo grupo"
-                  className="flex-1 min-w-0 px-2.5 py-2 rounded-xl border border-slate-300 text-sm font-bold bg-white"
-                >
-                  {Object.keys(MAPAS_MON)
-                    .sort((a, b) => a.localeCompare(b))
-                    .map((nome) => (
-                      <option key={nome} value={nome}>
-                        {nome}
-                      </option>
-                    ))}
-                </select>
-                <button
-                  onClick={adicionarGrupoIntencao}
-                  disabled={!novoGrupoNome.trim()}
-                  className="px-3 py-2 rounded-xl bg-primary-main text-primary-contrast text-sm font-black uppercase tracking-wide active:scale-[0.98] transition-all flex items-center gap-1.5 disabled:bg-slate-100 disabled:text-slate-400 disabled:active:scale-100 shrink-0"
-                >
-                  <Plus size={15} /> Adicionar
-                </button>
-              </div>
-              <p className="text-xs text-slate-400 font-semibold leading-snug">
-                Só entram grupos dos quais a conta conectada participa, e dá para monitorar vários
-                de uma vez. A intenção fica salva neste aparelho.
-              </p>
-            </div>
+            {/* ACRÉSCIMO 3 (22/12/2026): as cartas de intenção e o
+                formulário "Adicionar grupo (intenção)" SAÍRAM desta tela —
+                antes de conectar, a seção mostra só a carta simples de
+                conectar (no GruposWhatsappLive). As intenções continuam
+                SALVAS (lerGruposIntencao/salvarGruposIntencao) e são
+                aplicadas pelo nome sobre a lista real ao conectar. */}
           </div>
 
+          {/* ── Seção 2b: Revisão de grupos multi (só admin) ─────── */}
+          {isAdmin && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+                <ClipboardList size={15} /> Revisão — sem empreendimento identificado
+              </h3>
+              <p className="text-sm text-slate-600 leading-snug">
+                Nos grupos de <strong>vários empreendimentos</strong>, a marcação só
+                entra se a mensagem disser o empreendimento. O que chegou com lote
+                e <strong>sem o nome</strong> (ou com nome que combina com mais de
+                um) fica aqui pra você classificar — <strong>nada foi marcado</strong>.
+              </p>
+              <RevisaoLive />
+            </div>
+          )}
+
           {/* ── Seção 3: Fila de PDFs dos grupos (só admin) ─────── */}
-          {isAdmin && !demoConexao && (
+          {isAdmin && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
               <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
                 <FileText size={15} /> PDFs recebidos dos grupos

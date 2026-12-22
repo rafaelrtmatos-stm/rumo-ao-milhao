@@ -13,6 +13,7 @@ import {
   calcularRanking,
   classificarMensagem,
   cruzarComMapa,
+  identificarEmpreendimentoNoTexto,
   processarMensagens,
   type MensagemEntrada,
   type PontoOficial,
@@ -644,6 +645,102 @@ teste("27. Lote livre NÃO dispara enquanto o prazo de confirmação não vence"
     agora: D(12),
   });
   ok(!aval.loteLivre && aval.motivo.includes("prazo"), "motivo: prazo ainda não venceu");
+});
+
+// ── GRUPO MULTI-EMPREENDIMENTOS (22/12/2026) ────────────────────────────────
+const NOMES_EMP = [
+  "PAES DE CARVALHO",
+  "MARARU VILLE",
+  "MARARU VILLE 2",
+  "BELA VISTA DO MARARU",
+  "JARDIM CIPOAL",
+  "VITORIA REGIA",
+];
+const CTX_MULTI = {
+  modo: "multi" as const,
+  empreendimentosConhecidos: NOMES_EMP,
+};
+
+// 29) MULTI (k): mensagem nomeia o empreendimento → marcação no mapa certo
+teste("29. Multi: mensagem com o nome marca no empreendimento identificado", () => {
+  const r = processarMensagens(
+    [msg("k1", "Daniel Andrade", "Paes de Carvalho Q16 L06 vendido para Cristiane", D(10))],
+    CONFIG_PADRAO,
+    CTX_MULTI
+  );
+  igual(r.marcacoes.length, 1, "uma marcação criada");
+  igual(r.marcacoes[0].empreendimento, "PAES DE CARVALHO", "empreendimento identificado");
+  igual(r.marcacoes[0].chave, "16-6", "lote certo");
+  igual(r.revisao.length, 0, "nada na revisão");
+});
+
+// 30) MULTI (k2): abreviação com erro de digitação ("pais") identifica o Paes
+teste("30. Multi: 'pais' (erro de digitação) identifica o Paes de Carvalho", () => {
+  const ident = identificarEmpreendimentoNoTexto("pais q33 l14 vendido", NOMES_EMP);
+  ok(ident !== null && "nome" in ident, "identificou");
+  igual(ident && "nome" in ident ? ident.nome : "", "PAES DE CARVALHO", "virou Paes de Carvalho");
+  const r = processarMensagens(
+    [msg("k2", "Rafael Sousa", "Pais Q33 L14 vendido para Marcos", D(11))],
+    CONFIG_PADRAO,
+    CTX_MULTI
+  );
+  igual(r.marcacoes.length, 1, "marcação criada pela abreviação");
+  igual(r.marcacoes[0].empreendimento, "PAES DE CARVALHO", "empreendimento certo");
+});
+
+// 31) MULTI (l): mensagem com lote e SEM nome → nada marcado + item na revisão
+teste("31. Multi: sem nome do empreendimento, nada marca e vai pra revisão", () => {
+  const r = processarMensagens(
+    [msg("l1", "Max Igor", "Q10 L05 vendido para Cliente", D(12))],
+    CONFIG_PADRAO,
+    CTX_MULTI
+  );
+  igual(r.marcacoes.length, 0, "nenhuma marcação");
+  igual(r.revisao.length, 1, "um item na revisão");
+  igual(r.revisao[0].motivo, "sem_empreendimento_identificado", "motivo certo");
+  igual(r.revisao[0].textoOriginal, "Q10 L05 vendido para Cliente", "texto original guardado");
+  igual(r.revisao[0].remetenteNome, "Max Igor", "remetente guardado");
+});
+
+// 32) MULTI (l2): dois empreendimentos citados → ambíguo, revisão, sem chutar
+teste("32. Multi: dois empreendimentos na mensagem é ambíguo e vai pra revisão", () => {
+  const r = processarMensagens(
+    [msg("l2", "Kari", "Paes de Carvalho e Jardim Cipoal Q01 L01 vendido", D(13))],
+    CONFIG_PADRAO,
+    CTX_MULTI
+  );
+  igual(r.marcacoes.length, 0, "nenhuma marcação");
+  igual(r.revisao.length, 1, "um item na revisão");
+  igual(r.revisao[0].motivo, "empreendimento_ambiguo", "motivo ambíguo");
+  ok(
+    (r.revisao[0].candidatos || []).includes("PAES DE CARVALHO") &&
+      (r.revisao[0].candidatos || []).includes("JARDIM CIPOAL"),
+    "candidatos listados"
+  );
+});
+
+// 33) MULTI: nome mais específico vence ("Mararu Ville 2" sobre "Mararu Ville")
+teste("33. Multi: 'Mararu Ville 2' identifica a 2ª etapa, não a 1ª", () => {
+  const r = processarMensagens(
+    [msg("k3", "Daniel Andrade", "Mararu Ville 2 Q05 L10 vendido", D(14))],
+    CONFIG_PADRAO,
+    CTX_MULTI
+  );
+  igual(r.marcacoes.length, 1, "uma marcação");
+  igual(r.marcacoes[0].empreendimento, "MARARU VILLE 2", "etapa certa");
+  igual(r.revisao.length, 0, "nada na revisão");
+});
+
+// 34) ÚNICO (m): grupo de um empreendimento só NÃO exige nome na mensagem
+teste("34. Único: sem nome na mensagem, marca como sempre (vínculo do grupo)", () => {
+  const r = processarMensagens(
+    [msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10))],
+    CONFIG_PADRAO,
+    { modo: "unico", empreendimento: "PAES DE CARVALHO" }
+  );
+  igual(r.marcacoes.length, 1, "marcação criada sem nome na mensagem");
+  igual(r.marcacoes[0].empreendimento, "PAES DE CARVALHO", "etiqueta do vínculo");
+  igual(r.revisao.length, 0, "revisão vazia no modo único");
 });
 
 // ── Resumo ────────────────────────────────────────────────────────────────────────
