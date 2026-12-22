@@ -19,6 +19,27 @@ export function parseFicha(text: string): Record<string, any> {
   const cleanCurrency = (v: string) =>
     parseFloat(v.replace(/R\$\s*/gi, "").replace(/\./g, "").replace(",", ".").trim()) || 0;
 
+  // CONTATO MULTILINHA (correção 22/12/2026): na ficha do
+  // Rafael, os telefones vêm nas linhas SEGUINTES ao rótulo
+  // "CONTATO(3):" (o rótulo fica sem valor na própria linha e
+  // os números, sem ":" — o laço antigo pulava os dois). O
+  // sufixo "(3)" já era removido da chave; o que faltava era
+  // reconhecer LINHA QUE É SÓ TELEFONE (com DDD, ou celular
+  // 9XXXX-XXXX sem DDD) em qualquer ponto do bloco colado:
+  // o 1º válido vira o contato principal e o 2º, o secundário
+  // (sem sobrescrever o que um rótulo explícito já deu).
+  const RE_FONE_COM_DDD = /^\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}$/;
+  const RE_FONE_SEM_DDD = /^9\d{4}[-\s]?\d{4}$/;
+  const registrarTelefonesDaLinha = (linha: string) => {
+    const partes = linha.split("/").map((p) => p.trim()).filter(Boolean);
+    if (!partes.length) return;
+    if (!partes.every((p) => RE_FONE_COM_DDD.test(p) || RE_FONE_SEM_DDD.test(p))) return;
+    for (const p of partes) {
+      if (!result.telefone1) result.telefone1 = p;
+      else if (!result.telefone2) result.telefone2 = p;
+    }
+  };
+
   // Converte DD/MM/AAAA ou DD/MM/AA → YYYY-MM-DD (formato do input type="date")
   const toISODate = (v: string): string => {
     const m = v.trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
@@ -31,7 +52,12 @@ export function parseFicha(text: string): Record<string, any> {
 
   for (const rawLine of lines) {
     const colonIdx = rawLine.indexOf(":");
-    if (colonIdx < 0) continue;
+    if (colonIdx < 0) {
+      // Linha sem rótulo: se for só telefone(s), é contato
+      // (caso CONTATO(3): com os números nas linhas de baixo).
+      registrarTelefonesDaLinha(rawLine.trim());
+      continue;
+    }
     // Normalize key: remove accents, uppercase, and strip trailing parenthetical like (3) or (2)
     const key = rawLine.slice(0, colonIdx).trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s*[\(\[]\d+[\)\]]\s*$/, "").trim();
     const val = rawLine.slice(colonIdx + 1).trim();

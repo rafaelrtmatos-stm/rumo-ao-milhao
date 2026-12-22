@@ -21877,17 +21877,22 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       {/* Tela cheia: Cadastro por Conversa (substitui o modal do
           Cadastro Colado; a conversa acumula os dados e o botão
           "Preencher o formulário" aplica no formulário de origem
-          — venda ou contrato, conforme o modo atual). */}
-      {showColarVenda && (
-        <CadastroConversa
-          isOpen={showColarVenda}
-          onClose={() => setShowColarVenda(false)}
-          developments={developments || []}
-          modo={modoContratoAtivo ? "contrato" : "venda"}
-          vendedorNome={limparCargoDoNome(vendedorLogado)}
-          onPreencher={preencherFormularioDaConversa}
-        />
-      )}
+          — venda ou contrato, conforme o modo atual).
+          MEMÓRIA (ajuste 22/12): o componente fica MONTADO
+          enquanto o formulário vive (isOpen só mostra/esconde)
+          — fechar a conversa pela seta e reabrir mantém
+          mensagens e dados coletados. O estado só zera quando
+          o formulário sai de cena (desmonta junto) ou quando
+          ele conclui pelo "Preencher o formulário" (o próprio
+          componente se limpa ao entregar). */}
+      <CadastroConversa
+        isOpen={showColarVenda}
+        onClose={() => setShowColarVenda(false)}
+        developments={developments || []}
+        modo={modoContratoAtivo ? "contrato" : "venda"}
+        vendedorNome={limparCargoDoNome(vendedorLogado)}
+        onPreencher={preencherFormularioDaConversa}
+      />
 
       {/* Modal: Cadastro por Conversa (substitui o antigo "Colar Ficha") */}
       <AnimatePresence>

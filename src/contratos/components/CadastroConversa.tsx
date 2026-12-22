@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Paperclip,
   Camera,
+  Image as ImageIcon,
   Mic,
   Send,
   Square,
@@ -16,7 +17,7 @@ import {
   analisarDivergenciaParcelas,
   sugerirEmpreendimentoDetalhado,
 } from '../utils/vendaPrefill';
-import { fetchAddressByCEP } from '../utils/validators';
+import { fetchAddressByCEP, fetchAddressByStreet } from '../utils/validators';
 
 // ============================================================
 // CADASTRO POR CONVERSA (22/12/2026) — substitui o modal do
@@ -33,7 +34,10 @@ import { fetchAddressByCEP } from '../utils/validators';
 //   bolhas dele à direita (verde) e do sistema à esquerda
 //   (branca), barra de digitação com clipe + câmera e botão
 //   redondo que é MICROFONE com o campo vazio e vira ENVIAR
-//   quando há texto; Enter envia.
+//   quando há texto. ENTER NÃO ENVIA (correção 22/12: ele
+//   cola fichas de muitas linhas e quer quebrar linha sem
+//   disparar) — Enter é quebra de linha normal e enviar é
+//   SÓ pelo botão redondo.
 // - Ele manda os dados EM PEDAÇOS, como conversa (texto colado
 //   no formato da ficha, texto livre, foto do documento ou
 //   áudio); o sistema ACUMULA o que entendeu e responde
@@ -91,6 +95,10 @@ type MsgConversa =
       texto: string;
       hora: string;
       candidatos?: Empreendimento[];
+      // Ajuste 22/12: sem NENHUM telefone, a resposta oferece
+      // o botão "Enviar mesmo assim" — concluir sem o contato
+      // é decisão dele, o sistema não bloqueia.
+      oferecerSemContato?: boolean;
     }
   | {
       id: number;
@@ -186,8 +194,19 @@ function campoPreenchido(
   }
 }
 
-const calcularFaltantes = (d: Record<string, any>, statusEmp: StatusEmpreendimento) =>
-  CAMPOS_FALTA.filter((c) => !campoPreenchido(d, c.chave, statusEmp));
+// semContato (ajuste 22/12): ele tocou em "Enviar mesmo
+// assim" — o contato sai da lista do que falta e o cadastro
+// conclui sem ele (o campo fica vazio no formulário). Com 1
+// telefone válido o contato já conta como coletado: o "(3)"
+// da ficha é teto, nunca exigência de 2º/3º número.
+const calcularFaltantes = (
+  d: Record<string, any>,
+  statusEmp: StatusEmpreendimento,
+  semContato = false
+) =>
+  CAMPOS_FALTA.filter(
+    (c) => !(semContato && c.chave === 'contato') && !campoPreenchido(d, c.chave, statusEmp)
+  );
 
 // Mescla o que chegou de novo no acumulado: texto novo
 // sobrescreve, número só entra se for > 0 (uma linha ilegível
@@ -284,19 +303,48 @@ function interpretarMensagemLivre(
   // Fragmentos contextuais — só quando mais nada casou.
   if (!temAlgo) {
     const soNumero = t.match(/^\d{1,4}$/);
+    // VALOR SOLTO PELO QUE FALTA (ajuste 22/12): dinheiro
+    // formatado ("25.500", "600,00", "R$ 1.234,56") e inteiro
+    // solto são lidos contra os campos de dinheiro que AINDA
+    // faltam: um só candidato → atribui; dois (valor total E
+    // entrada) → NÃO chuta: devolve __ambiguo e a conversa
+    // pergunta a qual campo pertence, nomeando as opções.
+    const ehDinheiro = /^(?:R\$\s*)?(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+,\d{1,2})$/.test(t);
+    const ehInteiro = /^\d+$/.test(t);
+    const valorNumerico =
+      parseFloat(t.replace(/R\$\s*/gi, '').replace(/\./g, '').replace(',', '.')) || 0;
+    const faltaDinheiro = (['valorTotal', 'entrada'] as const).filter((c) => falta(c));
     if (/^(solteir[oa]|casad[oa]|divorciad[oa]|viuv[oa]|viúv[oa]|união estável|uniao estavel)$/i.test(t) && falta('estadoCivil')) {
       out.estadoCivil = t;
     } else if (/^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/.test(t) && falta('cpf')) {
       out.cpf = t;
     } else if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(t) && falta('nascimento')) {
       Object.assign(out, parseFicha(`DATA DE ANIVERSARIO: ${t}`));
+    } else if (
+      /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(t) &&
+      falta('vencimento') &&
+      !falta('nascimento')
+    ) {
+      // Data solta e só falta o vencimento: é a data dele.
+      Object.assign(out, parseFicha(`DATA DE VENCIMENTO: ${t}`));
     } else if (/^\(?\d{2}\)?\s?\d{4,5}-?\d{4}$/.test(t) && falta('contato')) {
       out.telefone1 = t;
+    } else if (ehDinheiro && faltaDinheiro.length === 1) {
+      out[faltaDinheiro[0]] = valorNumerico;
+    } else if (ehDinheiro && faltaDinheiro.length >= 2) {
+      out.__ambiguo = { valor: valorNumerico, valorTexto: t, campos: [...faltaDinheiro] };
+    } else if (ehDinheiro) {
+      // Dinheiro solto sem campo de dinheiro faltando: não
+      // atribui a nada (e não vira nome de empreendimento).
     } else if (soNumero && falta('plano')) {
       // "180" sozinho, faltando o plano = quantidade de parcelas.
       out.numeroParcelas = parseInt(t);
     } else if (soNumero && falta('vencimento') && parseInt(t) <= 31) {
       out.diaVencimento = t;
+    } else if (ehInteiro && faltaDinheiro.length === 1) {
+      out[faltaDinheiro[0]] = valorNumerico;
+    } else if (ehInteiro && faltaDinheiro.length >= 2) {
+      out.__ambiguo = { valor: valorNumerico, valorTexto: t, campos: [...faltaDinheiro] };
     } else if (falta('empreendimento') && t.length <= 60 && !/\d{4,}/.test(t)) {
       // Só o nome do empreendimento, do jeito que ele escreve.
       out.empreendimento = t;
@@ -328,7 +376,9 @@ function montarBlocoCadastro(
     `Nº: ${d.numero || ''}`,
     `BAIRRO: ${up(d.bairro)}`,
     `CEP: ${d.cep || ''}`,
-    `CONTATO: ${contato}`,
+    // Sem nenhum telefone (ele enviou mesmo assim), a linha
+    // CONTATO some do bloco — nunca sai número inventado.
+    ...(contato ? [`CONTATO: ${contato}`] : []),
     `LOTE: ${d.lote || ''}`,
     `QUADRA: ${d.quadra || ''}`,
     `EMPREENDIMENTO: ${up(nomeEmpreendimentoFinal)}`,
@@ -415,6 +465,27 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   const [input, setInput] = useState('');
   const [processando, setProcessando] = useState<string | null>(null);
   const [gravando, setGravando] = useState(false);
+  // Efeito de conversa de verdade (pedido do Rafael, 22/12): a
+  // resposta do sistema NUNCA aparece na hora — mostra o
+  // indicador "digitando…" e segura no mínimo 1s desde o envio
+  // dele. `digitando` é o indicador visível; `envioRef` guarda
+  // o instante do envio dele (texto, foto ou áudio) pra medir
+  // esse 1s — se uma extração (foto/áudio) já consumiu parte
+  // da espera processando, só completa o que falta.
+  const [digitando, setDigitando] = useState(false);
+  const envioRef = useRef(0);
+  // "Enviar mesmo assim": ele dispensou o contato — o campo
+  // não é mais cobrado e o cadastro conclui sem ele.
+  const [contatoDispensado, setContatoDispensado] = useState(false);
+  // Valor solto ambíguo aguardando ele dizer o campo (ajuste
+  // 22/12: faltam entrada E valor total e ele manda "600" —
+  // o sistema pergunta em vez de chutar; a resposta dele com
+  // o nome do campo resolve usando este valor guardado).
+  const valorPendenteRef = useRef<{ valor: number; valorTexto: string; campos: string[] } | null>(null);
+  // Folha inferior da câmera: "Tirar foto" × "Escolher da
+  // galeria" (o input com capture força só a câmera e a
+  // galeria nunca aparecia — defeito achado por ele no iPhone).
+  const [escolhaFoto, setEscolhaFoto] = useState(false);
   const idRef = useRef(1);
   const chatRef = useRef<HTMLDivElement>(null);
   const galeriaRef = useRef<HTMLInputElement>(null);
@@ -424,6 +495,38 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const novoId = () => ++idRef.current;
+
+  // Zera a conversa (ajuste 22/12 — memória): acontece SÓ ao
+  // concluir pelo "Preencher o formulário" (aquele cadastro
+  // acabou) — fechar pela seta NÃO passa por aqui, e o pai
+  // (App.tsx) mantém o componente montado enquanto o
+  // formulário vive, então fechar/reabrir conserva tudo.
+  const limparConversa = () => {
+    idRef.current = 1;
+    setMsgs([
+      { id: 1, autor: 'sistema', tipo: 'texto', texto: SAUDACAO, hora: horaAgora() },
+    ]);
+    setDados({});
+    setDevEscolhidoId(null);
+    setInput('');
+    setContatoDispensado(false);
+    setEscolhaFoto(false);
+    valorPendenteRef.current = null;
+  };
+
+  // Aplica uma resposta do sistema respeitando a demora
+  // mínima de 1s desde o envio dele: o que faltar de espera é
+  // coberto pelo indicador "digitando…". Só apresentação — a
+  // lógica de acumulação/extração é a mesma, só roda na hora
+  // de exibir.
+  const responderSistema = (aplicar: () => void) => {
+    const restante = Math.max(0, 1000 - (Date.now() - (envioRef.current || 0)));
+    if (restante > 0) setDigitando(true);
+    window.setTimeout(() => {
+      setDigitando(false);
+      aplicar();
+    }, restante);
+  };
 
   // Resolução do empreendimento a partir do acumulado (mesma
   // régua do painel antigo: sugerirEmpreendimentoDetalhado).
@@ -442,14 +545,14 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         : 'naoEncontrado';
   const nomeEmpFinal = devMatch?.nome || String(dados.empreendimento || '');
 
-  const faltantes = calcularFaltantes(dados, statusEmp);
+  const faltantes = calcularFaltantes(dados, statusEmp, contatoDispensado);
   const completo = faltantes.length === 0;
   const coletados = CAMPOS_FALTA.length - faltantes.length;
 
   useEffect(() => {
     const el = chatRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [msgs, processando]);
+  }, [msgs, processando, digitando]);
 
   useEffect(() => {
     const ta = textareaRef.current;
@@ -460,6 +563,40 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   }, [input]);
 
   if (!isOpen) return null;
+
+  // CEP PELO ENDEREÇO (ajuste 22/12): CEP faltando mas rua e
+  // bairro já coletados → PESQUISA o CEP pelo endereço no
+  // ViaCEP (fetchAddressByStreet, a busca por UF/cidade/rua
+  // que já existia) em vez de só pedir. Exatamente 1 resultado
+  // → entra no cadastro com o marcador __cepViaEndereco (a
+  // resposta avisa "CEP localizado pela rua: X ✔"); vários ou
+  // nenhum → devolve o parsed intacto e o CEP segue na lista
+  // do que falta. Cidade/UF padrão do contexto: Santarém/PA.
+  const precisaCepPeloEndereco = (d: Record<string, any>) =>
+    !String(d.cep || '').trim() &&
+    !!String(d.endereco || '').trim() &&
+    !!String(d.bairro || '').trim();
+
+  const comCepPesquisado = async (
+    parsed: Record<string, any>,
+    base: Record<string, any>
+  ): Promise<Record<string, any>> => {
+    const merged = mesclarDados(base, parsed);
+    if (!precisaCepPeloEndereco(merged)) return parsed;
+    try {
+      const resultados = await fetchAddressByStreet(
+        String(merged.endereco),
+        String(merged.cidade || 'Santarém'),
+        String(merged.estado || 'PA')
+      );
+      if (Array.isArray(resultados) && resultados.length === 1 && resultados[0]?.cep) {
+        return { ...parsed, cep: resultados[0].cep, __cepViaEndereco: resultados[0].cep };
+      }
+    } catch {
+      // ViaCEP indisponível: segue pedindo o CEP normalmente.
+    }
+    return parsed;
+  };
 
   const empEnriquecerCep = (d: Record<string, any>) => {
     // CEP sem cidade/UF: resolve pelo ViaCEP (mesma cortesia do
@@ -490,7 +627,42 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     dadosAnteriores: Record<string, any>,
     escolhaDevId: string | null
   ) => {
-    const merged = mesclarDados(dadosAnteriores, novoParsed);
+    // Valor solto ambíguo (ajuste 22/12): NÃO atribui nada —
+    // guarda o valor e pergunta a qual campo ele pertence,
+    // nomeando as opções; a lista do que falta segue a atual.
+    const amb = (novoParsed as any)?.__ambiguo;
+    if (amb) {
+      valorPendenteRef.current = amb;
+      const faltamAmb = calcularFaltantes(dadosAnteriores, statusEmp, contatoDispensado);
+      const nomes = amb.campos.map((c: string) =>
+        c === 'valorTotal' ? 'valor total' : 'entrada'
+      );
+      const partes = [
+        `Esse valor — **${amb.valorTexto}** — é do **${nomes.join('** ou da **')}**? Me diz o nome do campo que eu anoto.`,
+      ];
+      if (faltamAmb.length === 1) {
+        partes.push(`**Falta só 1 dado:** ${faltamAmb[0].rotulo}.`);
+      } else if (faltamAmb.length > 1) {
+        partes.push(`**Falta tudo isto:**\n${faltamAmb.map((f) => f.rotulo).join(' · ')}`);
+      }
+      setMsgs((prev) => [
+        ...prev,
+        {
+          id: novoId(),
+          autor: 'sistema',
+          tipo: 'texto',
+          texto: partes.join('\n\n'),
+          hora: horaAgora(),
+          oferecerSemContato: faltamAmb.some((f) => f.chave === 'contato') || undefined,
+        },
+      ]);
+      return;
+    }
+    valorPendenteRef.current = null;
+    const cepViaEndereco = (novoParsed as any)?.__cepViaEndereco;
+    const parsedLimpo = { ...novoParsed };
+    delete parsedLimpo.__cepViaEndereco;
+    const merged = mesclarDados(dadosAnteriores, parsedLimpo);
     if (novoParsed.empreendimento && novoParsed.empreendimento !== dadosAnteriores.empreendimento) {
       escolhaDevId = null;
       setDevEscolhidoId(null);
@@ -512,7 +684,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           ? 'ambiguo'
           : 'naoEncontrado';
     const nomeFinal = match?.nome || String(merged.empreendimento || '');
-    const faltam = calcularFaltantes(merged, status);
+    const faltam = calcularFaltantes(merged, status, contatoDispensado);
 
     // Rótulos do que ESTA mensagem trouxe (pro "Recebi ✓ ...").
     const recebidos: string[] = [];
@@ -554,7 +726,9 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         autor: 'sistema',
         tipo: 'conclusao',
         hora: horaAgora(),
-        obs: plano.obs,
+        obs: cepViaEndereco
+          ? `${plano.obs}${plano.obs ? ' ' : ''}CEP localizado pela rua: ${cepViaEndereco} ✔`
+          : plano.obs,
         bloco: montarBlocoCadastro(merged, nomeFinal, vendedorNome),
         parsedFinal,
       });
@@ -566,6 +740,9 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         partes.push(
           'Não consegui identificar dados de cadastro nessa mensagem. Pode mandar no formato da ficha (NOME:, CPF:, ...) ou os dados soltos que tiver.'
         );
+      }
+      if (cepViaEndereco) {
+        partes.push(`CEP localizado pela rua: **${cepViaEndereco}** ✔`);
       }
       if (sugestao?.via === 'fuzzy' && match) {
         partes.push(
@@ -597,6 +774,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         texto: partes.join('\n\n'),
         hora: horaAgora(),
         candidatos: status === 'ambiguo' ? sugestao?.candidatos : undefined,
+        oferecerSemContato: faltam.some((f) => f.chave === 'contato') || undefined,
       });
     }
     setMsgs((prev) => [...prev, ...novas]);
@@ -604,24 +782,61 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
 
   const enviarTexto = (textoBruto?: string) => {
     const texto = (textoBruto ?? input).trim();
-    if (!texto || processando) return;
+    if (!texto || processando || digitando) return;
     if (textoBruto === undefined) setInput('');
+    envioRef.current = Date.now();
     setMsgs((prev) => [
       ...prev,
       { id: novoId(), autor: 'eu', tipo: 'texto', texto, hora: horaAgora() },
     ]);
-    const faltamChaves = calcularFaltantes(dados, statusEmp).map((f) => f.chave);
+    // Resposta ao valor ambíguo (ajuste 22/12): ele nomeou o
+    // campo ("entrada", "valor total") → o valor guardado vai
+    // pra aquele campo.
+    const pend = valorPendenteRef.current;
+    if (pend) {
+      const tn = texto.toLowerCase();
+      const campo = tn.includes('total')
+        ? 'valorTotal'
+        : tn.includes('entrada')
+          ? 'entrada'
+          : null;
+      if (campo && pend.campos.includes(campo)) {
+        valorPendenteRef.current = null;
+        responderSistema(() =>
+          processarNovosDados({ [campo]: pend.valor }, dados, devEscolhidoId)
+        );
+        return;
+      }
+    }
+
+    const faltamChaves = calcularFaltantes(dados, statusEmp, contatoDispensado).map((f) => f.chave);
     const parsed = interpretarMensagemLivre(texto, faltamChaves);
-    processarNovosDados(parsed, dados, devEscolhidoId);
+    if ((parsed as any).__ambiguo) {
+      responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId));
+      return;
+    }
+    // CEP pelo endereço: a pesquisa entra antes da resposta
+    // (o "digitando…" cobre a espera, dentro do mínimo de 1s).
+    if (precisaCepPeloEndereco(mesclarDados(dados, parsed))) {
+      setDigitando(true);
+      comCepPesquisado(parsed, dados).then((final) =>
+        responderSistema(() => processarNovosDados(final, dados, devEscolhidoId))
+      );
+      return;
+    }
+    responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId));
   };
 
   const escolherDev = (dev: Empreendimento) => {
+    if (digitando || processando) return;
     setDevEscolhidoId(dev.id);
+    envioRef.current = Date.now();
+    responderSistema(() => {
     // A escolha dele resolve o empreendimento na hora: recalcula
     // com o acumulado atual (sem mensagem nova dele).
     const merged = { ...dados, empreendimento: dev.nome };
     setDados(merged);
-    const faltam = calcularFaltantes(merged, 'resolvido');
+    const faltam = calcularFaltantes(merged, 'resolvido', contatoDispensado);
     if (faltam.length === 0) {
       const plano = calcularPlano(merged);
       const parsedFinal: Record<string, any> = { ...merged, empreendimento: dev.nome };
@@ -656,17 +871,73 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           tipo: 'texto',
           texto: partes.join('\n\n'),
           hora: horaAgora(),
+          oferecerSemContato: faltam.some((f) => f.chave === 'contato') || undefined,
         },
       ]);
     }
+    });
+  };
+
+  // "Enviar mesmo assim" (ajuste 22/12): dispensa o contato e
+  // recalcula — se era só ele, conclui na hora (bloco sem a
+  // linha CONTATO, campo vazio no formulário); se ainda falta
+  // outra coisa, responde com a lista já sem o contato.
+  const enviarSemContato = () => {
+    if (digitando || processando) return;
+    setContatoDispensado(true);
+    envioRef.current = Date.now();
+    responderSistema(() => {
+      const faltam = calcularFaltantes(dados, statusEmp, true);
+      if (faltam.length === 0) {
+        const plano = calcularPlano(dados);
+        const parsedFinal: Record<string, any> = {
+          ...dados,
+          empreendimento: nomeEmpFinal,
+        };
+        if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
+        setMsgs((prev) => [
+          ...prev,
+          {
+            id: novoId(),
+            autor: 'sistema',
+            tipo: 'conclusao',
+            hora: horaAgora(),
+            obs: plano.obs,
+            bloco: montarBlocoCadastro(dados, nomeEmpFinal, vendedorNome),
+            parsedFinal,
+          },
+        ]);
+      } else {
+        const partes = ['Tudo bem — seguimos **sem o contato**; ele fica em branco no formulário pra preencher depois.'];
+        if (faltam.length === 1) {
+          partes.push(`**Falta só 1 dado:** ${faltam[0].rotulo}.`);
+        } else {
+          partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
+        }
+        if (faltam.some((f) => f.chave === 'plano')) {
+          partes.push('O **valor da parcela não precisa**: eu calculo do total, da entrada e do plano.');
+        }
+        setMsgs((prev) => [
+          ...prev,
+          {
+            id: novoId(),
+            autor: 'sistema',
+            tipo: 'texto',
+            texto: partes.join('\n\n'),
+            hora: horaAgora(),
+          },
+        ]);
+      }
+    });
   };
 
   const processarFotos = async (files: FileList | null) => {
     const lista = Array.from(files || []).slice(0, 2);
     if (galeriaRef.current) galeriaRef.current.value = '';
     if (cameraRef.current) cameraRef.current.value = '';
-    if (!lista.length || processando) return;
+    if (!lista.length || processando || digitando) return;
     const imagens = lista.map((f) => URL.createObjectURL(f));
+    envioRef.current = Date.now();
     setMsgs((prev) => [
       ...prev,
       { id: novoId(), autor: 'eu', tipo: 'foto', imagens, hora: horaAgora() },
@@ -674,18 +945,25 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     setProcessando('Lendo a foto...');
     try {
       const data = await geminiService.extractFromFiles(lista);
-      processarNovosDados(normalizarDadosChat(data || {}), dados, devEscolhidoId);
+      // O "Lendo a foto..." cobre a espera do processamento; o
+      // responderSistema só completa o que faltar pro mínimo
+      // de 1s desde que a foto entrou. A foto também passa
+      // pela pesquisa de CEP pelo endereço, se for o caso.
+      const finalFoto = await comCepPesquisado(normalizarDadosChat(data || {}), dados);
+      responderSistema(() => processarNovosDados(finalFoto, dados, devEscolhidoId));
     } catch (err: any) {
-      setMsgs((prev) => [
-        ...prev,
-        {
-          id: novoId(),
-          autor: 'sistema',
-          tipo: 'texto',
-          texto: `Não consegui ler a foto (${err?.message || 'erro na leitura'}). Você pode colar o texto do cadastro ou mandar os dados aqui.`,
-          hora: horaAgora(),
-        },
-      ]);
+      responderSistema(() =>
+        setMsgs((prev) => [
+          ...prev,
+          {
+            id: novoId(),
+            autor: 'sistema',
+            tipo: 'texto',
+            texto: `Não consegui ler a foto (${err?.message || 'erro na leitura'}). Você pode colar o texto do cadastro ou mandar os dados aqui.`,
+            hora: horaAgora(),
+          },
+        ])
+      );
     } finally {
       setProcessando(null);
     }
@@ -711,21 +989,24 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         setGravando(false);
         const blob = new Blob(chunksRef.current, { type: rec.mimeType || mime || 'audio/webm' });
         if (blob.size === 0) return;
+        envioRef.current = Date.now();
         setProcessando('Transcrevendo o áudio...');
         try {
           const transcrito = (await geminiService.transcribeAudio(blob)).trim();
           if (transcrito) enviarTexto(transcrito);
         } catch (err: any) {
-          setMsgs((prev) => [
-            ...prev,
-            {
-              id: novoId(),
-              autor: 'sistema',
-              tipo: 'texto',
-              texto: `Não consegui transcrever o áudio (${err?.message || 'serviço indisponível'}). Você pode digitar ou colar os dados aqui.`,
-              hora: horaAgora(),
-            },
-          ]);
+          responderSistema(() =>
+            setMsgs((prev) => [
+              ...prev,
+              {
+                id: novoId(),
+                autor: 'sistema',
+                tipo: 'texto',
+                texto: `Não consegui transcrever o áudio (${err?.message || 'serviço indisponível'}). Você pode digitar ou colar os dados aqui.`,
+                hora: horaAgora(),
+              },
+            ])
+          );
         } finally {
           setProcessando(null);
         }
@@ -734,16 +1015,19 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       rec.start();
       setGravando(true);
     } catch {
-      setMsgs((prev) => [
-        ...prev,
-        {
-          id: novoId(),
-          autor: 'sistema',
-          tipo: 'texto',
-          texto: 'Não consegui acessar o microfone. Verifique a permissão do navegador ou digite os dados aqui.',
-          hora: horaAgora(),
-        },
-      ]);
+      envioRef.current = Date.now();
+      responderSistema(() =>
+        setMsgs((prev) => [
+          ...prev,
+          {
+            id: novoId(),
+            autor: 'sistema',
+            tipo: 'texto',
+            texto: 'Não consegui acessar o microfone. Verifique a permissão do navegador ou digite os dados aqui.',
+            hora: horaAgora(),
+          },
+        ])
+      );
     }
   };
 
@@ -756,9 +1040,16 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       role="dialog"
       aria-label="Cadastro por conversa"
     >
-      {/* Cabeçalho (verde WhatsApp, com a área segura no topo) */}
-      <div style={{ backgroundColor: '#075e54', paddingTop: 'env(safe-area-inset-top)' }}>
-        <div className="flex items-center gap-2.5 px-3 py-2.5 text-white">
+      {/* Cabeçalho (verde WhatsApp, com a área segura no topo +
+          respiro extra: a seta ficava colada no topo, na área
+          do entalhe, atrapalhando o toque — correção 22/12) */}
+      <div
+        style={{
+          backgroundColor: '#075e54',
+          paddingTop: 'calc(env(safe-area-inset-top) + 12px)',
+        }}
+      >
+        <div className="flex items-center gap-2.5 px-3 py-3 text-white">
           <button
             type="button"
             onClick={onClose}
@@ -873,7 +1164,10 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                   {m.id === ultimaMsgId && (
                     <button
                       type="button"
-                      onClick={() => onPreencher(m.parsedFinal)}
+                      onClick={() => {
+                        limparConversa();
+                        onPreencher(m.parsedFinal);
+                      }}
                       className="mt-2.5 w-full text-white text-center font-semibold text-[15px] py-3 rounded-lg transition-colors cursor-pointer"
                       style={{ backgroundColor: '#00a884' }}
                     >
@@ -912,10 +1206,45 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                     ))}
                   </div>
                 )}
+                {m.oferecerSemContato && m.id === ultimaMsgId && (
+                  <button
+                    type="button"
+                    onClick={enviarSemContato}
+                    className="mt-1.5 w-full bg-white border font-semibold text-[14px] py-2.5 px-3 rounded-lg text-center shadow-sm transition-colors cursor-pointer"
+                    style={{ borderColor: '#00a884', color: '#075e54' }}
+                  >
+                    Enviar mesmo assim (sem o contato)
+                  </button>
+                )}
               </div>
             </div>
           );
         })}
+
+        {digitando && (
+          <div className="flex">
+            <div
+              className="bg-white px-3 py-2.5 shadow-sm flex items-center gap-1"
+              style={{ borderRadius: '10px', borderTopLeftRadius: '2px' }}
+              role="status"
+              aria-label="digitando"
+            >
+              <span
+                className="w-2 h-2 rounded-full animate-bounce"
+                style={{ backgroundColor: '#8696a0', animationDelay: '0ms' }}
+              />
+              <span
+                className="w-2 h-2 rounded-full animate-bounce"
+                style={{ backgroundColor: '#8696a0', animationDelay: '150ms' }}
+              />
+              <span
+                className="w-2 h-2 rounded-full animate-bounce"
+                style={{ backgroundColor: '#8696a0', animationDelay: '300ms' }}
+              />
+              <span className="text-[12px] text-[#667781] ml-1.5">digitando…</span>
+            </div>
+          </div>
+        )}
 
         {processando && (
           <div className="flex">
@@ -943,21 +1272,15 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
             rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                enviarTexto();
-              }
-            }}
             placeholder={gravando ? 'Gravando áudio...' : 'Digite ou cole aqui...'}
-            disabled={gravando || !!processando}
+            disabled={gravando || !!processando || digitando}
             className="flex-1 resize-none outline-none text-[15px] max-h-28 py-1.5 bg-transparent text-[#111] placeholder:text-[#667781] min-w-0"
             aria-label="Digite ou cole os dados do cadastro"
           />
           <button
             type="button"
             onClick={() => galeriaRef.current?.click()}
-            disabled={!!processando || gravando}
+            disabled={!!processando || gravando || digitando}
             aria-label="Anexar foto ou documento"
             className="p-2 text-[#54656f] hover:text-[#075e54] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
           >
@@ -965,9 +1288,9 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => cameraRef.current?.click()}
-            disabled={!!processando || gravando}
-            aria-label="Tirar foto do documento"
+            onClick={() => setEscolhaFoto(true)}
+            disabled={!!processando || gravando || digitando}
+            aria-label="Enviar foto: tirar foto ou escolher da galeria"
             className="p-2 text-[#54656f] hover:text-[#075e54] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
           >
             <Camera className="w-[23px] h-[23px]" />
@@ -1002,7 +1325,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           <button
             type="button"
             onClick={() => enviarTexto()}
-            disabled={!!processando}
+            disabled={!!processando || digitando}
             aria-label="Enviar"
             className="w-[46px] h-[46px] rounded-full text-white flex items-center justify-center shrink-0 shadow-md transition-colors cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: '#00a884' }}
@@ -1013,7 +1336,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           <button
             type="button"
             onClick={alternarGravacao}
-            disabled={!!processando}
+            disabled={!!processando || digitando}
             aria-label="Gravar áudio"
             className="w-[46px] h-[46px] rounded-full text-white flex items-center justify-center shrink-0 shadow-md transition-colors cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: '#00a884' }}
@@ -1022,6 +1345,54 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           </button>
         )}
       </div>
+
+      {/* Folha inferior da câmera (estilo WhatsApp): o input
+          com capture força abrir SÓ a câmera e a galeria nunca
+          aparecia; agora o toque na câmera abre esta escolha e
+          cada opção chama o input certo — os dois caem no
+          mesmo processarFotos. O clipe segue direto, como era. */}
+      {escolhaFoto && (
+        <div className="absolute inset-0 z-10 flex flex-col justify-end" role="dialog" aria-label="Escolher foto">
+          <button
+            type="button"
+            aria-label="Fechar escolha de foto"
+            onClick={() => setEscolhaFoto(false)}
+            className="absolute inset-0 bg-black/40 cursor-pointer"
+          />
+          <div
+            className="relative bg-white rounded-t-2xl px-2 pt-2 shadow-xl"
+            style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setEscolhaFoto(false);
+                cameraRef.current?.click();
+              }}
+              className="w-full flex items-center gap-3 px-3 py-3.5 text-[15.5px] text-[#111] rounded-xl hover:bg-black/5 transition-colors cursor-pointer"
+            >
+              <Camera className="w-6 h-6 text-[#54656f]" /> Tirar foto
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEscolhaFoto(false);
+                galeriaRef.current?.click();
+              }}
+              className="w-full flex items-center gap-3 px-3 py-3.5 text-[15.5px] text-[#111] rounded-xl hover:bg-black/5 transition-colors cursor-pointer"
+            >
+              <ImageIcon className="w-6 h-6 text-[#54656f]" /> Escolher da galeria
+            </button>
+            <button
+              type="button"
+              onClick={() => setEscolhaFoto(false)}
+              className="w-full text-center py-3 text-[15px] font-semibold text-[#075e54] rounded-xl hover:bg-black/5 transition-colors cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
