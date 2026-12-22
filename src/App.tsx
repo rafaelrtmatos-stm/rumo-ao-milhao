@@ -32449,7 +32449,7 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
         <button onClick={async () => {
             const txt = [nomeFantasia?'🏢 '+nomeFantasia:'',razaoSocial?'Razão: '+razaoSocial:'',cnpj?'CNPJ: '+cnpj:'','💚 PIX: '+chavePix,banco?'Banco: '+banco:''].filter(Boolean).join(String.fromCharCode(10));
             try {
-              const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrSrc });
+              const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrDataUrl: qrSrc });
               if ((navigator as any).share) {
                 try {
                   const resp = await fetch(arte); const blob = await resp.blob();
@@ -32464,7 +32464,7 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
         </button>
         <button onClick={async () => {
           try {
-            const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrSrc });
+            const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrDataUrl: qrSrc });
             if ((navigator as any).share && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
               const res = await fetch(arte);
               const blob = await res.blob();
