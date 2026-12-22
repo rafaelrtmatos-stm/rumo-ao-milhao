@@ -30684,9 +30684,10 @@ const ConfigSection = ({
 // o gerador de QR Pix (BR Code) exige nome e cidade.
 const BANCOS_PIX_COMUNS = [
   'Banco do Brasil', 'Caixa Econômica Federal', 'Bradesco', 'Itaú Unibanco',
-  'Santander', 'Nubank', 'Inter', 'C6 Bank', 'BTG Pactual', 'Sicoob',
-  'Sicredi', 'Banco da Amazônia', 'Banpará', 'PagBank', 'Mercado Pago',
-  'PicPay', 'Original', 'Safra', 'Daycoval',
+  'Santander', 'Nubank', 'Banco Inter', 'C6 Bank', 'BTG Pactual', 'Sicoob',
+  'Sicredi', 'Banrisul', 'Banco do Nordeste', 'Banco da Amazônia', 'Banpará',
+  'Safra', 'PagBank', 'Mercado Pago', 'PicPay', 'Neon', 'Banco Original',
+  'Daycoval',
 ];
 
 const TIPOS_CHAVE_PIX: { id: string; label: string; placeholder: string }[] = [
