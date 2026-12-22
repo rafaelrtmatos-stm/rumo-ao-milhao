@@ -7,6 +7,7 @@ export type Section =
   | "proprietarios"
   | "contratos"
   | "monitoramento"
+  | "whatsapp"
   | "clientes"
   | "aniversarios"
   | "calculadora"

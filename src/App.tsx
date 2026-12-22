@@ -151,6 +151,8 @@ import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from ".
 const MonitoramentoApp = React.lazy(() =>
   import("./monitoramento/MonitoramentoApp").then((m) => ({ default: m.MonitoramentoApp }))
 );
+// ABA WHATSAPP (22/12/2026): seção dedicada, também sob demanda.
+const WhatsappApp = React.lazy(() => import("./whatsapp/WhatsappApp"));
 import { contarAlertasPendentes } from "./monitoramento/dados";
 import { ColorPickerModal } from "./components/ColorPickerModal";
 import { OfflineStatusBar } from "./components/OfflineStatusBar";
@@ -2160,6 +2162,7 @@ const Sidebar = ({
     { id: "historico-vendas", label: "Histórico de Vendas", icon: History },
     { id: "contratos", label: "Contratos", icon: FileText },
     { id: "monitoramento", label: "Monitoramento", icon: Radar },
+    { id: "whatsapp", label: "WhatsApp", icon: MessageCircle },
     { id: "empreendimentos", label: "Empreendimentos", icon: Building2 },
     { id: "clientes", label: "Clientes", icon: Users },
     { id: "aniversarios", label: "Aniversários", icon: Cake },
@@ -2181,7 +2184,7 @@ const Sidebar = ({
     // Vendas, Clientes e Início) + Contratos e Monitoramento SÓ no menu lateral
     // (pedido do Rafael em 20/12/2026: sem cartões deles na tela inicial do lite).
     if (tipoVisualizacao === "lite") {
-      const liteAllowed = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento"];
+      const liteAllowed = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento", "whatsapp"];
       items = items.filter(item => liteAllowed.includes(item.id));
     }
     // Remover ocultos
@@ -32651,10 +32654,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       const saved = localStorage.getItem('lastSection') as Section;
       const modo = localStorage.getItem("tipo_visualizacao_modo");
       if (modo === "lite") {
-        const liteValid: Section[] = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento", "config"];
+        const liteValid: Section[] = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento", "whatsapp", "config"];
         return liteValid.includes(saved) ? saved : "empreendimentos";
       }
-      const valid: Section[] = ["dashboard","vendas","historico-vendas","empreendimentos","contratos","monitoramento","clientes","aniversarios","proprietarios","usuarios","calculadora","config","historico"];
+      const valid: Section[] = ["dashboard","vendas","historico-vendas","empreendimentos","contratos","monitoramento","whatsapp","clientes","aniversarios","proprietarios","usuarios","calculadora","config","historico"];
       // Dados bancários serão preenchidos via useEffect após montar
       return valid.includes(saved) ? saved : "dashboard";
     } catch { return "dashboard"; }
@@ -33992,6 +33995,15 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                   )
                 },
                 {
+                  label: "WhatsApp", section: "whatsapp",
+                  icon: (
+                    <svg viewBox="0 0 48 48" fill="none" className="w-9 h-9">
+                      <path d="M24 5C13.5 5 5 13.4 5 23.8c0 3.7 1.1 7.2 3 10.2L5.5 43 15 40.6c2.7 1.5 5.8 2.3 9 2.3 10.5 0 19-8.4 19-18.8S34.5 5 24 5z" stroke="white" strokeWidth="2.5" strokeOpacity=".9"/>
+                      <path d="M18.2 14.8c.4-.9 1-.9 1.4-.9h1.2c.4 0 .9.3 1.1 1l.9 2.2c.1.4 0 .9-.2 1.2l-.9 1.1c.8 1.6 2.3 3.1 3.9 3.9l1.1-.9c.3-.3.8-.3 1.2-.2l2.2.9c.7.2 1.1.7 1 1.1v1.2c0 .4 0 1-1 1.4-4.9 2-13.3-6.4-11.3-11.3z" fill="white" fillOpacity=".95"/>
+                    </svg>
+                  )
+                },
+                {
                   label: "Clientes", section: "clientes",
                   icon: (
                     <svg viewBox="0 0 48 48" fill="none" className="w-9 h-9">
@@ -34270,6 +34282,16 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             <MonitoramentoApp empreendimentosAoVivo={developments} isAdmin={isAdmin} />
           </React.Suspense>
         );
+      case "whatsapp":
+        // Aba WhatsApp dedicada (22/12/2026): visual do WhatsApp
+        // mesmo, grupos aceitos pelo admin e visibilidade por
+        // usuário — trava no servidor (/api/whatsapp/*). Separada
+        // do Monitoramento por decisão do Rafael.
+        return (
+          <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm font-bold text-slate-400">Carregando WhatsApp…</div>}>
+            <WhatsappApp />
+          </React.Suspense>
+        );
       case "clientes":
         return (
           <ClientesSection
@@ -34338,6 +34360,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     const titles: Record<Section, string> = {
       inicio: "Início",
       monitoramento: "Monitoramento de Lotes",
+      whatsapp: "WhatsApp",
       dashboard: "Dashboard Geral",
       empreendimentos: "Empreendimentos",
       proprietarios: "Proprietários",
