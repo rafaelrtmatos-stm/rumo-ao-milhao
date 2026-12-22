@@ -14,6 +14,7 @@ import { TrashModal } from './components/TrashModal';
 import { SettingsPanel } from './components/SettingsPanel';
 import { RumoAuthProvider, useAuth, hasPermission, type RumoUserForContratos } from './utils/authContext';
 import { fetchContracts, saveContract, deleteContract, saveSignature } from './utils/contractsRepository';
+import { garantirParteSalva, parteParaCadastroAutomatico } from './utils/savedPartiesRepository';
 import type { OrigemLoteContrato } from './utils/vendaPrefill';
 import { SignatureLink } from './pages/SignatureLink';
 import { ValidatePage } from './pages/ValidatePage';
@@ -53,6 +54,16 @@ export interface ContratosPrefillProps {
     contrato: ContractData,
     origem: OrigemLoteContrato
   ) => void;
+  // UNIFICAÇÃO (22/12/2026): vínculo e reserva.
+  // - onContratoVinculadoVenda: contrato salvo que nasceu de
+  //   uma venda (vendaId) → o Rumo grava contratoId na venda.
+  // - onContratoCancelado: contrato excluído (soft-delete) →
+  //   o Rumo derruba a reserva do lote dele, se houver.
+  // - onContratoRestaurado: contrato restaurado da Lixeira →
+  //   o Rumo volta a reservar o lote dele, se for o caso.
+  onContratoVinculadoVenda?: (contrato: ContractData) => void;
+  onContratoCancelado?: (contrato: ContractData) => void;
+  onContratoRestaurado?: (contrato: ContractData) => void;
   // CONTRATO POR CADASTRO COLADO (21/12/2026): o Rumo passa a
   // lista de empreendimentos cadastrados e os proprietários pra
   // o modal resolver o empreendimento do cadastro colado pro
@@ -89,7 +100,7 @@ function normalizarContrato(c: any): ContractData {
 }
 
 export function ContratosApp(props: RumoUserForContratos & ContratosPrefillProps) {
-  const { prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, proprietarios, onIniciarContratoUnificado, ...rumoUser } = props;
+  const { prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, onContratoVinculadoVenda, onContratoCancelado, onContratoRestaurado, developments, proprietarios, onIniciarContratoUnificado, ...rumoUser } = props;
   return (
     <RumoAuthProvider rumoUser={rumoUser}>
       <MainApp
@@ -98,6 +109,9 @@ export function ContratosApp(props: RumoUserForContratos & ContratosPrefillProps
         onPrefillConsumed={onPrefillConsumed}
         prefillOrigemLote={prefillOrigemLote}
         onContratoGeradoParaLote={onContratoGeradoParaLote}
+        onContratoVinculadoVenda={onContratoVinculadoVenda}
+        onContratoCancelado={onContratoCancelado}
+        onContratoRestaurado={onContratoRestaurado}
         developments={developments}
         proprietarios={proprietarios}
         onIniciarContratoUnificado={onIniciarContratoUnificado}
@@ -144,7 +158,7 @@ export function ContratosPublicRoutes() {
   );
 }
 
-function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, developments, onIniciarContratoUnificado }: ContratosPrefillProps) {
+function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrigemLote, onContratoGeradoParaLote, onContratoVinculadoVenda, onContratoCancelado, onContratoRestaurado, developments, onIniciarContratoUnificado }: ContratosPrefillProps) {
   const { profile, signOut } = useAuth();
   const [contracts, setContracts] = useState<ContractData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -286,10 +300,24 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
         return [persisted, ...prev];
       });
       setSelectedContract(persisted);
+      // UNIFICAÇÃO (22/12/2026) — VENDEDOR NOVO VIRA CADASTRO:
+      // a parte vendedora (outra parte/locador/contratado) que
+      // não está nos salvos é cadastrada automaticamente, em
+      // segundo plano — falha aqui NUNCA bloqueia a geração.
+      void garantirParteSalva(parteParaCadastroAutomatico(persisted));
+      // UNIFICAÇÃO (22/12/2026) — VÍNCULO: contrato que nasceu
+      // de uma venda avisa o Rumo pra gravar o contratoId nela.
+      if ((persisted as any).vendaId && onContratoVinculadoVenda) {
+        try {
+          onContratoVinculadoVenda(persisted);
+        } catch (e) {
+          console.error('Falha ao vincular contrato à venda', e);
+        }
+      }
       // UNIFICAÇÃO (Etapa 3 mínima): contrato salvo a partir do
       // prefill do cartão unificado → avisa o Rumo pra anotar a
-      // linha "Contrato gerado" no histórico do lote de origem.
-      // O status do lote NÃO muda (ele segue livre).
+      // linha "Contrato gerado" no histórico do lote de origem
+      // e (decisão 2) RESERVAR o lote se for terreno sem venda.
       if (origemLotePendente && onContratoGeradoParaLote) {
         try {
           onContratoGeradoParaLote(persisted, origemLotePendente);
@@ -297,6 +325,36 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
           console.error('Falha ao anotar contrato no histórico do lote', e);
         }
         setOrigemLotePendente(null);
+      } else if (
+        // Contrato de terreno criado DIRETO no módulo (sem
+        // prefill do cartão): a origem sai do imóvel do próprio
+        // contrato + a lista de empreendimentos do Rumo.
+        onContratoGeradoParaLote &&
+        !(persisted as any).vendaId &&
+        (persisted.tipo === 'venda_vista' || persisted.tipo === 'venda_parcelada') &&
+        persisted.imovel?.numeroQuadra &&
+        persisted.imovel?.numeroLote
+      ) {
+        try {
+          const im: any = persisted.imovel;
+          const nomeNorm = (s: string) =>
+            (s || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+          const devOrigem =
+            (im.empreendimentoId &&
+              (developments || []).find((d) => d.id === im.empreendimentoId)) ||
+            (developments || []).find(
+              (d) => nomeNorm(d.nome) === nomeNorm(im.nomeEmpreendimento || '')
+            );
+          if (devOrigem) {
+            onContratoGeradoParaLote(persisted, {
+              empreendimentoId: devOrigem.id,
+              quadra: im.numeroQuadra,
+              numeroLote: im.numeroLote,
+            });
+          }
+        } catch (e) {
+          console.error('Falha ao processar origem do lote do contrato', e);
+        }
       }
       setCurrentView('viewer');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -346,11 +404,21 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
       // por isso os arquivos do Storage (docx/pdf) NÃO são apagados aqui.
       // Eles só são removidos de fato quando o contrato é excluído
       // definitivamente (na Lixeira) ou expurgado automaticamente.
+      const contratoExcluido = contracts.find((c) => c.id === contractId) || null;
       await deleteContract(contractId);
       setContracts((prev) => prev.filter((c) => c.id !== contractId));
       if (selectedContract?.id === contractId) {
         setSelectedContract(null);
         setCurrentView('dashboard');
+      }
+      // UNIFICAÇÃO (22/12/2026): cancelar o contrato derruba a
+      // reserva do lote dele (o Rumo libera pelo carimbo).
+      if (contratoExcluido && onContratoCancelado) {
+        try {
+          onContratoCancelado(contratoExcluido);
+        } catch (e) {
+          console.error('Falha ao liberar reserva do contrato excluído', e);
+        }
       }
     } catch (e: any) {
       console.error('Falha ao excluir contrato no Supabase', e);
@@ -361,6 +429,15 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
   const handleContractRestored = (contract: ContractData) => {
     const normalizado = normalizarContrato(contract);
     setContracts((prev) => (prev.some((c) => c.id === normalizado.id) ? prev : [normalizado, ...prev]));
+    // UNIFICAÇÃO (22/12/2026): contrato restaurado volta a
+    // segurar a reserva do lote (o Rumo re-reserva, se for o caso).
+    if (onContratoRestaurado) {
+      try {
+        onContratoRestaurado(normalizado);
+      } catch (e) {
+        console.error('Falha ao re-reservar lote do contrato restaurado', e);
+      }
+    }
   };
 
   const handleDeleteAllContracts = async () => {
@@ -370,6 +447,14 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
       // arquivos na hora.
       for (const contract of contracts) {
         await deleteContract(contract.id);
+        // Excluir todos também derruba as reservas (decisão 2).
+        if (onContratoCancelado) {
+          try {
+            onContratoCancelado(contract);
+          } catch (e) {
+            console.error('Falha ao liberar reserva do contrato excluído', e);
+          }
+        }
       }
       setContracts([]);
       setSelectedContract(null);

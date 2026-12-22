@@ -18,6 +18,11 @@ import {
   sugerirEmpreendimentoDetalhado,
 } from '../utils/vendaPrefill';
 import { fetchAddressByCEP, fetchAddressByStreet } from '../utils/validators';
+import {
+  planoPorNumeroParcelas,
+  resolverPlanosEmpreendimento,
+  temPlanosMultiplosComTotaisDistintos,
+} from '../utils/planosEmpreendimento';
 
 // ============================================================
 // CADASTRO POR CONVERSA (22/12/2026) — substitui o modal do
@@ -392,17 +397,101 @@ function montarBlocoCadastro(
   ].join('\n');
 }
 
+// ============================================================
+// REAJUSTE PELO PLANO (esclarecimento do Rafael, 22/12/2026
+// 10:41): empreendimento cujas condições cadastradas têm
+// VÁRIOS planos com totais DIFERENTES (ex.: 36/120/180
+// parcelas, cada plano com seu total) funciona PELO PLANO:
+// o valor total NÃO é exigido de quem cadastra — entrada +
+// nº de parcelas identificam o plano e o total (e a parcela)
+// vêm dele. A regra dispara pelo FORMATO DOS DADOS (planos
+// múltiplos com totais distintos), NUNCA por nome de
+// empreendimento. Total digitado explicitamente e diferente
+// do plano MANDA (não sobrescreve). Nº de parcelas sem plano
+// correspondente → a conversa esclarece, não chuta.
+// ============================================================
+export function derivarDoPlano(
+  d: Record<string, any>,
+  dev: { id?: string; nome?: string } | null | undefined
+): { dados: Record<string, any>; nota: string | null } {
+  if (!dev || d?.avista) return { dados: d, nota: null };
+  const planos = resolverPlanosEmpreendimento(dev as any);
+  if (!temPlanosMultiplosComTotaisDistintos(planos)) return { dados: d, nota: null };
+  const n = Number(d.numeroParcelas) || 0;
+  if (n <= 0) return { dados: d, nota: null };
+  const plano = planoPorNumeroParcelas(planos, n);
+  if (!plano) return { dados: d, nota: null };
+  const totalAtual = Number(d.valorTotal) || 0;
+  const jaDerivado = !!d.__planoCadastrado;
+  // Total digitado por ele (e diferente do plano) manda: não mexe.
+  if (totalAtual > 0 && !jaDerivado && totalAtual !== plano.total) {
+    return { dados: d, nota: null };
+  }
+  const novo: Record<string, any> = { ...d, __planoCadastrado: true };
+  const partes: string[] = [];
+  if (totalAtual !== plano.total) {
+    novo.valorTotal = plano.total;
+    partes.push(`valor total **${fmtValor(plano.total)}**`);
+  }
+  const parcelaAtual = Number(d.valorParcela) || 0;
+  if (
+    !(parcelaAtual > 0) ||
+    (d.__parcelaDoPlano && parcelaAtual !== plano.valorParcela)
+  ) {
+    if (parcelaAtual !== plano.valorParcela) {
+      partes.push(`parcela de **${fmtValor(plano.valorParcela)}**`);
+    }
+    novo.valorParcela = plano.valorParcela;
+    novo.__parcelaDoPlano = true;
+  }
+  return {
+    dados: novo,
+    nota: partes.length
+      ? `Pelo plano de ${n} parcelas cadastrado nesse empreendimento: ${partes.join(' e ')} (é o total do plano, já com o reajuste dele). ✔`
+      : null,
+  };
+}
+
+// Nº de parcelas informado, empreendimento de planos múltiplos,
+// mas NENHUM plano com aquele nº (e sem valor total): a
+// conversa esclarece com a lista dos planos em vez de chutar.
+export function notaPlanoSemCorrespondencia(
+  d: Record<string, any>,
+  dev: { id?: string; nome?: string } | null | undefined
+): string | null {
+  if (!dev || d?.avista) return null;
+  const planos = resolverPlanosEmpreendimento(dev as any);
+  if (!temPlanosMultiplosComTotaisDistintos(planos)) return null;
+  const n = Number(d.numeroParcelas) || 0;
+  if (n <= 0 || planoPorNumeroParcelas(planos, n)) return null;
+  if (Number(d.valorTotal) > 0) return null;
+  const lista = planos
+    .map((p) => `${p.parcelas} parcelas (total ${fmtValor(p.total)})`)
+    .join(', ');
+  return `Esse empreendimento trabalha com planos fechados: ${lista}. O nº de parcelas que você passou (${n}) não bate com nenhum deles — me confirma qual é o plano, ou me passa o valor total.`;
+}
+
 // Observação do plano (FORA do bloco) + valor da parcela final:
 // a da ficha quando ela fecha; a CALCULADA quando a ficha só
 // trouxe o plano; divergência da ficha aparece com os números,
 // como no painel antigo — nada é ajustado em silêncio.
-function calcularPlano(d: Record<string, any>): { obs: string; valorParcela: number } {
+export function calcularPlano(d: Record<string, any>): { obs: string; valorParcela: number } {
   if (d.avista) return { obs: 'Pagamento à vista — sem parcelas.', valorParcela: 0 };
   const n = Number(d.numeroParcelas) || 0;
   const total = Number(d.valorTotal) || 0;
   const entrada = Number(d.entrada) || 0;
   const vpFicha = Number(d.valorParcela) || 0;
   if (n <= 0) return { obs: '', valorParcela: vpFicha };
+  // Total vindo do PLANO cadastrado (reajuste): a "divergência"
+  // contra entrada + n × parcela é o próprio desenho do plano
+  // (o reajuste mora no total) — não é erro de ficha.
+  if (d.__planoCadastrado && total > 0) {
+    const vp = vpFicha > 0 ? vpFicha : round2((total - entrada) / n);
+    return {
+      obs: `Plano do empreendimento: ${n}x de ${fmtValor(vp)} — valor total do plano: ${fmtValor(total)}.`,
+      valorParcela: vp,
+    };
+  }
   const divergencia = analisarDivergenciaParcelas(d);
   if (vpFicha > 0 && !divergencia) {
     return { obs: `Plano da ficha: ${n}x de ${fmtValor(vpFicha)}.`, valorParcela: vpFicha };
@@ -692,9 +781,6 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       escolhaDevId = null;
       setDevEscolhidoId(null);
     }
-    setDados(merged);
-    empEnriquecerCep(merged);
-
     const sugestao = merged.empreendimento
       ? sugerirEmpreendimentoDetalhado(merged.empreendimento, developments)
       : null;
@@ -709,7 +795,15 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           ? 'ambiguo'
           : 'naoEncontrado';
     const nomeFinal = match?.nome || String(merged.empreendimento || '');
-    const faltam = calcularFaltantes(merged, status, contatoDispensado);
+    // REAJUSTE PELO PLANO: com o empreendimento resolvido, o
+    // total/parcela podem vir do plano cadastrado — o acumulado
+    // guardado já é o derivado, então progresso, "o que falta"
+    // e conclusão enxergam o total como resolvido.
+    const derivPlano = derivarDoPlano(merged, match);
+    const dadosFinais = derivPlano.dados;
+    setDados(dadosFinais);
+    empEnriquecerCep(dadosFinais);
+    const faltam = calcularFaltantes(dadosFinais, status, contatoDispensado);
 
     // Rótulos do que ESTA mensagem trouxe (pro "Recebi ✓ ...").
     const recebidos: string[] = [];
@@ -740,11 +834,15 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
 
     const novas: MsgConversa[] = [];
     if (faltam.length === 0) {
-      const plano = calcularPlano(merged);
+      const plano = calcularPlano(dadosFinais);
       const parsedFinal: Record<string, any> = {
-        ...merged,
+        ...dadosFinais,
         empreendimento: nomeFinal,
       };
+      // Marcadores internos da derivação pelo plano não vazam
+      // pros builders do formulário.
+      delete parsedFinal.__planoCadastrado;
+      delete parsedFinal.__parcelaDoPlano;
       if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
       novas.push({
         id: novoId(),
@@ -754,7 +852,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         obs: cepViaEndereco
           ? `${plano.obs}${plano.obs ? ' ' : ''}CEP localizado pela rua: ${cepViaEndereco} ✔`
           : plano.obs,
-        bloco: montarBlocoCadastro(merged, nomeFinal, vendedorNome),
+        bloco: montarBlocoCadastro(dadosFinais, nomeFinal, vendedorNome),
         parsedFinal,
       });
     } else {
@@ -768,6 +866,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       }
       if (cepViaEndereco) {
         partes.push(`CEP localizado pela rua: **${cepViaEndereco}** ✔`);
+      }
+      if (derivPlano.nota) {
+        partes.push(derivPlano.nota);
+      }
+      const notaSemPlano = notaPlanoSemCorrespondencia(dadosFinais, match);
+      if (notaSemPlano) {
+        partes.push(notaSemPlano);
       }
       if (sugestao?.via === 'fuzzy' && match) {
         partes.push(
@@ -791,6 +896,14 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       }
       if (faltam.some((f) => f.chave === 'plano')) {
         partes.push('O **valor da parcela não precisa**: eu calculo do total, da entrada e do plano.');
+      }
+      if (match && faltam.some((f) => f.chave === 'valorTotal')) {
+        const planosDev = resolverPlanosEmpreendimento(match as any);
+        if (temPlanosMultiplosComTotaisDistintos(planosDev)) {
+          partes.push(
+            `Nesse empreendimento o **valor total sai do plano**: me diz o nº de parcelas (${planosDev.map((p) => p.parcelas).join(', ')}) que eu pego o total do plano cadastrado.`
+          );
+        }
       }
       novas.push({
         id: novoId(),
@@ -860,11 +973,17 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     // A escolha dele resolve o empreendimento na hora: recalcula
     // com o acumulado atual (sem mensagem nova dele).
     const merged = { ...dados, empreendimento: dev.nome };
-    setDados(merged);
-    const faltam = calcularFaltantes(merged, 'resolvido', contatoDispensado);
+    // REAJUSTE PELO PLANO: a escolha do empreendimento pode
+    // resolver o total na hora (planos múltiplos cadastrados).
+    const deriv = derivarDoPlano(merged, dev);
+    const dadosFinais = deriv.dados;
+    setDados(dadosFinais);
+    const faltam = calcularFaltantes(dadosFinais, 'resolvido', contatoDispensado);
     if (faltam.length === 0) {
-      const plano = calcularPlano(merged);
-      const parsedFinal: Record<string, any> = { ...merged, empreendimento: dev.nome };
+      const plano = calcularPlano(dadosFinais);
+      const parsedFinal: Record<string, any> = { ...dadosFinais, empreendimento: dev.nome };
+      delete parsedFinal.__planoCadastrado;
+      delete parsedFinal.__parcelaDoPlano;
       if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
       setMsgs((prev) => [
         ...prev,
@@ -874,12 +993,19 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           tipo: 'conclusao',
           hora: horaAgora(),
           obs: plano.obs,
-          bloco: montarBlocoCadastro(merged, dev.nome, vendedorNome),
+          bloco: montarBlocoCadastro(dadosFinais, dev.nome, vendedorNome),
           parsedFinal,
         },
       ]);
     } else {
       const partes = [`Empreendimento: **${dev.nome}** ✓`];
+      if (deriv.nota) {
+        partes.push(deriv.nota);
+      }
+      const notaSemPlano = notaPlanoSemCorrespondencia(dadosFinais, dev);
+      if (notaSemPlano) {
+        partes.push(notaSemPlano);
+      }
       if (faltam.length === 1) {
         partes.push(`**Falta só 1 dado:** ${faltam[0].rotulo}.`);
       } else {
@@ -919,6 +1045,8 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           ...dados,
           empreendimento: nomeEmpFinal,
         };
+        delete parsedFinal.__planoCadastrado;
+        delete parsedFinal.__parcelaDoPlano;
         if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
         setMsgs((prev) => [
           ...prev,

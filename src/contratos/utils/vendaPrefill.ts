@@ -25,6 +25,11 @@ import {
   type ViaCasamentoEmpreendimento,
 } from "../../lib/cadastroTexto";
 import { derivarVarianteExclusividade } from "./civilStatus";
+import {
+  planoPorNumeroParcelas,
+  resolverPlanosEmpreendimento,
+  temPlanosMultiplosComTotaisDistintos,
+} from "./planosEmpreendimento";
 
 const emptyParty: PartyDetailedInfo = {
   nome: "",
@@ -235,6 +240,10 @@ export function buildContratoPrefillFromVenda(
     // número de contrato novo. Nada é persistido até o usuário
     // salvar dentro do Contratos.
     id: "",
+    // UNIFICAÇÃO (22/12/2026): o contrato nasce sabendo de qual
+    // venda veio — ao salvar, o módulo avisa o Rumo, que grava
+    // o outro lado do vínculo na venda (contratoId).
+    vendaId: venda.id || undefined,
     tipo: parcelado ? "venda_parcelada" : "venda_vista",
     subcategoria: "imovel",
     titulo: `Contrato de Compra e Venda - ${nomeEmpreendimento} - Quadra ${venda.quadra || ""} Lote ${venda.numeroLote || ""}`,
@@ -257,6 +266,7 @@ export function buildContratoPrefillFromVenda(
 
     imovel: {
       nomeEmpreendimento,
+      empreendimentoId: dev?.id || venda.empreendimentoId || undefined,
       localizacaoImovel: dev?.endereco || dev?.comunidade || snapEmp?.comunidade || "",
       cidadeImovel: cidade,
       ufImovel: uf,
@@ -457,9 +467,26 @@ export function buildContratoPrefillFromCadastro(
   }
 
   const numeroParcelas = Number(parsed.numeroParcelas) || 0;
-  const valorTotal = Number(parsed.valorTotal) || 0;
+  // REAJUSTE PELO PLANO (22/12/2026): mesmo gargalo do Cadastro
+  // por Conversa — empreendimento com vários planos cadastrados
+  // de totais diferentes NÃO exige valor total na ficha: o nº de
+  // parcelas identifica o plano e o total/parcela vêm dele.
+  // Dispara pelo formato dos dados, nunca por nome.
+  let valorTotal = Number(parsed.valorTotal) || 0;
   const valorEntrada = Number(parsed.entrada) || 0;
   let valorParcela = Number(parsed.valorParcela) || 0;
+  if (dev && numeroParcelas > 0 && !(valorTotal > 0)) {
+    const planos = resolverPlanosEmpreendimento(dev);
+    if (temPlanosMultiplosComTotaisDistintos(planos)) {
+      const plano = planoPorNumeroParcelas(planos, numeroParcelas);
+      if (plano) {
+        valorTotal = plano.total;
+        if (!(valorParcela > 0) && plano.valorParcela > 0) {
+          valorParcela = plano.valorParcela;
+        }
+      }
+    }
+  }
   if (numeroParcelas > 0 && !valorParcela && valorTotal > valorEntrada) {
     valorParcela =
       Math.round(((valorTotal - valorEntrada) / numeroParcelas) * 100) / 100;

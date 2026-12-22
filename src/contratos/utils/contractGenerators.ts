@@ -1579,13 +1579,33 @@ Têm entre si, justo e acertado, o presente CONTRATO DE LOCAÇÃO DE IMÓVEL, so
   const isLocacaoExcl = contract.exclusividade?.tipoExclusividade === 'Locação de Imóvel' || contract.exclusividade?.finalidade === 'locacao';
   const isVendaELocacao = contract.exclusividade?.tipoExclusividade === 'Venda e Locação' || contract.exclusividade?.finalidade === 'ambos';
 
+  // CORREÇÃO (22/12/2026 — achado menor da auditoria): o bloco
+  // do cônjuge era impresso SEMPRE, com os campos vazios —
+  // sobrava um "]" solto ("RG nº ]") quando não havia cônjuge
+  // ou o RG estava vazio. Agora o bloco só entra com dado real
+  // e cada trecho (nome/CPF/RG) só aparece se estiver preenchido.
+  const conjugeExcl: any = (contract.vendedor as any)?.conjuge;
+  const partesConjugeExcl: string[] = [];
+  if (conjugeExcl?.nome) partesConjugeExcl.push(String(conjugeExcl.nome));
+  if (conjugeExcl?.cpf) partesConjugeExcl.push(`CPF nº ${conjugeExcl.cpf}`);
+  if (conjugeExcl?.rg) partesConjugeExcl.push(`RG nº ${conjugeExcl.rg}`);
+  const blocoConjugeExcl = partesConjugeExcl.length
+    ? `[Dados do Cônjuge: ${partesConjugeExcl.join(', ')}]\n`
+    : '';
+
   let templateExcl = TEMPLATE_CONTRATO_EXCLUSIVIDADE;
   if (isLocacaoExcl) {
     templateExcl = TEMPLATE_CONTRATO_EXCLUSIVIDADE_LOCACAO;
   } else if (isVendaELocacao) {
     templateExcl = TEMPLATE_CONTRATO_EXCLUSIVIDADE_AMBOS;
   }
-  const textoRenderizado = replaceContractTags(templateExcl, exclTags as unknown as Record<string, string | undefined>);
+  // O texto renderizado do modelo passa pelo mesmo tratamento:
+  // o bloco do cônjuge do template é substituído pelo bloco
+  // limpo (ou some, quando não há cônjuge com dados).
+  const textoRenderizado = replaceContractTags(
+    templateExcl,
+    exclTags as unknown as Record<string, string | undefined>
+  ).replace(/\[Dados do Cônjuge:[^\]]*\]/g, blocoConjugeExcl.trimEnd());
 
   const titulo = isLocacaoExcl
     ? 'CONTRATO DE PRESTAÇÃO DE SERVIÇOS DE INTERMEDIAÇÃO DE LOCAÇÃO COM CLÁUSULA DE EXCLUSIVIDADE'
@@ -1599,8 +1619,7 @@ DAS PARTES CONTRATANTES
 
 DADOS DO CONTRATANTE (PROPRIETÁRIO / LOCADOR):
 ${exclTags.CONTRATANTE_NOME}, ${exclTags.CONTRATANTE_ESTADO_CIVIL}, inscrito(a) no CPF/CNPJ sob o nº ${exclTags.CONTRATANTE_CPF}, portador(a) do RG nº ${exclTags.CONTRATANTE_RG}, residente e domiciliado(a) no endereço: ${exclTags.CONTRATANTE_ENDERECO}, doravante denominado(a) simplesmente CONTRATANTE.
-[Dados do Cônjuge: ${exclTags.CONJUGE_NOME}, CPF nº ${exclTags.CONJUGE_CPF}, RG nº ${exclTags.CONJUGE_RG}]
-
+${blocoConjugeExcl}
 DADOS DO CONTRATADO (CORRETOR / INTERMEDIADOR):
 ${exclTags.VENDEDOR_NOME}, inscrito(a) no CPF/CNPJ sob o nº ${exclTags.VENDEDOR_CPF}, registrado(a) no CRECI sob o nº ${exclTags.VENDEDOR_CRECI}, estabelecido(a) no endereço: ${exclTags.VENDEDOR_ENDERECO}, telefone/contato: ${exclTags.VENDEDOR_TELEFONE}, doravante denominado(a) simplesmente CONTRATADO.
     `.trim()
@@ -1609,8 +1628,7 @@ DAS PARTES CONTRATANTES
 
 DADOS DO CONTRATANTE:
 ${exclTags.CONTRATANTE_NOME}, ${exclTags.CONTRATANTE_ESTADO_CIVIL}, inscrito(a) no CPF sob o nº ${exclTags.CONTRATANTE_CPF}, portador(a) do RG nº ${exclTags.CONTRATANTE_RG}, residente e domiciliado(a) no endereço: ${exclTags.CONTRATANTE_ENDERECO}, doravante denominado(a) simplesmente CONTRATANTE.
-[Dados do Cônjuge: ${exclTags.CONJUGE_NOME}, CPF nº ${exclTags.CONJUGE_CPF}, RG nº ${exclTags.CONJUGE_RG}]
-
+${blocoConjugeExcl}
 DADOS DO CONTRATADO:
 ${exclTags.VENDEDOR_NOME}, inscrito(a) no CPF/CNPJ sob o nº ${exclTags.VENDEDOR_CPF}, registrado(a) no CRECI sob o nº ${exclTags.VENDEDOR_CRECI}, estabelecido(a) no endereço: ${exclTags.VENDEDOR_ENDERECO}, telefone/contato: ${exclTags.VENDEDOR_TELEFONE}, doravante denominado(a) simplesmente CONTRATADO.
     `.trim();

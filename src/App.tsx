@@ -1454,6 +1454,21 @@ function updateLoteStatusInEmpreendimento(
     historicoStatus,
   };
 
+  // UNIFICAÇÃO (22/12/2026): reserva por CONTRATO sem venda —
+  // o carimbo contratoReservaId diz QUAL contrato segura o
+  // lote; ao liberar (cancelamento), o carimbo sai. Sem
+  // contratoId nas options, nada muda (fluxos atuais).
+  if (options.contratoId) {
+    if (novoStatus === "reservado") {
+      nextInfo.contratoReservaId = options.contratoId;
+    } else if (
+      novoStatus === "disponivel" &&
+      (existingInfo as any).contratoReservaId === options.contratoId
+    ) {
+      delete nextInfo.contratoReservaId;
+    }
+  }
+
   if (novoStatus === "vendido") {
     nextInfo.vendaId = options.venda?.id || options.vendaId || nextInfo.vendaId;
     nextInfo.clienteId = options.venda?.clienteId || options.clienteId || nextInfo.clienteId;
@@ -1501,6 +1516,17 @@ function updateLoteStatusInEmpreendimento(
       status: novoStatus === "vendido" ? "indisponivel" : normalizeMapaStatus(novoStatus),
       atualizadoEm: new Date().toISOString(),
     };
+    // Carimbo da reserva por contrato (espelho do lotesInfo).
+    if (options.contratoId) {
+      if (novoStatus === "reservado") {
+        pontoAtualizado.contratoReservaId = options.contratoId;
+      } else if (
+        novoStatus === "disponivel" &&
+        (ponto as any).contratoReservaId === options.contratoId
+      ) {
+        delete pontoAtualizado.contratoReservaId;
+      }
+    }
     if (novoStatus === "vendido") {
       pontoAtualizado.vendaId = options.venda?.id || options.vendaId || pontoAtualizado.vendaId;
       pontoAtualizado.clienteNome = options.venda?.clienteNome || options.clienteNome || pontoAtualizado.clienteNome;
@@ -1845,98 +1871,23 @@ function isMararuOuBelaVista(nome?: string): boolean {
   return n.includes("mararu") || n.includes("bela vista");
 }
 
-export interface PlanoEmpreendimento {
-  meses: number;
-  valorParcela: number;
-  total: number;
-  entrada: number;
-  descricao?: string;
-}
-
-export interface TabelaEmpreendimento {
-  tipo: 'bela_vista' | 'mararu_ville';
-  nomeExibicao: string;
-  lotePadrao: string;
-  valorBase: number;
-  entradaPadrao: number;
-  dimensoes: {
-    frente: string;
-    fundos: string;
-    lateralDir: string;
-    lateralEsq: string;
-    areaTotal: string;
-  };
-  planos: Record<number, PlanoEmpreendimento>;
-  planosLista: PlanoEmpreendimento[];
-}
-
-export const TABELAS_EMPREENDIMENTOS: Record<string, TabelaEmpreendimento> = {
-  bela_vista: {
-    tipo: 'bela_vista',
-    nomeExibicao: 'Bela Vista do Mararu',
-    lotePadrao: '10m × 30m',
-    valorBase: 35600,
-    entradaPadrao: 600,
-    dimensoes: {
-      frente: '10',
-      fundos: '10',
-      lateralDir: '30',
-      lateralEsq: '30',
-      areaTotal: '300',
-    },
-    planos: {
-      36: { meses: 36, valorParcela: 972.25, total: 35601.00, entrada: 600, descricao: '36 Meses' },
-      120: { meses: 120, valorParcela: 291.68, total: 46134.10, entrada: 600, descricao: '120 Meses' },
-      180: { meses: 180, valorParcela: 194.45, total: 58636.06, entrada: 600, descricao: '180 Meses' },
-    },
-    planosLista: [
-      { meses: 36, valorParcela: 972.25, total: 35601.00, entrada: 600, descricao: '36 Meses' },
-      { meses: 120, valorParcela: 291.68, total: 46134.10, entrada: 600, descricao: '120 Meses' },
-      { meses: 180, valorParcela: 194.45, total: 58636.06, entrada: 600, descricao: '180 Meses' },
-    ],
-  },
-  mararu_ville: {
-    tipo: 'mararu_ville',
-    nomeExibicao: 'Mararu Ville',
-    lotePadrao: '10m × 20m',
-    valorBase: 46600,
-    entradaPadrao: 600,
-    dimensoes: {
-      frente: '10',
-      fundos: '10',
-      lateralDir: '20',
-      lateralEsq: '20',
-      areaTotal: '200',
-    },
-    planos: {
-      36: { meses: 36, valorParcela: 1277.78, total: 46600.00, entrada: 600, descricao: '36 Meses' },
-      120: { meses: 120, valorParcela: 383.33, total: 65383.20, entrada: 600, descricao: '120 Meses' },
-      180: { meses: 180, valorParcela: 255.56, total: 83590.44, entrada: 600, descricao: '180 Meses' },
-    },
-    planosLista: [
-      { meses: 36, valorParcela: 1277.78, total: 46600.00, entrada: 600, descricao: '36 Meses' },
-      { meses: 120, valorParcela: 383.33, total: 65383.20, entrada: 600, descricao: '120 Meses' },
-      { meses: 180, valorParcela: 255.56, total: 83590.44, entrada: 600, descricao: '180 Meses' },
-    ],
-  },
-};
-
-export function getTabelaPlanosEmpreendimento(nome?: string): TabelaEmpreendimento | null {
-  if (!nome) return null;
-  const n = String(nome).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  
-  if (n.includes("bela vista")) {
-    return TABELAS_EMPREENDIMENTOS.bela_vista;
-  }
-  
-  if (n.includes("mararu")) {
-    const isVille2 = n.includes("ville 2") || n.includes("ville ii") || n.includes("mararu 2") || n.includes("mararu ii") || n.includes("vile 2") || n.includes("vile ii");
-    const base = TABELAS_EMPREENDIMENTOS.mararu_ville;
-    return isVille2 ? { ...base, nomeExibicao: "Mararu Ville 2" } : base;
-  }
-  
-  return null;
-}
+// Tabelas de planos dos empreendimentos movidas pra
+// src/contratos/utils/planosEmpreendimento.ts (22/12/2026 —
+// rodada de unificação): o Cadastro por Conversa e o Cadastro
+// Colado resolvem os planos pelo mesmo lugar, sem importar o
+// App inteiro. Reexportado aqui pros usos atuais.
+export {
+  TABELAS_EMPREENDIMENTOS,
+  getTabelaPlanosEmpreendimento,
+} from "./contratos/utils/planosEmpreendimento";
+export type {
+  PlanoEmpreendimento,
+  TabelaEmpreendimento,
+} from "./contratos/utils/planosEmpreendimento";
+import {
+  TABELAS_EMPREENDIMENTOS,
+  getTabelaPlanosEmpreendimento,
+} from "./contratos/utils/planosEmpreendimento";
 
 export const CORES_PALETA_BOLINHAS = [
   { cor: '#0066FF', nome: 'Azul Elétrico' },
@@ -19546,6 +19497,7 @@ const VendasSection = ({
   currentUserName = "",
   modoAbertura,
   onModoAberturaConsumido,
+  onModoFormularioChange,
 }: {
   developments: Empreendimento[];
   sales?: Venda[];
@@ -19575,6 +19527,12 @@ const VendasSection = ({
   // montagens do formulário).
   modoAbertura?: { modo: "venda" | "contrato"; nonce: number };
   onModoAberturaConsumido?: () => void;
+  // UNIFICAÇÃO (22/12/2026): avisa o hospedeiro quando o MODO
+  // do formulário muda, pra ele trocar o TÍTULO da tela
+  // ("Registro de Novas Vendas" × "Novo Contrato") — print do
+  // Rafael de 22/12 11:00: entrou por "Iniciar contrato" e a
+  // tela continuava chamando aquilo de venda.
+  onModoFormularioChange?: (modo: "venda" | "contrato") => void;
 }) => {
   // Vendedor da venda = usuário logado (automático e travado) — desenho
   // aprovado pelo Rafael em 20/12/2026 para a Nova Venda/conversa.
@@ -19651,6 +19609,13 @@ const VendasSection = ({
   const [modoFormulario, setModoFormulario] = useState<"venda" | "contrato">(
     () => (modoAbertura && modoAbertura.nonce > 0 ? modoAbertura.modo : "venda")
   );
+  // UNIFICAÇÃO (22/12/2026): o hospedeiro (título da tela)
+  // acompanha o modo — em modo contrato o cabeçalho diz
+  // "Novo Contrato", nunca "Registro de Novas Vendas".
+  useEffect(() => {
+    onModoFormularioChange?.(modoFormulario);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modoFormulario]);
   const [tipoUnificado, setTipoUnificado] = useState<TipoUnificadoUI>("terreno_vista");
   const modoContratoAtivo = modoFormulario === "contrato" && !editingEntry;
   const ehObjetoUI = modoContratoAtivo && (tipoUnificado === "objeto_vista" || tipoUnificado === "objeto_parcelado");
@@ -32940,6 +32905,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     modo: "venda" | "contrato";
     nonce: number;
   }>({ modo: "venda", nonce: 0 });
+  // UNIFICAÇÃO (22/12/2026): modo atual do formulário unificado,
+  // reportado pela VendasSection — só serve pro TÍTULO da tela
+  // ("Novo Contrato" no modo contrato; print do Rafael 11:00).
+  const [vendasModoTitulo, setVendasModoTitulo] = useState<"venda" | "contrato">("venda");
   const handleIniciarContratoUnificado = () => {
     setPrefilledSale(undefined);
     setEditingVendaEntry(null);
@@ -33425,16 +33394,22 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // UNIFICAÇÃO (Etapa 3 mínima): o módulo Contratos avisou que o
   // contrato vindo do cartão unificado foi SALVO → anota a linha
   // "Contrato gerado" no histórico do lote de origem e persiste os
-  // empreendimentos. O status do lote NÃO é tocado (segue livre).
-  // Sem ponto correspondente no mapa, não anota nada.
+  // empreendimentos. Sem ponto correspondente no mapa, não anota.
+  //
+  // UNIFICAÇÃO — RESERVA (decisão 2 do Rafael, 22/12/2026):
+  // contrato de TERRENO (venda_vista/venda_parcelada) SEM venda
+  // vinculada RESERVA o lote (status reservado em lotesInfo e
+  // mapaPontos, com o carimbo contratoReservaId = id do
+  // contrato) enquanto o contrato estiver ativo. Exclusividade
+  // e locação só anotam o histórico — NÃO mexem no lote.
   const handleContratoGeradoParaLote = (
     contrato: ContractData,
-    origem: OrigemLoteContrato
+    origem: OrigemLoteContrato,
+    evento: "gerado" | "restaurado" = "gerado"
   ) => {
     const devAlvo = developments.find((d) => d.id === origem.empreendimentoId);
-    if (!devAlvo?.mapaPontos?.length) return;
+    if (!devAlvo) return;
     const chaveAlvo = getLotInfoKey(origem.quadra, origem.numeroLote);
-    let anotou = false;
     const nomeUsuario =
       (appUsers.find(
         (u) =>
@@ -33443,33 +33418,177 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         userEmail ||
         ""
       ).trim();
-    const novosPontos = devAlvo.mapaPontos.map((p: any) => {
-      if (getLotInfoKey(p.quadra, p.lote) !== chaveAlvo) return p;
-      anotou = true;
-      return {
-        ...p,
-        historico: [
-          ...((p.historico as any[]) || []),
+    let devAtual: Empreendimento = devAlvo;
+    // 1) Anotação no histórico do ponto (comportamento atual).
+    if (devAlvo.mapaPontos?.length) {
+      let anotou = false;
+      const novosPontos = devAlvo.mapaPontos.map((p: any) => {
+        if (getLotInfoKey(p.quadra, p.lote) !== chaveAlvo) return p;
+        anotou = true;
+        return {
+          ...p,
+          historico: [
+            ...((p.historico as any[]) || []),
+            {
+              tipo: evento === "restaurado" ? "contrato_restaurado" : "contrato_gerado",
+              numeroContrato: contrato.numeroContrato || "",
+              tipoContrato: contrato.tipo,
+              clienteNome:
+                contrato.tipo === "exclusividade"
+                  ? contrato.vendedor?.nome || ""
+                  : contrato.comprador?.nome || "",
+              usuario: nomeUsuario,
+              data: new Date().toISOString(),
+            },
+          ],
+        };
+      });
+      if (anotou) devAtual = { ...devAlvo, mapaPontos: novosPontos };
+    }
+    // 2) Reserva do lote (só terreno sem venda; lote precisa
+    // existir no cadastro e não estar vendido; se outro
+    // contrato já segura a reserva, não rouba).
+    const ehTerrenoSemVenda =
+      (contrato.tipo === "venda_vista" || contrato.tipo === "venda_parcelada") &&
+      !(contrato as any).vendaId;
+    if (ehTerrenoSemVenda) {
+      const infoAtual: any = (devAtual.lotesInfo || {})[chaveAlvo];
+      const statusAtual = getLotStatusForSale(
+        devAtual,
+        origem.quadra,
+        origem.numeroLote,
+        sales
+      );
+      const carimboDeOutro =
+        infoAtual?.contratoReservaId &&
+        infoAtual.contratoReservaId !== contrato.id;
+      if (statusAtual.exists && statusAtual.status !== "vendido" && !carimboDeOutro) {
+        devAtual = updateLoteStatusInEmpreendimento(
+          devAtual,
+          sales,
+          origem.quadra,
+          origem.numeroLote,
+          "reservado",
           {
-            tipo: "contrato_gerado",
-            numeroContrato: contrato.numeroContrato || "",
-            tipoContrato: contrato.tipo,
-            clienteNome:
-              contrato.tipo === "exclusividade"
-                ? contrato.vendedor?.nome || ""
-                : contrato.comprador?.nome || "",
-            usuario: nomeUsuario,
-            data: new Date().toISOString(),
-          },
-        ],
-      };
-    });
-    if (!anotou) return;
-    const novosDevs = developments.map((d) =>
-      d.id === devAlvo.id ? { ...d, mapaPontos: novosPontos } : d
-    );
+            origem: "contrato",
+            contratoId: contrato.id,
+            clienteNome: contrato.comprador?.nome || "",
+            removerVinculoAtivo: false,
+          }
+        );
+      }
+    }
+    if (devAtual === devAlvo) return;
+    const novosDevs = developments.map((d) => (d.id === devAlvo.id ? devAtual : d));
     setDevelopments(novosDevs);
     dbService.saveEmpreendimentos(novosDevs);
+  };
+
+  // UNIFICAÇÃO — VÍNCULO (decisão 1 do Rafael, 22/12/2026): o
+  // contrato salvo a partir de uma venda grava o vínculo nos
+  // DOIS registros — o contrato já nasce com vendaId (builder);
+  // aqui a VENDA passa a saber seu contrato (contratoGerado,
+  // numeroContrato e o novo contratoId), persistida pelo mesmo
+  // caminho de sempre (updateVenda → upsert).
+  const handleContratoVinculadoVenda = (contrato: ContractData) => {
+    const vendaId = (contrato as any).vendaId as string | undefined;
+    if (!vendaId) return;
+    const venda = sales.find((s) => s.id === vendaId);
+    if (!venda) return;
+    if (
+      venda.contratoGerado &&
+      (venda as any).contratoId === contrato.id &&
+      venda.numeroContrato === (contrato.numeroContrato || venda.numeroContrato)
+    ) {
+      return; // vínculo já gravado — nada a fazer
+    }
+    updateVenda({
+      ...venda,
+      contratoGerado: true,
+      numeroContrato: contrato.numeroContrato || venda.numeroContrato,
+      contratoId: contrato.id,
+    } as Venda);
+  };
+
+  // UNIFICAÇÃO — CANCELAMENTO (decisão 2): contrato de terreno
+  // sem venda EXCLUÍDO (soft-delete pra Lixeira, no módulo)
+  // derruba a reserva: o lote carimbado com o id dele volta a
+  // DISPONÍVEL. A busca é pelo carimbo contratoReservaId
+  // (lotesInfo e mapaPontos), sem depender dos campos do
+  // formulário. Contrato COM venda não segura reserva — a
+  // venda segue mandando no lote.
+  const handleContratoCanceladoReserva = (contrato: ContractData) => {
+    if (!contrato?.id || (contrato as any).vendaId) return;
+    let mudou = false;
+    const novosDevs = developments.map((dev) => {
+      let devAtual: Empreendimento = dev;
+      const alvos = new Map<string, { quadra: string; lote: string }>();
+      for (const [chave, info] of Object.entries(dev.lotesInfo || {})) {
+        if ((info as any)?.contratoReservaId === contrato.id && (info as any)?.status === "reservado") {
+          alvos.set(chave, { quadra: "", lote: "" });
+        }
+      }
+      for (const p of (dev.mapaPontos || []) as any[]) {
+        if (p?.contratoReservaId === contrato.id && p?.status === "reservado") {
+          alvos.set(getLotInfoKey(p.quadra, p.lote), { quadra: p.quadra, lote: p.lote });
+        }
+      }
+      // Sem ponto no mapa, recupera quadra/lote do próprio
+      // contrato (imóvel) quando o carimbo está no lotesInfo.
+      if (alvos.size && contrato.imovel?.numeroQuadra && contrato.imovel?.numeroLote) {
+        const chaveImovel = getLotInfoKey(contrato.imovel.numeroQuadra, contrato.imovel.numeroLote);
+        if (alvos.has(chaveImovel)) {
+          alvos.set(chaveImovel, {
+            quadra: contrato.imovel.numeroQuadra,
+            lote: contrato.imovel.numeroLote,
+          });
+        }
+      }
+      for (const [chave, alvo] of alvos) {
+        if (!alvo.quadra || !alvo.lote) continue;
+        if (getLotInfoKey(alvo.quadra, alvo.lote) !== chave) continue;
+        devAtual = updateLoteStatusInEmpreendimento(
+          devAtual,
+          sales,
+          alvo.quadra,
+          alvo.lote,
+          "disponivel",
+          { origem: "contrato_cancelado", contratoId: contrato.id }
+        );
+        mudou = true;
+      }
+      return devAtual;
+    });
+    if (!mudou) return;
+    setDevelopments(novosDevs);
+    dbService.saveEmpreendimentos(novosDevs);
+  };
+
+  // UNIFICAÇÃO — RESTAURAÇÃO: contrato restaurado da Lixeira
+  // volta a segurar a reserva do lote (mesma régua da criação:
+  // terreno, sem venda, lote existente e não vendido). A origem
+  // vem do imóvel do próprio contrato.
+  const handleContratoRestauradoReserva = (contrato: ContractData) => {
+    if (!contrato?.id || (contrato as any).vendaId) return;
+    if (contrato.tipo !== "venda_vista" && contrato.tipo !== "venda_parcelada") return;
+    const im = contrato.imovel;
+    if (!im?.numeroQuadra || !im?.numeroLote) return;
+    const nomeNorm = (s: string) =>
+      (s || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const devAlvo =
+      ((im as any).empreendimentoId &&
+        developments.find((d) => d.id === (im as any).empreendimentoId)) ||
+      developments.find((d) => nomeNorm(d.nome) === nomeNorm(im.nomeEmpreendimento || ""));
+    if (!devAlvo) return;
+    handleContratoGeradoParaLote(
+      contrato,
+      {
+        empreendimentoId: devAlvo.id,
+        quadra: im.numeroQuadra,
+        numeroLote: im.numeroLote,
+      },
+      "restaurado"
+    );
   };
 
   // JUNÇÃO CONTRATOS (fase 2): clique numa venda (Dashboard
@@ -34090,6 +34209,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             initialSaleData={prefilledSale}
             modoAbertura={vendasAbertura}
             onModoAberturaConsumido={() => setVendasAbertura({ modo: "venda", nonce: 0 })}
+            onModoFormularioChange={setVendasModoTitulo}
             onSaveDev={saveDev}
             vendedores={[...(appUsers.filter(function(u) { return u.profile?.nome; }).map(function(u) { return { id: u.id, nome: u.profile.nome || u.email }; })), ...((config.vendedores || []).filter(function(v) { return !appUsers.some(function(u) { return u.profile?.nome === v.nome; }); }))]}
             clients={clients}
@@ -34133,6 +34253,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               onPrefillConsumed={() => setContratoPrefill(null)}
               prefillOrigemLote={contratoPrefillOrigemLote}
               onContratoGeradoParaLote={handleContratoGeradoParaLote}
+              onContratoVinculadoVenda={handleContratoVinculadoVenda}
+              onContratoCancelado={handleContratoCanceladoReserva}
+              onContratoRestaurado={handleContratoRestauradoReserva}
               developments={developments}
               proprietarios={config.proprietarios || []}
               onIniciarContratoUnificado={handleIniciarContratoUnificado}
@@ -34218,7 +34341,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       dashboard: "Dashboard Geral",
       empreendimentos: "Empreendimentos",
       proprietarios: "Proprietários",
-      vendas: "Registro de Novas Vendas",
+      // UNIFICAÇÃO (22/12/2026): no MODO CONTRATO o título é
+      // "Novo Contrato" — entrando por "Iniciar contrato" nada
+      // na tela chama aquilo de venda (print do Rafael 11:00).
+      vendas: vendasModoTitulo === "contrato" ? "Novo Contrato" : "Registro de Novas Vendas",
       "historico-vendas": "Histórico de Vendas",
       contratos: "Contratos e Documentação",
       clientes: "Gestão de Clientes",

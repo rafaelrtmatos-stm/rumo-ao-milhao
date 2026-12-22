@@ -860,6 +860,11 @@ export const ContractForm: React.FC<ContractFormProps> = ({
 
   const buildContractData = (): ContractData => ({
     id: contractId,
+    // UNIFICAÇÃO (22/12/2026): o vínculo com a venda de origem
+    // vem do prefill (initialData) e PRECISA sobreviver ao save —
+    // sem isto, o contrato salvo "esquecia" de qual venda nasceu
+    // e o vínculo venda↔contrato não se gravava.
+    vendaId: (initialData as any)?.vendaId || undefined,
     numeroContrato,
     titulo: toUpperCase(titulo) || (subcategoria === 'outros_bens' ? 'Contrato de Compra e Venda de Bem Móvel' : 'Contrato Imobiliário'),
     tipo,

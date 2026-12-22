@@ -91,6 +91,10 @@ export interface LadoTerreno {
 
 export interface PropertyDetails {
   nomeEmpreendimento: string;
+  // Id do empreendimento no Rumo (quando a origem é conhecida:
+  // builders da venda/unificado). Serve pra reserva de lote do
+  // contrato sem venda e pra restauração da reserva.
+  empreendimentoId?: string;
   localizacaoImovel: string;
   cidadeImovel: string;
   ufImovel: string;
@@ -143,6 +147,12 @@ export interface DigitalSignature {
 export interface ContractData {
   id: string;
   tipo: ContractType;
+  // UNIFICAÇÃO (22/12/2026): vínculo com a venda de origem —
+  // id da Venda (Rumo) da qual este contrato nasceu. A venda,
+  // por sua vez, grava contratoId + numeroContrato. Persistido
+  // dentro do payload financeiro (vendaVista/vendaParcelada)
+  // pelo contractsRepository — ver nota lá.
+  vendaId?: string;
   subcategoria?: ContractSubtype;
   titulo: string;
   numeroContrato: string;

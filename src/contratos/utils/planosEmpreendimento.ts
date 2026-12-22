@@ -1,0 +1,226 @@
+// ============================================================
+// PLANOS / CONDIÇÕES DE PAGAMENTO DO EMPREENDIMENTO
+// (movido de src/App.tsx em 22/12/2026 — rodada de unificação:
+// o Cadastro por Conversa e o Cadastro Colado precisam
+// resolver os planos SEM importar o App inteiro; o App importa
+// daqui e reexporta pros usos atuais, sem mudar comportamento).
+//
+// REAJUSTE PELO PLANO (esclarecimento do Rafael, 22/12/2026
+// 10:41): empreendimentos cujas condições cadastradas têm
+// VÁRIOS planos com totais DIFERENTES (ex.: 36, 120 e 180
+// parcelas) funcionam PELO PLANO — o valor total vem do plano
+// escolhido, não é exigido do usuário. A regra dispara pelo
+// FORMATO DOS DADOS (≥2 planos com totais distintos nas
+// condições cadastradas), nunca por nome de empreendimento.
+// ============================================================
+
+export interface PlanoEmpreendimento {
+  meses: number;
+  valorParcela: number;
+  total: number;
+  entrada: number;
+  descricao?: string;
+}
+
+export interface TabelaEmpreendimento {
+  tipo: 'bela_vista' | 'mararu_ville';
+  nomeExibicao: string;
+  lotePadrao: string;
+  valorBase: number;
+  entradaPadrao: number;
+  dimensoes: {
+    frente: string;
+    fundos: string;
+    lateralDir: string;
+    lateralEsq: string;
+    areaTotal: string;
+  };
+  planos: Record<number, PlanoEmpreendimento>;
+  planosLista: PlanoEmpreendimento[];
+}
+
+export const TABELAS_EMPREENDIMENTOS: Record<string, TabelaEmpreendimento> = {
+  bela_vista: {
+    tipo: 'bela_vista',
+    nomeExibicao: 'Bela Vista do Mararu',
+    lotePadrao: '10m × 30m',
+    valorBase: 35600,
+    entradaPadrao: 600,
+    dimensoes: {
+      frente: '10',
+      fundos: '10',
+      lateralDir: '30',
+      lateralEsq: '30',
+      areaTotal: '300',
+    },
+    planos: {
+      36: { meses: 36, valorParcela: 972.25, total: 35601.00, entrada: 600, descricao: '36 Meses' },
+      120: { meses: 120, valorParcela: 291.68, total: 46134.10, entrada: 600, descricao: '120 Meses' },
+      180: { meses: 180, valorParcela: 194.45, total: 58636.06, entrada: 600, descricao: '180 Meses' },
+    },
+    planosLista: [
+      { meses: 36, valorParcela: 972.25, total: 35601.00, entrada: 600, descricao: '36 Meses' },
+      { meses: 120, valorParcela: 291.68, total: 46134.10, entrada: 600, descricao: '120 Meses' },
+      { meses: 180, valorParcela: 194.45, total: 58636.06, entrada: 600, descricao: '180 Meses' },
+    ],
+  },
+  mararu_ville: {
+    tipo: 'mararu_ville',
+    nomeExibicao: 'Mararu Ville',
+    lotePadrao: '10m × 20m',
+    valorBase: 46600,
+    entradaPadrao: 600,
+    dimensoes: {
+      frente: '10',
+      fundos: '10',
+      lateralDir: '20',
+      lateralEsq: '20',
+      areaTotal: '200',
+    },
+    planos: {
+      36: { meses: 36, valorParcela: 1277.78, total: 46600.00, entrada: 600, descricao: '36 Meses' },
+      120: { meses: 120, valorParcela: 383.33, total: 65383.20, entrada: 600, descricao: '120 Meses' },
+      180: { meses: 180, valorParcela: 255.56, total: 83590.44, entrada: 600, descricao: '180 Meses' },
+    },
+    planosLista: [
+      { meses: 36, valorParcela: 1277.78, total: 46600.00, entrada: 600, descricao: '36 Meses' },
+      { meses: 120, valorParcela: 383.33, total: 65383.20, entrada: 600, descricao: '120 Meses' },
+      { meses: 180, valorParcela: 255.56, total: 83590.44, entrada: 600, descricao: '180 Meses' },
+    ],
+  },
+};
+
+export function getTabelaPlanosEmpreendimento(nome?: string): TabelaEmpreendimento | null {
+  if (!nome) return null;
+  const n = String(nome).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  
+  if (n.includes("bela vista")) {
+    return TABELAS_EMPREENDIMENTOS.bela_vista;
+  }
+  
+  if (n.includes("mararu")) {
+    const isVille2 = n.includes("ville 2") || n.includes("ville ii") || n.includes("mararu 2") || n.includes("mararu ii") || n.includes("vile 2") || n.includes("vile ii");
+    const base = TABELAS_EMPREENDIMENTOS.mararu_ville;
+    return isVille2 ? { ...base, nomeExibicao: "Mararu Ville 2" } : base;
+  }
+  
+  return null;
+}
+
+// ── Resolução de planos pelo FORMATO DOS DADOS ──────────────
+// Um plano normalizado: nº de parcelas → total/entrada/parcela.
+export interface PlanoCondicao {
+  parcelas: number;
+  total: number;
+  entrada: number;
+  valorParcela: number;
+}
+
+const numDe = (v: any): number => {
+  if (typeof v === 'number') return isFinite(v) ? v : 0;
+  const s = String(v ?? '').replace(/[^\d.,-]/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.');
+  const n = parseFloat(s);
+  return isNaN(n) ? 0 : n;
+};
+
+// Extrai planos das condições CADASTRADAS no registro do
+// empreendimento (precosRegras estruturadas ou com script,
+// condicoesPagamento em lista ou mapa, precosPadrao, planos) —
+// qualquer empreendimento com esse formato entra na regra,
+// sem nome fixo em código.
+export function extrairPlanosDoRegistro(dev: any): PlanoCondicao[] {
+  if (!dev) return [];
+  const out = new Map<number, PlanoCondicao>();
+  const add = (parcelas: any, total: any, entrada: any, valorParcela: any) => {
+    const p = Math.round(numDe(parcelas));
+    const t = numDe(total);
+    if (!(p > 0) || !(t > 0) || out.has(p)) return;
+    out.set(p, {
+      parcelas: p,
+      total: t,
+      entrada: numDe(entrada),
+      valorParcela: numDe(valorParcela),
+    });
+  };
+
+  const regras: any[] = Array.isArray(dev.precosRegras) ? dev.precosRegras : [];
+  for (const r of regras) {
+    if (!r) continue;
+    const script = String(r.script || '');
+    const doScript = (re: RegExp) => script.match(re)?.[1];
+    add(
+      r.parcelas ?? r.numeroParcelas ?? r.meses ?? doScript(/PARCELAS:\s*(\d+)/i),
+      r.valor ?? r.preco ?? r.valorTotal ?? r.total ?? doScript(/VALOR:\s*([\d.,]+)/i),
+      r.entrada ?? doScript(/ENTRADA:\s*([\d.,]+)/i),
+      r.parcela ?? r.valorParcela ?? doScript(/PARCELA:\s*([\d.,]+)/i)
+    );
+  }
+
+  const cond = dev.condicoesPagamento;
+  if (Array.isArray(cond)) {
+    for (const c of cond) {
+      if (!c) continue;
+      add(c.parcelas ?? c.numeroParcelas ?? c.meses, c.total ?? c.valor ?? c.valorTotal, c.entrada, c.parcela ?? c.valorParcela);
+    }
+  } else if (cond && typeof cond === 'object') {
+    const lista = Array.isArray(cond.planos) ? cond.planos : [];
+    for (const c of lista) {
+      if (!c) continue;
+      add(c.parcelas ?? c.numeroParcelas ?? c.meses, c.total ?? c.valor ?? c.valorTotal, c.entrada, c.parcela ?? c.valorParcela);
+    }
+    for (const [k, v] of Object.entries(cond)) {
+      if (v && typeof v === 'object') {
+        const c: any = v;
+        add(c.parcelas ?? c.numeroParcelas ?? c.meses ?? k, c.total ?? c.valor ?? c.valorTotal, c.entrada, c.parcela ?? c.valorParcela);
+      }
+    }
+  }
+
+  const padrao: any[] = Array.isArray(dev.precosPadrao) ? dev.precosPadrao : [];
+  for (const c of padrao) {
+    if (!c) continue;
+    add(c.parcelas ?? c.numeroParcelas ?? c.meses, c.total ?? c.valor ?? c.valorTotal ?? c.preco, c.entrada, c.parcela ?? c.valorParcela);
+  }
+  if (Array.isArray(dev.planos)) {
+    for (const c of dev.planos) {
+      if (!c) continue;
+      add(c.parcelas ?? c.numeroParcelas ?? c.meses, c.total ?? c.valor ?? c.valorTotal, c.entrada, c.parcela ?? c.valorParcela);
+    }
+  }
+
+  return [...out.values()].sort((a, b) => a.parcelas - b.parcelas);
+}
+
+// Todos os planos conhecidos do empreendimento: primeiro os
+// do registro cadastrado; se o registro não trouxer planos,
+// cai pras tabelas que o app já usa (TABELAS_EMPREENDIMENTOS,
+// resolvidas pelo nome cadastrado — mecanismo existente).
+export function resolverPlanosEmpreendimento(dev: any): PlanoCondicao[] {
+  const doRegistro = extrairPlanosDoRegistro(dev);
+  if (doRegistro.length > 0) return doRegistro;
+  const tab = dev?.nome ? getTabelaPlanosEmpreendimento(dev.nome) : null;
+  if (!tab) return [];
+  return tab.planosLista.map((p) => ({
+    parcelas: p.meses,
+    total: p.total,
+    entrada: p.entrada,
+    valorParcela: p.valorParcela,
+  }));
+}
+
+// A regra do reajuste dispara SÓ pelo formato: 2+ planos com
+// totais diferentes entre si. Plano único (ou totais iguais)
+// mantém o comportamento de sempre (valor total exigido).
+export function temPlanosMultiplosComTotaisDistintos(planos: PlanoCondicao[]): boolean {
+  if (!planos || planos.length < 2) return false;
+  return new Set(planos.map((p) => Math.round(p.total * 100))).size >= 2;
+}
+
+export function planoPorNumeroParcelas(
+  planos: PlanoCondicao[],
+  numeroParcelas: any
+): PlanoCondicao | null {
+  const n = Math.round(numDe(numeroParcelas));
+  if (!(n > 0)) return null;
+  return planos.find((p) => p.parcelas === n) || null;
+}

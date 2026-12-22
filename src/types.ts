@@ -43,6 +43,10 @@ export interface Venda {
   modoAvista?: "dinheiro" | "pix" | "cheque" | "permuta" | "outro";
   descricaoAvista?: string;
   numeroContrato?: string;
+  // UNIFICAÇÃO (22/12/2026): id do contrato (módulo Contratos)
+  // gerado a partir desta venda — o outro lado do vínculo
+  // (o contrato grava vendaId). numeroContrato guarda o número.
+  contratoId?: string;
   clienteNome?: string;
   empreendimentoNome?: string;
   contratoGerado?: boolean;

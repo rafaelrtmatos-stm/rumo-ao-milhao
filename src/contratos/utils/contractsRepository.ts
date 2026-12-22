@@ -31,17 +31,58 @@ import { apiFetch } from './apiClient';
 // CRUD de contratos
 // ============================================================
 
+// ============================================================
+// VÍNCULO VENDA ↔ CONTRATO (unificação, 22/12/2026)
+// A tabela contracts NÃO tem coluna própria pra venda de
+// origem (e o contractToRow do servidor só grava as colunas
+// conhecidas). O payload financeiro (venda_vista/venda_parcelada)
+// é JSONB e volta do servidor exatamente como foi gravado —
+// então o vendaId viaja DENTRO dele e é levantado de volta pro
+// campo ContractData.vendaId na leitura. Contratos nascidos de
+// venda são sempre venda_vista/venda_parcelada, então a
+// cobertura é total pro vínculo. Sem migration, sem quebrar
+// salvamentos de contratos antigos.
+// ============================================================
+
+function levantarVendaId(c: ContractData): ContractData {
+  if (!c || (c as any).vendaId) return c;
+  const vendaId =
+    (c.vendaParcelada as any)?.vendaId || (c.vendaVista as any)?.vendaId;
+  return vendaId ? { ...c, vendaId } : c;
+}
+
+function embutirVendaId(contract: ContractData): ContractData {
+  const vendaId = (contract as any).vendaId as string | undefined;
+  if (!vendaId) return contract;
+  if (contract.tipo === 'venda_parcelada' && contract.vendaParcelada) {
+    return {
+      ...contract,
+      vendaParcelada: { ...contract.vendaParcelada, vendaId } as any,
+    };
+  }
+  if (contract.tipo === 'venda_vista') {
+    return {
+      ...contract,
+      vendaVista: {
+        ...(contract.vendaVista || ({} as any)),
+        vendaId,
+      } as any,
+    };
+  }
+  return contract;
+}
+
 export async function fetchContracts(): Promise<ContractData[]> {
   const { contracts } = await apiFetch<{ contracts: ContractData[] }>('contracts');
-  return contracts;
+  return (contracts || []).map(levantarVendaId);
 }
 
 export async function saveContract(contract: ContractData): Promise<ContractData> {
   const { contract: persisted } = await apiFetch<{ contract: ContractData }>('contracts', {
     method: 'POST',
-    body: JSON.stringify(contract),
+    body: JSON.stringify(embutirVendaId(contract)),
   });
-  return persisted;
+  return levantarVendaId(persisted);
 }
 
 // ============================================================
