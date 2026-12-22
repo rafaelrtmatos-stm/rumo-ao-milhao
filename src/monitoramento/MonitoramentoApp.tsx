@@ -87,6 +87,12 @@ import { chaveLote } from "./motor";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "../lib/mapaPaesTiles";
 import { formatarTamanhoLote } from "../lib/tamanhoLote";
 import {
+  ConexaoWhatsappLive,
+  GruposWhatsappLive,
+  type SeloStatusConexao,
+} from "./ConexaoWhatsapp";
+import { FilaPdfs } from "./FilaPdfs";
+import {
   avaliarMarcacaoMapa,
   criarMarcacaoMapa,
   desfazerMarcacaoMapa,
@@ -280,11 +286,16 @@ function fmt(v: number) {
 
 export function MonitoramentoApp({
   empreendimentosAoVivo,
+  isAdmin,
 }: {
   /** Cadastro vivo (mapaPontos + lotesInfo) que o Rumo já carregou do
    *  Supabase — a MESMA lista que a aba Empreendimentos exibe. É a fonte
    *  da situação base dos lotes; o bolinhas.json estático é só reserva. */
   empreendimentosAoVivo?: EmpreendimentoAoVivoMon[];
+  /** Admin (o Rafael): só ele vê a conexão REAL do WhatsApp dentro
+   *  do sistema (QR Code + escolha de grupos, aba Monitor). Pros
+   *  demais usuários, a aba Monitor segue com o visual de sempre. */
+  isAdmin?: boolean;
 } = {}) {
   const [aba, setAba] = useState<AbaMon>("painel");
   const [dadosEstaticos, setDadosEstaticos] = useState<BolinhasPorMapa | null>(null);
@@ -334,6 +345,10 @@ export function MonitoramentoApp({
     lerDemoGruposMonitorar()
   );
   const [avisoDemoDesconectar, setAvisoDemoDesconectar] = useState(false);
+  // Selo de status da conexão REAL (Evolution), alimentado pelo
+  // ConexaoWhatsappLive quando o admin está na aba Monitor sem a
+  // simulação: substitui o selo fixo "aguardando o servidor".
+  const [statusConexaoReal, setStatusConexaoReal] = useState<SeloStatusConexao | null>(null);
   // Marcações feitas direto no mapa (ficha do lote), em estado local.
   const [marcacoesMapa, setMarcacoesMapa] = useState<MarcacaoMapaLocal[]>(() =>
     lerMarcacoesMapa()
@@ -1404,23 +1419,57 @@ export function MonitoramentoApp({
       {/* ── MAPA ───────────────────────────────────────────────────────────── */}
       {aba === "mapa" && !corretorSel && (
         <div className="space-y-3">
-          <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
-            {mapasOrdenados.map((m) => (
-              <button
-                key={m.nome}
-                onClick={() => {
-                  setMapaSel(m.nome);
-                  setFicha(null);
-                }}
-                className={`shrink-0 px-3 py-2 rounded-full text-xs font-bold whitespace-nowrap active:scale-95 transition-all ${
-                  mapaSel === m.nome
-                    ? "bg-primary-main text-primary-contrast"
-                    : "bg-white text-slate-600 border border-slate-200"
-                }`}
-              >
-                {m.nome} · {m.total}
-              </button>
-            ))}
+          {/* Lista de empreendimentos em FILEIRA ÚNICA (pedido do
+              Rafael em 22/12/2026): um empreendimento por linha,
+              linha inteira clicável, no estilo da lista do GEO
+              CORRETOR — nada de grade de cartões/chips em colunas.
+              Nome + total + DISP./RES./VEND. legíveis na linha; a
+              linha do mapa aberto fica destacada. */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2">
+            <h3 className="text-sm font-black uppercase tracking-wide text-slate-500">
+              Empreendimentos
+            </h3>
+            <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-3 gap-y-1 text-xs font-bold text-slate-400 uppercase tracking-wide">
+              <span>Mapa</span>
+              <span className="text-blue-600">Disp.</span>
+              <span className="text-amber-600">Res.</span>
+              <span className="text-red-600">Vend.</span>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {mapasOrdenados.map((m) => {
+                const c = contagemMapa(m.nome);
+                const selecionado = mapaSel === m.nome;
+                return (
+                  <button
+                    key={m.nome}
+                    onClick={() => {
+                      setMapaSel(m.nome);
+                      setFicha(null);
+                    }}
+                    aria-current={selecionado ? "true" : undefined}
+                    className={`w-full grid grid-cols-[1fr_auto_auto_auto] gap-x-3 items-center text-left py-2.5 px-2 -mx-2 rounded-xl active:scale-[0.99] transition-all ${
+                      selecionado ? "bg-primary-main/10" : "hover:bg-slate-50"
+                    }`}
+                  >
+                    <span className="text-sm font-bold text-slate-800 truncate flex items-center gap-1.5 min-w-0">
+                      {selecionado && (
+                        <span className="w-2 h-2 rounded-full bg-primary-main shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {m.nome}{" "}
+                        <span className="text-slate-400 font-semibold">· {c.total}</span>
+                      </span>
+                    </span>
+                    <span className="text-sm font-black text-blue-600 min-w-[2ch] text-right">{c.disponivel}</span>
+                    <span className="text-sm font-black text-amber-600 min-w-[2ch] text-right">{c.reservado}</span>
+                    <span className="text-sm font-black text-red-600 min-w-[2ch] text-right">{c.vendido}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-slate-400 font-semibold">
+              Toque num empreendimento para abrir o mapa dele aqui embaixo.
+            </p>
           </div>
 
           {mapaSel === "PAES DE CARVALHO" && pendentes.some((a) => a.empreendimento === mapaSel) && (
@@ -1826,6 +1875,12 @@ export function MonitoramentoApp({
                   </span>
                   <SeloSimulacao />
                 </span>
+              ) : isAdmin && statusConexaoReal ? (
+                <span
+                  className={`text-[11px] font-black uppercase tracking-wide border rounded-full px-2 py-0.5 ${statusConexaoReal.classe}`}
+                >
+                  {statusConexaoReal.rotulo}
+                </span>
               ) : (
                 <span className="text-[11px] font-black uppercase tracking-wide bg-amber-50 text-amber-700 border border-amber-200 rounded-full px-2 py-0.5">
                   Não conectado — aguardando o servidor
@@ -1918,6 +1973,8 @@ export function MonitoramentoApp({
                   </div>
                 )}
               </>
+            ) : isAdmin ? (
+              <ConexaoWhatsappLive onStatus={setStatusConexaoReal} />
             ) : (
               <>
             <p className="text-sm text-slate-600 leading-snug">
@@ -2021,6 +2078,13 @@ export function MonitoramentoApp({
               conexão for feita, a lista real vem da conta e as intenções são casadas pelo nome do
               grupo.
             </p>
+            {isAdmin && !demoConexao && (
+              <GruposWhatsappLive
+                opcoesEmpreendimento={Object.keys(MAPAS_MON).sort((a, b) =>
+                  a.localeCompare(b)
+                )}
+              />
+            )}
             {demoConexao &&
               GRUPOS_DEMO_CONEXAO.map((g) => {
                 const monitorando = demoMonitorar[g.id] !== false;
@@ -2205,6 +2269,23 @@ export function MonitoramentoApp({
               </p>
             </div>
           </div>
+
+          {/* ── Seção 3: Fila de PDFs dos grupos (só admin) ─────── */}
+          {isAdmin && !demoConexao && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+              <h3 className="text-sm font-black uppercase tracking-wide text-slate-500 flex items-center gap-2">
+                <FileText size={15} /> PDFs recebidos dos grupos
+              </h3>
+              <p className="text-sm text-slate-600 leading-snug">
+                As marcações também chegam como <strong>PDFs nos grupos</strong>. Cada PDF de um
+                grupo monitorado é <strong>baixado e guardado</strong> automaticamente e entra
+                nesta fila como <strong>pendente</strong>. Você abre, lê e lança as marcações à
+                mão — depois marca aqui como <strong>processado</strong>. O sistema{" "}
+                <strong>não lê o PDF sozinho</strong> nem cria marcação a partir dele.
+              </p>
+              <FilaPdfs />
+            </div>
+          )}
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4">
             <div>

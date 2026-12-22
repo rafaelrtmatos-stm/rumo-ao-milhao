@@ -5,6 +5,21 @@
 // Rotas (montadas nos dois hosts, igual ao Contratos):
 //   GET  /api/monitoramento/status   → estado da conexão
 //   POST /api/monitoramento/webhook  → recebe events da Evolution
+//   GET  /api/monitoramento/conexao  → (só admin) estado real da
+//          conexão WhatsApp na Evolution (configurada? acessível?
+//          conectada? número?)
+//   POST /api/monitoramento/conexao/qr → (só admin) pede o QR Code
+//          (e o código de pareamento) da instância pra tela mostrar
+//   GET  /api/monitoramento/grupos   → (só admin) grupos reais da
+//          conta conectada + seleção salva (ou sugestão pelo nome)
+//   POST /api/monitoramento/grupos   → (só admin) salva a seleção;
+//          o webhook passa a processar SÓ os grupos selecionados
+//   GET  /api/monitoramento/pdfs     → (só admin) fila de PDFs
+//          recebidos dos grupos selecionados (pendentes primeiro)
+//   GET  /api/monitoramento/pdfs/:id/url → (só admin) link
+//          assinado (1h) pra abrir/baixar o PDF guardado
+//   POST /api/monitoramento/pdfs/:id/processado → (só admin)
+//          marca/desmarca o PDF como processado (manual)
 //
 // Enquanto a Evolution não existir (Oracle), o status responde
 // "aguardando_conexao" e o webhook responde 503 "não
@@ -38,13 +53,28 @@
 // ============================================================
 
 import { Router } from "express";
-import { createClient } from "@supabase/supabase-js";
 import { timingSafeEqual } from "crypto";
 import {
   processarMensagens,
   CONFIG_PADRAO,
   type MensagemEntrada,
 } from "../src/monitoramento/motor.js";
+import {
+  clienteServicoSupabase,
+  gravarChaveConfigCompartilhada,
+  lerConfigCompartilhada,
+} from "./configCompartilhada.js";
+
+// ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
+// As rotas públicas (status/webhook) NÃO usam isto. As rotas de
+// conexão/grupos exigem usuário ADMIN resolvido pelo host — o
+// padrão é o mesmo do router de Contratos (server/contratosApi.ts).
+export interface UsuarioResolvidoMon {
+  id: string;
+  email?: string;
+  isAdmin: boolean;
+}
+export type ResolvedorUsuarioMon = (req: any) => UsuarioResolvidoMon | null;
 
 // ── Estado em memória (sessão do servidor) ──────────────────
 interface GrupoEstado {
@@ -90,15 +120,14 @@ async function persistirMensagemBruta(reg: {
   tipoMidia: string;
   recebidaEm: Date;
   resultado: unknown;
+  /** Metadados da fila de PDFs (coluna documento de mon_mensagens)
+   *  — só presente quando a mensagem é um documento PDF. */
+  documento?: Record<string, unknown>;
 }): Promise<boolean> {
-  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const userId = process.env.MONITORAMENTO_USER_ID;
-  if (!url || !serviceKey || !userId) return false;
+  const supabase = clienteServicoSupabase();
+  if (!supabase || !userId) return false;
   try {
-    const supabase = createClient(url, serviceKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
     const { error } = await supabase.from("mon_mensagens").upsert(
       {
         id: reg.id,
@@ -112,6 +141,7 @@ async function persistirMensagemBruta(reg: {
         recebida_em: reg.recebidaEm.toISOString(),
         processada: true,
         resultado: reg.resultado as any,
+        ...(reg.documento ? { documento: reg.documento } : {}),
       },
       { onConflict: "id", ignoreDuplicates: true }
     );
@@ -134,6 +164,15 @@ interface MensagemEvolution {
   citadaId?: string;
   /** Mensagem apagada/revogada (protocolMessage REVOKE) — motor ignora. */
   apagada?: boolean;
+  /** Documento bruto (só quando tipoMidia = "documento"): a key e a
+   *  message originais do evento, pra baixar o arquivo pela
+   *  Evolution (getBase64FromMediaMessage), + nome/tipo do arquivo. */
+  documentoBruto?: {
+    key: any;
+    message: any;
+    fileName?: string;
+    mimeType?: string;
+  };
 }
 
 function extrairMensagensEvolution(body: any): MensagemEvolution[] {
@@ -181,6 +220,25 @@ function extrairMensagensEvolution(body: any): MensagemEvolution[] {
     } else if (msg.documentMessage) {
       texto = msg.documentMessage.caption || "";
       tipoMidia = "documento";
+      saida.push({
+        ...base,
+        texto,
+        tipoMidia,
+        citadaId,
+        documentoBruto: {
+          key,
+          message: msg,
+          fileName:
+            typeof msg.documentMessage.fileName === "string"
+              ? msg.documentMessage.fileName
+              : undefined,
+          mimeType:
+            typeof msg.documentMessage.mimetype === "string"
+              ? msg.documentMessage.mimetype
+              : undefined,
+        },
+      });
+      continue;
     } else if (msg.imageMessage) {
       texto = msg.imageMessage.caption || "";
       tipoMidia = "imagem";
@@ -192,13 +250,334 @@ function extrairMensagensEvolution(body: any): MensagemEvolution[] {
   return saida;
 }
 
+// ── Seleção de grupos (o que o webhook pode ler) ────────────
+// A seleção mora na config compartilhada (app_config 'shared',
+// chave abaixo): { jids: string[], vinculos: { [jid]: nome do
+// empreendimento }, atualizadoEm }. Enquanto NENHUMA seleção foi
+// salva, o webhook mantém o comportamento original (processa
+// todos os grupos). Depois de salva, processa SÓ os selecionados.
+// Cache de 30s pra não bater no banco a cada mensagem; salvar
+// pela rota de grupos limpa o cache na hora.
+const CHAVE_SELECAO_GRUPOS = "monitoramentoGruposSelecionados";
+
+interface SelecaoGrupos {
+  configurada: boolean;
+  jids: Set<string>;
+  vinculos: Record<string, string>;
+}
+let selecaoCache: { valor: SelecaoGrupos; expira: number } | null = null;
+let selecaoMemoria: SelecaoGrupos | null = null;
+let totalIgnoradasGrupoNaoSelecionado = 0;
+
+async function lerSelecaoGrupos(forcar = false): Promise<SelecaoGrupos> {
+  const agora = Date.now();
+  if (!forcar && selecaoCache && selecaoCache.expira > agora) return selecaoCache.valor;
+  let valor: SelecaoGrupos = selecaoMemoria ?? {
+    configurada: false,
+    jids: new Set<string>(),
+    vinculos: {},
+  };
+  const cfg = await lerConfigCompartilhada();
+  const bruto: any = cfg?.[CHAVE_SELECAO_GRUPOS];
+  if (bruto && Array.isArray(bruto.jids)) {
+    valor = {
+      configurada: true,
+      jids: new Set(
+        bruto.jids.filter((x: unknown): x is string => typeof x === "string")
+      ),
+      vinculos:
+        bruto.vinculos && typeof bruto.vinculos === "object" ? bruto.vinculos : {},
+    };
+  }
+  selecaoCache = { valor, expira: agora + 30_000 };
+  return valor;
+}
+
+/** Sugestão inicial de seleção pelo NOME do grupo (antes da 1ª
+ *  seleção salva): os dois grupos do Paes de Carvalho já vêm
+ *  marcados; os demais (BASE GEO, GRUPO EXCLUSIVO...) desmarcados. */
+function sugestaoSelecaoPorNome(nome: string): { selecionado: boolean; empreendimento: string } {
+  const n = (nome || "").toUpperCase();
+  if (n.includes("REALIZA ALENQUER")) return { selecionado: true, empreendimento: "PAES DE CARVALHO" };
+  if (n.includes("AGENDA") && n.includes("CADASTRO")) return { selecionado: true, empreendimento: "PAES DE CARVALHO" };
+  return { selecionado: false, empreendimento: "" };
+}
+
+// ── Cliente da Evolution API (conexão + grupos) ─────────────
+// EVOLUTION_API_URL + EVOLUTION_API_KEY por env; a instância é
+// EVOLUTION_INSTANCE_NAME (padrão "monitoramento"). Sem as duas
+// variáveis, a conexão é "não configurada" — a tela mostra isso,
+// sem fingir estado nenhum. Toda chamada tem timeout: endereço
+// que não responde vira "inacessível", com o motivo.
+const EVOLUTION_TIMEOUT_MS = 9000;
+
+function evolutionBase(): { url: string; key: string; instancia: string } | null {
+  const url = (process.env.EVOLUTION_API_URL || "").replace(/\/+$/, "");
+  const key = process.env.EVOLUTION_API_KEY || "";
+  if (!url || !key) return null;
+  return { url, key, instancia: process.env.EVOLUTION_INSTANCE_NAME || "monitoramento" };
+}
+
+async function evolutionFetch(
+  caminho: string
+): Promise<{ ok: boolean; status: number; json: any }> {
+  const base = evolutionBase();
+  if (!base) throw new Error("evolution_nao_configurada");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), EVOLUTION_TIMEOUT_MS);
+  try {
+    const r = await fetch(`${base.url}${caminho}`, {
+      headers: { apikey: base.key },
+      signal: ctrl.signal,
+    });
+    let json: any = null;
+    try {
+      json = await r.json();
+    } catch {
+      /* corpo vazio/não-JSON: tratado por quem chama */
+    }
+    return { ok: r.ok, status: r.status, json };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function descreverFalhaEvolution(e: any): string {
+  if (e?.name === "AbortError") return "tempo esgotado sem resposta";
+  return String(e?.cause?.message || e?.message || e || "erro de rede");
+}
+
+interface EstadoConexao {
+  configurada: boolean;
+  acessivel: boolean;
+  conectado: boolean;
+  estado: string;
+  mensagem: string;
+  numero?: string;
+  erro?: string;
+}
+
+async function estadoConexaoEvolution(): Promise<EstadoConexao> {
+  const base = evolutionBase();
+  if (!base) {
+    return {
+      configurada: false,
+      acessivel: false,
+      conectado: false,
+      estado: "nao_configurada",
+      mensagem:
+        "A Evolution do Monitoramento ainda não foi ligada a este sistema: faltam EVOLUTION_API_URL e EVOLUTION_API_KEY nas variáveis do servidor.",
+    };
+  }
+  try {
+    const r = await evolutionFetch(
+      `/instance/connectionState/${encodeURIComponent(base.instancia)}`
+    );
+    if (!r.ok) {
+      return {
+        configurada: true,
+        acessivel: false,
+        conectado: false,
+        estado: "inacessivel",
+        mensagem: `A Evolution respondeu HTTP ${r.status} ao consultar a instância "${base.instancia}" — confira a chave da API e se a instância existe.`,
+      };
+    }
+    const state: string = r.json?.instance?.state || r.json?.state || "close";
+    const conectado = state === "open";
+    let numero: string | undefined;
+    if (conectado) {
+      // Número conectado: vem do ownerJid das instâncias (best-effort).
+      try {
+        const inst = await evolutionFetch("/instance/fetchInstances");
+        const lista = Array.isArray(inst.json) ? inst.json : inst.json?.instances;
+        const minha = (lista || []).find(
+          (i: any) =>
+            (i?.instance?.instanceName || i?.name) === base.instancia
+        );
+        const owner = minha?.instance?.ownerJid || minha?.ownerJid;
+        if (typeof owner === "string" && owner) numero = owner.split("@")[0];
+      } catch {
+        /* número é complementar; o estado já foi confirmado */
+      }
+    }
+    return {
+      configurada: true,
+      acessivel: true,
+      conectado,
+      estado: conectado ? "conectado" : state === "connecting" ? "conectando" : "desconectado",
+      mensagem: conectado
+        ? "WhatsApp do Monitoramento conectado e lendo os grupos selecionados."
+        : "Evolution acessível, mas o WhatsApp ainda não está conectado — gere o QR Code para parear.",
+      ...(numero ? { numero } : {}),
+    };
+  } catch (e: any) {
+    return {
+      configurada: true,
+      acessivel: false,
+      conectado: false,
+      estado: "inacessivel",
+      mensagem:
+        "O servidor do Monitoramento não respondeu no endereço configurado (EVOLUTION_API_URL). Ele precisa estar acessível a partir da internet para esta tela funcionar.",
+      erro: descreverFalhaEvolution(e),
+    };
+  }
+}
+
+// ── Fila de PDFs dos grupos (acréscimo de 22/12/2026) ──────
+// As marcações também chegam como PDFs nos grupos. Quando uma
+// mensagem de DOCUMENTO PDF chega de um grupo SELECIONADO (o
+// filtro da seleção roda antes, no webhook), o arquivo é baixado
+// pela Evolution (getBase64FromMediaMessage), guardado no
+// Supabase Storage (bucket "monitoramento-pdfs", env
+// MONITORAMENTO_PDF_BUCKET troca o nome) e a mensagem é
+// registrada na fila: os metadados moram na coluna `documento`
+// de mon_mensagens com status "pendente". A leitura do PDF e o
+// lançamento das marcações são MANUAIS, fora do sistema — nada
+// aqui interpreta o PDF nem inventa marcação.
+// Se o download ou o upload falhar, a fila registra mesmo assim,
+// com arquivoSalvo=false e o motivo — estado honesto.
+const BUCKET_PDFS_PADRAO = "monitoramento-pdfs";
+const EVOLUTION_TIMEOUT_PDF_MS = 45000;
+
+interface DocumentoFila {
+  nomeArquivo: string;
+  mimeType: string;
+  bucket: string;
+  storagePath?: string;
+  arquivoSalvo: boolean;
+  status: "pendente" | "processado";
+  processadoEm: string | null;
+  erroDownload?: string;
+}
+
+function mensagemEhPdf(m: MensagemEvolution): boolean {
+  if (m.tipoMidia !== "documento" || !m.documentoBruto) return false;
+  const mime = (m.documentoBruto.mimeType || "").toLowerCase();
+  const nome = (m.documentoBruto.fileName || "").toLowerCase();
+  return mime.includes("pdf") || nome.endsWith(".pdf");
+}
+
+async function evolutionPost(
+  caminho: string,
+  corpo: unknown,
+  timeoutMs: number
+): Promise<{ ok: boolean; status: number; json: any }> {
+  const base = evolutionBase();
+  if (!base) throw new Error("evolution_nao_configurada");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(`${base.url}${caminho}`, {
+      method: "POST",
+      headers: { apikey: base.key, "content-type": "application/json" },
+      body: JSON.stringify(corpo),
+      signal: ctrl.signal,
+    });
+    let json: any = null;
+    try {
+      json = await r.json();
+    } catch {
+      /* tratado por quem chama */
+    }
+    return { ok: r.ok, status: r.status, json };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Baixa o PDF na Evolution, sobe pro Storage e monta os
+ *  metadados da fila. Nunca lança: falha vira arquivoSalvo=false. */
+async function enfileirarPdf(m: MensagemEvolution): Promise<DocumentoFila> {
+  const bucket = process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO;
+  const bruto = m.documentoBruto!;
+  const nomeArquivo = bruto.fileName || `documento-${m.mensagemId}.pdf`;
+  const fila: DocumentoFila = {
+    nomeArquivo,
+    mimeType: bruto.mimeType || "application/pdf",
+    bucket,
+    arquivoSalvo: false,
+    status: "pendente",
+    processadoEm: null,
+  };
+  const base = evolutionBase();
+  if (!base) {
+    fila.erroDownload = "Evolution não configurada no servidor (EVOLUTION_API_URL/EVOLUTION_API_KEY).";
+    return fila;
+  }
+  let buffer: Buffer;
+  try {
+    const r = await evolutionPost(
+      `/chat/getBase64FromMediaMessage/${encodeURIComponent(base.instancia)}`,
+      { message: { key: bruto.key, message: bruto.message } },
+      EVOLUTION_TIMEOUT_PDF_MS
+    );
+    const b64: string | undefined =
+      typeof r.json?.base64 === "string" ? r.json.base64 : undefined;
+    if (!r.ok || !b64) {
+      fila.erroDownload = `A Evolution não devolveu o arquivo (HTTP ${r.status}).`;
+      return fila;
+    }
+    buffer = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ""), "base64");
+    if (buffer.length === 0) {
+      fila.erroDownload = "O arquivo baixado veio vazio.";
+      return fila;
+    }
+  } catch (e: any) {
+    fila.erroDownload = `Falha ao baixar o arquivo: ${descreverFalhaEvolution(e)}`;
+    return fila;
+  }
+  const supabase = clienteServicoSupabase();
+  if (!supabase) {
+    fila.erroDownload = "Persistência não configurada (SUPABASE_SERVICE_ROLE_KEY).";
+    return fila;
+  }
+  const nomeLimpo = nomeArquivo.replace(/[^\w.\-]+/g, "_").slice(-120) || "documento.pdf";
+  const storagePath = `${m.grupoJid.replace(/[^0-9A-Za-z]+/g, "_")}/${m.mensagemId}/${nomeLimpo}`;
+  try {
+    const { error } = await supabase.storage.from(bucket).upload(storagePath, buffer, {
+      contentType: "application/pdf",
+      upsert: true,
+    });
+    if (error) {
+      fila.erroDownload = `Falha ao guardar o arquivo no Storage: ${error.message}`;
+      return fila;
+    }
+  } catch (e: any) {
+    fila.erroDownload = `Falha ao guardar o arquivo no Storage: ${String(e?.message || e)}`;
+    return fila;
+  }
+  fila.storagePath = storagePath;
+  fila.arquivoSalvo = true;
+  return fila;
+}
+
 // ── Router ──────────────────────────────────────────────────
-export function createMonitoramentoRouter() {
+export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   const router = Router();
 
-  router.get("/monitoramento/status", (_req: any, res: any) => {
+  function exigirAdmin(req: any, res: any): UsuarioResolvidoMon | null {
+    if (!getUser) {
+      res.status(503).json({
+        error: "Autenticação não ligada neste servidor para as rotas de conexão.",
+      });
+      return null;
+    }
+    const u = getUser(req);
+    if (!u) {
+      res.status(401).json({ error: "Não autenticado." });
+      return null;
+    }
+    if (!u.isAdmin) {
+      res.status(403).json({ error: "Somente o administrador acessa a conexão do Monitoramento." });
+      return null;
+    }
+    return u;
+  }
+
+  router.get("/monitoramento/status", async (_req: any, res: any) => {
     const webhookConfigurado = !!process.env.MONITORAMENTO_WEBHOOK_SECRET;
     const evolutionConfigurada = !!process.env.EVOLUTION_API_URL;
+    const selecao = await lerSelecaoGrupos().catch(() => null);
     res.json({
       ok: true,
       conectado: false,
@@ -209,10 +588,376 @@ export function createMonitoramentoRouter() {
       webhookConfigurado,
       evolutionConfigurada,
       persistenciaConfigurada: !!process.env.MONITORAMENTO_USER_ID,
+      selecaoGruposConfigurada: selecao ? selecao.configurada : false,
+      gruposSelecionados: selecao ? selecao.jids.size : 0,
       mensagensRecebidas: totalRecebidas,
       mensagensIgnoradasDuplicadas: totalIgnoradasDuplicadas,
+      mensagensIgnoradasGrupoNaoSelecionado: totalIgnoradasGrupoNaoSelecionado,
       gruposComMensagens: gruposEstado.size,
       geradoEm: new Date().toISOString(),
+    });
+  });
+
+  // ── Conexão do WhatsApp (só admin) ────────────────────────
+  router.get("/monitoramento/conexao", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const estado = await estadoConexaoEvolution();
+    res.json({ ok: true, ...estado, geradoEm: new Date().toISOString() });
+  });
+
+  router.post("/monitoramento/conexao/qr", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const base = evolutionBase();
+    if (!base) {
+      return res.status(503).json({
+        error:
+          "Evolution não configurada no servidor: faltam EVOLUTION_API_URL e EVOLUTION_API_KEY.",
+      });
+    }
+    const estado = await estadoConexaoEvolution();
+    if (!estado.acessivel) {
+      return res.status(502).json({
+        error: estado.mensagem,
+        detalhe: estado.erro,
+      });
+    }
+    if (estado.conectado) {
+      return res.json({ ok: true, conectado: true, numero: estado.numero });
+    }
+    try {
+      const r = await evolutionFetch(
+        `/instance/connect/${encodeURIComponent(base.instancia)}`
+      );
+      const base64: string | undefined =
+        r.json?.base64 || r.json?.qrcode?.base64 || undefined;
+      const pairingCode: string | undefined =
+        r.json?.pairingCode || r.json?.qrcode?.pairingCode || undefined;
+      const code: string | undefined = r.json?.code || r.json?.qrcode?.code || undefined;
+      if (!r.ok || (!base64 && !pairingCode)) {
+        return res.status(502).json({
+          error: `A Evolution não devolveu um QR Code (HTTP ${r.status}). Tente de novo em alguns segundos.`,
+        });
+      }
+      return res.json({
+        ok: true,
+        conectado: false,
+        ...(base64 ? { base64 } : {}),
+        ...(pairingCode ? { pairingCode } : {}),
+        ...(code ? { code } : {}),
+        geradoEm: new Date().toISOString(),
+      });
+    } catch (e: any) {
+      return res.status(502).json({
+        error: "Não foi possível falar com a Evolution para gerar o QR Code.",
+        detalhe: descreverFalhaEvolution(e),
+      });
+    }
+  });
+
+  // ── Grupos da conta + seleção (só admin) ──────────────────
+  router.get("/monitoramento/grupos", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const base = evolutionBase();
+    if (!base) {
+      return res.json({
+        ok: true,
+        configurada: false,
+        acessivel: false,
+        mensagem:
+          "A Evolution do Monitoramento ainda não foi ligada a este sistema: faltam EVOLUTION_API_URL e EVOLUTION_API_KEY nas variáveis do servidor.",
+        selecaoConfigurada: false,
+        grupos: [],
+        geradoEm: new Date().toISOString(),
+      });
+    }
+    const selecao = await lerSelecaoGrupos();
+    let gruposBrutos: any[] = [];
+    try {
+      const r = await evolutionFetch(
+        `/group/fetchAllGroups/${encodeURIComponent(base.instancia)}?getParticipants=false`
+      );
+      if (!r.ok) {
+        return res.json({
+          ok: true,
+          configurada: true,
+          acessivel: false,
+          mensagem: `A Evolution respondeu HTTP ${r.status} ao listar os grupos — confira a chave da API e a instância.`,
+          selecaoConfigurada: selecao.configurada,
+          grupos: [],
+          geradoEm: new Date().toISOString(),
+        });
+      }
+      gruposBrutos = Array.isArray(r.json) ? r.json : r.json?.groups || [];
+    } catch (e: any) {
+      return res.json({
+        ok: true,
+        configurada: true,
+        acessivel: false,
+        mensagem:
+          "O servidor do Monitoramento não respondeu no endereço configurado (EVOLUTION_API_URL) ao listar os grupos.",
+        erro: descreverFalhaEvolution(e),
+        selecaoConfigurada: selecao.configurada,
+        grupos: [],
+        geradoEm: new Date().toISOString(),
+      });
+    }
+    const grupos = gruposBrutos
+      .filter((g: any) => g && typeof g.id === "string" && g.id.endsWith("@g.us"))
+      .map((g: any) => {
+        const nome: string = g.subject || "(grupo sem nome)";
+        const salvo = selecao.configurada ? selecao.jids.has(g.id) : undefined;
+        const sugestao = sugestaoSelecaoPorNome(nome);
+        return {
+          jid: g.id,
+          nome,
+          participantes:
+            typeof g.size === "number"
+              ? g.size
+              : Array.isArray(g.participants)
+                ? g.participants.length
+                : undefined,
+          selecionado: salvo !== undefined ? salvo : sugestao.selecionado,
+          empreendimento: selecao.configurada
+            ? selecao.vinculos[g.id] || ""
+            : sugestao.empreendimento,
+        };
+      })
+      .sort((a: any, b: any) => a.nome.localeCompare(b.nome, "pt-BR"));
+    return res.json({
+      ok: true,
+      configurada: true,
+      acessivel: true,
+      selecaoConfigurada: selecao.configurada,
+      selecaoSugerida: !selecao.configurada,
+      grupos,
+      geradoEm: new Date().toISOString(),
+    });
+  });
+
+  router.post("/monitoramento/grupos", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const itens = Array.isArray(req.body?.grupos) ? req.body.grupos : null;
+    if (!itens) {
+      return res.status(400).json({
+        error: "Envie { grupos: [{ jid, empreendimento? }] } com os grupos selecionados.",
+      });
+    }
+    const jids: string[] = [];
+    const vinculos: Record<string, string> = {};
+    for (const item of itens) {
+      const jid = typeof item?.jid === "string" ? item.jid : "";
+      if (!jid.endsWith("@g.us")) continue;
+      if (!jids.includes(jid)) jids.push(jid);
+      if (typeof item?.empreendimento === "string" && item.empreendimento) {
+        vinculos[jid] = item.empreendimento;
+      }
+    }
+    const nova: SelecaoGrupos = { configurada: true, jids: new Set(jids), vinculos };
+    selecaoMemoria = nova;
+    selecaoCache = { valor: nova, expira: Date.now() + 30_000 };
+    const persistido = await gravarChaveConfigCompartilhada(CHAVE_SELECAO_GRUPOS, {
+      jids,
+      vinculos,
+      atualizadoEm: new Date().toISOString(),
+    });
+    // Best-effort: reflete a seleção em mon_grupos (migration 002),
+    // com ativo liga/desliga pros grupos conhecidos (body.todos).
+    let monGruposAtualizados = 0;
+    const supabase = clienteServicoSupabase();
+    const userId = process.env.MONITORAMENTO_USER_ID;
+    if (supabase && userId) {
+      const todos: string[] = Array.isArray(req.body?.todos)
+        ? req.body.todos.filter(
+            (x: unknown): x is string => typeof x === "string" && x.endsWith("@g.us")
+          )
+        : jids;
+      for (const jid of todos) {
+        try {
+          const { error } = await supabase.from("mon_grupos").upsert(
+            {
+              id: jid,
+              user_id: userId,
+              grupo_jid: jid,
+              nome: typeof req.body?.nomes?.[jid] === "string" ? req.body.nomes[jid] : null,
+              empreendimento_nome: vinculos[jid] || null,
+              ativo: jids.includes(jid),
+            },
+            { onConflict: "user_id,grupo_jid" }
+          );
+          if (!error) monGruposAtualizados++;
+        } catch {
+          /* best-effort: a fonte da verdade do filtro é a config */
+        }
+      }
+    }
+    return res.json({
+      ok: true,
+      persistido,
+      totalSelecionados: jids.length,
+      monGruposAtualizados,
+      mensagem: persistido
+        ? "Seleção salva: o Monitoramento lê somente os grupos marcados."
+        : "Seleção aplicada neste servidor, mas NÃO foi salva no banco (persistência indisponível) — ela se perde se o servidor reiniciar.",
+    });
+  });
+
+  // ── Fila de PDFs dos grupos (só admin) ────────────────────
+  // A fila mora em mon_mensagens (tipo_midia = "documento", com
+  // os metadados na coluna documento). Pendentes primeiro.
+  router.get("/monitoramento/pdfs", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const supabase = clienteServicoSupabase();
+    const userId = process.env.MONITORAMENTO_USER_ID;
+    if (!supabase || !userId) {
+      return res.json({
+        ok: true,
+        configurada: false,
+        mensagem:
+          "A fila de PDFs depende da persistência do Monitoramento (SUPABASE_SERVICE_ROLE_KEY + MONITORAMENTO_USER_ID), que não está completa neste servidor.",
+        itens: [],
+        geradoEm: new Date().toISOString(),
+      });
+    }
+    const { data, error } = await supabase
+      .from("mon_mensagens")
+      .select("id, grupo_jid, remetente_jid, remetente_nome, recebida_em, documento")
+      .eq("user_id", userId)
+      .eq("tipo_midia", "documento")
+      .order("recebida_em", { ascending: false })
+      .limit(200);
+    if (error) {
+      return res.json({
+        ok: true,
+        configurada: true,
+        erro: `Não foi possível ler a fila no banco: ${error.message}`,
+        itens: [],
+        geradoEm: new Date().toISOString(),
+      });
+    }
+    // Nome dos grupos (best-effort pela Evolution; sem ela, vai o JID).
+    const nomesGrupos = new Map<string, string>();
+    if (evolutionBase()) {
+      try {
+        const base = evolutionBase()!;
+        const r = await evolutionFetch(
+          `/group/fetchAllGroups/${encodeURIComponent(base.instancia)}?getParticipants=false`
+        );
+        const lista = Array.isArray(r.json) ? r.json : r.json?.groups || [];
+        for (const g of lista) {
+          if (g?.id && g?.subject) nomesGrupos.set(g.id, g.subject);
+        }
+      } catch {
+        /* nome do grupo é complementar */
+      }
+    }
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+    const itens = (data || [])
+      .filter((row: any) => row?.documento && typeof row.documento === "object")
+      .map((row: any) => {
+        const doc = row.documento as any;
+        return {
+          id: row.id as string,
+          grupoJid: row.grupo_jid as string,
+          grupoNome: nomesGrupos.get(row.grupo_jid) || undefined,
+          empreendimento: selecao?.vinculos?.[row.grupo_jid] || undefined,
+          remetenteNome: row.remetente_nome || undefined,
+          remetenteNumero: row.remetente_jid
+            ? String(row.remetente_jid).split("@")[0]
+            : undefined,
+          nomeArquivo: doc.nomeArquivo || "documento.pdf",
+          recebidaEm: row.recebida_em as string,
+          status: doc.status === "processado" ? "processado" : "pendente",
+          processadoEm: doc.processadoEm || undefined,
+          arquivoSalvo: !!doc.arquivoSalvo,
+          erroDownload: doc.erroDownload || undefined,
+        };
+      })
+      .sort((a: any, b: any) => {
+        // Pendentes primeiro; dentro de cada grupo, mais novos antes.
+        if (a.status !== b.status) return a.status === "pendente" ? -1 : 1;
+        return a.recebidaEm < b.recebidaEm ? 1 : -1;
+      });
+    return res.json({
+      ok: true,
+      configurada: true,
+      itens,
+      geradoEm: new Date().toISOString(),
+    });
+  });
+
+  router.get("/monitoramento/pdfs/:id/url", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const supabase = clienteServicoSupabase();
+    const userId = process.env.MONITORAMENTO_USER_ID;
+    if (!supabase || !userId) {
+      return res.status(503).json({ error: "Persistência do Monitoramento não configurada." });
+    }
+    const { data, error } = await supabase
+      .from("mon_mensagens")
+      .select("id, documento")
+      .eq("user_id", userId)
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (error || !data) {
+      return res.status(404).json({ error: "PDF não encontrado na fila." });
+    }
+    const doc: any = (data as any).documento || {};
+    if (!doc.arquivoSalvo || !doc.storagePath) {
+      return res.status(404).json({
+        error:
+          "O arquivo deste PDF não foi baixado quando a mensagem chegou" +
+          (doc.erroDownload ? `: ${doc.erroDownload}` : "."),
+      });
+    }
+    const bucket = doc.bucket || process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO;
+    const { data: assinada, error: erroUrl } = await supabase.storage
+      .from(bucket)
+      .createSignedUrl(doc.storagePath, 3600);
+    if (erroUrl || !assinada?.signedUrl) {
+      return res.status(502).json({
+        error: `Não foi possível gerar o link do arquivo: ${erroUrl?.message || "erro desconhecido"}`,
+      });
+    }
+    return res.json({ ok: true, url: assinada.signedUrl });
+  });
+
+  router.post("/monitoramento/pdfs/:id/processado", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const supabase = clienteServicoSupabase();
+    const userId = process.env.MONITORAMENTO_USER_ID;
+    if (!supabase || !userId) {
+      return res.status(503).json({ error: "Persistência do Monitoramento não configurada." });
+    }
+    const processado = req.body?.processado !== false;
+    const { data, error } = await supabase
+      .from("mon_mensagens")
+      .select("id, documento")
+      .eq("user_id", userId)
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (error || !data) {
+      return res.status(404).json({ error: "PDF não encontrado na fila." });
+    }
+    const docAtual: any = (data as any).documento || {};
+    const novoDoc = {
+      ...docAtual,
+      status: processado ? "processado" : "pendente",
+      processadoEm: processado ? new Date().toISOString() : null,
+    };
+    const { error: erroUpdate } = await supabase
+      .from("mon_mensagens")
+      .update({ documento: novoDoc })
+      .eq("user_id", userId)
+      .eq("id", req.params.id);
+    if (erroUpdate) {
+      return res.status(502).json({ error: `Não foi possível atualizar a fila: ${erroUpdate.message}` });
+    }
+    return res.json({
+      ok: true,
+      status: novoDoc.status,
+      mensagem: processado
+        ? "PDF marcado como processado."
+        : "PDF de volta para pendente.",
     });
   });
 
@@ -235,7 +980,21 @@ export function createMonitoramentoRouter() {
     const mensagens = extrairMensagensEvolution(req.body);
     const resultados: any[] = [];
 
+    // Filtro da seleção do Rafael (aba Monitor → Grupos): com a
+    // seleção salva, SÓ os grupos marcados são processados. Sem
+    // seleção salva, mantém o comportamento original (todos).
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+
     for (const m of mensagens) {
+      if (selecao?.configurada && !selecao.jids.has(m.grupoJid)) {
+        totalIgnoradasGrupoNaoSelecionado++;
+        resultados.push({
+          mensagemId: m.mensagemId,
+          grupoJid: m.grupoJid,
+          ignorada: "grupo_nao_selecionado",
+        });
+        continue;
+      }
       const grupo = estadoDoGrupo(m.grupoJid);
       if (grupo.ids.has(m.mensagemId)) {
         totalIgnoradasDuplicadas++;
@@ -267,6 +1026,11 @@ export function createMonitoramentoRouter() {
       const marcacao = processamento.marcacoes.find(
         (x) => x.mensagemId === m.mensagemId
       );
+      // Fila de PDFs: documento PDF (de grupo já filtrado pela
+      // seleção) é baixado da Evolution e guardado no Storage; os
+      // metadados da fila acompanham a persistência da mensagem.
+      const documentoFila = mensagemEhPdf(m) ? await enfileirarPdf(m) : undefined;
+
       const persistida = await persistirMensagemBruta({
         id: `${m.grupoJid}:${m.mensagemId}`,
         grupoJid: m.grupoJid,
@@ -276,6 +1040,9 @@ export function createMonitoramentoRouter() {
         texto: m.texto,
         tipoMidia: m.tipoMidia,
         recebidaEm: m.dataHora,
+        documento: documentoFila
+          ? (documentoFila as unknown as Record<string, unknown>)
+          : undefined,
         resultado: marcacao
           ? { tipo: marcacao.tipo, confianca: marcacao.confianca, chave: marcacao.chave }
           : {
@@ -303,6 +1070,18 @@ export function createMonitoramentoRouter() {
             }
           : null,
         persistidaNoBanco: persistida,
+        ...(documentoFila
+          ? {
+              pdf: {
+                enfileirado: true,
+                arquivoSalvo: documentoFila.arquivoSalvo,
+                nomeArquivo: documentoFila.nomeArquivo,
+                ...(documentoFila.erroDownload
+                  ? { erroDownload: documentoFila.erroDownload }
+                  : {}),
+              },
+            }
+          : {}),
       });
     }
 

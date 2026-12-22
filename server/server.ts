@@ -10,6 +10,7 @@ import type { RequestHandler } from "express";
 import { localUsersService } from "./localUsersService.js";
 import { createContratosRouter, handleAssinarOgPage } from "./contratosApi.js";
 import { createMonitoramentoRouter } from "./monitoramentoWebhook.js";
+import { createVercelConsumoRouter } from "./vercelConsumo.js";
 import { supabase } from "./supabase.js";
 import { gerarContratoParceladoPadrao } from "./contratoParceladoPadrao.js";
 import { gerarReciboAVistaPadrao } from "./reciboAVistaPadrao.js";
@@ -700,8 +701,25 @@ app.use(
 // Vercel em api/index.ts). O webhook NÃO usa o login do Rumo:
 // valida o próprio segredo (MONITORAMENTO_WEBHOOK_SECRET). Sem a
 // Evolution configurada, o status responde "aguardando_conexao".
+// As rotas de conexão/grupos do MESMO router exigem ADMIN: a
+// identidade resolvida (JWT via verifyToken ou sessão) é
+// repassada como resolvedor, igual ao router de Contratos acima.
+// PAINEL DE CONSUMO DA VERCEL (server/vercelConsumo.ts): também
+// só admin, com o mesmo resolvedor.
 // ============================================================
-app.use("/api", createMonitoramentoRouter());
+const resolverUsuarioAdmin = (req: any) => {
+  const token = extractToken(req);
+  if (token) {
+    const payload = verifyToken(token);
+    if (payload?.id) {
+      return { id: payload.id, email: payload.email, isAdmin: !!payload.isAdmin };
+    }
+  }
+  const u = (req.session as any)?.localUser;
+  return u?.id ? { id: u.id, email: u.email, isAdmin: !!u.isAdmin } : null;
+};
+app.use("/api", createMonitoramentoRouter(resolverUsuarioAdmin));
+app.use("/api", createVercelConsumoRouter(resolverUsuarioAdmin));
 
 // Página pública de assinatura com o nome do cliente no título
 // (prévia do WhatsApp). Em dev (Vite) a página é servida pelo

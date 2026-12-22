@@ -135,6 +135,7 @@ import BussolaInterativa from "./components/BussolaInterativa";
 import ClimaCard from "./components/ClimaCard";
 import SolOeste from "./components/SolOeste";
 import MapaGlobalDashboard, { MapaGlobalHandle } from "./components/MapaGlobalDashboard";
+import ConsumoVercelCard from "./components/ConsumoVercelCard";
 import PickLocationMap from "./components/PickLocationMap";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
@@ -24822,17 +24823,18 @@ const ReciboModalPadrao = ({
   const [reciboObservacao, setReciboObservacao] = useState((venda as any).reciboObservacao || "");
   const [comCarimbo, setComCarimbo] = useState(Boolean((venda as any).reciboCarimboPago));
   const [reciboCidade, setReciboCidade] = useState((venda as any).reciboCidade || "");
-  // Vendedor do recibo (21/12/2026): não é mais texto livre —
-  // é a LISTA SUSPENSA dos usuários/vendedores do sistema, pré-
-  // selecionada no usuário logado (ou no que já estava salvo
-  // nesta venda). O estado guarda o nome JÁ LIMPO de cargo
-  // (limparCargoDoNome) e é esse nome que sai na folha e fica
-  // persistido na venda (reciboCorretor), igual à forma de
-  // pagamento.
+  // Vendedor do recibo — TRAVA POR CONTA (22/12/2026, decisão do
+  // Rafael): a lista suspensa compartilhada ACABOU. O recibo sai
+  // SEMPRE com o nome do usuário LOGADO (e a assinatura dele):
+  // cada conta só emite recibo com o próprio nome e a própria
+  // assinatura. O estado guarda o nome do logado JÁ LIMPO de
+  // cargo (limparCargoDoNome) e é sincronizado quando o perfil
+  // fresco chega (efeito depois do persistir) — se um recibo
+  // antigo tinha outro nome salvo na venda, ele é substituído
+  // pelo do logado ao abrir. Recibos já emitidos não mudam.
   const [reciboCorretor, setReciboCorretor] = useState(() =>
-    limparCargoDoNome((venda as any).reciboCorretor || userProfile?.nome || (venda as any).vendedor || "")
+    limparCargoDoNome(userProfile?.nome || "")
   );
-  const [vendedoresSistema, setVendedoresSistema] = useState<{ id: string; nome: string; creci?: string }[]>([]);
   const [reciboFormaPagamento, setReciboFormaPagamento] = useState((venda as any).reciboFormaPagamento || "Pix");
   const [numeroRecibo, setNumeroRecibo] = useState((venda as any).numeroRecibo || "");
   const [qrReciboUrl, setQrReciboUrl] = useState("");
@@ -24939,23 +24941,17 @@ const ReciboModalPadrao = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Lista de vendedores/usuários do sistema pro select do
-  // recibo (endpoint enxuto, só id/nome/creci). Falha de rede
-  // não trava o recibo: o select cai pras opções locais
-  // (usuário logado + vendedor da venda).
+  // Trava por conta: com o perfil fresco do logado em mãos, o
+  // corretor do recibo é FORÇADO pro nome dele (e persistido na
+  // venda assim) — nenhum outro nome entra na folha.
   useEffect(() => {
-    let vivo = true;
-    (async () => {
-      try {
-        const r = await authFetch('/api/vendedores');
-        if (r.ok) {
-          const j = await r.json();
-          if (vivo && Array.isArray(j)) setVendedoresSistema(j);
-        }
-      } catch { /* select usa as opções locais */ }
-    })();
-    return () => { vivo = false; };
-  }, []);
+    const nomeLogado = limparCargoDoNome(perfilRecibo?.nome || userProfile?.nome || "");
+    if (nomeLogado && nomeLogado !== reciboCorretor) {
+      setReciboCorretor(nomeLogado);
+      persistir({ reciboCorretor: nomeLogado });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [perfilRecibo?.nome]);
 
   // QR Code do site do corretor, gerado localmente (pacote qrcode).
   useEffect(() => {
@@ -25095,39 +25091,19 @@ const ReciboModalPadrao = ({
   const fmtDataSantarem = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Santarem', day: '2-digit', month: '2-digit', year: 'numeric' });
   const fmtHoraSantarem = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Santarem', hour: '2-digit', minute: '2-digit' });
   const dataHoraRecibo = `${fmtDataSantarem.format(geradoEm)} às ${fmtHoraSantarem.format(geradoEm)}`;
-  // Opções do select de vendedor: usuários do sistema (nomes já
-  // limpos de cargo) + garantias locais (usuário logado e o
-  // vendedor já salvo na venda), sem duplicar.
-  const opcoesVendedores = (() => {
-    const vistos = new Set<string>();
-    const lista: { valor: string; creci?: string }[] = [];
-    const add = (nome?: string, creci?: string) => {
-      const limpo = limparCargoDoNome(nome || '');
-      if (!limpo || vistos.has(limpo.toLowerCase())) return;
-      vistos.add(limpo.toLowerCase());
-      lista.push({ valor: limpo, creci: creci || undefined });
-    };
-    vendedoresSistema.forEach((u) => add(u.nome, u.creci));
-    add(userProfile?.nome, userProfile?.creci);
-    add((venda as any).reciboCorretor);
-    add(vendaAtual.vendedor);
-    return lista;
-  })();
-  const vendedorSelecionado = opcoesVendedores.find((o) => o.valor === reciboCorretor);
-  // "Validado por": o nome ESCOLHIDO no select + "Corretor de
-  // Imóveis" (modelo do Rafael, 21/12/2026) — o cargo do sistema
-  // ("(Administrador)" etc.) NUNCA aparece no recibo, mesmo se
-  // vier grudado no nome salvo (limparCargoDoNome, função única
-  // de módulo compartilhada com os resumos de cadastro).
-  const validadoPorNome = limparCargoDoNome(reciboCorretor || userProfile?.nome || vendaAtual.vendedor || 'Rafael Tavares');
-  // Linha do corretor no topo da folha: segue o vendedor
-  // escolhido (nome + CRECI do perfil dele). Sem CRECI no perfil
-  // de outro vendedor, a linha do CRECI some em vez de mostrar o
-  // número de outra pessoa; pro usuário logado vale o CRECI do
-  // perfil ou o padrão do Rafael (13919).
+  // "Validado por": SEMPRE o nome do usuário LOGADO (perfil
+  // fresco primeiro) + "Corretor de Imóveis" (modelo do Rafael,
+  // 21/12/2026) — trava por conta de 22/12/2026. O cargo do
+  // sistema ("(Administrador)" etc.) NUNCA aparece no recibo
+  // (limparCargoDoNome, função única de módulo compartilhada
+  // com os resumos de cadastro).
+  const validadoPorNome = limparCargoDoNome(perfilRecibo?.nome || userProfile?.nome || reciboCorretor || 'Rafael Tavares');
+  // Linha do corretor no topo da folha: nome + CRECI do LOGADO
+  // (perfil fresco ou o da sessão; sem CRECI no perfil, vale o
+  // padrão do Rafael, 13919 — é a conta dele; outra conta sem
+  // CRECI deve cadastrar o seu no perfil).
   const nomeCabecalhoRecibo = validadoPorNome || 'Rafael Tavares';
-  const ehUsuarioLogado = reciboCorretor !== '' && reciboCorretor === limparCargoDoNome(userProfile?.nome || '');
-  const creciCabecalhoRecibo = vendedorSelecionado?.creci || (ehUsuarioLogado ? (userProfile?.creci || '13919') : '');
+  const creciCabecalhoRecibo = perfilRecibo?.creci || userProfile?.creci || '13919';
   // Logo do recibo: a do próprio usuário (perfil), senão o padrão RT
   // preto sem fundo.
   const logoRecibo = perfilRecibo?.logoUrl || LOGO_RT_DATA_URL;
@@ -25191,21 +25167,12 @@ const ReciboModalPadrao = ({
                 )}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-3">
                   <div>
-                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Vendedor</label>
-                    <select className="input-field text-sm"
-                      value={reciboCorretor}
-                      onChange={e => {
-                        const val = e.target.value;
-                        setReciboCorretor(val);
-                        persistir({ reciboCorretor: val });
-                      }}>
-                      {opcoesVendedores.map(o => (
-                        <option key={o.valor} value={o.valor}>{o.valor}</option>
-                      ))}
-                      {reciboCorretor && !opcoesVendedores.some(o => o.valor === reciboCorretor) && (
-                        <option value={reciboCorretor}>{reciboCorretor}</option>
-                      )}
-                    </select>
+                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Vendedor (sua conta)</label>
+                    <div className="input-field text-sm bg-slate-50 flex items-center gap-2 cursor-not-allowed" title="O recibo sai sempre com o nome e a assinatura da conta logada">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-slate-400"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                      <span className="font-bold text-slate-700 truncate">{validadoPorNome}</span>
+                    </div>
+                    <p className="text-[10px] text-slate-400 font-semibold mt-1">Recibo emitido sempre com o seu nome e a sua assinatura.</p>
                   </div>
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Forma de pagamento</label>
@@ -25593,8 +25560,12 @@ const ReciboModalPadrao = ({
                       </p>
                     </div>
                     <div className="w-64 text-center">
-                      {userProfile?.assinaturaUrl && (
-                        <img src={userProfile.assinaturaUrl} alt="Assinatura" className="mx-auto max-h-24 max-w-[230px] object-contain -mb-2" />
+                      {/* Assinatura do usuário LOGADO (trava por conta,
+                          22/12/2026): a dedicada do recibo quando
+                          existir; senão, a assinatura do perfil dele.
+                          Nunca a de outra conta. */}
+                      {((userProfile as any)?.assinaturaReciboUrl || userProfile?.assinaturaUrl) && (
+                        <img src={(userProfile as any)?.assinaturaReciboUrl || userProfile?.assinaturaUrl} alt="Assinatura" className="mx-auto max-h-24 max-w-[230px] object-contain -mb-2" />
                       )}
                       <div className="h-px bg-slate-900 mb-2" />
                       <p className="text-[10px] font-bold uppercase text-slate-400">
@@ -25679,7 +25650,14 @@ const ContratosSection = ({
     setSelectedVenda(venda);
     setReciboObservacao((venda as any).reciboObservacao || "");
     setComCarimbo(Boolean((venda as any).reciboCarimboPago));
-    setReciboCorretor((venda as any).reciboCorretor || "");
+    // TRAVA POR CONTA (22/12/2026): o corretor do recibo é SEMPRE
+    // o usuário logado — o que estava salvo na venda (de outra
+    // conta, de recibos antigos) é substituído e persistido assim.
+    const nomeLogado = limparCargoDoNome(userProfile?.nome || "");
+    setReciboCorretor(nomeLogado);
+    if (nomeLogado && (venda as any).reciboCorretor !== nomeLogado) {
+      onUpdateVenda({ ...venda, reciboCorretor: nomeLogado } as any);
+    }
     setReciboCidade((venda as any).reciboCidade || "");
     setShowReciboModal(true);
   };
@@ -28391,15 +28369,12 @@ VENDEDOR: ${vendedorLabel}`;
                 </label>
                 <div className="grid grid-cols-2 gap-3 mb-3">
                   <div>
-                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Corretor</label>
-                    <input className="input-field text-sm"
-                      placeholder="Nome do corretor"
-                      value={reciboCorretor}
-                      onChange={e => {
-                        const val = e.target.value;
-                        setReciboCorretor(val);
-                        if (selectedVenda) onUpdateVenda({ ...selectedVenda, reciboCorretor: val } as any);
-                      }}/>
+                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Corretor (sua conta)</label>
+                    <div className="input-field text-sm bg-slate-50 flex items-center gap-2 cursor-not-allowed" title="O recibo sai sempre com o nome e a assinatura da conta logada">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-slate-400"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                      <span className="font-bold text-slate-700 truncate">{reciboCorretor || "—"}</span>
+                    </div>
+                    <p className="text-[10px] text-slate-400 font-semibold mt-1">Recibo emitido sempre com o seu nome e a sua assinatura.</p>
                   </div>
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Cidade</label>
@@ -28588,7 +28563,7 @@ VENDEDOR: ${vendedorLabel}`;
                       <p style={{fontSize:'10px',fontWeight:800,textTransform:'uppercase',letterSpacing:'2px',color:'#aaa',paddingBottom:'8px',borderBottom:'1px solid #f0f0f0',marginBottom:'4px'}}>Responsável</p>
                       <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
                         <span style={{fontSize:'12px',color:'#999',fontWeight:500}}>Corretor</span>
-                        <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{reciboCorretor || selectedVenda.vendedor || (appConfig as any).nomeBeneficiario || '—'}</span>
+                        <span style={{fontSize:'13px',color:'#111',fontWeight:700}}>{reciboCorretor || limparCargoDoNome(userProfile?.nome || '') || '—'}</span>
                       </div>
                       {(appConfig as any).creci && (
                         <div style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid #f7f7f7'}}>
@@ -28749,8 +28724,12 @@ VENDEDOR: ${vendedorLabel}`;
                       </p>
                     </div>
                     <div className="w-64 text-center">
-                      {userProfile?.assinaturaUrl && (
-                        <img src={userProfile.assinaturaUrl} alt="Assinatura" className="mx-auto max-h-24 max-w-[230px] object-contain -mb-2" />
+                      {/* Assinatura do usuário LOGADO (trava por conta,
+                          22/12/2026): a dedicada do recibo quando
+                          existir; senão, a assinatura do perfil dele.
+                          Nunca a de outra conta. */}
+                      {((userProfile as any)?.assinaturaReciboUrl || userProfile?.assinaturaUrl) && (
+                        <img src={(userProfile as any)?.assinaturaReciboUrl || userProfile?.assinaturaUrl} alt="Assinatura" className="mx-auto max-h-24 max-w-[230px] object-contain -mb-2" />
                       )}
                       <div className="h-px bg-slate-900 mb-2" />
                       <p className="text-[10px] font-bold uppercase text-slate-400">
@@ -30174,10 +30153,14 @@ const ConfigSection = ({
   // Painel de Usuários como aba interna de Configurações (decisão do
   // Rafael em 21/12/2026 — nada de destino separado no menu).
   canSeeUsuarios?: boolean;
-  initialTab?: "geral" | "usuarios";
+  initialTab?: "geral" | "usuarios" | "integracoes";
 }) => {
-  const [abaConfig, setAbaConfig] = useState<"geral" | "usuarios">(
-    initialTab === "usuarios" && canSeeUsuarios ? "usuarios" : "geral"
+  const [abaConfig, setAbaConfig] = useState<"geral" | "usuarios" | "integracoes">(
+    initialTab === "usuarios" && canSeeUsuarios
+      ? "usuarios"
+      : initialTab === "integracoes" && isAdmin
+        ? "integracoes"
+        : "geral"
   );
   const [formData, setFormData] = useState({ ...config, vendedores: config.vendedores || [] });
   // Sincronizar formData quando config carregar do banco (pode chegar depois do mount)
@@ -30395,7 +30378,7 @@ const ConfigSection = ({
         </h3>
       </div>
 
-      {canSeeUsuarios && (
+      {(canSeeUsuarios || isAdmin) && (
         <div className="flex gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/70">
           <button
             type="button"
@@ -30404,18 +30387,33 @@ const ConfigSection = ({
           >
             <Settings size={16} /> Gerais
           </button>
-          <button
-            type="button"
-            onClick={() => setAbaConfig("usuarios")}
-            className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold transition-all active:scale-[0.98] ${abaConfig === "usuarios" ? "bg-slate-900 text-white shadow" : "text-slate-500 hover:text-slate-700"}`}
-          >
-            <Users size={16} /> Usuários
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setAbaConfig("integracoes")}
+              className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold transition-all active:scale-[0.98] ${abaConfig === "integracoes" ? "bg-slate-900 text-white shadow" : "text-slate-500 hover:text-slate-700"}`}
+            >
+              <Zap size={16} /> Integrações
+            </button>
+          )}
+          {canSeeUsuarios && (
+            <button
+              type="button"
+              onClick={() => setAbaConfig("usuarios")}
+              className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold transition-all active:scale-[0.98] ${abaConfig === "usuarios" ? "bg-slate-900 text-white shadow" : "text-slate-500 hover:text-slate-700"}`}
+            >
+              <Users size={16} /> Usuários
+            </button>
+          )}
         </div>
       )}
 
       {abaConfig === "usuarios" && canSeeUsuarios ? (
         <UsuariosSection isAdmin={isAdmin} userId={userId} userEmail={userEmail} />
+      ) : abaConfig === "integracoes" && isAdmin ? (
+        <div className="card-premium">
+          <ConsumoVercelCard />
+        </div>
       ) : (
       <>
       <div className="card-premium space-y-8">
@@ -33933,7 +33931,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         // (interface completa; a conexão com os grupos entra por último).
         return (
           <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm font-bold text-slate-400">Carregando Monitoramento…</div>}>
-            <MonitoramentoApp empreendimentosAoVivo={developments} />
+            <MonitoramentoApp empreendimentosAoVivo={developments} isAdmin={isAdmin} />
           </React.Suspense>
         );
       case "clientes":
