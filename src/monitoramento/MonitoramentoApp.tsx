@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PainelMonitoramento } from "./PainelMonitoramento";
 import {
   LayoutDashboard,
   Map as MapIcon,
@@ -1195,7 +1196,15 @@ export function MonitoramentoApp({
   // WhatsApp. Os dados e as configs gravadas NÃO foram apagados;
   // a máquina (pipeline, alertas, mapa, relatórios) segue neste
   // arquivo, dormente, sem renderizar.
-  return (
+  //
+  // ── RODADA COMPLETA (23/12/2026) ──
+  // O Rafael aprovou o PAINEL COMPLETO (prévia v3 dele): quem
+  // renderiza agora é o PainelMonitoramento (empreendimentos →
+  // grupos → mini-resumo, classificação, duplicidades, reservas,
+  // vendidos/liberados, alerta do corretor, ativação dos grupos e
+  // fila de PDFs). A tela enxuta abaixo fica DORMENTE nesta
+  // constante — nada foi apagado, como nas rodadas anteriores.
+  const telaEnxutaDormente = (
     <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
       {/* Cabeçalho + atalho pro WhatsApp */}
       <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -1269,6 +1278,17 @@ export function MonitoramentoApp({
           Contagem calculada das bolinhas oficiais de cada mapa.
         </p>
       </div>
+    </div>
+  );
+  void telaEnxutaDormente;
+
+  return (
+    <div className="p-4 sm:p-6 max-w-5xl mx-auto">
+      <PainelMonitoramento
+        empreendimentosAoVivo={empreendimentosAoVivo || []}
+        isAdmin={!!isAdmin}
+        onAbrirWhatsapp={onAbrirWhatsapp}
+      />
     </div>
   );
 }

@@ -38,13 +38,18 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  Download,
+  Eye,
   FileText,
   History,
   Image as ImageIcon,
+  Loader2,
   Lock,
   LogOut,
   Mic,
+  Pause,
   Pencil,
+  Play,
   QrCode,
   RefreshCw,
   Reply,
@@ -59,6 +64,18 @@ import {
 import { createPortal } from "react-dom";
 import { ConexaoWhatsappLive } from "../monitoramento/ConexaoWhatsapp";
 import { authFetch } from "../lib/authFetch";
+import {
+  expandirLista,
+  expandirSelecao,
+  mesclarItens,
+  rotuloPrevia,
+  type ItemEtiqueta,
+} from "./etiqueta";
+import {
+  carregarMapaLotes,
+  carregarNomesEmpreendimentos,
+  type MapaLotesEmpreendimento,
+} from "./lotesCadastro";
 
 // FRENTE 3 (rodada recibo 22/12/2026): "é celular" pela MESMA
 // fronteira das classes max-md/md do Tailwind (768px) — o
@@ -133,6 +150,10 @@ interface MensagemItem {
   citadaId?: string;
   citada?: { id: string; autor?: string; texto: string };
   editada?: boolean;
+  /** Transcrição do áudio já gravada no servidor (Frente 4). */
+  transcricao?: string;
+  /** Nome do arquivo de um documento (Frente 4). */
+  nomeArquivo?: string;
 }
 interface ConversaResp {
   ok: boolean;
@@ -314,23 +335,578 @@ function Avatar({
   );
 }
 
+// ── MÍDIA DAS CONVERSAS (Frente 4, rodada Monitoramento completo
+// 23/12/2026 — mecanismo copiado do CRM Rafa Arts, no desenho do
+// WhatsApp): imagem APARECE na bolha, áudio TOCA no player e é
+// TRANSCRITO (Groq, texto junto da bolha), documento ABRE DENTRO
+// do sistema (PDF com prévia da 1ª página e visualizador embutido;
+// baixar continua possível, mas não é obrigatório).
+// Os bytes vêm da API do Rumo (/api/whatsapp/midia) com um token
+// curto pedido por mensagem (POST /api/whatsapp/midia-token, com
+// as travas da conversa no servidor) — as tags de mídia não
+// mandam o login, por isso o token na URL.
+export interface MidiaAberta {
+  url: string;
+  nome: string;
+  tipo: "imagem" | "video" | "audio" | "documento" | "pdf";
+}
+
+const cacheUrlMidia = new Map<string, Promise<string>>();
+
+function pedirUrlMidia(jid: string, mensagemId: string): Promise<string> {
+  const chave = `${jid}:${mensagemId}`;
+  if (!cacheUrlMidia.has(chave)) {
+    cacheUrlMidia.set(
+      chave,
+      (async () => {
+        const r = await authFetch("/api/whatsapp/midia-token", {
+          method: "POST",
+          body: JSON.stringify({ jid, mensagemId }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j?.url) {
+          throw new Error(j?.error || `HTTP ${r.status}`);
+        }
+        return String(j.url);
+      })().catch((e) => {
+        cacheUrlMidia.delete(chave);
+        throw e;
+      })
+    );
+  }
+  return cacheUrlMidia.get(chave)!;
+}
+
+function useMidiaUrl(jid: string | null, mensagemId: string | null) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [erro, setErro] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    setUrl(null);
+    setErro(false);
+    if (!jid || !mensagemId) return;
+    pedirUrlMidia(jid, mensagemId)
+      .then((u) => {
+        if (vivo) setUrl(u);
+      })
+      .catch(() => {
+        if (vivo) setErro(true);
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [jid, mensagemId]);
+  return { url, erro };
+}
+
+// Prévia da 1ª página do PDF dentro da bolha (receita do CRM:
+// pdfjs sob demanda, só quando a bolha aparece na tela, com cache
+// — não baixa o arquivo inteiro de novo a cada rolagem).
+const cachePreviaPdf = new Map<string, string>();
+
+function PreviaPdf({
+  url,
+  nome,
+  onAbrir,
+}: {
+  url: string;
+  nome: string;
+  onAbrir: () => void;
+}) {
+  const caixaRef = useRef<HTMLDivElement | null>(null);
+  const [img, setImg] = useState<string | null>(
+    () => cachePreviaPdf.get(url) || null
+  );
+  const [falhou, setFalhou] = useState(false);
+  useEffect(() => {
+    if (img || falhou) return;
+    const el = caixaRef.current;
+    if (!el) return;
+    let cancelado = false;
+    const gerar = async () => {
+      try {
+        const pdfjs: any = await import("pdfjs-dist");
+        if (!pdfjs.GlobalWorkerOptions.workerSrc) {
+          pdfjs.GlobalWorkerOptions.workerSrc = (
+            await import("pdfjs-dist/build/pdf.worker.min.js?url")
+          ).default;
+        }
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const dados = new Uint8Array(await resp.arrayBuffer());
+        const doc = await pdfjs.getDocument({ data: dados }).promise;
+        const pagina = await doc.getPage(1);
+        const base = pagina.getViewport({ scale: 1 });
+        const escala = (320 / base.width) * Math.min(window.devicePixelRatio || 1, 2);
+        const vp = pagina.getViewport({ scale: escala });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.floor(vp.width);
+        canvas.height = Math.floor(vp.height);
+        await pagina.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+        const imgGerada = canvas.toDataURL("image/jpeg", 0.82);
+        try {
+          doc.destroy();
+        } catch {
+          /* sem problema */
+        }
+        if (cachePreviaPdf.size > 40) {
+          cachePreviaPdf.delete(cachePreviaPdf.keys().next().value as string);
+        }
+        cachePreviaPdf.set(url, imgGerada);
+        if (!cancelado) setImg(imgGerada);
+      } catch {
+        if (!cancelado) setFalhou(true);
+      }
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      void gerar();
+      return () => {
+        cancelado = true;
+      };
+    }
+    const obs = new IntersectionObserver(
+      ([e]) => {
+        if (e.isIntersecting) {
+          obs.disconnect();
+          void gerar();
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    obs.observe(el);
+    return () => {
+      cancelado = true;
+      obs.disconnect();
+    };
+  }, [url, img, falhou]);
+  return (
+    <button
+      type="button"
+      onClick={onAbrir}
+      className="block text-left w-[240px] max-w-full"
+      title="Toque para ver o PDF"
+    >
+      <div
+        ref={caixaRef}
+        className="relative overflow-hidden rounded-lg bg-[#f0f2f5] border border-black/5 min-h-[110px] max-h-56 flex items-start justify-center"
+      >
+        {img ? (
+          <img src={img} alt={nome} className="w-full h-auto" decoding="async" />
+        ) : (
+          <div className="h-[130px] w-full flex flex-col items-center justify-center gap-1.5 text-[#8696a0]">
+            {falhou ? <FileText size={28} /> : <Loader2 size={20} className="animate-spin" />}
+            <span className="text-[10.5px] font-medium">
+              {falhou ? "Sem prévia" : "Carregando prévia…"}
+            </span>
+          </div>
+        )}
+      </div>
+      <div className="flex items-center gap-1.5 pt-1 px-0.5">
+        <FileText size={14} style={{ color: "#ea0038" }} className="shrink-0" />
+        <span className="flex-1 min-w-0 text-[12.5px] font-medium truncate">
+          {nome}
+        </span>
+        <span
+          className="text-[10px] font-semibold uppercase shrink-0"
+          style={{ color: "#00a884" }}
+        >
+          Ver PDF
+        </span>
+      </div>
+    </button>
+  );
+}
+
+// Visualizador de arquivo DENTRO do sistema (o PDF abre aqui, sem
+// precisar baixar — o botão de baixar fica no cabeçalho dele).
+function VisualizadorMidia({
+  dados,
+  onFechar,
+}: {
+  dados: MidiaAberta;
+  onFechar: () => void;
+}) {
+  const baixarUrl = `${dados.url}${dados.url.includes("?") ? "&" : "?"}baixar=1`;
+  return (
+    <div className="fixed inset-0 z-[90] flex flex-col" style={{ backgroundColor: "rgba(11,20,26,0.94)" }}>
+      <div
+        className="flex items-center gap-2 px-3 py-2.5 shrink-0"
+        style={{ backgroundColor: "#1f2c34", color: "#e9edef" }}
+      >
+        <FileText size={18} className="shrink-0" />
+        <span className="flex-1 min-w-0 text-[14px] font-medium truncate">
+          {dados.nome}
+        </span>
+        <a
+          href={baixarUrl}
+          download={dados.nome}
+          className="rounded-full p-2 hover:bg-white/10 shrink-0"
+          title="Baixar o arquivo"
+          aria-label="Baixar o arquivo"
+        >
+          <Download size={19} />
+        </a>
+        <button
+          type="button"
+          onClick={onFechar}
+          className="rounded-full p-2 hover:bg-white/10 shrink-0"
+          aria-label="Fechar"
+        >
+          <X size={20} />
+        </button>
+      </div>
+      <div className="flex-1 min-h-0 flex items-center justify-center p-2 sm:p-4">
+        {dados.tipo === "pdf" ? (
+          <iframe
+            src={dados.url}
+            title={dados.nome}
+            className="w-full h-full rounded bg-white"
+          />
+        ) : dados.tipo === "imagem" ? (
+          <img
+            src={dados.url}
+            alt={dados.nome}
+            className="max-w-full max-h-full object-contain rounded"
+          />
+        ) : dados.tipo === "video" ? (
+          <video src={dados.url} controls autoPlay className="max-w-full max-h-full rounded bg-black" />
+        ) : dados.tipo === "audio" ? (
+          <audio src={dados.url} controls autoPlay className="w-full max-w-md" />
+        ) : (
+          <div className="text-center" style={{ color: "#e9edef" }}>
+            <FileText size={44} className="mx-auto mb-3 opacity-70" />
+            <p className="text-[14px] mb-4">
+              Este arquivo não tem visualização dentro do sistema.
+            </p>
+            <a
+              href={baixarUrl}
+              download={dados.nome}
+              className="inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-white text-[14px] font-semibold"
+              style={{ backgroundColor: "#00a884" }}
+            >
+              <Download size={17} /> Baixar o arquivo
+            </a>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function fmtTempoAudio(seg: number): string {
+  if (!Number.isFinite(seg) || seg < 0) return "0:00";
+  const m = Math.floor(seg / 60);
+  const s = Math.floor(seg % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+// Player de áudio da bolha + transcrição junto (igual ao CRM: o
+// texto aparece embaixo do player; sem transcrição, o botão pede
+// pro servidor transcrever e gravar junto da mensagem).
+function BolhaAudio({
+  jid,
+  msg,
+  minha,
+  onPedirTranscricao,
+}: {
+  jid: string;
+  msg: MensagemItem;
+  minha: boolean;
+  onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
+}) {
+  const { url, erro } = useMidiaUrl(jid, msg.id);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [tocando, setTocando] = useState(false);
+  const [atual, setAtual] = useState(0);
+  const [duracao, setDuracao] = useState(0);
+  const [transcricaoLocal, setTranscricaoLocal] = useState<string | null>(null);
+  const [transcrevendo, setTranscrevendo] = useState(false);
+  const [erroTranscricao, setErroTranscricao] = useState("");
+  const transcricao = transcricaoLocal ?? msg.transcricao ?? "";
+  const progresso = duracao > 0 ? Math.min(100, (atual / duracao) * 100) : 0;
+
+  const alternar = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (tocando) el.pause();
+    else void el.play().catch(() => {});
+  };
+
+  const pedirTranscricao = async () => {
+    if (!onPedirTranscricao || transcrevendo) return;
+    setTranscrevendo(true);
+    setErroTranscricao("");
+    try {
+      const texto = await onPedirTranscricao(msg);
+      setTranscricaoLocal(texto);
+    } catch (e: any) {
+      setErroTranscricao(e?.message || "Não consegui transcrever agora.");
+    } finally {
+      setTranscrevendo(false);
+    }
+  };
+
+  return (
+    <div className="min-w-[210px] max-w-[280px] pb-1">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={alternar}
+          disabled={!url}
+          className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-white disabled:opacity-50"
+          style={{ backgroundColor: minha ? "#00a884" : "#8696a0" }}
+          aria-label={tocando ? "Pausar áudio" : "Ouvir áudio"}
+        >
+          {!url && !erro ? (
+            <Loader2 size={18} className="animate-spin" />
+          ) : tocando ? (
+            <Pause size={18} />
+          ) : (
+            <Play size={18} className="ml-0.5" />
+          )}
+        </button>
+        <div className="flex-1 min-w-0">
+          <div
+            className="h-1.5 rounded-full overflow-hidden"
+            style={{ backgroundColor: "rgba(0,0,0,0.14)" }}
+            onClick={(e) => {
+              const el = audioRef.current;
+              if (!el || !duracao) return;
+              const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+              const fracao = (e.clientX - rect.left) / rect.width;
+              el.currentTime = Math.max(0, Math.min(duracao, fracao * duracao));
+            }}
+          >
+            <div
+              className="h-full rounded-full"
+              style={{
+                width: `${progresso}%`,
+                backgroundColor: minha ? "#00a884" : "#53bdeb",
+              }}
+            />
+          </div>
+          <div className="text-[11px] mt-0.5" style={{ color: "#667781" }}>
+            {erro
+              ? "Áudio indisponível"
+              : `${fmtTempoAudio(atual)} / ${fmtTempoAudio(duracao)}`}
+          </div>
+        </div>
+        <Mic size={17} style={{ color: "#8696a0" }} className="shrink-0" />
+      </div>
+      {url && (
+        <audio
+          ref={audioRef}
+          src={url}
+          preload="metadata"
+          onPlay={() => setTocando(true)}
+          onPause={() => setTocando(false)}
+          onEnded={() => {
+            setTocando(false);
+            setAtual(0);
+          }}
+          onTimeUpdate={(e) => setAtual(e.currentTarget.currentTime || 0)}
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d)) setDuracao(d);
+          }}
+          onDurationChange={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d)) setDuracao(d);
+          }}
+        />
+      )}
+      {/* transcrição junto da bolha */}
+      {transcricao ? (
+        <div
+          className="mt-1.5 rounded-md px-2 py-1.5 text-[12.8px] leading-snug"
+          style={{ backgroundColor: "rgba(0,0,0,0.05)", color: "#3b4a54" }}
+        >
+          <span
+            className="block text-[10px] font-bold uppercase tracking-wide mb-0.5"
+            style={{ color: "#00a884" }}
+          >
+            Transcrição
+          </span>
+          {transcricao}
+        </div>
+      ) : erro ? null : (
+        <div className="mt-1">
+          {transcrevendo ? (
+            <span className="inline-flex items-center gap-1.5 text-[12px]" style={{ color: "#667781" }}>
+              <Loader2 size={12} className="animate-spin" /> Transcrevendo…
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void pedirTranscricao()}
+              className="text-[12px] font-semibold"
+              style={{ color: "#00a884" }}
+            >
+              Transcrever áudio
+            </button>
+          )}
+          {erroTranscricao && (
+            <span className="block text-[11.5px] mt-0.5" style={{ color: "#b3261e" }}>
+              {erroTranscricao}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// O miolo de mídia da bolha: imagem/vídeo/documento/áudio de
+// verdade (antes era só o selo com o nome do tipo).
+function ConteudoMidia({
+  jid,
+  msg,
+  minha,
+  onAbrirMidia,
+  onPedirTranscricao,
+}: {
+  jid: string | null;
+  msg: MensagemItem;
+  minha: boolean;
+  onAbrirMidia?: (dados: MidiaAberta) => void;
+  onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
+}) {
+  const ehPdf =
+    msg.tipoMidia === "documento" && /\.pdf$/i.test(msg.nomeArquivo || "");
+  const precisaUrl =
+    msg.tipoMidia === "imagem" ||
+    msg.tipoMidia === "video" ||
+    msg.tipoMidia === "documento";
+  const { url, erro } = useMidiaUrl(
+    precisaUrl ? jid : null,
+    precisaUrl ? msg.id : null
+  );
+
+  if (msg.tipoMidia === "audio") {
+    return jid ? (
+      <BolhaAudio jid={jid} msg={msg} minha={minha} onPedirTranscricao={onPedirTranscricao} />
+    ) : null;
+  }
+  if (erro) {
+    return (
+      <div className="flex items-center gap-1.5 text-[13px] font-medium pb-0.5" style={{ color: "#8696a0" }}>
+        <IconeMidia tipo={msg.tipoMidia} />
+        {ROTULO_MIDIA[msg.tipoMidia] || "Mídia"} indisponível
+      </div>
+    );
+  }
+  if (msg.tipoMidia === "imagem") {
+    return (
+      <div className="pb-1">
+        {url ? (
+          <img
+            src={url}
+            alt={msg.texto || "Foto"}
+            className="rounded-lg max-w-full w-[260px] max-h-64 object-cover cursor-pointer"
+            loading="lazy"
+            onClick={() =>
+              onAbrirMidia?.({ url, nome: msg.nomeArquivo || "Foto", tipo: "imagem" })
+            }
+          />
+        ) : (
+          <div className="w-[240px] h-[150px] rounded-lg bg-[#f0f2f5] flex items-center justify-center text-[#8696a0]">
+            <Loader2 size={20} className="animate-spin" />
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (msg.tipoMidia === "video") {
+    return (
+      <div className="pb-1">
+        {url ? (
+          <video
+            src={url}
+            controls
+            preload="metadata"
+            className="rounded-lg max-w-full w-[260px] max-h-64 bg-black"
+          />
+        ) : (
+          <div className="w-[240px] h-[150px] rounded-lg bg-[#f0f2f5] flex items-center justify-center text-[#8696a0]">
+            <Loader2 size={20} className="animate-spin" />
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (msg.tipoMidia === "documento") {
+    const nome = msg.nomeArquivo || "Documento";
+    if (ehPdf && url) {
+      return (
+        <PreviaPdf
+          url={url}
+          nome={nome}
+          onAbrir={() => onAbrirMidia?.({ url, nome, tipo: "pdf" })}
+        />
+      );
+    }
+    return (
+      <button
+        type="button"
+        disabled={!url}
+        onClick={() =>
+          url &&
+          onAbrirMidia?.({
+            url,
+            nome,
+            tipo: ehPdf ? "pdf" : "documento",
+          })
+        }
+        className="flex items-center gap-2.5 min-w-[200px] max-w-[260px] text-left pb-0.5 disabled:opacity-60"
+      >
+        <span
+          className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+          style={{ backgroundColor: "rgba(0,0,0,0.06)", color: "#ea0038" }}
+        >
+          <FileText size={17} />
+        </span>
+        <span className="flex-1 min-w-0">
+          <span className="block text-[13.5px] font-medium truncate">{nome}</span>
+          <span
+            className="flex items-center gap-1 text-[10.5px] font-semibold uppercase"
+            style={{ color: "#00a884" }}
+          >
+            <Eye size={11} /> {url ? "Ver arquivo" : "Carregando…"}
+          </span>
+        </span>
+      </button>
+    );
+  }
+  return null;
+}
+
 // ── Bolha de mensagem ──────────────────────────────────────────
 function Bolha({
   msg,
   ehGrupo,
+  jid,
   citadaResolvida,
   primeiraDoBloco,
+  destaque,
   onMenu,
   menuAberto,
   onAcao,
+  onAbrirMidia,
+  onPedirTranscricao,
 }: {
   msg: MensagemItem;
   ehGrupo: boolean;
+  /** JID da conversa aberta (pra mídia buscar os bytes pela API). */
+  jid?: string | null;
   citadaResolvida?: { autor?: string; texto: string } | null;
   primeiraDoBloco: boolean;
+  /** Deep link do painel do Monitoramento: a mensagem alvo pisca. */
+  destaque?: boolean;
   onMenu: (id: string | null) => void;
   menuAberto: boolean;
   onAcao: (acao: "responder" | "editar" | "apagar", msg: MensagemItem) => void;
+  onAbrirMidia?: (dados: MidiaAberta) => void;
+  onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
 }) {
   const minha = msg.deMim;
   const apagada = msg.tipoMidia === "apagada";
@@ -338,8 +914,15 @@ function Bolha({
   const citada = msg.citada
     ? { autor: msg.citada.autor, texto: msg.citada.texto }
     : citadaResolvida || null;
+  const ehMidiaVisivel =
+    !apagada &&
+    (msg.tipoMidia === "imagem" ||
+      msg.tipoMidia === "video" ||
+      msg.tipoMidia === "audio" ||
+      msg.tipoMidia === "documento");
   return (
     <div
+      data-mid={msg.id}
       className={`flex w-full ${minha ? "justify-end" : "justify-start"} ${
         primeiraDoBloco ? "mt-3" : "mt-0.5"
       }`}
@@ -364,7 +947,10 @@ function Bolha({
           style={{
             backgroundColor: minha ? "#d9fdd3" : "#ffffff",
             color: "#111b21",
-            boxShadow: "0 1px 1px rgba(11,20,26,0.13)",
+            boxShadow: destaque
+              ? "0 0 0 3px #00a884, 0 1px 1px rgba(11,20,26,0.13)"
+              : "0 1px 1px rgba(11,20,26,0.13)",
+            transition: "box-shadow 0.3s",
           }}
         >
           {ehGrupo && !minha && msg.autor && (
@@ -415,14 +1001,25 @@ function Bolha({
             </div>
           ) : (
             <>
-              {msg.tipoMidia !== "texto" && ROTULO_MIDIA[msg.tipoMidia] && (
-                <div
-                  className="flex items-center gap-1.5 text-[13px] font-medium pb-0.5"
-                  style={{ color: "#54656f", paddingRight: msg.texto ? 0 : 52 }}
-                >
-                  <IconeMidia tipo={msg.tipoMidia} />
-                  {ROTULO_MIDIA[msg.tipoMidia]}
-                </div>
+              {ehMidiaVisivel ? (
+                <ConteudoMidia
+                  jid={jid ?? null}
+                  msg={msg}
+                  minha={minha}
+                  onAbrirMidia={onAbrirMidia}
+                  onPedirTranscricao={onPedirTranscricao}
+                />
+              ) : (
+                msg.tipoMidia !== "texto" &&
+                ROTULO_MIDIA[msg.tipoMidia] && (
+                  <div
+                    className="flex items-center gap-1.5 text-[13px] font-medium pb-0.5"
+                    style={{ color: "#54656f", paddingRight: msg.texto ? 0 : 52 }}
+                  >
+                    <IconeMidia tipo={msg.tipoMidia} />
+                    {ROTULO_MIDIA[msg.tipoMidia]}
+                  </div>
+                )
               )}
               {msg.texto && (
                 <div className="text-[14.2px] leading-[19px] whitespace-pre-wrap break-words pr-1">
@@ -722,12 +1319,27 @@ export default function WhatsappApp() {
   const [citando, setCitando] = useState<MensagemItem | null>(null);
   const [editando, setEditando] = useState<MensagemItem | null>(null);
   const [loteAberto, setLoteAberto] = useState(false);
-  const [loteQuadra, setLoteQuadra] = useState("");
-  const [loteNumero, setLoteNumero] = useState("");
-  const [loteSel, setLoteSel] = useState<{ quadra: string; lote: string } | null>(
+  // ETIQUETA NOVA (rodada Monitoramento completo, 23/12/2026):
+  // seleção de VÁRIOS lotes — seletor visual por quadra (vendido
+  // aparece vendido e não seleciona) + digitação com gramática
+  // (vírgula = lista, tracinho = sequência), produto cruzado
+  // quadras × lotes e PRÉVIA obrigatória antes de enviar.
+  const [etqItens, setEtqItens] = useState<ItemEtiqueta[]>([]);
+  const [etqEmpreendimento, setEtqEmpreendimento] = useState("");
+  const [etqNomes, setEtqNomes] = useState<string[]>([]);
+  const [etqMapa, setEtqMapa] = useState<MapaLotesEmpreendimento | null>(null);
+  const [etqCarregandoMapa, setEtqCarregandoMapa] = useState(false);
+  const [etqQuadraSel, setEtqQuadraSel] = useState("");
+  const [etqQuadraTxt, setEtqQuadraTxt] = useState("");
+  const [etqLoteTxt, setEtqLoteTxt] = useState("");
+  const [avisoLote, setAvisoLote] = useState<any | null>(null);
+  // Mídia aberta no visualizador embutido (Frente 4).
+  const [midiaAberta, setMidiaAberta] = useState<MidiaAberta | null>(null);
+  // Deep link do painel do Monitoramento ("Abrir no grupo").
+  const [destaqueMsgId, setDestaqueMsgId] = useState<string | null>(null);
+  const abrirPendenteRef = useRef<{ jid: string; mensagemId?: string } | null>(
     null
   );
-  const [avisoLote, setAvisoLote] = useState<any | null>(null);
   const [confirmarApagar, setConfirmarApagar] = useState<MensagemItem | null>(
     null
   );
@@ -933,19 +1545,203 @@ export default function WhatsappApp() {
     [carregarConversa, carregarLista]
   );
 
+  const limparEtiqueta = useCallback(() => {
+    setEtqItens([]);
+    setEtqEmpreendimento("");
+    setEtqMapa(null);
+    setEtqQuadraSel("");
+    setEtqQuadraTxt("");
+    setEtqLoteTxt("");
+  }, []);
+
   const abrirConversa = (jid: string) => {
     setSelJid(jid);
     setConversa(null);
     setTexto("");
     setCitando(null);
     setEditando(null);
-    setLoteSel(null);
+    limparEtiqueta();
     setLoteAberto(false);
     setErroEnvio("");
     setMenuMsgId(null);
     setHistAutoAviso("");
+    setDestaqueMsgId(null);
     void carregarConversa(jid);
     void puxarHistoricoAuto(jid);
+  };
+
+  // ── Transcrição de áudio (Frente 4) ─────────────────────────
+  // Pede pro servidor transcrever (Groq) e gravar junto da
+  // mensagem; a bolha atualiza na hora e a próxima abertura já
+  // recebe o texto pronto na lista de mensagens.
+  const pedirTranscricao = useCallback(
+    async (msg: MensagemItem): Promise<string> => {
+      const jid = selJidRef.current;
+      if (!jid) throw new Error("Conversa fechada.");
+      const r = await authFetch("/api/whatsapp/transcrever", {
+        method: "POST",
+        body: JSON.stringify({ jid, mensagemId: msg.id }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.texto) {
+        throw new Error(j?.error || `HTTP ${r.status}`);
+      }
+      const textoTr = String(j.texto);
+      setConversa((atual) =>
+        atual && atual.jid === jid
+          ? {
+              ...atual,
+              mensagens: (atual.mensagens || []).map((m) =>
+                m.id === msg.id ? { ...m, transcricao: textoTr } : m
+              ),
+            }
+          : atual
+      );
+      return textoTr;
+    },
+    []
+  );
+
+  // Varredura silenciosa (igual ao CRM): ao abrir a conversa, os
+  // últimos áudios RECEBIDOS sem transcrição são transcritos em
+  // segundo plano — no máximo 3 por abertura, sem travar a tela.
+  const transcricoesTentadasRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!conversa || conversa.jid !== selJid) return;
+    const pendentes = (conversa.mensagens || [])
+      .filter(
+        (m) =>
+          m.tipoMidia === "audio" &&
+          !m.deMim &&
+          !m.transcricao &&
+          !transcricoesTentadasRef.current.has(`${conversa.jid}:${m.id}`)
+      )
+      .slice(-3);
+    if (pendentes.length === 0) return;
+    let cancelado = false;
+    void (async () => {
+      for (const m of pendentes) {
+        if (cancelado) return;
+        transcricoesTentadasRef.current.add(`${conversa.jid}:${m.id}`);
+        try {
+          await pedirTranscricao(m);
+        } catch {
+          /* silencioso: o botão "Transcrever áudio" continua lá */
+        }
+      }
+    })();
+    return () => {
+      cancelado = true;
+    };
+  }, [conversa, selJid, pedirTranscricao]);
+
+  // ── Deep link do painel do Monitoramento ────────────────────
+  // O painel grava { jid, mensagemId } em sessionStorage
+  // ("rumo_wa_abrir") e troca pra esta aba; aqui a conversa abre
+  // sozinha e a mensagem alvo fica destacada.
+  useEffect(() => {
+    try {
+      const bruto = sessionStorage.getItem("rumo_wa_abrir");
+      if (bruto) {
+        sessionStorage.removeItem("rumo_wa_abrir");
+        const dados = JSON.parse(bruto);
+        if (dados?.jid) {
+          abrirPendenteRef.current = {
+            jid: String(dados.jid),
+            ...(dados.mensagemId
+              ? { mensagemId: String(dados.mensagemId) }
+              : {}),
+          };
+        }
+      }
+    } catch {
+      /* sem deep link */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const pendente = abrirPendenteRef.current;
+    if (!pendente || !lista) return;
+    const existe = lista.grupos.some((g) => g.jid === pendente.jid);
+    if (!existe) return;
+    abrirPendenteRef.current = null;
+    abrirConversa(pendente.jid);
+    if (pendente.mensagemId) {
+      // abrirConversa limpa o destaque; o alvo entra logo depois.
+      setTimeout(() => setDestaqueMsgId(pendente.mensagemId!), 60);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lista]);
+
+  useEffect(() => {
+    if (!destaqueMsgId || !conversa) return;
+    const t = setTimeout(() => {
+      const el = document.querySelector(
+        `[data-mid="${CSS.escape(destaqueMsgId)}"]`
+      );
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 350);
+    const limpa = setTimeout(() => setDestaqueMsgId(null), 6000);
+    return () => {
+      clearTimeout(t);
+      clearTimeout(limpa);
+    };
+  }, [destaqueMsgId, conversa]);
+
+  // ── Etiqueta nova: empreendimento padrão + mapa de lotes ────
+  useEffect(() => {
+    if (!loteAberto) return;
+    const vinculo = conversa?.vinculo || "";
+    if (vinculo && vinculo !== "__MULTI__") {
+      setEtqEmpreendimento((atual) => atual || vinculo);
+    }
+    if (etqNomes.length === 0) {
+      carregarNomesEmpreendimentos()
+        .then((nomes) => setEtqNomes(nomes))
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loteAberto]);
+
+  useEffect(() => {
+    if (!loteAberto || !etqEmpreendimento) {
+      setEtqMapa(null);
+      return;
+    }
+    let vivo = true;
+    setEtqCarregandoMapa(true);
+    carregarMapaLotes(etqEmpreendimento)
+      .then((mapa) => {
+        if (!vivo) return;
+        setEtqMapa(mapa);
+        setEtqQuadraSel((atual) =>
+          atual && mapa?.porQuadra[atual] ? atual : mapa?.quadras[0] || ""
+        );
+      })
+      .finally(() => {
+        if (vivo) setEtqCarregandoMapa(false);
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [loteAberto, etqEmpreendimento]);
+
+  const alternarLoteEtiqueta = (quadra: string, lote: string) => {
+    setEtqItens((atual) => {
+      const existe = atual.some((i) => i.quadra === quadra && i.lote === lote);
+      return existe
+        ? atual.filter((i) => !(i.quadra === quadra && i.lote === lote))
+        : [...atual, { quadra, lote }];
+    });
+  };
+
+  const adicionarEtiquetaDigitada = () => {
+    const quadras = expandirLista(etqQuadraTxt);
+    const lotes = expandirLista(etqLoteTxt);
+    if (quadras.length === 0 || lotes.length === 0) return;
+    setEtqItens((atual) => mesclarItens(atual, expandirSelecao(quadras, lotes)));
+    setEtqLoteTxt("");
   };
 
   const conversasOrdenadas = useMemo(() => {
@@ -983,13 +1779,23 @@ export default function WhatsappApp() {
           jid: selJid,
           texto: txt,
           ...(citando ? { citadaId: citando.id } : {}),
-          ...(loteSel ? { lote: loteSel } : {}),
+          ...(etqItens.length
+            ? { lotes: etqItens, empreendimento: etqEmpreendimento }
+            : {}),
           confirmadoVendido,
         }),
       });
       const j = await r.json().catch(() => ({}));
       if (r.status === 409 && j?.error === "lote_ja_vendido") {
-        setAvisoLote(j.lote || {});
+        setAvisoLote({
+          empreendimento: etqEmpreendimento,
+          lotesVendidos:
+            Array.isArray(j.lotesVendidos) && j.lotesVendidos.length
+              ? j.lotesVendidos
+              : j.lote
+                ? [j.lote]
+                : [],
+        });
         return;
       }
       if (!r.ok) {
@@ -997,7 +1803,7 @@ export default function WhatsappApp() {
       }
       setTexto("");
       setCitando(null);
-      setLoteSel(null);
+      limparEtiqueta();
       setLoteAberto(false);
       setAvisoLote(null);
       await carregarConversa(selJid);
@@ -1407,6 +2213,10 @@ export default function WhatsappApp() {
                         <Bolha
                           msg={m}
                           ehGrupo={conversa.tipo === "grupo"}
+                          jid={selJid}
+                          destaque={m.id === destaqueMsgId}
+                          onAbrirMidia={setMidiaAberta}
+                          onPedirTranscricao={pedirTranscricao}
                           primeiraDoBloco={primeiraDoBloco}
                           citadaResolvida={
                             citadaRes
@@ -1503,72 +2313,232 @@ export default function WhatsappApp() {
                   </div>
                 )}
 
-                {/* linha do lote (trava do lote vendido) */}
+                {/* ETIQUETA NOVA (rodada Monitoramento completo):
+                    seletor visual de lotes + digitação com
+                    gramática + prévia obrigatória */}
                 {loteAberto && podeEnviar && (
                   <div
-                    className="mx-2 sm:mx-3 mt-1 rounded-t-lg px-3 py-2 flex items-center gap-2 flex-wrap shrink-0"
+                    className="mx-2 sm:mx-3 mt-1 rounded-t-lg px-3 py-2.5 shrink-0 max-h-[46vh] overflow-y-auto"
                     style={{ backgroundColor: "#f0f2f5" }}
                   >
-                    <Tag size={15} style={{ color: "#075e54" }} />
-                    <span className="text-[12.8px] text-[#3b4a54]">
-                      Mensagem sobre o lote:
-                    </span>
-                    <input
-                      value={loteQuadra}
-                      onChange={(e) => setLoteQuadra(e.target.value)}
-                      placeholder="Quadra"
-                      className="w-20 rounded-md border border-[#d1d7db] px-2 py-1 text-[13px] outline-none bg-white"
-                    />
-                    <input
-                      value={loteNumero}
-                      onChange={(e) => setLoteNumero(e.target.value)}
-                      placeholder="Lote"
-                      className="w-20 rounded-md border border-[#d1d7db] px-2 py-1 text-[13px] outline-none bg-white"
-                    />
-                    <button
-                      type="button"
-                      className="rounded-full px-3 py-1 text-[12.5px] font-semibold text-white disabled:opacity-50"
-                      style={{ backgroundColor: "#00a884" }}
-                      disabled={!loteQuadra.trim() || !loteNumero.trim()}
-                      onClick={() => {
-                        setLoteSel({
-                          quadra: loteQuadra.trim(),
-                          lote: loteNumero.trim(),
-                        });
-                        setLoteAberto(false);
-                      }}
-                    >
-                      Marcar lote
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded-full p-1 hover:bg-black/5"
-                      style={{ color: "#54656f" }}
-                      onClick={() => setLoteAberto(false)}
-                      aria-label="Fechar"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                )}
-                {loteSel && podeEnviar && (
-                  <div className="mx-2 sm:mx-3 mt-1 shrink-0">
-                    <span
-                      className="inline-flex items-center gap-1.5 rounded-full pl-2.5 pr-1.5 py-1 text-[12.5px] font-medium"
-                      style={{ backgroundColor: "#d9fdd3", color: "#075e54" }}
-                    >
-                      <Tag size={13} /> Quadra {loteSel.quadra} · Lote{" "}
-                      {loteSel.lote} — o sistema confere se já foi vendido
-                      antes de enviar
+                    <div className="flex items-center gap-2">
+                      <Tag size={15} style={{ color: "#075e54" }} />
+                      <span className="text-[12.8px] font-semibold text-[#3b4a54] flex-1">
+                        Mensagem sobre os lotes:
+                      </span>
                       <button
                         type="button"
-                        aria-label="Remover lote"
-                        onClick={() => setLoteSel(null)}
-                        className="rounded-full hover:bg-black/10 p-0.5"
+                        className="rounded-full p-1 hover:bg-black/5"
+                        style={{ color: "#54656f" }}
+                        onClick={() => setLoteAberto(false)}
+                        aria-label="Fechar"
                       >
-                        <X size={13} />
+                        <X size={16} />
                       </button>
-                    </span>
+                    </div>
+
+                    {/* empreendimento: fixo no vínculo do grupo;
+                        grupo multi (ou sem vínculo) escolhe */}
+                    {conversa?.vinculo && conversa.vinculo !== "__MULTI__" ? (
+                      <p className="text-[12.5px] text-[#54656f] mt-1.5">
+                        Empreendimento:{" "}
+                        <strong className="text-[#111b21]">
+                          {conversa.vinculo}
+                        </strong>
+                      </p>
+                    ) : (
+                      <select
+                        value={etqEmpreendimento}
+                        onChange={(e) => setEtqEmpreendimento(e.target.value)}
+                        className="mt-1.5 w-full rounded-md border border-[#d1d7db] px-2 py-1.5 text-[13px] outline-none bg-white"
+                      >
+                        <option value="">Escolha o empreendimento…</option>
+                        {etqNomes.map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {/* seletor visual: quadra → lotes em botões */}
+                    {etqEmpreendimento &&
+                      (etqCarregandoMapa ? (
+                        <p className="flex items-center gap-1.5 text-[12.5px] text-[#54656f] mt-2">
+                          <Loader2 size={13} className="animate-spin" />{" "}
+                          Carregando os lotes do cadastro…
+                        </p>
+                      ) : etqMapa ? (
+                        <div className="mt-2">
+                          <div className="flex gap-1.5 overflow-x-auto pb-1">
+                            {etqMapa.quadras.map((q) => (
+                              <button
+                                key={q}
+                                type="button"
+                                onClick={() => setEtqQuadraSel(q)}
+                                className="rounded-full px-3 py-1 text-[12.5px] font-semibold whitespace-nowrap shrink-0"
+                                style={{
+                                  backgroundColor:
+                                    etqQuadraSel === q ? "#075e54" : "#ffffff",
+                                  color:
+                                    etqQuadraSel === q ? "#ffffff" : "#3b4a54",
+                                  border: "1px solid #d1d7db",
+                                }}
+                              >
+                                Quadra {q}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 mt-1.5">
+                            {(etqMapa.porQuadra[etqQuadraSel] || []).map(
+                              (l) => {
+                                const marcado = etqItens.some(
+                                  (i) =>
+                                    i.quadra === etqQuadraSel &&
+                                    i.lote === l.lote
+                                );
+                                const vendido = l.status === "vendido";
+                                return (
+                                  <button
+                                    key={l.lote}
+                                    type="button"
+                                    disabled={vendido}
+                                    onClick={() =>
+                                      alternarLoteEtiqueta(etqQuadraSel, l.lote)
+                                    }
+                                    className="rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold min-w-[44px]"
+                                    style={{
+                                      backgroundColor: vendido
+                                        ? "#fee2e2"
+                                        : marcado
+                                          ? "#00a884"
+                                          : l.status === "reservado"
+                                            ? "#fef3c7"
+                                            : "#ffffff",
+                                      color: vendido
+                                        ? "#b3261e"
+                                        : marcado
+                                          ? "#ffffff"
+                                          : "#3b4a54",
+                                      border: `1px solid ${vendido ? "#fecaca" : "#d1d7db"}`,
+                                      textDecoration: vendido
+                                        ? "line-through"
+                                        : "none",
+                                      opacity: vendido ? 0.85 : 1,
+                                    }}
+                                    title={
+                                      vendido
+                                        ? "Lote já vendido — não dá pra marcar"
+                                        : l.status === "reservado"
+                                          ? "Lote reservado no cadastro"
+                                          : "Toque para marcar/desmarcar"
+                                    }
+                                  >
+                                    {l.lote}
+                                    {vendido && (
+                                      <span className="block text-[9px] font-bold uppercase no-underline">
+                                        vendido
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              }
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-[12.5px] text-[#54656f] mt-2">
+                          Este empreendimento não tem mapa de lotes no
+                          cadastro — use a digitação abaixo.
+                        </p>
+                      ))}
+
+                    {/* digitação com gramática */}
+                    <div className="flex items-center gap-2 flex-wrap mt-2.5">
+                      <input
+                        value={etqQuadraTxt}
+                        onChange={(e) => setEtqQuadraTxt(e.target.value)}
+                        placeholder="Quadra: 2, 3"
+                        className="w-28 rounded-md border border-[#d1d7db] px-2 py-1.5 text-[13px] outline-none bg-white"
+                      />
+                      <input
+                        value={etqLoteTxt}
+                        onChange={(e) => setEtqLoteTxt(e.target.value)}
+                        placeholder="Lotes: 1-5, 8, 12"
+                        className="w-36 rounded-md border border-[#d1d7db] px-2 py-1.5 text-[13px] outline-none bg-white"
+                      />
+                      <button
+                        type="button"
+                        className="rounded-full px-3 py-1.5 text-[12.5px] font-semibold text-white disabled:opacity-50"
+                        style={{ backgroundColor: "#00a884" }}
+                        disabled={
+                          expandirLista(etqQuadraTxt).length === 0 ||
+                          expandirLista(etqLoteTxt).length === 0
+                        }
+                        onClick={adicionarEtiquetaDigitada}
+                      >
+                        Adicionar
+                      </button>
+                      <span className="text-[11.5px] text-[#8696a0]">
+                        vírgula = lista · tracinho = sequência (vale
+                        misturar)
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {/* PRÉVIA obrigatória da etiqueta */}
+                {etqItens.length > 0 && podeEnviar && (
+                  <div
+                    className="mx-2 sm:mx-3 mt-1 rounded-lg px-3 py-2 shrink-0"
+                    style={{ backgroundColor: "#d9fdd3" }}
+                  >
+                    <div className="flex items-start gap-2">
+                      <Tag
+                        size={15}
+                        style={{ color: "#075e54" }}
+                        className="mt-0.5 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[13px] font-semibold text-[#075e54]">
+                          🏷️ {rotuloPrevia(etqItens)}
+                          {etqEmpreendimento
+                            ? ` · ${etqEmpreendimento}`
+                            : ""}
+                        </p>
+                        <p className="text-[11.5px] text-[#3b4a54]">
+                          O sistema confere TODOS no cadastro antes de
+                          enviar — se algum já estiver vendido, ele avisa
+                          quais são.
+                        </p>
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {etqItens.map((i) => (
+                            <span
+                              key={`${i.quadra}-${i.lote}`}
+                              className="inline-flex items-center gap-1 rounded-full bg-white/80 pl-2 pr-1 py-0.5 text-[11.5px] font-medium text-[#075e54]"
+                            >
+                              Q{i.quadra} · L{i.lote}
+                              <button
+                                type="button"
+                                aria-label={`Remover Q${i.quadra} L${i.lote}`}
+                                onClick={() =>
+                                  alternarLoteEtiqueta(i.quadra, i.lote)
+                                }
+                                className="rounded-full hover:bg-black/10 p-0.5"
+                              >
+                                <X size={11} />
+                              </button>
+                            </span>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setEtqItens([])}
+                            className="text-[11.5px] font-semibold text-[#b3261e] px-1.5 py-0.5"
+                          >
+                            Limpar tudo
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -1580,10 +2550,10 @@ export default function WhatsappApp() {
                   {podeEnviar && (
                     <button
                       type="button"
-                      title="Mensagem sobre um lote (confere se já vendeu)"
+                      title="Mensagem sobre lotes (confere se já vendeu)"
                       onClick={() => setLoteAberto((v) => !v)}
                       className="rounded-full p-2.5 hover:bg-black/5 shrink-0"
-                      style={{ color: loteSel ? "#00a884" : "#54656f" }}
+                      style={{ color: etqItens.length ? "#00a884" : "#54656f" }}
                     >
                       <Tag size={22} />
                     </button>
@@ -1626,7 +2596,9 @@ export default function WhatsappApp() {
               </>
             )}
 
-            {/* aviso do lote já vendido */}
+            {/* aviso de lote(s) já vendido(s) — a conferência roda
+                em TODOS os lotes da etiqueta e o aviso nomeia cada
+                um (rodada Monitoramento completo) */}
             {avisoLote && (
               <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/45 p-4">
                 <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-xl">
@@ -1634,26 +2606,30 @@ export default function WhatsappApp() {
                     className="text-[16px] font-semibold"
                     style={{ color: "#b3261e" }}
                   >
-                    Este lote já está vendido
+                    {(avisoLote.lotesVendidos || []).length > 1
+                      ? `${(avisoLote.lotesVendidos || []).length} lotes já estão vendidos`
+                      : "Este lote já está vendido"}
                   </div>
-                  <p className="text-[13.8px] text-[#3b4a54] mt-2 leading-relaxed">
-                    {avisoLote.empreendimento ? (
-                      <>
-                        {avisoLote.empreendimento} · Quadra {avisoLote.quadra} ·
-                        Lote {avisoLote.lote}
-                        <br />
-                      </>
-                    ) : null}
-                    {avisoLote.clienteNome
-                      ? `Comprado por ${avisoLote.clienteNome}`
-                      : "Consta como vendido no cadastro"}
-                    {avisoLote.dataVenda
-                      ? ` em ${new Date(
-                          avisoLote.dataVenda
-                        ).toLocaleDateString("pt-BR")}`
-                      : ""}
-                    . Enviar a mensagem mesmo assim?
-                  </p>
+                  <div className="text-[13.8px] text-[#3b4a54] mt-2 leading-relaxed space-y-1.5">
+                    {(avisoLote.lotesVendidos || []).map(
+                      (l: any, idx: number) => (
+                        <p key={idx}>
+                          <strong>
+                            {l.empreendimento || avisoLote.empreendimento} ·
+                            Quadra {l.quadra} · Lote {l.lote}
+                          </strong>
+                          <br />
+                          {l.clienteNome
+                            ? `Comprado por ${l.clienteNome}`
+                            : "Consta como vendido no cadastro"}
+                          {l.dataVenda
+                            ? ` em ${new Date(l.dataVenda).toLocaleDateString("pt-BR")}`
+                            : ""}
+                        </p>
+                      )
+                    )}
+                    <p>Enviar a mensagem mesmo assim?</p>
+                  </div>
                   <div className="flex gap-2 mt-4">
                     <button
                       type="button"
@@ -1675,6 +2651,14 @@ export default function WhatsappApp() {
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* visualizador de mídia embutido (Frente 4) */}
+            {midiaAberta && (
+              <VisualizadorMidia
+                dados={midiaAberta}
+                onFechar={() => setMidiaAberta(null)}
+              />
             )}
 
             {/* confirmar apagar */}

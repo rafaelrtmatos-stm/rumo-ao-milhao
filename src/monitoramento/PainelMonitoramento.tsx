@@ -1,0 +1,1761 @@
+// Painel COMPLETO do Monitoramento (rodada de 23/12/2026,
+// substituindo a tela enxuta). Desenho aprovado pelo Rafael na
+// prévia "index-completo-v3" (22/12): números clicáveis no topo,
+// hierarquia empreendimentos → grupos → mini-resumo só com
+// marcações, classificação por empreendimento + Geral,
+// duplicidades corretor × corretor (NUNCA nome de cliente),
+// reservas com contagem regressiva, vendidos e lotes liberados,
+// alerta do corretor, filtro de período em tudo e a vista de
+// Revisão dos grupos MULTI.
+//
+// Fontes de dados:
+//   - GET /api/monitoramento/painel → marcações reais de
+//     mon_mensagens (o que o webhook e a etiqueta gravaram) +
+//     estado persistido (duplicidades, reservas manuais,
+//     liberados, alertas, config) + seleção de grupos.
+//   - empreendimentosAoVivo (props) → mapa oficial do cadastro
+//     (mapaPontos/lotesInfo) pra confirmar venda (lote vermelho)
+//     e contar o estoque.
+// Regra dele: marcação só conta como VENDA CONFIRMADA quando o
+// mapa oficial mostrar o lote vermelho em até 4h; sem mapa novo
+// no prazo, a marcação NÃO penaliza (fica "aguardando mapa").
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  Flag,
+  MapPin,
+  MessageCircle,
+  Settings2,
+  Trophy,
+  Users,
+} from "lucide-react";
+import { authFetch } from "../lib/authFetch";
+import type { EmpreendimentoAoVivoMon } from "./dados";
+import { GruposWhatsappLive, RevisaoLive } from "./ConexaoWhatsapp";
+import { FilaPdfs } from "./FilaPdfs";
+import { lerGruposIntencao } from "./pipelineLocal";
+
+export interface MarcacaoPainel {
+  id: string;
+  grupoJid: string;
+  grupoNome: string;
+  mensagemId: string;
+  corretorNome: string;
+  corretorJid?: string;
+  texto: string;
+  dataHora: string;
+  tipo: "venda" | "marcacao";
+  chave: string;
+  quadra: string;
+  lote: string;
+  empreendimento: string;
+  confianca: string;
+  origem: string;
+}
+
+interface EstadoPainel {
+  duplicidades: Record<
+    string,
+    { status: string; por?: string; quando?: string }
+  >;
+  reservas: Array<{
+    id: string;
+    empreendimento: string;
+    quadra: string;
+    lote: string;
+    corretorNome: string;
+    criadaEm: string;
+    prazoHoras: number;
+  }>;
+  liberados: Array<{
+    id?: string;
+    empreendimento: string;
+    quadra: string;
+    lote: string;
+    motivo: string;
+    quando: string;
+    por?: string;
+  }>;
+  alertaCorretor: Record<string, boolean>;
+  alertados: string[];
+  config: { prazoReservaHoras: number; avisoReservaMin: number };
+}
+
+const ESTADO_VAZIO: EstadoPainel = {
+  duplicidades: {},
+  reservas: [],
+  liberados: [],
+  alertaCorretor: {},
+  alertados: [],
+  config: { prazoReservaHoras: 24, avisoReservaMin: 60 },
+};
+
+// ── Normalização (mesma regra do motor) ───────────────────────
+function normTexto(s: string): string {
+  return (s || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+// A MESMA normalização do servidor (motor.normalizarTexto):
+// sem acento, MAIÚSCULAS, espaços colapsados. As chaves de
+// alertaCorretor no estado são conferidas pelo servidor com
+// esta regra — divergir aqui desligaria o alerta em silêncio.
+function normNomeServidor(s: string): string {
+  return (s || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function parteChave(v: string): string {
+  const t = String(v ?? "").trim();
+  if (/^\d+$/.test(t)) return String(parseInt(t, 10));
+  return t.toUpperCase();
+}
+function chaveLote(quadra: string, lote: string): string {
+  return `${parteChave(quadra)}|${parteChave(lote)}`;
+}
+
+type StatusLote = "vendido" | "reservado" | "disponivel" | "sem-mapa";
+
+// Mapa de status do cadastro oficial por empreendimento
+// normalizado → chave do lote → status (+ data da venda).
+function montarMapaStatus(
+  aoVivo: EmpreendimentoAoVivoMon[]
+): Map<string, Map<string, { status: StatusLote; dataVenda?: string }>> {
+  const saida = new Map<
+    string,
+    Map<string, { status: StatusLote; dataVenda?: string }>
+  >();
+  for (const emp of aoVivo) {
+    const porChave = new Map<
+      string,
+      { status: StatusLote; dataVenda?: string }
+    >();
+    const info = (emp.lotesInfo || {}) as Record<string, any>;
+    for (const [chave, v] of Object.entries(info)) {
+      // A chave crua do cadastro é "QUADRA-LOTE" (tracinho) —
+      // mesmo formato que dados.ts e o servidor usam.
+      const corte = String(chave).indexOf("-");
+      if (corte <= 0) continue;
+      const status = String(v?.status || "").toLowerCase();
+      porChave.set(
+        chaveLote(String(chave).slice(0, corte), String(chave).slice(corte + 1)),
+        {
+        status:
+          status === "vendido"
+            ? "vendido"
+            : status === "reservado"
+              ? "reservado"
+              : "disponivel",
+        ...(v?.dataVenda ? { dataVenda: String(v.dataVenda) } : {}),
+        }
+      );
+    }
+    const pontos = Array.isArray(emp.mapaPontos)
+      ? emp.mapaPontos
+      : [];
+    for (const p of pontos as any[]) {
+      const chave = chaveLote(String(p?.quadra ?? ""), String(p?.lote ?? ""));
+      if (porChave.has(chave)) continue;
+      const status = String(p?.status || "").toLowerCase();
+      porChave.set(chave, {
+        status:
+          status === "vendido"
+            ? "vendido"
+            : status === "reservado"
+              ? "reservado"
+              : "disponivel",
+      });
+    }
+    saida.set(normTexto(emp.nome), porChave);
+  }
+  return saida;
+}
+
+// ── Período ───────────────────────────────────────────────────
+type Periodo = "hoje" | "ontem" | "semana" | "mes" | "personalizado";
+const ROTULOS_PERIODO: Array<{ id: Periodo; rotulo: string }> = [
+  { id: "hoje", rotulo: "Hoje" },
+  { id: "ontem", rotulo: "Ontem" },
+  { id: "semana", rotulo: "Semana" },
+  { id: "mes", rotulo: "Mês" },
+  { id: "personalizado", rotulo: "Personalizado" },
+];
+
+function limitesPeriodo(
+  periodo: Periodo,
+  de: string,
+  ate: string
+): { inicio: number; fim: number } {
+  const agora = new Date();
+  const inicioDia = new Date(
+    agora.getFullYear(),
+    agora.getMonth(),
+    agora.getDate()
+  ).getTime();
+  switch (periodo) {
+    case "hoje":
+      return { inicio: inicioDia, fim: Date.now() };
+    case "ontem":
+      return { inicio: inicioDia - 86400000, fim: inicioDia - 1 };
+    case "semana":
+      return { inicio: inicioDia - 6 * 86400000, fim: Date.now() };
+    case "mes":
+      return { inicio: inicioDia - 29 * 86400000, fim: Date.now() };
+    case "personalizado": {
+      const ini = de ? new Date(`${de}T00:00:00`).getTime() : 0;
+      const fim = ate
+        ? new Date(`${ate}T23:59:59`).getTime()
+        : Date.now();
+      return { inicio: ini, fim };
+    }
+  }
+}
+
+function fmtHora(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const hoje = new Date();
+  const mesmoDia =
+    d.getFullYear() === hoje.getFullYear() &&
+    d.getMonth() === hoje.getMonth() &&
+    d.getDate() === hoje.getDate();
+  const hora = d.toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return mesmoDia
+    ? hora
+    : `${d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} ${hora}`;
+}
+
+function fmtDuracao(ms: number): string {
+  const abs = Math.abs(ms);
+  const min = Math.floor(abs / 60000);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h}h${String(min % 60).padStart(2, "0")}`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+// ── Duplicidades ──────────────────────────────────────────────
+interface LadoDup {
+  corretorNome: string;
+  dataHora: string;
+  grupoNome: string;
+  grupoJid: string;
+  mensagemId: string;
+  texto: string;
+}
+interface Duplicidade {
+  id: string;
+  tipo: "dois_corretores" | "ja_vendido_no_mapa";
+  empreendimento: string;
+  quadra: string;
+  lote: string;
+  lados: LadoDup[];
+  diferencaMin?: number;
+}
+
+const ESTADOS_DUP: Array<{ id: string; rotulo: string }> = [
+  { id: "resolvido", rotulo: "Resolvido" },
+  { id: "aguardando", rotulo: "Aguardando confirmação" },
+  { id: "remanejado", rotulo: "Remanejado" },
+  { id: "cancelado", rotulo: "Cancelado — lote liberado" },
+  { id: "nao_duplicidade", rotulo: "Não é duplicidade" },
+];
+
+// ── Componente principal ──────────────────────────────────────
+export function PainelMonitoramento({
+  empreendimentosAoVivo,
+  isAdmin,
+  onAbrirWhatsapp,
+}: {
+  empreendimentosAoVivo: EmpreendimentoAoVivoMon[];
+  isAdmin: boolean;
+  onAbrirWhatsapp?: () => void;
+}) {
+  const [marcacoes, setMarcacoes] = useState<MarcacaoPainel[]>([]);
+  const [estado, setEstado] = useState<EstadoPainel>(ESTADO_VAZIO);
+  const [selecao, setSelecao] = useState<{
+    configurada: boolean;
+    vinculos: Record<string, string>;
+  }>({ configurada: false, vinculos: {} });
+  const [eu, setEu] = useState<{ nome: string; isAdmin: boolean }>({
+    nome: "",
+    isAdmin: false,
+  });
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState("");
+  const [periodo, setPeriodo] = useState<Periodo>("hoje");
+  const [periodoDe, setPeriodoDe] = useState("");
+  const [periodoAte, setPeriodoAte] = useState("");
+  const [agora, setAgora] = useState(Date.now());
+  const [grupoAberto, setGrupoAberto] = useState<string | null>(null);
+  const [corretorAberto, setCorretorAberto] = useState<string | null>(null);
+  const [abaClassif, setAbaClassif] = useState("GERAL");
+  const [novaReserva, setNovaReserva] = useState({
+    empreendimento: "",
+    quadra: "",
+    lote: "",
+    corretorNome: "",
+  });
+  const [aviso, setAviso] = useState("");
+  const estadoRef = useRef(estado);
+  estadoRef.current = estado;
+  const secoesRef = useRef<Record<string, HTMLElement | null>>({});
+
+  const carregar = useCallback(async () => {
+    try {
+      const de = new Date(Date.now() - 400 * 86400000).toISOString();
+      const r = await authFetch(
+        `/api/monitoramento/painel?de=${encodeURIComponent(de)}`
+      );
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      setMarcacoes(Array.isArray(j.marcacoes) ? j.marcacoes : []);
+      setEstado({ ...ESTADO_VAZIO, ...(j.estado || {}) });
+      setSelecao(
+        j.selecao || { configurada: false, vinculos: {} }
+      );
+      setEu(j.eu || { nome: "", isAdmin: false });
+      setErro("");
+    } catch (e: any) {
+      setErro(e?.message || "Falha ao carregar o painel.");
+    } finally {
+      setCarregando(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void carregar();
+    const t = setInterval(() => void carregar(), 60000);
+    return () => clearInterval(t);
+  }, [carregar]);
+
+  // Relógio das contagens regressivas.
+  useEffect(() => {
+    const t = setInterval(() => setAgora(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  const salvarEstado = useCallback(
+    async (patch: Partial<EstadoPainel>) => {
+      const proximo = { ...estadoRef.current, ...patch };
+      setEstado(proximo);
+      estadoRef.current = proximo;
+      try {
+        const r = await authFetch("/api/monitoramento/painel/estado", {
+          method: "POST",
+          body: JSON.stringify(patch),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j?.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+        return true;
+      } catch (e: any) {
+        setAviso(`Não consegui salvar: ${e?.message || "erro"}`);
+        return false;
+      }
+    },
+    []
+  );
+
+  const mapaStatus = useMemo(
+    () => montarMapaStatus(empreendimentosAoVivo),
+    [empreendimentosAoVivo]
+  );
+
+  const statusDe = useCallback(
+    (m: { empreendimento: string; quadra: string; lote }): StatusLote => {
+      const porChave = mapaStatus.get(normTexto(m.empreendimento));
+      if (!porChave) return "sem-mapa";
+      return porChave.get(chaveLote(m.quadra, m.lote))?.status || "sem-mapa";
+    },
+    [mapaStatus]
+  );
+
+  const limites = useMemo(
+    () => limitesPeriodo(periodo, periodoDe, periodoAte),
+    [periodo, periodoDe, periodoAte]
+  );
+  const noPeriodo = useCallback(
+    (iso: string) => {
+      const t = new Date(iso).getTime();
+      return t >= limites.inicio && t <= limites.fim;
+    },
+    [limites]
+  );
+
+  const marcacoesPeriodo = useMemo(
+    () => marcacoes.filter((m) => noPeriodo(m.dataHora)),
+    [marcacoes, noPeriodo]
+  );
+
+  // ── Totais do topo (cadastro oficial) ──────────────────────
+  const totais = useMemo(() => {
+    let lotes = 0,
+      vendidos = 0,
+      reservados = 0,
+      disponiveis = 0;
+    for (const porChave of mapaStatus.values()) {
+      for (const v of porChave.values()) {
+        lotes++;
+        if (v.status === "vendido") vendidos++;
+        else if (v.status === "reservado") reservados++;
+        else disponiveis++;
+      }
+    }
+    return { lotes, vendidos, reservados, disponiveis };
+  }, [mapaStatus]);
+
+  // ── Duplicidades computadas ────────────────────────────────
+  const duplicidades = useMemo<Duplicidade[]>(() => {
+    const vendas = marcacoes.filter((m) => m.tipo === "venda");
+    const porLote = new Map<string, MarcacaoPainel[]>();
+    for (const m of vendas) {
+      const k = `${normTexto(m.empreendimento)}|${chaveLote(m.quadra, m.lote)}`;
+      const arr = porLote.get(k) || [];
+      arr.push(m);
+      porLote.set(k, arr);
+    }
+    const saida: Duplicidade[] = [];
+    for (const lista of porLote.values()) {
+      const ordenadas = [...lista].sort(
+        (a, b) =>
+          new Date(a.dataHora).getTime() - new Date(b.dataHora).getTime()
+      );
+      const primeira = ordenadas[0];
+      // Mesmo corretor repetindo (mesmo em 2 grupos) = UMA
+      // marcação: fica a primeira, anota os grupos.
+      const porCorretor = new Map<string, MarcacaoPainel[]>();
+      for (const m of ordenadas) {
+        const c = normTexto(m.corretorNome);
+        const arr = porCorretor.get(c) || [];
+        arr.push(m);
+        porCorretor.set(c, arr);
+      }
+      const lados: LadoDup[] = [...porCorretor.values()].map((arr) => {
+        const p = arr[0];
+        const grupos = [...new Set(arr.map((x) => x.grupoNome))];
+        return {
+          corretorNome: p.corretorNome,
+          dataHora: p.dataHora,
+          grupoNome:
+            grupos.length > 1 ? grupos.join(" + ") : p.grupoNome,
+          grupoJid: p.grupoJid,
+          mensagemId: p.mensagemId,
+          texto: p.texto,
+        };
+      });
+      if (lados.length >= 2) {
+        const dif =
+          (new Date(lados[1].dataHora).getTime() -
+            new Date(lados[0].dataHora).getTime()) /
+          60000;
+        saida.push({
+          id: `dup|${normTexto(primeira.empreendimento)}|${chaveLote(primeira.quadra, primeira.lote)}|${lados.map((l) => normTexto(l.corretorNome)).sort().join("+")}`,
+          tipo: "dois_corretores",
+          empreendimento: primeira.empreendimento,
+          quadra: primeira.quadra,
+          lote: primeira.lote,
+          lados,
+          diferencaMin: Math.max(0, Math.round(dif)),
+        });
+        continue;
+      }
+      // Segundo tipo: o lote JÁ estava vendido no mapa oficial
+      // (data da venda no cadastro anterior à marcação).
+      const info = mapaStatus
+        .get(normTexto(primeira.empreendimento))
+        ?.get(chaveLote(primeira.quadra, primeira.lote));
+      if (
+        info?.status === "vendido" &&
+        info.dataVenda &&
+        new Date(info.dataVenda).getTime() <
+          new Date(primeira.dataHora).getTime()
+      ) {
+        saida.push({
+          id: `mapa|${normTexto(primeira.empreendimento)}|${chaveLote(primeira.quadra, primeira.lote)}|${normTexto(primeira.corretorNome)}`,
+          tipo: "ja_vendido_no_mapa",
+          empreendimento: primeira.empreendimento,
+          quadra: primeira.quadra,
+          lote: primeira.lote,
+          lados,
+        });
+      }
+    }
+    return saida.sort((a, b) =>
+      (b.lados[0]?.dataHora || "").localeCompare(a.lados[0]?.dataHora || "")
+    );
+  }, [marcacoes, mapaStatus]);
+
+  const dupEstado = (d: Duplicidade) =>
+    estado.duplicidades[d.id]?.status || "pendente";
+  const dupsPendentes = duplicidades.filter(
+    (d) => dupEstado(d) === "pendente" || dupEstado(d) === "aguardando"
+  );
+
+  // ── Reservas ───────────────────────────────────────────────
+  interface ReservaAtiva {
+    chave: string;
+    empreendimento: string;
+    quadra: string;
+    lote: string;
+    corretorNome: string;
+    criadaEm: string;
+    expiraEm: number;
+    origem: "grupo" | "manual";
+    manualId?: string;
+  }
+  const reservas = useMemo<ReservaAtiva[]>(() => {
+    const liberadosSet = new Set(
+      estado.liberados.map(
+        (l) =>
+          `${normTexto(l.empreendimento)}|${chaveLote(l.quadra, l.lote)}|${new Date(l.quando).getTime()}`
+      )
+    );
+    const liberadoDepois = (emp: string, q: string, l: string, desde: number) =>
+      estado.liberados.some(
+        (x) =>
+          normTexto(x.empreendimento) === normTexto(emp) &&
+          chaveLote(x.quadra, x.lote) === chaveLote(q, l) &&
+          new Date(x.quando).getTime() >= desde
+      );
+    void liberadosSet;
+    const porChave = new Map<string, ReservaAtiva>();
+    const empurrar = (r: ReservaAtiva) => {
+      const k = `${normTexto(r.empreendimento)}|${chaveLote(r.quadra, r.lote)}`;
+      const atual = porChave.get(k);
+      if (!atual || new Date(r.criadaEm) < new Date(atual.criadaEm)) {
+        porChave.set(k, r);
+      }
+    };
+    for (const m of marcacoes) {
+      if (m.tipo !== "marcacao") continue;
+      const criada = new Date(m.dataHora).getTime();
+      empurrar({
+        chave: `${normTexto(m.empreendimento)}|${chaveLote(m.quadra, m.lote)}`,
+        empreendimento: m.empreendimento,
+        quadra: m.quadra,
+        lote: m.lote,
+        corretorNome: m.corretorNome,
+        criadaEm: m.dataHora,
+        expiraEm: criada + estado.config.prazoReservaHoras * 3600000,
+        origem: "grupo",
+      });
+    }
+    for (const r of estado.reservas) {
+      const criada = new Date(r.criadaEm).getTime();
+      empurrar({
+        chave: `${normTexto(r.empreendimento)}|${chaveLote(r.quadra, r.lote)}`,
+        empreendimento: r.empreendimento,
+        quadra: r.quadra,
+        lote: r.lote,
+        corretorNome: r.corretorNome,
+        criadaEm: r.criadaEm,
+        expiraEm: criada + r.prazoHoras * 3600000,
+        origem: "manual",
+        manualId: r.id,
+      });
+    }
+    // Sai da lista: venda confirmada no mapa, venda marcada
+    // depois da reserva, ou liberação registrada depois dela.
+    return [...porChave.values()]
+      .filter((r) => {
+        const status = mapaStatus
+          .get(normTexto(r.empreendimento))
+          ?.get(chaveLote(r.quadra, r.lote))?.status;
+        if (status === "vendido") return false;
+        const vendaDepois = marcacoes.some(
+          (m) =>
+            m.tipo === "venda" &&
+            normTexto(m.empreendimento) === normTexto(r.empreendimento) &&
+            chaveLote(m.quadra, m.lote) === chaveLote(r.quadra, r.lote) &&
+            new Date(m.dataHora).getTime() >= new Date(r.criadaEm).getTime()
+        );
+        if (vendaDepois) return false;
+        if (liberadoDepois(r.empreendimento, r.quadra, r.lote, new Date(r.criadaEm).getTime()))
+          return false;
+        return true;
+      })
+      .sort((a, b) => a.expiraEm - b.expiraEm);
+  }, [marcacoes, estado.reservas, estado.liberados, estado.config.prazoReservaHoras, mapaStatus]);
+
+  // ── Classificação ──────────────────────────────────────────
+  const confirmada = useCallback(
+    (m: MarcacaoPainel) => m.tipo === "venda" && statusDe(m) === "vendido",
+    [statusDe]
+  );
+  const corretores = useMemo(() => {
+    const nomes = new Set<string>();
+    for (const m of marcacoes) if (m.corretorNome) nomes.add(m.corretorNome);
+    for (const r of estado.reservas) if (r.corretorNome) nomes.add(r.corretorNome);
+    return [...nomes].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [marcacoes, estado.reservas]);
+  const empreendimentosPainel = useMemo(() => {
+    const nomes = new Set<string>();
+    for (const m of marcacoes) if (m.empreendimento) nomes.add(m.empreendimento);
+    for (const v of Object.values(selecao.vinculos))
+      if (v && v !== "__MULTI__") nomes.add(v);
+    return [...nomes].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [marcacoes, selecao.vinculos]);
+
+  const linhasClassificacao = useMemo(() => {
+    const base =
+      abaClassif === "GERAL"
+        ? marcacoes
+        : marcacoes.filter((m) => m.empreendimento === abaClassif);
+    const porCorretor = new Map<string, MarcacaoPainel[]>();
+    for (const m of base) {
+      const arr = porCorretor.get(m.corretorNome) || [];
+      arr.push(m);
+      porCorretor.set(m.corretorNome, arr);
+    }
+    const corte = (dias: number) => Date.now() - dias * 86400000;
+    return [...porCorretor.entries()]
+      .map(([nome, lista]) => {
+        const conf = lista.filter(confirmada);
+        return {
+          nome,
+          hoje: conf.filter(
+            (m) => new Date(m.dataHora).getTime() >= corte(1)
+          ).length,
+          sete: conf.filter(
+            (m) => new Date(m.dataHora).getTime() >= corte(7)
+          ).length,
+          trinta: conf.filter(
+            (m) => new Date(m.dataHora).getTime() >= corte(30)
+          ).length,
+          aguardando: lista.filter(
+            (m) => m.tipo === "venda" && statusDe(m) !== "vendido"
+          ).length,
+          lista,
+        };
+      })
+      .sort((a, b) => b.hoje - a.hoje || b.sete - a.sete);
+  }, [marcacoes, abaClassif, confirmada, statusDe]);
+
+  // ── Ações ──────────────────────────────────────────────────
+  const abrirNoGrupo = (jid: string, mensagemId?: string) => {
+    try {
+      sessionStorage.setItem(
+        "rumo_wa_abrir",
+        JSON.stringify({ jid, ...(mensagemId ? { mensagemId } : {}) })
+      );
+    } catch {
+      /* sem storage */
+    }
+    onAbrirWhatsapp?.();
+  };
+
+  const alertarCorretor = useCallback(
+    async (corretorNome: string, texto: string): Promise<boolean> => {
+      try {
+        const r = await authFetch("/api/monitoramento/alertar-corretor", {
+          method: "POST",
+          body: JSON.stringify({ corretorNome, texto }),
+        });
+        const j = await r.json().catch(() => ({}));
+        return !!(r.ok && j?.ok && j?.enviado);
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
+  // Alerta do corretor — duplicidade com o nome dele e reserva
+  // dele vencendo. Roda no carregamento e a cada ciclo; cada
+  // evento alerta UMA vez (estado.alertados).
+  useEffect(() => {
+    if (!isAdmin || carregando) return;
+    const pendentes: Array<{ chave: string; corretor: string; texto: string }> =
+      [];
+    for (const d of duplicidades) {
+      const st = estado.duplicidades[d.id]?.status || "pendente";
+      if (st !== "pendente") continue;
+      if (estado.alertados.includes(d.id)) continue;
+      for (const lado of d.lados) {
+        if (!estado.alertaCorretor[normNomeServidor(lado.corretorNome)]) continue;
+        pendentes.push({
+          chave: d.id,
+          corretor: lado.corretorNome,
+          texto:
+            `⚠️ Duplicidade no Monitoramento: o lote Q${d.quadra} L${d.lote} ` +
+            `(${d.empreendimento}) foi marcado por você e por outro corretor. ` +
+            `Confira com o Rafael pra resolver.`,
+        });
+      }
+    }
+    for (const r of reservas) {
+      const chave = `reserva:${r.chave}:${r.criadaEm}`;
+      if (estado.alertados.includes(chave)) continue;
+      const falta = r.expiraEm - Date.now();
+      if (falta <= 0 || falta > estado.config.avisoReservaMin * 60000)
+        continue;
+      if (!estado.alertaCorretor[normNomeServidor(r.corretorNome)]) continue;
+      pendentes.push({
+        chave,
+        corretor: r.corretorNome,
+        texto:
+          `⏰ Sua reserva do lote Q${r.quadra} L${r.lote} (${r.empreendimento}) ` +
+          `vence em ${fmtDuracao(falta)}. Confirme a venda ou a reserva cai pra confirmação.`,
+      });
+    }
+    if (pendentes.length === 0) return;
+    void (async () => {
+      const novos = [...estadoRef.current.alertados];
+      for (const p of pendentes) {
+        await alertarCorretor(p.corretor, p.texto);
+        if (!novos.includes(p.chave)) novos.push(p.chave);
+      }
+      void salvarEstado({ alertados: novos });
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [duplicidades, reservas, carregando, isAdmin]);
+
+  const mudarEstadoDup = async (d: Duplicidade, novo: string) => {
+    const duplicidadesNovo = {
+      ...estadoRef.current.duplicidades,
+      [d.id]: {
+        status: novo,
+        por: eu.nome || "admin",
+        quando: new Date().toISOString(),
+      },
+    };
+    const patch: Partial<EstadoPainel> = { duplicidades: duplicidadesNovo };
+    if (novo === "cancelado") {
+      patch.liberados = [
+        ...estadoRef.current.liberados,
+        {
+          id: `lib-${Date.now()}`,
+          empreendimento: d.empreendimento,
+          quadra: d.quadra,
+          lote: d.lote,
+          motivo: "Duplicidade cancelada — lote liberado",
+          quando: new Date().toISOString(),
+          por: eu.nome || "admin",
+        },
+      ];
+    }
+    await salvarEstado(patch);
+  };
+
+  const liberarReserva = async (r: ReservaAtiva, motivo: string) => {
+    const patch: Partial<EstadoPainel> = {
+      liberados: [
+        ...estadoRef.current.liberados,
+        {
+          id: `lib-${Date.now()}`,
+          empreendimento: r.empreendimento,
+          quadra: r.quadra,
+          lote: r.lote,
+          motivo,
+          quando: new Date().toISOString(),
+          por: eu.nome || "admin",
+        },
+      ],
+    };
+    if (r.origem === "manual" && r.manualId) {
+      patch.reservas = estadoRef.current.reservas.filter(
+        (x) => x.id !== r.manualId
+      );
+    }
+    const ok = await salvarEstado(patch);
+    if (ok) {
+      // Alerta "lote liberou" pros corretores do empreendimento
+      // com o alerta ligado.
+      const interessados = new Set<string>();
+      for (const m of marcacoes)
+        if (m.empreendimento === r.empreendimento && m.corretorNome)
+          interessados.add(m.corretorNome);
+      for (const nome of interessados) {
+        if (!estadoRef.current.alertaCorretor[normNomeServidor(nome)]) continue;
+        void alertarCorretor(
+          nome,
+          `🟢 Lote livre no ${r.empreendimento}: Q${r.quadra} L${r.lote} liberou (${motivo}).`
+        );
+      }
+    }
+  };
+
+  const criarReservaManual = async () => {
+    const { empreendimento, quadra, lote, corretorNome } = novaReserva;
+    if (!empreendimento || !quadra.trim() || !lote.trim() || !corretorNome)
+      return;
+    const status = mapaStatus
+      .get(normTexto(empreendimento))
+      ?.get(chaveLote(quadra, lote))?.status;
+    if (status === "vendido" || status === "reservado") {
+      setAviso(
+        `Esse lote já está ${status === "vendido" ? "vendido" : "reservado"} no cadastro — não dá pra reservar.`
+      );
+      return;
+    }
+    if (
+      reservas.some(
+        (r) =>
+          normTexto(r.empreendimento) === normTexto(empreendimento) &&
+          chaveLote(r.quadra, r.lote) === chaveLote(quadra, lote)
+      )
+    ) {
+      setAviso("Esse lote já tem uma reserva correndo.");
+      return;
+    }
+    await salvarEstado({
+      reservas: [
+        ...estadoRef.current.reservas,
+        {
+          id: `res-${Date.now()}`,
+          empreendimento,
+          quadra: quadra.trim(),
+          lote: lote.trim(),
+          corretorNome,
+          criadaEm: new Date().toISOString(),
+          prazoHoras: estadoRef.current.config.prazoReservaHoras,
+        },
+      ],
+    });
+    setNovaReserva({ empreendimento: "", quadra: "", lote: "", corretorNome: "" });
+  };
+
+  // ── Render helpers ─────────────────────────────────────────
+  const irPara = (chave: string) =>
+    secoesRef.current[chave]?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+
+  const chipStatusMarcacao = (m: MarcacaoPainel) => {
+    if (m.tipo === "marcacao")
+      return (
+        <span className="rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap">
+          reserva
+        </span>
+      );
+    if (confirmada(m))
+      return (
+        <span className="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap">
+          confirmado no mapa
+        </span>
+      );
+    return (
+      <span className="rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap">
+        aguardando mapa
+      </span>
+    );
+  };
+
+  const linhaMarcacao = (m: MarcacaoPainel) => (
+    <button
+      key={m.id}
+      type="button"
+      onClick={() => abrirNoGrupo(m.grupoJid, m.mensagemId)}
+      className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-slate-50 border-t border-slate-100 first:border-t-0"
+    >
+      <span className="text-[11px] font-semibold text-slate-400 w-14 shrink-0">
+        {fmtHora(m.dataHora)}
+      </span>
+      <span className="flex-1 min-w-0">
+        <span className="block text-[12.5px] font-semibold text-slate-800 truncate">
+          {m.corretorNome}
+          <span className="font-normal text-slate-500">
+            {" "}
+            · Q{m.quadra} L{m.lote}
+          </span>
+        </span>
+        <span className="block text-[12px] text-slate-500 italic truncate">
+          “{m.texto}”
+        </span>
+      </span>
+      {chipStatusMarcacao(m)}
+      <ChevronRight size={15} className="text-slate-300 shrink-0" />
+    </button>
+  );
+
+  const gruposDoEmpreendimento = (emp: string) =>
+    Object.entries(selecao.vinculos).filter(([, v]) => v === emp);
+  const gruposMulti = Object.entries(selecao.vinculos).filter(
+    ([, v]) => v === "__MULTI__"
+  );
+  const jidsVinculados = new Set(Object.keys(selecao.vinculos));
+  const gruposOrfaos = useMemo(() => {
+    const vistos = new Map<string, string>();
+    for (const m of marcacoes)
+      if (!jidsVinculados.has(m.grupoJid) && m.grupoJid)
+        vistos.set(m.grupoJid, m.grupoNome);
+    return [...vistos.entries()];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [marcacoes, selecao.vinculos]);
+
+  const blocoGrupo = (
+    chaveBloco: string,
+    jid: string,
+    nomeGrupo: string,
+    filtro: (m: MarcacaoPainel) => boolean
+  ) => {
+    const lista = marcacoesPeriodo
+      .filter((m) => m.grupoJid === jid && filtro(m))
+      .sort((a, b) => b.dataHora.localeCompare(a.dataHora));
+    const chave = `${chaveBloco}|${jid}`;
+    const aberto = grupoAberto === chave;
+    const confirmados = lista.filter(confirmada).length;
+    return (
+      <div key={chave} className="border-t border-slate-100 first:border-t-0">
+        <button
+          type="button"
+          onClick={() => setGrupoAberto(aberto ? null : chave)}
+          className="w-full flex items-center gap-2 px-3 py-2.5 text-left hover:bg-slate-50"
+        >
+          <Users size={15} className="text-emerald-700 shrink-0" />
+          <span className="flex-1 min-w-0">
+            <span className="block text-[13px] font-semibold text-slate-800 truncate">
+              {nomeGrupo || "Grupo"}
+            </span>
+            <span className="block text-[11.5px] text-slate-500">
+              {lista.length} marcaç{lista.length === 1 ? "ão" : "ões"} no
+              período
+              {confirmados > 0 ? ` · ${confirmados} confirmada(s)` : ""}
+              {lista[0]
+                ? ` · última ${fmtHora(lista[0].dataHora)}`
+                : ""}
+            </span>
+          </span>
+          <ChevronRight
+            size={16}
+            className={`text-slate-300 shrink-0 transition-transform ${aberto ? "rotate-90" : ""}`}
+          />
+        </button>
+        {aberto &&
+          (lista.length === 0 ? (
+            <p className="px-3 pb-3 text-[12px] text-slate-400">
+              Nenhuma marcação deste grupo no período.
+            </p>
+          ) : (
+            <div>{lista.map(linhaMarcacao)}</div>
+          ))}
+      </div>
+    );
+  };
+
+  const nomesAoVivo = empreendimentosAoVivo.map((e) => e.nome);
+  const opcoesEmpreendimento = [
+    ...new Set([...empreendimentosPainel, ...nomesAoVivo]),
+  ].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const vendidosPeriodo = marcacoesPeriodo
+    .filter(confirmada)
+    .sort((a, b) => b.dataHora.localeCompare(a.dataHora));
+  const liberadosPeriodo = estado.liberados
+    .filter((l) => noPeriodo(l.quando))
+    .sort((a, b) => b.quando.localeCompare(a.quando));
+
+  return (
+    <div className="space-y-4">
+      {/* ── Cabeçalho + período ─────────────────────────── */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex-1 min-w-[180px]">
+          <h2 className="text-[17px] font-bold text-slate-900">
+            Monitoramento
+          </h2>
+          <p className="text-[12px] text-slate-500">
+            {selecao.configurada
+              ? `${Object.keys(selecao.vinculos).length} grupo(s) ligado(s) ao robô dos mapas`
+              : "Nenhum grupo ligado ao robô ainda — ative na seção Grupos."}
+          </p>
+        </div>
+        {onAbrirWhatsapp && (
+          <button
+            type="button"
+            onClick={onAbrirWhatsapp}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#1a3009] text-white px-3.5 py-2 text-[12.5px] font-semibold"
+          >
+            <MessageCircle size={14} /> Abrir WhatsApp
+          </button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {ROTULOS_PERIODO.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => setPeriodo(p.id)}
+            className={`rounded-full px-3 py-1.5 text-[12px] font-semibold border ${
+              periodo === p.id
+                ? "bg-[#1a3009] text-white border-[#1a3009]"
+                : "bg-white text-slate-600 border-slate-200"
+            }`}
+          >
+            {p.rotulo}
+          </button>
+        ))}
+        {periodo === "personalizado" && (
+          <span className="inline-flex items-center gap-1.5 ml-1">
+            <input
+              type="date"
+              value={periodoDe}
+              onChange={(e) => setPeriodoDe(e.target.value)}
+              className="rounded-md border border-slate-200 px-2 py-1 text-[12px]"
+            />
+            <span className="text-slate-400 text-[12px]">até</span>
+            <input
+              type="date"
+              value={periodoAte}
+              onChange={(e) => setPeriodoAte(e.target.value)}
+              className="rounded-md border border-slate-200 px-2 py-1 text-[12px]"
+            />
+          </span>
+        )}
+      </div>
+      {erro && (
+        <p className="rounded-lg bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">
+          {erro}
+        </p>
+      )}
+      {aviso && (
+        <p className="rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[12.5px] px-3 py-2 flex items-center justify-between gap-2">
+          <span>{aviso}</span>
+          <button
+            type="button"
+            onClick={() => setAviso("")}
+            className="font-bold"
+          >
+            ×
+          </button>
+        </p>
+      )}
+
+      {/* ── Números do topo (clicáveis) ─────────────────── */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        {[
+          {
+            rotulo: "Marcações no período",
+            valor: marcacoesPeriodo.length,
+            ir: "empreendimentos",
+            icone: <Flag size={15} />,
+          },
+          {
+            rotulo: "Vendidos confirmados",
+            valor: totais.vendidos,
+            ir: "vendidos",
+            icone: <CheckCircle2 size={15} />,
+          },
+          {
+            rotulo: "Reservados no mapa",
+            valor: totais.reservados,
+            ir: "reservas",
+            icone: <Clock size={15} />,
+          },
+          {
+            rotulo: "Alertas abertos",
+            valor: dupsPendentes.length,
+            ir: "duplicidades",
+            icone: <AlertTriangle size={15} />,
+            alerta: dupsPendentes.length > 0,
+          },
+        ].map((c) => (
+          <button
+            key={c.rotulo}
+            type="button"
+            onClick={() => irPara(c.ir)}
+            className="bg-white rounded-xl border border-slate-200 p-3 text-left shadow-sm hover:border-emerald-300"
+          >
+            <span
+              className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${c.alerta ? "text-red-600" : "text-slate-400"}`}
+            >
+              {c.icone} {c.rotulo}
+            </span>
+            <span className="block text-[24px] font-extrabold text-slate-900 leading-tight">
+              {carregando ? "…" : c.valor}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* ── 1 · Empreendimentos → grupos → mini-resumo ──── */}
+      <section
+        ref={(el) => {
+          secoesRef.current.empreendimentos = el;
+        }}
+        className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
+      >
+        <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+          <MapPin size={14} /> Empreendimentos e grupos
+        </h3>
+        {empreendimentosPainel.length === 0 &&
+          gruposMulti.length === 0 &&
+          gruposOrfaos.length === 0 && (
+            <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+              Nenhum grupo vinculado ainda. Ative os grupos na seção
+              Grupos aqui embaixo — as marcações deles aparecem aqui.
+            </p>
+          )}
+        {empreendimentosPainel.map((emp) => {
+          const porChave = mapaStatus.get(normTexto(emp));
+          let v = 0,
+            r = 0,
+            d = 0;
+          if (porChave)
+            for (const x of porChave.values()) {
+              if (x.status === "vendido") v++;
+              else if (x.status === "reservado") r++;
+              else d++;
+            }
+          return (
+            <div key={emp} className="border-t border-slate-100">
+              <div className="px-3.5 pt-2.5 pb-1 flex flex-wrap items-baseline gap-x-2">
+                <span className="text-[14.5px] font-bold text-slate-900">
+                  {emp}
+                </span>
+                {porChave && (
+                  <span className="text-[11.5px] text-slate-500">
+                    {v} vendidos · {r} reservados · {d} disponíveis (mapa
+                    oficial)
+                  </span>
+                )}
+              </div>
+              {gruposDoEmpreendimento(emp).map(([jid]) => {
+                const nome =
+                  marcacoes.find((m) => m.grupoJid === jid)?.grupoNome ||
+                  "Grupo";
+                return blocoGrupo(emp, jid, nome, (m) => m.empreendimento === emp);
+              })}
+              {gruposDoEmpreendimento(emp).length === 0 && (
+                <p className="px-3.5 pb-2.5 text-[12px] text-slate-400">
+                  Sem grupo vinculado — as marcações nomeando este
+                  empreendimento aparecem nos grupos MULTI.
+                </p>
+              )}
+            </div>
+          );
+        })}
+        {gruposMulti.length > 0 && (
+          <div className="border-t border-slate-100">
+            <div className="px-3.5 pt-2.5 pb-1">
+              <span className="text-[14.5px] font-bold text-slate-900">
+                Grupos de vários empreendimentos (MULTI)
+              </span>
+              <span className="block text-[11.5px] text-slate-500">
+                A marcação entra no empreendimento que a mensagem
+                nomear; sem nome ou ambígua, vai pra Revisão.
+              </span>
+            </div>
+            {gruposMulti.map(([jid]) => {
+              const nome =
+                marcacoes.find((m) => m.grupoJid === jid)?.grupoNome ||
+                "Grupo";
+              return blocoGrupo("MULTI", jid, nome, () => true);
+            })}
+            {isAdmin && (
+              <div className="px-3.5 pb-3">
+                <RevisaoLive />
+              </div>
+            )}
+          </div>
+        )}
+        {gruposOrfaos.length > 0 && (
+          <div className="border-t border-slate-100">
+            <div className="px-3.5 pt-2.5 pb-1">
+              <span className="text-[14.5px] font-bold text-slate-900">
+                Outros grupos com marcações
+              </span>
+            </div>
+            {gruposOrfaos.map(([jid, nome]) =>
+              blocoGrupo("ORFAO", jid, nome, () => true)
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* ── 2 · Ativação dos grupos + fila de PDF ───────── */}
+      {isAdmin && (
+        <section className="space-y-3">
+          <div>
+            <h3 className="text-[13px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+              Grupos ligados ao robô dos mapas
+            </h3>
+            <GruposWhatsappLive
+              opcoesEmpreendimento={opcoesEmpreendimento}
+              intencoes={lerGruposIntencao()}
+            />
+          </div>
+          <FilaPdfs />
+        </section>
+      )}
+
+      {/* ── 3 · Classificação ───────────────────────────── */}
+      <section
+        ref={(el) => {
+          secoesRef.current.classificacao = el;
+        }}
+        className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
+      >
+        <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+          <Trophy size={14} /> Classificação — vendas confirmadas no
+          mapa
+        </h3>
+        <div className="flex gap-1.5 px-3.5 pb-2 overflow-x-auto">
+          {["GERAL", ...empreendimentosPainel].map((aba) => (
+            <button
+              key={aba}
+              type="button"
+              onClick={() => setAbaClassif(aba)}
+              className={`rounded-full px-3 py-1 text-[12px] font-semibold whitespace-nowrap border ${
+                abaClassif === aba
+                  ? "bg-[#1a3009] text-white border-[#1a3009]"
+                  : "bg-white text-slate-600 border-slate-200"
+              }`}
+            >
+              {aba === "GERAL" ? "Geral" : aba}
+            </button>
+          ))}
+        </div>
+        <p className="px-3.5 pb-2 text-[11.5px] text-slate-400">
+          Só conta quando o mapa oficial mostra o lote em vermelho.
+          Marcação sem mapa novo em até 4h não penaliza — fica em
+          “aguardando mapa”.
+        </p>
+        {linhasClassificacao.length === 0 ? (
+          <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+            Nenhuma marcação registrada ainda.
+          </p>
+        ) : (
+          linhasClassificacao.map((l, idx) => (
+            <div
+              key={l.nome}
+              className="border-t border-slate-100 first:border-t-0"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setCorretorAberto(
+                    corretorAberto === `${abaClassif}|${l.nome}`
+                      ? null
+                      : `${abaClassif}|${l.nome}`
+                  )
+                }
+                className="w-full flex items-center gap-2 px-3.5 py-2.5 text-left hover:bg-slate-50"
+              >
+                <span className="text-[13px] font-extrabold text-slate-400 w-6">
+                  {idx + 1}º
+                </span>
+                <span className="flex-1 min-w-0">
+                  <span className="block text-[13.5px] font-semibold text-slate-800 truncate">
+                    {l.nome}
+                  </span>
+                  {l.aguardando > 0 && (
+                    <span className="block text-[11px] text-amber-600">
+                      {l.aguardando} aguardando mapa
+                    </span>
+                  )}
+                </span>
+                <span className="text-center w-12">
+                  <span className="block text-[15px] font-extrabold text-slate-900">
+                    {l.hoje}
+                  </span>
+                  <span className="block text-[9.5px] uppercase text-slate-400">
+                    hoje
+                  </span>
+                </span>
+                <span className="text-center w-12">
+                  <span className="block text-[15px] font-bold text-slate-600">
+                    {l.sete}
+                  </span>
+                  <span className="block text-[9.5px] uppercase text-slate-400">
+                    7 dias
+                  </span>
+                </span>
+                <span className="text-center w-12">
+                  <span className="block text-[15px] font-bold text-slate-600">
+                    {l.trinta}
+                  </span>
+                  <span className="block text-[9.5px] uppercase text-slate-400">
+                    30 dias
+                  </span>
+                </span>
+                <ChevronRight size={15} className="text-slate-300" />
+              </button>
+              {corretorAberto === `${abaClassif}|${l.nome}` && (
+                <div>
+                  {[...l.lista]
+                    .sort((a, b) => b.dataHora.localeCompare(a.dataHora))
+                    .map(linhaMarcacao)}
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </section>
+
+      {/* ── 4 · Duplicidades ────────────────────────────── */}
+      <section
+        ref={(el) => {
+          secoesRef.current.duplicidades = el;
+        }}
+        className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
+      >
+        <h3 className="px-3.5 pt-3 pb-2 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+          <AlertTriangle size={14} /> Duplicidades entre corretores
+        </h3>
+        {duplicidades.length === 0 ? (
+          <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+            Nenhuma duplicidade encontrada nas marcações.
+          </p>
+        ) : (
+          <>
+            {duplicidades
+              .filter((d) => dupEstado(d) === "pendente" || dupEstado(d) === "aguardando")
+              .map((d) => (
+                <div
+                  key={d.id}
+                  className="border-t border-red-100 bg-red-50/50 px-3.5 py-3"
+                >
+                  <p className="text-[13.5px] font-bold text-slate-900">
+                    {d.empreendimento} · Quadra {d.quadra} · Lote {d.lote}
+                  </p>
+                  <p className="text-[12px] text-red-700 font-medium">
+                    {d.tipo === "dois_corretores"
+                      ? `Dois corretores marcaram o mesmo lote${d.diferencaMin !== undefined ? ` — diferença de ${fmtDuracao(d.diferencaMin * 60000)}` : ""}.`
+                      : "O lote já estava vendido no mapa oficial quando foi marcado."}
+                  </p>
+                  <div className="mt-2 space-y-1">
+                    {d.lados.map((lado, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() =>
+                          abrirNoGrupo(lado.grupoJid, lado.mensagemId)
+                        }
+                        className="w-full flex items-center gap-2 rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-left"
+                      >
+                        <span className="flex-1 min-w-0 text-[12.5px]">
+                          <strong className="text-slate-800">
+                            {lado.corretorNome}
+                          </strong>{" "}
+                          <span className="text-slate-500">
+                            · {fmtHora(lado.dataHora)} · {lado.grupoNome}
+                          </span>
+                          <span className="block text-slate-500 italic truncate">
+                            “{lado.texto}”
+                          </span>
+                        </span>
+                        <ExternalLink size={13} className="text-slate-300 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                  {isAdmin && (
+                    <div className="flex flex-wrap gap-1.5 mt-2.5">
+                      {ESTADOS_DUP.map((e) => (
+                        <button
+                          key={e.id}
+                          type="button"
+                          onClick={() => void mudarEstadoDup(d, e.id)}
+                          className={`rounded-full px-2.5 py-1 text-[11.5px] font-semibold border ${
+                            dupEstado(d) === e.id
+                              ? "bg-[#1a3009] text-white border-[#1a3009]"
+                              : "bg-white text-slate-600 border-slate-300"
+                          }`}
+                        >
+                          {e.rotulo}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            {duplicidades.some(
+              (d) => dupEstado(d) !== "pendente" && dupEstado(d) !== "aguardando"
+            ) && (
+              <div className="border-t border-slate-100">
+                <p className="px-3.5 pt-2.5 pb-1 text-[11.5px] font-bold uppercase tracking-wide text-slate-400">
+                  Histórico (resolvidas)
+                </p>
+                {duplicidades
+                  .filter(
+                    (d) => dupEstado(d) !== "pendente" && dupEstado(d) !== "aguardando"
+                  )
+                  .map((d) => {
+                    const reg = estado.duplicidades[d.id];
+                    return (
+                      <div
+                        key={d.id}
+                        className="flex items-center gap-2 px-3.5 py-2 border-t border-slate-100 first:border-t-0"
+                      >
+                        <span className="flex-1 min-w-0 text-[12.5px] text-slate-600">
+                          <strong className="text-slate-800">
+                            {d.empreendimento} · Q{d.quadra} L{d.lote}
+                          </strong>{" "}
+                          —{" "}
+                          {ESTADOS_DUP.find((e) => e.id === reg?.status)
+                            ?.rotulo || reg?.status}
+                          {reg?.por ? ` por ${reg.por}` : ""}
+                          {reg?.quando ? ` em ${fmtHora(reg.quando)}` : ""}
+                        </span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => void mudarEstadoDup(d, "pendente")}
+                            className="text-[11.5px] font-semibold text-emerald-700 shrink-0"
+                          >
+                            Reabrir
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* ── 5 · Reservas ────────────────────────────────── */}
+      <section
+        ref={(el) => {
+          secoesRef.current.reservas = el;
+        }}
+        className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
+      >
+        <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+          <Clock size={14} /> Reservas correndo
+        </h3>
+        <p className="px-3.5 pb-2 text-[11.5px] text-slate-400">
+          Prazo padrão de {estado.config.prazoReservaHoras}h (o admin
+          ajusta no Alerta do corretor). Reserva vencida NÃO libera
+          sozinha — fica “a confirmar” até você decidir.
+        </p>
+        {reservas.length === 0 ? (
+          <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+            Nenhuma reserva correndo agora.
+          </p>
+        ) : (
+          reservas.map((r) => {
+            const falta = r.expiraEm - agora;
+            const vencida = falta <= 0;
+            const vencendo = !vencida && falta <= 3600000;
+            const marcacaoOrigem = marcacoes.find(
+              (m) =>
+                m.tipo === "marcacao" &&
+                normTexto(m.empreendimento) === normTexto(r.empreendimento) &&
+                chaveLote(m.quadra, m.lote) === chaveLote(r.quadra, r.lote)
+            );
+            return (
+              <div
+                key={`${r.chave}|${r.criadaEm}`}
+                className="border-t border-slate-100 first:border-t-0"
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    marcacaoOrigem &&
+                    abrirNoGrupo(
+                      marcacaoOrigem.grupoJid,
+                      marcacaoOrigem.mensagemId
+                    )
+                  }
+                  className="w-full flex items-center gap-2 px-3.5 py-2.5 text-left hover:bg-slate-50"
+                >
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-[13px] font-semibold text-slate-800 truncate">
+                      {r.corretorNome} · {r.empreendimento}
+                    </span>
+                    <span className="block text-[12px] text-slate-500">
+                      Quadra {r.quadra} · Lote {r.lote} · reservado{" "}
+                      {fmtHora(r.criadaEm)}
+                      {r.origem === "manual" ? " · pelo painel" : ""}
+                    </span>
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${
+                      vencida
+                        ? "bg-red-100 text-red-700"
+                        : vencendo
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-100 text-emerald-800"
+                    }`}
+                  >
+                    {vencida
+                      ? `vencida há ${fmtDuracao(-falta)} — a confirmar`
+                      : `faltam ${fmtDuracao(falta)}`}
+                  </span>
+                  <ChevronRight size={15} className="text-slate-300 shrink-0" />
+                </button>
+                {isAdmin && (
+                  <div className="flex flex-wrap gap-1.5 px-3.5 pb-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void liberarReserva(
+                          r,
+                          vencida
+                            ? "Reserva vencida — lote liberado pelo admin"
+                            : "Reserva liberada pelo admin"
+                        )
+                      }
+                      className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold bg-white border border-slate-300 text-slate-600"
+                    >
+                      Liberar lote
+                    </button>
+                    {r.origem === "manual" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void salvarEstado({
+                              reservas: estadoRef.current.reservas.filter(
+                                (x) => x.id !== r.manualId
+                              ),
+                            })
+                          }
+                          className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold bg-white border border-slate-300 text-slate-600"
+                        >
+                          Confirmar venda
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void salvarEstado({
+                              reservas: estadoRef.current.reservas.filter(
+                                (x) => x.id !== r.manualId
+                              ),
+                            })
+                          }
+                          className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold bg-white border border-slate-300 text-slate-600"
+                        >
+                          Desfazer reserva
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+        {isAdmin && (
+          <div className="border-t border-slate-100 px-3.5 py-3">
+            <p className="text-[12px] font-bold text-slate-600 mb-2">
+              Marcar reserva de um lote (entra amarelo na contagem)
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              <select
+                value={novaReserva.empreendimento}
+                onChange={(e) =>
+                  setNovaReserva((s) => ({
+                    ...s,
+                    empreendimento: e.target.value,
+                  }))
+                }
+                className="rounded-md border border-slate-300 px-2 py-1.5 text-[12.5px] bg-white"
+              >
+                <option value="">Empreendimento…</option>
+                {opcoesEmpreendimento.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+              <input
+                value={novaReserva.quadra}
+                onChange={(e) =>
+                  setNovaReserva((s) => ({ ...s, quadra: e.target.value }))
+                }
+                placeholder="Quadra"
+                className="w-20 rounded-md border border-slate-300 px-2 py-1.5 text-[12.5px]"
+              />
+              <input
+                value={novaReserva.lote}
+                onChange={(e) =>
+                  setNovaReserva((s) => ({ ...s, lote: e.target.value }))
+                }
+                placeholder="Lote"
+                className="w-20 rounded-md border border-slate-300 px-2 py-1.5 text-[12.5px]"
+              />
+              <select
+                value={novaReserva.corretorNome}
+                onChange={(e) =>
+                  setNovaReserva((s) => ({
+                    ...s,
+                    corretorNome: e.target.value,
+                  }))
+                }
+                className="rounded-md border border-slate-300 px-2 py-1.5 text-[12.5px] bg-white"
+              >
+                <option value="">Corretor…</option>
+                {corretores.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={
+                  !novaReserva.empreendimento ||
+                  !novaReserva.quadra.trim() ||
+                  !novaReserva.lote.trim() ||
+                  !novaReserva.corretorNome
+                }
+                onClick={() => void criarReservaManual()}
+                className="rounded-full bg-[#1a3009] text-white px-3.5 py-1.5 text-[12px] font-semibold disabled:opacity-40"
+              >
+                Reservar lote
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ── 6 · Vendidos e lotes que liberaram ──────────── */}
+      <section
+        ref={(el) => {
+          secoesRef.current.vendidos = el;
+        }}
+        className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
+      >
+        <h3 className="px-3.5 pt-3 pb-2 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+          <CheckCircle2 size={14} /> Vendidos confirmados e lotes
+          liberados no período
+        </h3>
+        {vendidosPeriodo.length === 0 && liberadosPeriodo.length === 0 ? (
+          <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+            Nada confirmado nem liberado neste período.
+          </p>
+        ) : (
+          <>
+            {vendidosPeriodo.map(linhaMarcacao)}
+            {liberadosPeriodo.map((l, i) => (
+              <div
+                key={`lib-${i}`}
+                className="flex items-center gap-2 px-3 py-2 border-t border-slate-100"
+              >
+                <span className="text-[11px] font-semibold text-slate-400 w-14 shrink-0">
+                  {fmtHora(l.quando)}
+                </span>
+                <span className="flex-1 min-w-0 text-[12.5px]">
+                  <strong className="text-slate-800">
+                    {l.empreendimento} · Q{l.quadra} L{l.lote} liberou
+                  </strong>
+                  <span className="block text-slate-500 truncate">
+                    {l.motivo}
+                    {l.por ? ` · por ${l.por}` : ""}
+                  </span>
+                </span>
+                <span className="rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap">
+                  lote livre
+                </span>
+              </div>
+            ))}
+          </>
+        )}
+      </section>
+
+      {/* ── 7 · Alerta do corretor + prazos (admin) ─────── */}
+      {isAdmin && (
+        <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+            <Bell size={14} /> Alerta do corretor e prazos
+          </h3>
+          <p className="px-3.5 pb-2 text-[11.5px] text-slate-400">
+            Com o alerta ligado, o corretor recebe no WhatsApp dele:
+            duplicidade com o nome dele, a reserva dele vencendo e
+            lote que liberou no empreendimento dele. Padrão:
+            desligado. O número sai do cadastro de corretores (ou do
+            grupo, se ele já marcou por lá).
+          </p>
+          {corretores.length === 0 ? (
+            <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+              Nenhum corretor apareceu nas marcações ainda.
+            </p>
+          ) : (
+            corretores.map((nome) => (
+              <div
+                key={nome}
+                className="flex items-center gap-2 px-3.5 py-2 border-t border-slate-100 first:border-t-0"
+              >
+                <span className="flex-1 text-[13px] font-medium text-slate-700">
+                  {nome}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void salvarEstado({
+                      alertaCorretor: {
+                        ...estadoRef.current.alertaCorretor,
+                        [normNomeServidor(nome)]:
+                          !estadoRef.current.alertaCorretor[normNomeServidor(nome)],
+                      },
+                    })
+                  }
+                  className={`rounded-full px-3 py-1 text-[11.5px] font-bold ${
+                    estado.alertaCorretor[normNomeServidor(nome)]
+                      ? "bg-emerald-600 text-white"
+                      : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  {estado.alertaCorretor[normNomeServidor(nome)] ? "Ligado" : "Desligado"}
+                </button>
+              </div>
+            ))
+          )}
+          <div className="border-t border-slate-100 px-3.5 py-3 flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-[12.5px] text-slate-600">
+              <Settings2 size={14} /> Prazo da reserva:
+              <input
+                type="number"
+                min={1}
+                max={168}
+                defaultValue={estado.config.prazoReservaHoras}
+                key={`prazo-${estado.config.prazoReservaHoras}`}
+                onBlur={(e) => {
+                  const v = Math.max(
+                    1,
+                    Math.min(168, Number(e.target.value) || 24)
+                  );
+                  if (v !== estadoRef.current.config.prazoReservaHoras)
+                    void salvarEstado({
+                      config: { ...estadoRef.current.config, prazoReservaHoras: v },
+                    });
+                }}
+                className="w-16 rounded-md border border-slate-300 px-2 py-1 text-[12.5px]"
+              />
+              horas
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[12.5px] text-slate-600">
+              Avisar quando faltar:
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                defaultValue={estado.config.avisoReservaMin}
+                key={`aviso-${estado.config.avisoReservaMin}`}
+                onBlur={(e) => {
+                  const v = Math.max(
+                    5,
+                    Math.min(1440, Number(e.target.value) || 60)
+                  );
+                  if (v !== estadoRef.current.config.avisoReservaMin)
+                    void salvarEstado({
+                      config: { ...estadoRef.current.config, avisoReservaMin: v },
+                    });
+                }}
+                className="w-16 rounded-md border border-slate-300 px-2 py-1 text-[12.5px]"
+              />
+              min
+            </span>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

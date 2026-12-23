@@ -123,7 +123,7 @@
 // ============================================================
 
 import { Router } from "express";
-import { timingSafeEqual } from "crypto";
+import { createHmac, timingSafeEqual } from "crypto";
 import {
   processarMensagens,
   CONFIG_PADRAO,
@@ -1865,6 +1865,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     em: string;
     deMim: boolean;
     resultadoTipo?: string;
+    /** Transcrição do áudio (Groq) já gravada junto da mensagem
+     *  (resultado.transcricao) — a bolha mostra sem retranscrever. */
+    transcricao?: string;
+    /** Nome do arquivo de um documento (coluna documento da fila). */
+    nomeArquivo?: string;
     /** Mensagem que ESTA cita (stanzaId do WhatsApp), quando há. */
     citadaId?: string;
     /** Citação gravada nas respostas enviadas pela tela. */
@@ -1898,6 +1903,15 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       deMim: r.resultado?.deMim === true,
       resultadoTipo:
         typeof r.resultado?.tipo === "string" ? r.resultado.tipo : undefined,
+      transcricao:
+        typeof r.resultado?.transcricao?.texto === "string" &&
+        r.resultado.transcricao.texto
+          ? r.resultado.transcricao.texto
+          : undefined,
+      nomeArquivo:
+        typeof r.documento?.nomeArquivo === "string" && r.documento.nomeArquivo
+          ? r.documento.nomeArquivo
+          : undefined,
       citadaId:
         typeof r.resultado?.citadaId === "string"
           ? r.resultado.citadaId
@@ -2297,6 +2311,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       jid: string;
       texto: string;
       lote?: any;
+      /** Etiqueta NOVA (rodada Monitoramento completo, 23/12/2026):
+       *  vários lotes de uma vez + o empreendimento escolhido. */
+      lotes?: any;
+      empreendimento?: string;
       confirmadoVendido?: boolean;
       vinculo?: string;
       citadaId?: string;
@@ -2306,52 +2324,77 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
 
     // Trava do lote já vendido: se a mensagem é SOBRE um lote, o
     // servidor confere o status no cadastro antes de enviar.
+    // ETIQUETA NOVA: a conferência roda em TODOS os lotes da
+    // seleção e o 409 lista TODOS os já vendidos (lotesVendidos),
+    // mantendo o campo `lote` (o primeiro vendido) pro cliente
+    // antigo. Com a etiqueta, o envio grava a marcação estruturada
+    // (resultado.etiqueta, origem "etiqueta") na mesma linha da
+    // mensagem — é ela que o painel do Monitoramento lê.
+    const vinculo = args.vinculo || "";
+    const itensEtiqueta: Array<{ quadra: string; lote: string }> = [];
+    if (Array.isArray(args.lotes)) {
+      for (const it of args.lotes) {
+        const q = String(it?.quadra ?? "").trim();
+        const l = String(it?.lote ?? "").trim();
+        if (q && l) itensEtiqueta.push({ quadra: q, lote: l });
+      }
+    }
     const loteBody = args.lote;
-    let loteVerificado = false;
-    if (loteBody?.quadra && loteBody?.lote) {
-      const vinculo = args.vinculo || "";
-      const empreendimento =
-        typeof loteBody.empreendimento === "string" && loteBody.empreendimento
+    if (itensEtiqueta.length === 0 && loteBody?.quadra && loteBody?.lote) {
+      itensEtiqueta.push({
+        quadra: String(loteBody.quadra),
+        lote: String(loteBody.lote),
+      });
+    }
+    const empreendimentoEtiqueta =
+      typeof args.empreendimento === "string" && args.empreendimento
+        ? args.empreendimento
+        : typeof loteBody?.empreendimento === "string" && loteBody.empreendimento
           ? loteBody.empreendimento
           : vinculo && vinculo !== VINCULO_MULTI
             ? vinculo
             : "";
-      if (empreendimento) {
-        const supabase = clienteServicoSupabase();
-        if (supabase) {
-          const { data } = await supabase
-            .from("empreendimentos")
-            .select("id, data");
+    let loteVerificado = false;
+    if (itensEtiqueta.length > 0 && empreendimentoEtiqueta) {
+      const supabase = clienteServicoSupabase();
+      if (supabase) {
+        const { data } = await supabase
+          .from("empreendimentos")
+          .select("id, data");
+        const linhas = (data || []) as Array<{ data: any }>;
+        const vendidos: any[] = [];
+        for (const item of itensEtiqueta) {
           const av = avaliarLoteNoCadastro(
-            (data || []) as Array<{ data: any }>,
-            empreendimento,
-            String(loteBody.quadra),
-            String(loteBody.lote)
+            linhas,
+            empreendimentoEtiqueta,
+            item.quadra,
+            item.lote
           );
-          loteVerificado = av.encontrado;
-          if (
-            av.encontrado &&
-            av.status &&
-            STATUS_LOTE_VENDIDO.has(av.status) &&
-            args.confirmadoVendido !== true
-          ) {
-            return {
-              status: 409,
-              body: {
-                error: "lote_ja_vendido",
-                mensagem:
-                  "Este lote já está vendido no cadastro. Confira o aviso e confirme para enviar mesmo assim.",
-                lote: {
-                  empreendimento,
-                  quadra: String(loteBody.quadra),
-                  lote: String(loteBody.lote),
-                  status: av.status,
-                  ...(av.clienteNome ? { clienteNome: av.clienteNome } : {}),
-                  ...(av.dataVenda ? { dataVenda: av.dataVenda } : {}),
-                },
-              },
-            };
+          if (av.encontrado) loteVerificado = true;
+          if (av.encontrado && av.status && STATUS_LOTE_VENDIDO.has(av.status)) {
+            vendidos.push({
+              empreendimento: empreendimentoEtiqueta,
+              quadra: item.quadra,
+              lote: item.lote,
+              status: av.status,
+              ...(av.clienteNome ? { clienteNome: av.clienteNome } : {}),
+              ...(av.dataVenda ? { dataVenda: av.dataVenda } : {}),
+            });
           }
+        }
+        if (vendidos.length > 0 && args.confirmadoVendido !== true) {
+          return {
+            status: 409,
+            body: {
+              error: "lote_ja_vendido",
+              mensagem:
+                vendidos.length === 1
+                  ? "Este lote já está vendido no cadastro. Confira o aviso e confirme para enviar mesmo assim."
+                  : `${vendidos.length} lotes da seleção já estão vendidos no cadastro. Confira o aviso e confirme para enviar mesmo assim.`,
+              lote: vendidos[0],
+              lotesVendidos: vendidos,
+            },
+          };
         }
       }
     }
@@ -2493,6 +2536,18 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               },
             }
           : {}),
+        // Marcação estruturada da etiqueta nova: o painel do
+        // Monitoramento lê estes itens como marcações de origem
+        // "etiqueta", no mesmo fluxo das marcações de texto.
+        ...(itensEtiqueta.length > 0 && empreendimentoEtiqueta
+          ? {
+              etiqueta: {
+                origem: "etiqueta",
+                empreendimento: empreendimentoEtiqueta,
+                itens: itensEtiqueta,
+              },
+            }
+          : {}),
       },
     });
     return {
@@ -2502,6 +2557,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         mensagemId,
         loteVerificado,
         citacaoAplicada: !!citadaInfo,
+        ...(itensEtiqueta.length > 0
+          ? { etiqueta: { empreendimento: empreendimentoEtiqueta, itens: itensEtiqueta } }
+          : {}),
         mensagem: "Mensagem enviada ao grupo.",
       },
     };
@@ -2543,6 +2601,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       jid,
       texto,
       lote: req.body?.lote,
+      lotes: req.body?.lotes,
+      empreendimento:
+        typeof req.body?.empreendimento === "string"
+          ? req.body.empreendimento
+          : undefined,
       confirmadoVendido: req.body?.confirmadoVendido === true,
       vinculo: selecao.vinculos?.[jid] || "",
       citadaId:
@@ -3309,6 +3372,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         ...(r.citadaId ? { citadaId: r.citadaId } : {}),
         ...(r.citadaInfo ? { citada: r.citadaInfo } : {}),
         ...(r.editada ? { editada: true } : {}),
+        ...(r.transcricao ? { transcricao: r.transcricao } : {}),
+        ...(r.nomeArquivo ? { nomeArquivo: r.nomeArquivo } : {}),
       }));
       let nome = rotuloGrupoSemNome(jid);
       let participantes: number | undefined;
@@ -3421,6 +3486,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       jid,
       texto,
       lote: req.body?.lote,
+      lotes: req.body?.lotes,
+      empreendimento:
+        typeof req.body?.empreendimento === "string"
+          ? req.body.empreendimento
+          : undefined,
       confirmadoVendido: req.body?.confirmadoVendido === true,
       vinculo: selecao?.vinculos?.[jid] || "",
       citadaId:
@@ -4325,6 +4395,882 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         ? "A Evolution ainda mostra o número conectado — aguarde alguns segundos e confira de novo."
         : "Número desconectado. A instância continua existindo; para reconectar, gere o QR Code.",
     });
+  });
+
+  // ════════════════════════════════════════════════════════════════
+  // RODADA MONITORAMENTO COMPLETO (23/12/2026) — frentes 1, 3 e 4
+  // ════════════════════════════════════════════════════════════════
+  // FRENTE 1: GET /monitoramento/painel devolve as marcações REAIS
+  // (mon_mensagens do dono, resultado tipo venda/marcacao + as
+  // marcações estruturadas da etiqueta) e o ESTADO do painel
+  // (resoluções de duplicidade, reservas manuais, lotes liberados,
+  // config das reservas e os interruptores do Alerta do Corretor),
+  // que mora na config compartilhada (chave monitoramentoPainel)
+  // com espelho em memória — mesmo padrão da seleção de grupos.
+  // POST /monitoramento/painel/estado (só admin) salva esse estado.
+  // POST /monitoramento/alertar-corretor (só admin) manda o aviso
+  // pro WhatsApp do corretor (número achado das mensagens dele).
+  //
+  // FRENTE 4: mídia das conversas da aba. O CRM Rafa Arts busca a
+  // mídia AO VIVO na Evolution (getBase64FromMediaMessage só com o
+  // ID da mensagem) e serve os bytes com suporte a Range. Aqui o
+  // desenho é o mesmo, com dois acréscimos do Rafael: (a) a
+  // autenticação é a da aba — o cliente pede um token curto
+  // (POST /whatsapp/midia-token, com as MESMAS travas da conversa:
+  // grupo não aceito = 404, sem visibilidade = 403) e as tags
+  // <img>/<audio>/<iframe> usam a URL com o token; (b) os bytes
+  // ficam em CACHE num bucket PRIVADO do Rumo ("whatsapp-midia")
+  // pra não baixar da Evolution toda vez. PDF de grupo monitorado
+  // continua alimentando a fila do Monitoramento no webhook (a
+  // mídia daqui reaproveita o arquivo da fila quando ele existe).
+  // POST /whatsapp/transcrever: baixa o áudio pelo mesmo caminho,
+  // transcreve na Groq (whisper-large-v3-turbo, a MESMA receita da
+  // Nova Venda/Cadastro por Conversa) e GRAVA a transcrição junto
+  // da mensagem (resultado.transcricao) — abrir de novo não
+  // retranscreve.
+
+  // ── Estado do painel ──────────────────────────────────────────
+  const CHAVE_PAINEL = "monitoramentoPainel";
+
+  interface ReservaManualPainel {
+    id: string;
+    empreendimento: string;
+    quadra: string;
+    lote: string;
+    corretorNome: string;
+    criadaEm: string;
+    prazoHoras: number;
+  }
+  interface LiberadoPainel {
+    id: string;
+    empreendimento: string;
+    quadra: string;
+    lote: string;
+    motivo: string;
+    quando: string;
+    por?: string;
+  }
+  interface PainelEstadoMon {
+    duplicidades: Record<
+      string,
+      { status: string; por?: string; quando?: string }
+    >;
+    reservas: ReservaManualPainel[];
+    liberados: LiberadoPainel[];
+    config: { prazoReservaHoras: number; avisoReservaMin: number };
+    alertaCorretor: Record<string, boolean>;
+    alertados: string[];
+  }
+
+  function painelEstadoPadrao(): PainelEstadoMon {
+    return {
+      duplicidades: {},
+      reservas: [],
+      liberados: [],
+      config: { prazoReservaHoras: 24, avisoReservaMin: 60 },
+      alertaCorretor: {},
+      alertados: [],
+    };
+  }
+
+  function normalizarPainelEstado(bruto: any): PainelEstadoMon {
+    const base = painelEstadoPadrao();
+    if (!bruto || typeof bruto !== "object") return base;
+    if (bruto.duplicidades && typeof bruto.duplicidades === "object") {
+      for (const [k, v] of Object.entries<any>(bruto.duplicidades)) {
+        if (v && typeof v === "object" && typeof v.status === "string") {
+          base.duplicidades[k] = {
+            status: v.status,
+            ...(typeof v.por === "string" ? { por: v.por } : {}),
+            ...(typeof v.quando === "string" ? { quando: v.quando } : {}),
+          };
+        }
+      }
+    }
+    if (Array.isArray(bruto.reservas)) {
+      base.reservas = bruto.reservas.filter(
+        (r: any) =>
+          r &&
+          typeof r.id === "string" &&
+          typeof r.empreendimento === "string" &&
+          typeof r.quadra === "string" &&
+          typeof r.lote === "string"
+      );
+    }
+    if (Array.isArray(bruto.liberados)) {
+      base.liberados = bruto.liberados.filter(
+        (r: any) =>
+          r &&
+          typeof r.id === "string" &&
+          typeof r.empreendimento === "string" &&
+          typeof r.quadra === "string" &&
+          typeof r.lote === "string"
+      );
+    }
+    if (bruto.config && typeof bruto.config === "object") {
+      const p = Number(bruto.config.prazoReservaHoras);
+      const a = Number(bruto.config.avisoReservaMin);
+      if (Number.isFinite(p) && p >= 1 && p <= 168) base.config.prazoReservaHoras = Math.round(p);
+      if (Number.isFinite(a) && a >= 0 && a <= 1440) base.config.avisoReservaMin = Math.round(a);
+    }
+    if (bruto.alertaCorretor && typeof bruto.alertaCorretor === "object") {
+      for (const [k, v] of Object.entries(bruto.alertaCorretor)) {
+        if (typeof v === "boolean") base.alertaCorretor[k] = v;
+      }
+    }
+    if (Array.isArray(bruto.alertados)) {
+      base.alertados = bruto.alertados.filter(
+        (x: unknown): x is string => typeof x === "string"
+      ).slice(-500);
+    }
+    return base;
+  }
+
+  let painelCache: { valor: PainelEstadoMon; expira: number } | null = null;
+  let painelMemoria: PainelEstadoMon = painelEstadoPadrao();
+
+  async function lerPainelEstado(forcar = false): Promise<PainelEstadoMon> {
+    const agora = Date.now();
+    if (!forcar && painelCache && painelCache.expira > agora) return painelCache.valor;
+    let valor = painelMemoria;
+    const cfg = await lerConfigCompartilhada().catch(() => null);
+    if (cfg && cfg[CHAVE_PAINEL]) valor = normalizarPainelEstado(cfg[CHAVE_PAINEL]);
+    painelMemoria = valor;
+    painelCache = { valor, expira: agora + 30_000 };
+    return valor;
+  }
+
+  async function salvarPainelEstado(novo: PainelEstadoMon): Promise<boolean> {
+    painelMemoria = novo;
+    painelCache = { valor: novo, expira: Date.now() + 30_000 };
+    return gravarChaveConfigCompartilhada(CHAVE_PAINEL, novo).catch(() => false);
+  }
+
+  // ── GET /monitoramento/painel ─────────────────────────────────
+  router.get("/monitoramento/painel", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const agora = new Date();
+    const deQ = typeof req.query?.de === "string" ? new Date(req.query.de) : null;
+    const ateQ = typeof req.query?.ate === "string" ? new Date(req.query.ate) : null;
+    const de = deQ && !Number.isNaN(deQ.getTime())
+      ? deQ
+      : new Date(agora.getTime() - 30 * 86400_000);
+    const ate = ateQ && !Number.isNaN(ateQ.getTime()) ? ateQ : agora;
+    const [selecao, estado, euRow] = await Promise.all([
+      lerSelecaoGrupos().catch(() => null),
+      lerPainelEstado(),
+      localUsersService.findById(u.id).catch(() => null),
+    ]);
+    const vinculoDe = (jid: string) => selecao?.vinculos?.[jid] || "";
+    const marcacoes: any[] = [];
+    let fonte: "banco" | "memoria" = "memoria";
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    let linhas: any[] | null = null;
+    if (supabase && dono) {
+      const { data, error } = await supabase
+        .from("mon_mensagens")
+        .select(
+          "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado"
+        )
+        .eq("user_id", dono)
+        .gte("recebida_em", de.toISOString())
+        .lte("recebida_em", ate.toISOString())
+        .order("recebida_em", { ascending: true })
+        .limit(3000);
+      if (!error && Array.isArray(data)) linhas = data;
+    }
+    if (linhas) {
+      fonte = "banco";
+      for (const r of linhas) {
+        const resultado: any = r.resultado || {};
+        const vinculo = vinculoDe(r.grupo_jid);
+        if (resultado.tipo === "venda" || resultado.tipo === "marcacao") {
+          const chave = typeof resultado.chave === "string" ? resultado.chave : "";
+          const corte = chave.indexOf("-");
+          marcacoes.push({
+            id: r.id,
+            grupoJid: r.grupo_jid,
+            mensagemId: r.mensagem_id,
+            corretorNome: r.remetente_nome || "—",
+            ...(r.remetente_jid ? { corretorJid: r.remetente_jid } : {}),
+            texto: r.texto_original || "",
+            dataHora: r.recebida_em,
+            tipo: resultado.tipo,
+            chave,
+            quadra: corte > 0 ? chave.slice(0, corte) : "",
+            lote: corte > 0 ? chave.slice(corte + 1) : "",
+            empreendimento:
+              typeof resultado.empreendimento === "string" && resultado.empreendimento
+                ? resultado.empreendimento
+                : vinculo && vinculo !== VINCULO_MULTI
+                  ? vinculo
+                  : "",
+            confianca:
+              typeof resultado.confianca === "string" ? resultado.confianca : "media",
+            origem: typeof resultado.origem === "string" ? resultado.origem : "grupo",
+          });
+        }
+        // Marcação estruturada da etiqueta nova (origem "etiqueta").
+        const etq = resultado.etiqueta;
+        if (etq && Array.isArray(etq.itens)) {
+          for (const item of etq.itens) {
+            const q = String(item?.quadra ?? "");
+            const l = String(item?.lote ?? "");
+            if (!q || !l) continue;
+            marcacoes.push({
+              id: `${r.id}:etq:${q}-${l}`,
+              grupoJid: r.grupo_jid,
+              mensagemId: r.mensagem_id,
+              corretorNome: r.remetente_nome || "—",
+              ...(r.remetente_jid ? { corretorJid: r.remetente_jid } : {}),
+              texto: r.texto_original || "",
+              dataHora: r.recebida_em,
+              tipo: "marcacao",
+              chave: `${q}-${l}`,
+              quadra: q,
+              lote: l,
+              empreendimento:
+                typeof etq.empreendimento === "string" ? etq.empreendimento : "",
+              confianca: "alta",
+              origem: "etiqueta",
+            });
+          }
+        }
+      }
+    } else {
+      // Sem banco (testes/dev): roda o motor sobre o histórico em
+      // memória desta sessão — o mesmo caminho da área de Revisão.
+      for (const [jid, grupo] of gruposEstado.entries()) {
+        const proc = processarMensagens(
+          grupo.mensagens,
+          CONFIG_PADRAO,
+          contextoDoGrupo(selecao, jid)
+        );
+        for (const m of proc.marcacoes) {
+          const dh = m.dataHora instanceof Date ? m.dataHora : new Date(m.dataHora as any);
+          if (dh < de || dh > ate) continue;
+          marcacoes.push({
+            id: `${jid}:${m.mensagemId}:${m.chave}`,
+            grupoJid: jid,
+            mensagemId: m.mensagemId,
+            corretorNome: m.corretorNome,
+            ...(m.corretorJid ? { corretorJid: m.corretorJid } : {}),
+            texto: m.textoOriginal,
+            dataHora: dh.toISOString(),
+            tipo: m.tipo,
+            chave: m.chave,
+            quadra: m.quadra,
+            lote: m.lote,
+            empreendimento: m.empreendimento || "",
+            confianca: m.confianca,
+            origem: "grupo",
+          });
+        }
+      }
+      marcacoes.sort((a, b) => String(a.dataHora).localeCompare(String(b.dataHora)));
+    }
+    // Nomes dos grupos: mon_grupos → cache da aba → rótulo pelo JID.
+    const nomes = new Map<string, string>();
+    if (supabase && dono) {
+      const { data } = await supabase
+        .from("mon_grupos")
+        .select("grupo_jid, nome")
+        .eq("user_id", dono);
+      for (const g of data || []) {
+        if (g?.grupo_jid && g?.nome) nomes.set(g.grupo_jid, g.nome);
+      }
+    }
+    const cacheWa = await lerCacheGruposWa().catch(() => null);
+    for (const g of cacheWa?.grupos || []) {
+      if (!nomes.has(g.jid)) nomes.set(g.jid, g.nome);
+    }
+    for (const m of marcacoes) {
+      m.grupoNome = nomes.get(m.grupoJid) || rotuloGrupoSemNome(m.grupoJid);
+    }
+    return res.json({
+      ok: true,
+      fonte,
+      marcacoes,
+      estado,
+      selecao: {
+        configurada: !!selecao?.configurada,
+        vinculos: selecao?.vinculos || {},
+      },
+      eu: {
+        id: u.id,
+        nome: euRow?.profile?.nome || u.email || "Você",
+        isAdmin: !!u.isAdmin,
+      },
+      geradoEm: new Date().toISOString(),
+    });
+  });
+
+  // ── POST /monitoramento/painel/estado (só admin) ──────────────
+  router.post("/monitoramento/painel/estado", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const atual = await lerPainelEstado(true);
+    const corpo: any = req.body || {};
+    const candidato: any = { ...atual };
+    for (const chave of [
+      "duplicidades",
+      "reservas",
+      "liberados",
+      "config",
+      "alertaCorretor",
+      "alertados",
+    ] as const) {
+      if (corpo[chave] !== undefined) candidato[chave] = corpo[chave];
+    }
+    const novo = normalizarPainelEstado(candidato);
+    const persistido = await salvarPainelEstado(novo);
+    return res.json({
+      ok: true,
+      persistido,
+      estado: novo,
+      mensagem: persistido
+        ? "Estado do painel salvo."
+        : "Estado aplicado neste servidor, mas NÃO foi salvo no banco (persistência indisponível).",
+    });
+  });
+
+  // ── POST /monitoramento/alertar-corretor (só admin) ───────────
+  router.post("/monitoramento/alertar-corretor", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const corretorNome = String(req.body?.corretorNome || "").trim();
+    const texto = String(req.body?.texto || "").trim();
+    if (!corretorNome || !texto) {
+      return res.status(400).json({ error: "Envie { corretorNome, texto }." });
+    }
+    const estado = await lerPainelEstado();
+    if (estado.alertaCorretor[normalizarTexto(corretorNome)] !== true) {
+      return res.json({
+        ok: true,
+        enviado: false,
+        motivo: "alerta_desligado",
+        mensagem: `O Alerta do corretor está desligado para ${corretorNome}.`,
+      });
+    }
+    // O número sai das mensagens que o próprio corretor mandou nos
+    // grupos (remetente_jid gravado) — nada de número inventado.
+    let jid: string | null = null;
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (supabase && dono) {
+      const { data } = await supabase
+        .from("mon_mensagens")
+        .select("remetente_nome, remetente_jid")
+        .eq("user_id", dono)
+        .not("remetente_jid", "is", null)
+        .order("recebida_em", { ascending: false })
+        .limit(800);
+      const alvo = normalizarTexto(corretorNome);
+      const achou = (data || []).find(
+        (r: any) =>
+          r?.remetente_jid &&
+          normalizarTexto(r.remetente_nome || "") === alvo
+      );
+      if (achou) jid = achou.remetente_jid;
+    }
+    if (!jid) {
+      const alvo = normalizarTexto(corretorNome);
+      for (const grupo of gruposEstado.values()) {
+        for (let i = grupo.mensagens.length - 1; i >= 0 && !jid; i--) {
+          const m = grupo.mensagens[i];
+          if (m.remetenteJid && normalizarTexto(m.remetenteNome || "") === alvo) {
+            jid = m.remetenteJid;
+          }
+        }
+        if (jid) break;
+      }
+    }
+    if (!jid) {
+      return res.json({
+        ok: true,
+        enviado: false,
+        motivo: "sem_numero",
+        mensagem: `Não achei o número de ${corretorNome} nas mensagens dos grupos — o aviso não foi enviado.`,
+      });
+    }
+    const base = evolutionBase();
+    if (!base) {
+      return res.json({
+        ok: true,
+        enviado: false,
+        motivo: "evolution_nao_configurada",
+        mensagem: "A Evolution não está configurada no servidor — o aviso não foi enviado.",
+      });
+    }
+    try {
+      const r = await evolutionPost(
+        `/message/sendText/${encodeURIComponent(base.instancia)}`,
+        { number: jid, text: texto },
+        15000
+      );
+      if (!r.ok) {
+        return res.json({
+          ok: true,
+          enviado: false,
+          motivo: "evolution_recusou",
+          mensagem: `A Evolution recusou o aviso (HTTP ${r.status}).`,
+        });
+      }
+    } catch (e: any) {
+      return res.json({
+        ok: true,
+        enviado: false,
+        motivo: "falha_evolution",
+        mensagem: `Falha ao enviar o aviso: ${descreverFalhaEvolution(e)}`,
+      });
+    }
+    return res.json({
+      ok: true,
+      enviado: true,
+      mensagem: `Aviso enviado para ${corretorNome}.`,
+    });
+  });
+
+  // ── FRENTE 4: mídia das conversas ─────────────────────────────
+  const BUCKET_MIDIA = process.env.WHATSAPP_MIDIA_BUCKET || "whatsapp-midia";
+  const MIDIA_TOKEN_MS = 15 * 60_000;
+
+  function segredoMidia(): string {
+    return (
+      process.env.MONITORAMENTO_WEBHOOK_SECRET ||
+      process.env.JWT_SECRET ||
+      process.env.EVOLUTION_API_KEY ||
+      ""
+    );
+  }
+
+  function criarTokenMidia(uid: string, jid: string, mensagemId: string): string | null {
+    const segredo = segredoMidia();
+    if (!segredo) return null;
+    const payload = Buffer.from(
+      JSON.stringify({ u: uid, j: jid, m: mensagemId, e: Date.now() + MIDIA_TOKEN_MS })
+    ).toString("base64url");
+    const sig = createHmac("sha256", segredo).update(payload).digest("base64url");
+    return `${payload}.${sig}`;
+  }
+
+  function validarTokenMidia(
+    token: string
+  ): { uid: string; jid: string; mensagemId: string } | null {
+    const segredo = segredoMidia();
+    if (!segredo || !token || !token.includes(".")) return null;
+    const [payload, sig] = token.split(".");
+    const esperado = createHmac("sha256", segredo).update(payload).digest("base64url");
+    const a = Buffer.from(sig || "");
+    const b = Buffer.from(esperado);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    try {
+      const dados = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+      if (!dados?.j || !dados?.m || typeof dados?.e !== "number") return null;
+      if (dados.e < Date.now()) return null;
+      return { uid: String(dados.u || ""), jid: String(dados.j), mensagemId: String(dados.m) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** As MESMAS travas da rota de mensagens da aba: grupo não
+   *  aceito = 404; sem visibilidade = 403 (vale pra grupo e pra
+   *  cliente, igual à leitura das mensagens). */
+  async function checarAcessoMidia(
+    u: UsuarioResolvidoMon,
+    jid: string
+  ): Promise<{ status: number; error: string } | null> {
+    const aceites = await lerAceitesWhatsapp().catch(() => aceitesMemoria);
+    if (jid.endsWith("@g.us") && !aceites.grupos.includes(jid)) {
+      return {
+        status: 404,
+        error:
+          "Este grupo não está aceito na aba WhatsApp. Quem aceita é o administrador, em Configurações → Usuários.",
+      };
+    }
+    if (!podeVerConversaAba(u, aceites, jid)) {
+      return {
+        status: 403,
+        error: "Esta conversa não foi liberada pra você pelo administrador.",
+      };
+    }
+    return null;
+  }
+
+  async function buscarLinhaMensagem(jid: string, mensagemId: string): Promise<any | null> {
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) return null;
+    const { data } = await supabase
+      .from("mon_mensagens")
+      .select("id, tipo_midia, texto_original, resultado, documento")
+      .eq("user_id", dono)
+      .eq("id", `${jid}:${mensagemId}`)
+      .maybeSingle();
+    return data || null;
+  }
+
+  function caminhoCacheMidia(jid: string, mensagemId: string): string {
+    return `${jid.replace(/[^0-9A-Za-z]+/g, "_")}/${mensagemId.replace(/[^0-9A-Za-z_-]+/g, "_")}`;
+  }
+
+  /** Resolve os bytes da mídia: (1) arquivo já guardado na fila de
+   *  PDFs do Monitoramento; (2) cache no bucket privado; (3) baixa
+   *  da Evolution pelo ID (receita do CRM) e guarda no cache. */
+  async function obterBytesMidia(
+    jid: string,
+    mensagemId: string
+  ): Promise<{ buffer: Buffer; contentType: string; nomeArquivo?: string } | null> {
+    const linha = await buscarLinhaMensagem(jid, mensagemId).catch(() => null);
+    const supabase = clienteServicoSupabase();
+    if (linha?.documento?.arquivoSalvo && linha.documento.storagePath && supabase) {
+      try {
+        const { data, error } = await supabase.storage
+          .from(linha.documento.bucket || BUCKET_PDFS_PADRAO)
+          .download(linha.documento.storagePath);
+        if (!error && data) {
+          return {
+            buffer: Buffer.from(await data.arrayBuffer()),
+            contentType:
+              linha.documento.mimeType || data.type || "application/octet-stream",
+            ...(linha.documento.nomeArquivo
+              ? { nomeArquivo: linha.documento.nomeArquivo }
+              : {}),
+          };
+        }
+      } catch {
+        /* cai pras próximas fontes */
+      }
+    }
+    const caminho = caminhoCacheMidia(jid, mensagemId);
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.storage.from(BUCKET_MIDIA).download(caminho);
+        if (!error && data && data.size > 0) {
+          return {
+            buffer: Buffer.from(await data.arrayBuffer()),
+            contentType: data.type || "application/octet-stream",
+            ...(linha?.documento?.nomeArquivo
+              ? { nomeArquivo: linha.documento.nomeArquivo }
+              : {}),
+          };
+        }
+      } catch {
+        /* cache frio: baixa da Evolution */
+      }
+    }
+    const base = evolutionBase();
+    if (!base) return null;
+    const buscar = () =>
+      evolutionPost(
+        `/chat/getBase64FromMediaMessage/${encodeURIComponent(base.instancia)}`,
+        { message: { key: { id: mensagemId } }, convertToMp4: false },
+        45000
+      );
+    let r = await buscar();
+    if (!r.ok) {
+      // A Evolution pode ainda não ter gravado a mensagem que acabou
+      // de chegar (o CRM espera e tenta de novo — mesma tolerância).
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      r = await buscar();
+    }
+    if (!r.ok) return null;
+    let b64: string | undefined =
+      typeof r.json?.base64 === "string"
+        ? r.json.base64
+        : typeof r.json?.data === "string"
+          ? r.json.data
+          : undefined;
+    if (!b64) return null;
+    let contentType: string =
+      typeof r.json?.mimetype === "string" && r.json.mimetype ? r.json.mimetype : "";
+    const prefixo = /^data:([^;,]+)[^,]*;base64,/i.exec(b64);
+    if (prefixo) {
+      contentType = contentType || prefixo[1];
+      b64 = b64.slice(prefixo[0].length);
+    }
+    const buffer = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ""), "base64");
+    if (buffer.length === 0) return null;
+    if (!contentType) contentType = "application/octet-stream";
+    if (supabase) {
+      try {
+        await supabase.storage.from(BUCKET_MIDIA).upload(caminho, buffer, {
+          contentType,
+          upsert: true,
+        });
+      } catch {
+        /* cache é melhor-esforço: os bytes já estão na mão */
+      }
+    }
+    return {
+      buffer,
+      contentType,
+      ...(linha?.documento?.nomeArquivo
+        ? { nomeArquivo: linha.documento.nomeArquivo }
+        : {}),
+    };
+  }
+
+  // ── POST /whatsapp/midia-token ────────────────────────────────
+  router.post("/whatsapp/midia-token", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const mensagemId =
+      typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
+    if (!jid || !mensagemId) {
+      return res.status(400).json({ error: "Envie { jid, mensagemId }." });
+    }
+    const bloqueio = await checarAcessoMidia(u, jid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    const token = criarTokenMidia(u.id, jid, mensagemId);
+    if (!token) {
+      return res.status(503).json({
+        error:
+          "A mídia não está disponível neste servidor (segredo de assinatura não configurado).",
+      });
+    }
+    return res.json({
+      ok: true,
+      url: `/api/whatsapp/midia?t=${encodeURIComponent(token)}`,
+      expiraEm: new Date(Date.now() + MIDIA_TOKEN_MS).toISOString(),
+    });
+  });
+
+  // ── GET /whatsapp/midia ───────────────────────────────────────
+  router.get("/whatsapp/midia", async (req: any, res: any) => {
+    const token = typeof req.query?.t === "string" ? req.query.t : "";
+    const dados = validarTokenMidia(token);
+    if (!dados) {
+      return res.status(401).json({
+        error: "Link de mídia inválido ou vencido — abra a conversa de novo.",
+      });
+    }
+    const midia = await obterBytesMidia(dados.jid, dados.mensagemId).catch(() => null);
+    if (!midia) {
+      return res.status(404).json({
+        error: "Mídia não encontrada (pode ter expirado no WhatsApp).",
+      });
+    }
+    const total = midia.buffer.length;
+    const baixar = req.query?.baixar === "1";
+    const nomeDownload = (midia.nomeArquivo || `arquivo-${dados.mensagemId}`).replace(
+      /["\r\n]+/g,
+      "_"
+    );
+    res.setHeader("Content-Type", midia.contentType);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader(
+      "Content-Disposition",
+      `${baixar ? "attachment" : "inline"}; filename="${nomeDownload}"`
+    );
+    // Range: <audio>/<video> e o visualizador de PDF pedem por
+    // partes — sem 206 o Safari nem toca o áudio (receita do CRM).
+    const pedido = /^bytes=(\d*)-(\d*)$/.exec(
+      String(req.headers?.range || "").trim()
+    );
+    if (pedido && (pedido[1] !== "" || pedido[2] !== "")) {
+      let inicio: number;
+      let fim: number;
+      if (pedido[1] === "") {
+        inicio = Math.max(0, total - Number(pedido[2]));
+        fim = total - 1;
+      } else {
+        inicio = Number(pedido[1]);
+        fim = pedido[2] === "" ? total - 1 : Math.min(Number(pedido[2]), total - 1);
+      }
+      if (inicio >= total || inicio > fim) {
+        res.setHeader("Content-Range", `bytes */${total}`);
+        return res.status(416).end();
+      }
+      res.setHeader("Content-Range", `bytes ${inicio}-${fim}/${total}`);
+      res.setHeader("Content-Length", String(fim - inicio + 1));
+      return res.status(206).send(midia.buffer.subarray(inicio, fim + 1));
+    }
+    res.setHeader("Content-Length", String(total));
+    return res.status(200).send(midia.buffer);
+  });
+
+  // ── Transcrição de áudio (Groq) ───────────────────────────────
+  class ErroTranscricaoMon extends Error {
+    status: number;
+    constructor(status: number, mensagem: string) {
+      super(mensagem);
+      this.status = status;
+    }
+  }
+
+  function formatoAudioMon(contentType: string): { ext: string; mime: string } {
+    const ct = (contentType || "").toLowerCase();
+    if (ct.includes("ogg")) return { ext: "ogg", mime: "audio/ogg" };
+    if (ct.includes("mpeg") || ct.includes("mp3")) return { ext: "mp3", mime: "audio/mpeg" };
+    if (ct.includes("mp4") || ct.includes("m4a")) return { ext: "mp4", mime: "audio/mp4" };
+    if (ct.includes("webm")) return { ext: "webm", mime: "audio/webm" };
+    if (ct.includes("wav")) return { ext: "wav", mime: "audio/wav" };
+    if (ct.includes("flac")) return { ext: "flac", mime: "audio/flac" };
+    // Áudio de voz do WhatsApp é OGG/Opus.
+    return { ext: "ogg", mime: "audio/ogg" };
+  }
+
+  /** A MESMA receita da Nova Venda (api/index.ts): Groq
+   *  whisper-large-v3-turbo, idioma fixo "pt", verbose_json pra
+   *  detectar "sem fala" pelos segmentos, e a segunda tentativa
+   *  mp4→m4a quando a Groq recusa o formato (áudio do iPhone). */
+  async function transcreverAudioGroqMon(
+    buffer: Buffer,
+    contentType: string
+  ): Promise<string> {
+    const apiKey = process.env.GROQ_API_KEY;
+    if (!apiKey) {
+      throw new ErroTranscricaoMon(
+        503,
+        "A transcrição não está configurada neste servidor (GROQ_API_KEY)."
+      );
+    }
+    if (buffer.length > 25 * 1024 * 1024) {
+      throw new ErroTranscricaoMon(413, "Áudio muito grande pra transcrever (limite de 25 MB).");
+    }
+    const url =
+      process.env.GROQ_API_URL ||
+      "https://api.groq.com/openai/v1/audio/transcriptions";
+    const tentar = async (ext: string, mime: string) => {
+      const form = new FormData();
+      form.append(
+        "file",
+        new Blob([new Uint8Array(buffer)], { type: mime }),
+        `audio.${ext}`
+      );
+      form.append("model", "whisper-large-v3-turbo");
+      form.append("language", "pt");
+      form.append("response_format", "verbose_json");
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 60000);
+      try {
+        return await fetch(url, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: form,
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const { ext, mime } = formatoAudioMon(contentType);
+    let resp: Response;
+    try {
+      resp = await tentar(ext, mime);
+    } catch (e: any) {
+      throw new ErroTranscricaoMon(
+        502,
+        `Não foi possível falar com o serviço de transcrição: ${String(e?.message || e)}`
+      );
+    }
+    if (resp.status === 422 && ext === "mp4") {
+      // Áudio do iPhone: a Groq às vezes recusa o .mp4 e aceita o
+      // mesmo conteúdo como .m4a — segunda (e última) tentativa.
+      try {
+        resp = await tentar("m4a", "audio/mp4");
+      } catch {
+        /* mantém a resposta original */
+      }
+    }
+    if (!resp.ok) {
+      const corpo = await resp.text().catch(() => "");
+      if (resp.status === 401) {
+        throw new ErroTranscricaoMon(502, "Chave GROQ_API_KEY inválida. Verifique a chave criada no console da Groq.");
+      }
+      if (resp.status === 413) {
+        throw new ErroTranscricaoMon(413, "Áudio muito grande pra transcrever (limite de 25 MB).");
+      }
+      if (resp.status === 422) {
+        throw new ErroTranscricaoMon(422, "Formato de áudio não suportado para transcrição.");
+      }
+      if (resp.status >= 500) {
+        throw new ErroTranscricaoMon(502, "O serviço de transcrição da Groq está instável. Tente novamente em instantes.");
+      }
+      throw new ErroTranscricaoMon(
+        502,
+        `O serviço de transcrição recusou esse áudio (HTTP ${resp.status}). ${corpo.slice(0, 120)}`.trim()
+      );
+    }
+    let json: any = null;
+    try {
+      json = await resp.json();
+    } catch {
+      throw new ErroTranscricaoMon(502, "Resposta inválida do serviço de transcrição.");
+    }
+    const texto = typeof json?.text === "string" ? json.text.trim() : "";
+    const segmentos: any[] = Array.isArray(json?.segments) ? json.segments : [];
+    const semFala =
+      segmentos.length > 0 &&
+      segmentos.every((s) => Number(s?.no_speech_prob ?? 0) > 0.9);
+    if (!texto || semFala) {
+      throw new ErroTranscricaoMon(422, "Não identifiquei fala neste áudio.");
+    }
+    return texto;
+  }
+
+  // ── POST /whatsapp/transcrever ────────────────────────────────
+  router.post("/whatsapp/transcrever", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const mensagemId =
+      typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
+    if (!jid || !mensagemId) {
+      return res.status(400).json({ error: "Envie { jid, mensagemId }." });
+    }
+    const bloqueio = await checarAcessoMidia(u, jid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    const linha = await buscarLinhaMensagem(jid, mensagemId).catch(() => null);
+    const gravada =
+      typeof linha?.resultado?.transcricao?.texto === "string"
+        ? linha.resultado.transcricao.texto
+        : "";
+    if (gravada) {
+      return res.json({ ok: true, texto: gravada, gravada: true });
+    }
+    if (linha && linha.tipo_midia && linha.tipo_midia !== "audio") {
+      return res.status(400).json({ error: "Esta mensagem não é um áudio." });
+    }
+    const midia = await obterBytesMidia(jid, mensagemId).catch(() => null);
+    if (!midia) {
+      return res.status(502).json({
+        error: "Não consegui baixar o áudio do WhatsApp agora — tente de novo em instantes.",
+      });
+    }
+    let texto: string;
+    try {
+      texto = await transcreverAudioGroqMon(midia.buffer, midia.contentType);
+    } catch (e: any) {
+      const status = e instanceof ErroTranscricaoMon ? e.status : 502;
+      return res.status(status).json({ error: String(e?.message || e) });
+    }
+    // Grava junto da mensagem: abrir a conversa de novo NÃO
+    // retranscreve (a leitura das mensagens já devolve o texto).
+    let salvou = false;
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (supabase && dono && linha) {
+      const novoResultado = {
+        ...((linha.resultado as Record<string, unknown>) || {}),
+        transcricao: {
+          texto,
+          em: new Date().toISOString(),
+          origem: "groq-whisper-large-v3-turbo",
+        },
+      };
+      const { error } = await supabase
+        .from("mon_mensagens")
+        .update({ resultado: novoResultado })
+        .eq("user_id", dono)
+        .eq("id", `${jid}:${mensagemId}`);
+      salvou = !error;
+    }
+    return res.json({ ok: true, texto, gravada: salvou });
   });
 
   return router;
