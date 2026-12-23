@@ -39,6 +39,7 @@ import {
   CheckCheck,
   ChevronDown,
   FileText,
+  History,
   Image as ImageIcon,
   Lock,
   LogOut,
@@ -468,6 +469,138 @@ function Bolha({
   );
 }
 
+// ── Importar histórico da Evolution (só admin) ────────────────
+// A Evolution guarda as mensagens antigas no banco dela; o
+// webhook só vê o que chega depois do pareamento. Este botão
+// copia o histórico pros grupos aceitos/selecionados e pras
+// conversas de clientes — um chat por chamada (a função do
+// servidor tem limite de tempo), em laço até concluir, com o
+// resumo por conversa no fim. Rodar de novo não duplica nada.
+interface ResumoImportacao {
+  nome: string;
+  importadas: number;
+  jaExistiam: number;
+  vazioNaEvolution: boolean;
+  erro?: string;
+}
+function SecaoImportarHistorico() {
+  const [rodando, setRodando] = useState(false);
+  const [progresso, setProgresso] = useState("");
+  const [resumo, setResumo] = useState<ResumoImportacao[] | null>(null);
+  const importar = async () => {
+    setRodando(true);
+    setResumo(null);
+    setProgresso("Buscando as conversas na Evolution…");
+    const resultados: ResumoImportacao[] = [];
+    try {
+      const r0 = await authFetch("/api/whatsapp/importar-historico", {
+        method: "POST",
+        body: JSON.stringify({ listar: true }),
+      });
+      const j0 = await r0.json().catch(() => ({}));
+      if (!r0.ok) throw new Error(j0?.error || `HTTP ${r0.status}`);
+      const alvos: { jid: string; nome: string; tipo: string }[] =
+        j0?.alvos || [];
+      if (!alvos.length) {
+        setProgresso(
+          "Nenhuma conversa pra importar: nenhum grupo aceito/selecionado e nenhum chat de cliente na Evolution."
+        );
+        setResumo([]);
+        return;
+      }
+      for (let i = 0; i < alvos.length; i++) {
+        const alvo = alvos[i];
+        setProgresso(
+          `Importando ${i + 1} de ${alvos.length}: ${alvo.nome}…`
+        );
+        let importadas = 0;
+        let jaExistiam = 0;
+        let vazio = false;
+        try {
+          // Um chat pode ter mais mensagens que o limite de uma
+          // chamada: continua chamando enquanto o servidor disser
+          // que restaram (no máximo 6 voltas por chat).
+          for (let volta = 0; volta < 6; volta++) {
+            const r = await authFetch("/api/whatsapp/importar-historico", {
+              method: "POST",
+              body: JSON.stringify({ jid: alvo.jid }),
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+            importadas += Number(j?.importadas) || 0;
+            jaExistiam += Number(j?.jaExistiam) || 0;
+            vazio = j?.vazioNaEvolution === true;
+            if (!j?.restaram) break;
+          }
+          resultados.push({
+            nome: alvo.nome,
+            importadas,
+            jaExistiam,
+            vazioNaEvolution: vazio,
+          });
+        } catch (e: any) {
+          resultados.push({
+            nome: alvo.nome,
+            importadas,
+            jaExistiam,
+            vazioNaEvolution: false,
+            erro: e?.message || "falha",
+          });
+        }
+        setResumo([...resultados]);
+      }
+      const total = resultados.reduce((s, x) => s + x.importadas, 0);
+      setProgresso(
+        `Importação concluída: ${total} mensagens antigas trazidas. Elas já aparecem nas conversas da aba.`
+      );
+    } catch (e: any) {
+      setProgresso(e?.message || "Falha ao importar o histórico.");
+    } finally {
+      setRodando(false);
+    }
+  };
+  return (
+    <section className="rounded-md border border-black/10 bg-white p-4">
+      <div className="font-semibold text-[15px] flex items-center gap-2">
+        <History size={16} /> Importar histórico dos grupos
+      </div>
+      <p className="text-[13.5px] text-[#54656f] mt-1 leading-relaxed">
+        Traz as conversas antigas que a Evolution guardou (de antes
+        da conexão e do que o sistema não gravou) pros grupos
+        aceitos e pras conversas de clientes. É só leitura: nada
+        vira marcação nem ranking. Pode rodar de novo quando
+        quiser — o que já está aqui não duplica.
+      </p>
+      <button
+        type="button"
+        disabled={rodando}
+        onClick={importar}
+        className="mt-3 rounded-full px-4 py-2 text-[13.5px] font-semibold text-white disabled:opacity-60"
+        style={{ backgroundColor: "#00a884" }}
+      >
+        {rodando ? "Importando…" : "Importar histórico"}
+      </button>
+      {progresso && (
+        <p className="text-[13px] mt-2 text-[#3b4a54]">{progresso}</p>
+      )}
+      {resumo && resumo.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {resumo.map((x, i) => (
+            <li key={i} className="text-[13px] text-[#3b4a54]">
+              <strong>{x.nome}:</strong>{" "}
+              {x.erro
+                ? `falhou (${x.erro})`
+                : x.vazioNaEvolution
+                  ? "a Evolution não tem mensagens guardadas deste chat"
+                  : `${x.importadas} importadas${x.jaExistiam ? `, ${x.jaExistiam} já estavam aqui` : ""}`}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 // ── Painel de Conexão da aba ───────────────────────────────────
 function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
   const [confirmando, setConfirmando] = useState(false);
@@ -494,6 +627,7 @@ function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
   return (
     <div className="max-w-2xl space-y-4">
       <ConexaoWhatsappLive />
+      {isAdmin && <SecaoImportarHistorico />}
       {isAdmin && (
         <section className="rounded-md border border-black/10 bg-white p-4">
           <div className="font-semibold text-[15px] flex items-center gap-2">

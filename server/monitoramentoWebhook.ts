@@ -111,11 +111,15 @@
 // venda (o motor deduplica pelo contextInfo.stanzaId) e mensagem
 // apagada (protocolMessage REVOKE) é marcada e ignorada.
 //
-// PERSISTÊNCIA: com a migration 002 aplicada e
-// MONITORAMENTO_USER_ID definido (usuário dono dos dados), cada
-// mensagem bruta é gravada em mon_mensagens via service role.
-// Sem isso, o processamento acontece em memória (testes) e nada
-// é inventado: o status mostra o que está configurado.
+// PERSISTÊNCIA: com a migration 002 aplicada, cada mensagem
+// bruta é gravada em mon_mensagens via service role, com o
+// user_id do DONO resolvido por resolverUsuarioDonoMonitoramento
+// (o MONITORAMENTO_USER_ID da Vercel é o id LOCAL 'lu-admin-1',
+// que não é o UUID que as tabelas mon_* exigem — foi a causa de
+// a gravação nunca ter funcionado em produção; ver o bloco do
+// resolvedor). Sem dono resolvido, o processamento acontece em
+// memória (testes) e nada é inventado: o status mostra o que
+// está configurado, com o diagnóstico da persistência.
 // ============================================================
 
 import { Router } from "express";
@@ -209,6 +213,95 @@ function segredoConfere(req: any): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+// ── Dono dos dados do Monitoramento (user_id das tabelas mon_*) ──
+// CAUSA RAIZ de a persistência NUNCA ter gravado nada em produção
+// (rodada gravação+histórico, 22/12/2026): as tabelas mon_*
+// (migration 002) têm user_id do tipo UUID (padrão Supabase Auth),
+// mas o MONITORAMENTO_USER_ID gravado na Vercel é o id do usuário
+// LOCAL do Rafael ('lu-admin-1'), que NÃO é um UUID. Todo insert
+// quebrava no Postgres (erro 22P02, provado via SQL) e toda
+// leitura filtrava por um dono que não existe — resultado:
+// mon_mensagens, mon_marcacoes, mon_grupos e mon_config com ZERO
+// linhas desde a instalação, com o erro engolido em silêncio pelos
+// catch best-effort. O restante do sistema (empreendimentos,
+// vendas, app_config) usa user_id TEXTO — por isso lá grava.
+// Correção: se o env não for um UUID válido, o servidor resolve o
+// dono sozinho — e-mail do admin local → usuário correspondente
+// do Supabase Auth (via service role) — e usa esse UUID em TODAS
+// as leituras e escritas das tabelas mon_*. O resultado fica em
+// cache; falha de resolução é tentada de novo em 1 min.
+const UUID_MONITORAMENTO_RE =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+let donoMonCache: { valor: string | null; expira: number } | null = null;
+
+// Diagnóstico da persistência (vai pro /monitoramento/status e
+// pros logs da Vercel — antes o erro era engolido sem deixar
+// rastro, foi assim que o defeito ficou invisível por dias).
+let totalPersistidasBanco = 0;
+let totalFalhasPersistencia = 0;
+let ultimoErroPersistencia: string | null = null;
+function registrarFalhaPersistencia(contexto: string, erro: any) {
+  totalFalhasPersistencia++;
+  const msg =
+    `${contexto}: ${erro?.code || ""} ${erro?.message || String(erro || "")}`
+      .trim()
+      .slice(0, 300);
+  ultimoErroPersistencia = msg;
+  console.error("[Monitoramento] Falha de persistência —", msg);
+}
+
+export async function resolverUsuarioDonoMonitoramento(): Promise<
+  string | null
+> {
+  const bruto = (process.env.MONITORAMENTO_USER_ID || "").trim();
+  if (UUID_MONITORAMENTO_RE.test(bruto)) return bruto;
+  const agora = Date.now();
+  if (donoMonCache && donoMonCache.expira > agora) return donoMonCache.valor;
+  let valor: string | null = null;
+  const supabase = clienteServicoSupabase();
+  if (supabase) {
+    try {
+      const locais = await localUsersService.listAll().catch(() => []);
+      const admins = (locais || [])
+        .filter((u: any) => u?.is_admin)
+        .sort(
+          (a: any, b: any) =>
+            new Date(a?.created_at || 0).getTime() -
+            new Date(b?.created_at || 0).getTime()
+        );
+      const emailAdmin = String(admins[0]?.email || "").toLowerCase();
+      const { data, error } = await supabase.auth.admin.listUsers({
+        page: 1,
+        perPage: 200,
+      });
+      const usuarios =
+        !error && Array.isArray((data as any)?.users)
+          ? [...(data as any).users]
+          : [];
+      usuarios.sort(
+        (a: any, b: any) =>
+          new Date(a?.created_at || 0).getTime() -
+          new Date(b?.created_at || 0).getTime()
+      );
+      if (usuarios.length) {
+        const match = emailAdmin
+          ? usuarios.find(
+              (u: any) => String(u?.email || "").toLowerCase() === emailAdmin
+            )
+          : undefined;
+        valor = (match || usuarios[0]).id;
+      }
+    } catch (e: any) {
+      console.error(
+        "[Monitoramento] Falha ao resolver o dono dos dados:",
+        e?.message || e
+      );
+    }
+  }
+  donoMonCache = { valor, expira: agora + (valor ? 10 * 60_000 : 60_000) };
+  return valor;
+}
+
 // ── Persistência best-effort da mensagem bruta ──────────────
 async function persistirMensagemBruta(reg: {
   id: string;
@@ -227,8 +320,8 @@ async function persistirMensagemBruta(reg: {
    *  — só presente quando a mensagem é um documento PDF. */
   documento?: Record<string, unknown>;
 }): Promise<boolean> {
-  const userId = process.env.MONITORAMENTO_USER_ID;
   const supabase = clienteServicoSupabase();
+  const userId = await resolverUsuarioDonoMonitoramento();
   if (!supabase || !userId) return false;
   try {
     const { error } = await supabase.from("mon_mensagens").upsert(
@@ -251,8 +344,14 @@ async function persistirMensagemBruta(reg: {
       },
       { onConflict: "id", ignoreDuplicates: true }
     );
-    return !error;
-  } catch {
+    if (error) {
+      registrarFalhaPersistencia("mon_mensagens.upsert", error);
+      return false;
+    }
+    totalPersistidasBanco++;
+    return true;
+  } catch (e) {
+    registrarFalhaPersistencia("mon_mensagens.upsert", e);
     return false;
   }
 }
@@ -920,6 +1019,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const webhookConfigurado = !!process.env.MONITORAMENTO_WEBHOOK_SECRET;
     const evolutionConfigurada = !!process.env.EVOLUTION_API_URL;
     const selecao = await lerSelecaoGrupos().catch(() => null);
+    const donoResolvido = await resolverUsuarioDonoMonitoramento().catch(
+      () => null
+    );
     res.json({
       ok: true,
       conectado: false,
@@ -930,6 +1032,19 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       webhookConfigurado,
       evolutionConfigurada,
       persistenciaConfigurada: !!process.env.MONITORAMENTO_USER_ID,
+      // Diagnóstico da gravação nas tabelas mon_* (rodada
+      // gravação+histórico): o env cru pode estar presente mas
+      // NÃO ser um UUID — quem manda é o dono resolvido.
+      donoMonitoramento: {
+        envPresente: !!process.env.MONITORAMENTO_USER_ID,
+        envUuidValido: UUID_MONITORAMENTO_RE.test(
+          (process.env.MONITORAMENTO_USER_ID || "").trim()
+        ),
+        resolvido: !!donoResolvido,
+      },
+      mensagensPersistidasBanco: totalPersistidasBanco,
+      falhasPersistenciaBanco: totalFalhasPersistencia,
+      ultimoErroPersistenciaBanco: ultimoErroPersistencia,
       selecaoGruposConfigurada: selecao ? selecao.configurada : false,
       gruposSelecionados: selecao ? selecao.jids.size : 0,
       mensagensRecebidas: totalRecebidas,
@@ -1129,7 +1244,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     // com ativo liga/desliga pros grupos conhecidos (body.todos).
     let monGruposAtualizados = 0;
     const supabase = clienteServicoSupabase();
-    const userId = process.env.MONITORAMENTO_USER_ID;
+    const userId = await resolverUsuarioDonoMonitoramento();
     if (supabase && userId) {
       const todos: string[] = Array.isArray(req.body?.todos)
         ? req.body.todos.filter(
@@ -1150,8 +1265,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             { onConflict: "user_id,grupo_jid" }
           );
           if (!error) monGruposAtualizados++;
-        } catch {
+          else registrarFalhaPersistencia("mon_grupos.upsert", error);
+        } catch (e) {
           /* best-effort: a fonte da verdade do filtro é a config */
+          registrarFalhaPersistencia("mon_grupos.upsert", e);
         }
       }
     }
@@ -1172,7 +1289,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   router.get("/monitoramento/pdfs", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const supabase = clienteServicoSupabase();
-    const userId = process.env.MONITORAMENTO_USER_ID;
+    const userId = await resolverUsuarioDonoMonitoramento();
     if (!supabase || !userId) {
       return res.json({
         ok: true,
@@ -1253,7 +1370,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   router.get("/monitoramento/pdfs/:id/url", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const supabase = clienteServicoSupabase();
-    const userId = process.env.MONITORAMENTO_USER_ID;
+    const userId = await resolverUsuarioDonoMonitoramento();
     if (!supabase || !userId) {
       return res.status(503).json({ error: "Persistência do Monitoramento não configurada." });
     }
@@ -1289,7 +1406,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   router.post("/monitoramento/pdfs/:id/processado", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const supabase = clienteServicoSupabase();
-    const userId = process.env.MONITORAMENTO_USER_ID;
+    const userId = await resolverUsuarioDonoMonitoramento();
     if (!supabase || !userId) {
       return res.status(503).json({ error: "Persistência do Monitoramento não configurada." });
     }
@@ -1803,7 +1920,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
    *  null = persistência indisponível (a tela cai pra memória). */
   async function lerRegistrosRecentes(): Promise<RegistroMensagem[] | null> {
     const supabase = clienteServicoSupabase();
-    const userId = process.env.MONITORAMENTO_USER_ID;
+    const userId = await resolverUsuarioDonoMonitoramento();
     if (!supabase || !userId) return null;
     const { data, error } = await supabase
       .from("mon_mensagens")
@@ -1865,7 +1982,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     limite: number
   ): Promise<RegistroMensagem[]> {
     const supabase = clienteServicoSupabase();
-    const userId = process.env.MONITORAMENTO_USER_ID;
+    const userId = await resolverUsuarioDonoMonitoramento();
     if (supabase && userId) {
       const { data, error } = await supabase
         .from("mon_mensagens")
@@ -1888,7 +2005,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   async function nomesDosGrupos(jids: string[]): Promise<Map<string, string>> {
     const nomes = new Map<string, string>();
     const supabase = clienteServicoSupabase();
-    const userId = process.env.MONITORAMENTO_USER_ID;
+    const userId = await resolverUsuarioDonoMonitoramento();
     if (supabase && userId && jids.length) {
       try {
         const { data } = await supabase
@@ -1938,15 +2055,53 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const emCache = fotoCache.get(jid);
     if (emCache && emCache.expira > agora) return emCache.url;
     let url: string | null = null;
+    // Receita do CRM Rafa Arts, provada em produção contra a
+    // Evolution 2.3.x (rodada gravação+histórico, 22/12/2026): a
+    // foto vem do POST com { number: jid } — o GET com ?number=
+    // usado antes devolvia null pra TODOS os 31 grupos em
+    // produção (cache inteiro com fotoUrl null, provado via SQL).
     try {
-      const r = await evolutionFetch(
-        `/chat/fetchProfilePictureUrl/${encodeURIComponent(base.instancia)}?number=${encodeURIComponent(jid)}`
+      const r = await evolutionPost(
+        `/chat/fetchProfilePictureUrl/${encodeURIComponent(base.instancia)}`,
+        { number: jid },
+        EVOLUTION_TIMEOUT_MS
       );
-      if (r.ok && typeof r.json?.profilePictureUrl === "string" && r.json.profilePictureUrl) {
-        url = r.json.profilePictureUrl;
-      }
+      const u = r.json?.profilePictureUrl || r.json?.url;
+      if (r.ok && typeof u === "string" && u) url = u;
     } catch {
-      /* foto é complementar */
+      /* foto é complementar: tenta os fallbacks */
+    }
+    if (!url) {
+      try {
+        const r = await evolutionFetch(
+          `/chat/fetchProfilePictureUrl/${encodeURIComponent(base.instancia)}?number=${encodeURIComponent(jid)}`
+        );
+        if (r.ok && typeof r.json?.profilePictureUrl === "string" && r.json.profilePictureUrl) {
+          url = r.json.profilePictureUrl;
+        }
+      } catch {
+        /* foto é complementar */
+      }
+    }
+    // Grupo: a info do grupo na Evolution também traz a foto
+    // (pictureUrl) — mesmo fallback do CRM.
+    if (!url && jid.endsWith("@g.us")) {
+      try {
+        let r = await evolutionFetch(
+          `/group/findGroupInfos/${encodeURIComponent(base.instancia)}?groupJid=${encodeURIComponent(jid)}`
+        );
+        if (!r.ok && (r.status === 400 || r.status === 404 || r.status === 405)) {
+          r = await evolutionPost(
+            `/group/findGroupInfos/${encodeURIComponent(base.instancia)}`,
+            { groupJid: jid },
+            EVOLUTION_TIMEOUT_MS
+          );
+        }
+        const u = r.json?.pictureUrl || r.json?.profilePictureUrl;
+        if (r.ok && typeof u === "string" && u) url = u;
+      } catch {
+        /* foto é complementar */
+      }
     }
     fotoCache.set(jid, { url, expira: agora + 600_000 });
     return url;
@@ -2479,7 +2634,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
   ): Promise<void> {
     const supabase = clienteServicoSupabase();
-    const userId = process.env.MONITORAMENTO_USER_ID;
+    const userId = await resolverUsuarioDonoMonitoramento();
     if (!supabase || !userId) return;
     try {
       const { data } = await supabase
@@ -2643,7 +2798,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         jaExistiam: analise.mensagens.length - novas.length,
         persistidas,
         persistenciaConfigurada: !!(
-          clienteServicoSupabase() && process.env.MONITORAMENTO_USER_ID
+          clienteServicoSupabase() &&
+          (await resolverUsuarioDonoMonitoramento())
         ),
         interpretacao: {
           marcacoes: interp.marcacoes,
@@ -3617,6 +3773,212 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   });
 
   // ── Desconectar o número (só admin) ─────────────────────────
+  // ── Importar HISTÓRICO da Evolution (rodada gravação+histórico,
+  //    22/12/2026 — pedido do Rafael: "quero que o Evolution traga
+  //    as conversas antigas do grupo") ───────────────────────────
+  // A Evolution guarda as mensagens no banco DELA (findMessages);
+  // o webhook só enxerga o que chega DEPOIS do pareamento. Esta
+  // ação (só admin) copia o que a Evolution tem pros grupos
+  // ACEITOS na aba + grupos da seleção do Monitoramento e pras
+  // conversas de clientes (1:1), gravando em mon_mensagens com o
+  // MESMO id determinístico do webhook (jid:mensagemId) — rodar
+  // de novo não duplica nada.
+  // Mensagem importada é HISTÓRICO DE LEITURA: entra com
+  // resultado.origem = "importado" e processada = true, e NÃO
+  // passa pelo motor de marcações (o motor só roda no webhook,
+  // sobre a memória — nunca sobre linhas do banco), então nada
+  // importado vira marcação, ranking ou revisão.
+  // Desenho anti-timeout (função serverless de 30s, mesmo motivo
+  // do import do CRM): uma chamada importa UM chat; o front chama
+  // em laço até concluir e mostra o resumo por grupo.
+  const IMPORT_MAX_PAGINAS = 15; // 15 × 100 = até 1.500 msgs/chamada
+  const IMPORT_TAMANHO_PAGINA = 100;
+
+  async function alvosDaImportacao(): Promise<
+    { jid: string; nome: string; tipo: "grupo" | "cliente" }[]
+  > {
+    const base = evolutionBase();
+    if (!base) return [];
+    const [aceites, selecao, infos] = await Promise.all([
+      lerAceitesWhatsapp().catch(() => aceitesMemoria),
+      lerSelecaoGrupos().catch(() => null),
+      infosDaInstancia().catch(() => new Map<string, any>()),
+    ]);
+    const grupos = new Set<string>([
+      ...(aceites.grupos || []),
+      ...(selecao ? [...selecao.jids] : []),
+    ]);
+    const alvos: { jid: string; nome: string; tipo: "grupo" | "cliente" }[] =
+      [];
+    for (const jid of grupos) {
+      alvos.push({
+        jid,
+        nome: infos.get(jid)?.nome || rotuloGrupoSemNome(jid),
+        tipo: "grupo",
+      });
+    }
+    // Clientes: os chats 1:1 que a Evolution conhece (findChats).
+    try {
+      const r = await evolutionPost(
+        `/chat/findChats/${encodeURIComponent(base.instancia)}`,
+        {},
+        20000
+      );
+      const lista: any[] = Array.isArray(r.json)
+        ? r.json
+        : r.json?.chats || r.json?.records || [];
+      const vistos = new Set<string>();
+      for (const c of lista) {
+        const jid = String(c?.remoteJid || c?.id || "");
+        if (!jid.endsWith("@s.whatsapp.net") || vistos.has(jid)) continue;
+        vistos.add(jid);
+        alvos.push({
+          jid,
+          nome:
+            String(c?.pushName || c?.name || c?.notify || "").trim() ||
+            nomeClienteSemNome(jid),
+          tipo: "cliente",
+        });
+      }
+    } catch {
+      /* sem findChats: importa só os grupos desta vez */
+    }
+    return alvos;
+  }
+
+  async function importarUmChat(jid: string): Promise<{
+    importadas: number;
+    jaExistiam: number;
+    encontradas: number;
+    restaram: boolean;
+    vazioNaEvolution: boolean;
+  }> {
+    const base = evolutionBase();
+    if (!base) throw new Error("evolution_nao_configurada");
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento();
+    if (!supabase || !dono) throw new Error("persistencia_indisponivel");
+    const { data: jaGravadas } = await supabase
+      .from("mon_mensagens")
+      .select("mensagem_id")
+      .eq("user_id", dono)
+      .eq("grupo_jid", jid)
+      .limit(20000);
+    const existentes = new Set<string>(
+      (jaGravadas || []).map((r: any) => String(r.mensagem_id))
+    );
+    const ehCliente = jid.endsWith("@s.whatsapp.net");
+    let importadas = 0;
+    let jaExistiam = 0;
+    let encontradas = 0;
+    let restaram = false;
+    const vistosNestaVolta = new Set<string>();
+    for (let pagina = 1; pagina <= IMPORT_MAX_PAGINAS; pagina++) {
+      const r = await evolutionPost(
+        `/chat/findMessages/${encodeURIComponent(base.instancia)}`,
+        {
+          where: { key: { remoteJid: jid } },
+          page: pagina,
+          limit: IMPORT_TAMANHO_PAGINA,
+        },
+        25000
+      );
+      if (!r.ok) {
+        if (pagina === 1) throw new Error(`evolution_http_${r.status}`);
+        break;
+      }
+      const records: any[] =
+        r.json?.messages?.records || (Array.isArray(r.json) ? r.json : []);
+      if (!records.length) break;
+      const extraidas = extrairMensagensEvolution({ data: records });
+      for (const m of extraidas) {
+        if (vistosNestaVolta.has(m.mensagemId)) continue;
+        vistosNestaVolta.add(m.mensagemId);
+        encontradas++;
+        if (existentes.has(m.mensagemId)) {
+          jaExistiam++;
+          continue;
+        }
+        const ok = await persistirMensagemBruta({
+          id: `${jid}:${m.mensagemId}`,
+          grupoJid: jid,
+          mensagemId: m.mensagemId,
+          remetenteJid: m.remetenteJid,
+          remetenteNome: m.remetenteNome,
+          texto: m.texto,
+          tipoMidia: m.tipoMidia,
+          recebidaEm: m.dataHora,
+          deMim: !!m.deMim,
+          resultado: {
+            tipo: ehCliente ? "conversa_cliente" : "conversa_grupo",
+            origem: "importado",
+            ...(m.citadaId ? { citadaId: m.citadaId } : {}),
+          },
+        });
+        if (ok) {
+          importadas++;
+          existentes.add(m.mensagemId);
+        }
+      }
+      const totalPaginas = Number(r.json?.messages?.pages) || 0;
+      if (totalPaginas && pagina >= totalPaginas) break;
+      if (pagina === IMPORT_MAX_PAGINAS && totalPaginas > IMPORT_MAX_PAGINAS) {
+        restaram = true;
+      }
+    }
+    return {
+      importadas,
+      jaExistiam,
+      encontradas,
+      restaram,
+      vazioNaEvolution: encontradas === 0,
+    };
+  }
+
+  router.post("/whatsapp/importar-historico", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const base = evolutionBase();
+    if (!base) {
+      return res.status(503).json({
+        error:
+          "A Evolution do Monitoramento não está configurada no servidor — nada foi importado.",
+      });
+    }
+    const dono = await resolverUsuarioDonoMonitoramento();
+    if (!clienteServicoSupabase() || !dono) {
+      return res.status(503).json({
+        error:
+          "A gravação no banco (tabelas do Monitoramento) está indisponível neste servidor — nada foi importado. Avise o suporte.",
+      });
+    }
+    try {
+      if (req.body?.listar === true) {
+        const alvos = await alvosDaImportacao();
+        return res.json({ ok: true, alvos });
+      }
+      const jid = String(req.body?.jid || "");
+      if (!jid.endsWith("@g.us") && !jid.endsWith("@s.whatsapp.net")) {
+        return res.status(400).json({ error: "Conversa inválida pra importar." });
+      }
+      if (jid.endsWith("@g.us")) {
+        const alvos = await alvosDaImportacao();
+        if (!alvos.some((a) => a.jid === jid)) {
+          return res.status(404).json({
+            error:
+              "Este grupo não está aceito na aba nem na seleção do Monitoramento — nada foi importado.",
+          });
+        }
+      }
+      const r = await importarUmChat(jid);
+      return res.json({ ok: true, jid, ...r });
+    } catch (e: any) {
+      return res.status(502).json({
+        error: "Falha ao importar desta conversa na Evolution.",
+        detalhe: descreverFalhaEvolution(e),
+      });
+    }
+  });
+
   router.post("/whatsapp/conexao/desconectar", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const base = evolutionBase();
