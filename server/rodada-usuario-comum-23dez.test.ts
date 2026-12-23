@@ -255,7 +255,9 @@ teste(
 
 // Reconciliação pelo mapa: o fluxo de sempre (filtrarMarcacoesAposMapa
 // + cruzarComMapa) firma a reserva deduzida quando o mapa novo traz
-// os lotes vermelhos.
+// os lotes vermelhos — MAS, pela exceção do Rafael (23/12/2026,
+// ~16:39), o mapa do MESMO dia da marcação ainda não confirma: a
+// confirmação só vale no mapa de dia posterior.
 const pontosMapaNovo: PontoOficial[] = PONTOS_CUMARU.map((p) => ({
   quadra: p.quadra,
   lote: p.lote,
@@ -287,12 +289,30 @@ const cruz = cruzarComMapa(proc1054.marcacoes, pontosMapaNovo, CONFIG_PADRAO, {
   agora: new Date("2026-12-23T15:30:00.000Z"),
 });
 teste(
-  "F4: mapa novo com os lotes vermelhos CONFIRMA as reservas deduzidas (pendência encerrada)",
+  "F4: mapa de HOJE com os lotes vermelhos NÃO confirma as reservas deduzidas (exceção 23/12/2026: ficam em negociação)",
   cruz.marcacoes.length === 4 &&
     cruz.marcacoes.every(
-      (m) => m.estado === "confirmada" && m.confirmadaEm !== null
+      (m) => m.estado === "em_negociacao" && m.confirmadaEm === null
     ),
   JSON.stringify(cruz.marcacoes.map((m) => [m.chave, m.estado]))
+);
+const cruzAmanha = cruzarComMapa(
+  cruz.marcacoes.map((m) => ({ ...m })),
+  pontosMapaNovo,
+  CONFIG_PADRAO,
+  {
+    pontosAnteriores: pontosMapaAnterior,
+    ultimaVersaoMapaEm: new Date("2026-12-24T15:00:00.000Z"),
+    agora: new Date("2026-12-24T15:30:00.000Z"),
+  }
+);
+teste(
+  "F4: mapa do dia SEGUINTE com os lotes vermelhos CONFIRMA as reservas deduzidas (pendência encerrada)",
+  cruzAmanha.marcacoes.length === 4 &&
+    cruzAmanha.marcacoes.every(
+      (m) => m.estado === "confirmada" && m.confirmadaEm !== null
+    ),
+  JSON.stringify(cruzAmanha.marcacoes.map((m) => [m.chave, m.estado]))
 );
 
 // ══ PARTE B — webhook integrado (F4 + F2 + F1) ══════════════

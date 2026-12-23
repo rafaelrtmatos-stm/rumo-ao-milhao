@@ -384,6 +384,10 @@ export interface FichaLote {
   corretor: string;
   cliente: string;
   quando?: string;
+  /** Ciclo da reserva (23/12/2026): mapa novo chegou sem o lote vendido
+   *  e a reserva segue dentro do prazo — exibir "? Em negociação —
+   *  consultar o corretor". */
+  emNegociacao?: boolean;
   forma?: string;
   valor?: number;
   entrada?: number;

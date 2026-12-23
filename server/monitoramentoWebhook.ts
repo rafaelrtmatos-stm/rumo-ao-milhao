@@ -154,6 +154,7 @@ import {
   duracaoReservaHorasDaConfig,
   type AcaoAgente,
 } from "./agenteMotor.js";
+import { ultimoMapaPorEmpreendimento } from "./mapasVigentes.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -7564,12 +7565,30 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       nome: nomes.get(jid) || rotuloGrupoSemNome(jid),
       ...(fotosCache.get(jid) ? { fotoUrl: fotosCache.get(jid) } : {}),
     }));
+    // Ciclo da reserva (23/12/2026): quando chegou a versão de mapa
+    // vigente de cada empreendimento — o Painel cruza esse carimbo com
+    // a validade de cada reserva para decidir "em negociação" ×
+    // "liberada". Sem banco, fica vazio (nenhum mapa posterior conta).
+    let mapasVigentes: Record<string, string> = {};
+    if (supabase && dono) {
+      const { data } = await supabase
+        .from("mon_mensagens")
+        .select("recebida_em, documento")
+        .eq("user_id", dono)
+        .eq("tipo_midia", "documento")
+        .order("recebida_em", { ascending: false })
+        .limit(300);
+      if (Array.isArray(data)) {
+        mapasVigentes = ultimoMapaPorEmpreendimento(data as any);
+      }
+    }
     return res.json({
       ok: true,
       fonte,
       marcacoes,
       estado,
       gruposSelecionados,
+      ultimoMapaPorEmpreendimento: mapasVigentes,
       selecao: {
         configurada: !!selecao?.configurada,
         vinculos: selecao?.vinculos || {},

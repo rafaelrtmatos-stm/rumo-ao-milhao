@@ -46,6 +46,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { VINCULO_MULTI } from "./motor";
+import type { EstadoReservaCiclo } from "./reservas";
 
 /** As regras acima, em forma de configuração legível pela tela. */
 export const REGRAS_AGENTE = {
@@ -229,6 +230,11 @@ interface ReservaAgente {
   corretorNome: string;
   criadaEm: string;
   expiraEm: number;
+  /** Estado no ciclo de vida da reserva (regra 23/12/2026). Quando
+   *  presente: "liberada"/"confirmada" não alertam nunca;
+   *  "em_negociacao" só alerta na janela de aviso (vencendo);
+   *  "vencida" (sem mapa novo) mantém o alerta de vencida. */
+  estado?: EstadoReservaCiclo;
 }
 
 /**
@@ -282,8 +288,13 @@ export function montarAlertasAgente({
   }
   const janelaMs = Math.max(0, avisoReservaMin) * 60000;
   for (const r of reservas) {
+    // Ciclo da reserva (23/12/2026): encerrada não alerta; em
+    // negociação NÃO é "vencida" — se o prazo dela acabar, quem a
+    // classifica é o ciclo (liberada), não este alerta.
+    if (r.estado === "liberada" || r.estado === "confirmada") continue;
     const restante = r.expiraEm - agoraMs;
     if (restante <= 0) {
+      if (r.estado === "em_negociacao") continue;
       saida.push({
         id: `ag|reserva-vencida|${r.empreendimento}|${r.quadra}|${r.lote}|${r.criadaEm}`,
         tipo: "reserva_vencida",

@@ -162,7 +162,10 @@ export function gerarFichaCorretor(entrada: EntradaFichaCorretor): FichaCorretor
     if (emDuplicidade) situacao = "duplicidade";
     else if (m.estado === "confirmada") situacao = "confirmada";
     else if (m.estado === "aguardando_confirmacao") situacao = "aguardando";
-    else situacao = "lote_livre"; // vencida sem confirmação
+    // Em negociação (regra 23/12/2026): a reserva segue viva e pendente —
+    // NÃO é lote livre; entra no mesmo balde de "aguardando".
+    else if (m.estado === "em_negociacao") situacao = "aguardando";
+    else situacao = "lote_livre"; // vencida sem confirmação / liberada
     itens.push({
       id: `real-${m.id}`,
       corretor,

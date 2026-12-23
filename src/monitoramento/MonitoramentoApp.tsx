@@ -79,7 +79,7 @@ import {
   gerarFichaCorretor,
   type SituacaoHistorico,
 } from "./fichaCorretor";
-import { chaveLote } from "./motor";
+import { chaveLote, ROTULO_EM_NEGOCIACAO } from "./motor";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "../lib/mapaPaesTiles";
 import { formatarTamanhoLote } from "../lib/tamanhoLote";
 import {
@@ -529,6 +529,13 @@ export function MonitoramentoApp({
           const dup = pendentes.some(
             (a) => a.empreendimento === mapaSel && mesmoLote(a.quadra, a.lote, p[0], p[1])
           );
+          // Em negociação (ciclo da reserva, 23/12/2026): a bolinha ganha
+          // o mesmo destaque tracejado da duplicidade — o "?" e o rótulo
+          // completo aparecem na ficha do lote.
+          const fichaMotor = (pipeline.fichasMarcacao[mapaSel] || {})[
+            `${Number(p[0])}-${Number(p[1])}`
+          ];
+          const emNeg = !!fichaMotor?.emNegociacao;
           // Marcação dele direto no mapa: a bolinha fica AMARELA na hora
           // (aguardando confirmação), igual às marcações do grupo.
           const marcadoPorEle = !!marcacaoAtivaDoLote(marcacoesMapa, mapaSel, p[0], p[1]);
@@ -549,11 +556,11 @@ export function MonitoramentoApp({
                     ? coresMapa.reservado
                     : coresMapa.vendido,
             stroke: "#ffffff",
-            destaque: dup,
+            destaque: dup || emNeg,
             raw: { quadra: p[0], lote: p[1], status: p[2] },
           };
         }),
-    [pontosMapa, mapaSel, pendentes, coresMapa, marcacoesMapa]
+    [pontosMapa, mapaSel, pendentes, coresMapa, marcacoesMapa, pipeline.fichasMarcacao]
   );
 
   const infoMapa = MAPAS_MON[mapaSel];
@@ -825,6 +832,11 @@ export function MonitoramentoApp({
             >
               {f.nivel === "cadastro" ? "Cadastro completo" : "Só marcação do grupo — sem cadastro"}
             </span>
+            {f.emNegociacao && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide rounded-full px-2 py-0.5 border bg-amber-100 text-amber-800 border-amber-300 ml-1.5">
+                ? {ROTULO_EM_NEGOCIACAO}
+              </span>
+            )}
             <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
               <div>
                 <p className="text-[11px] font-black uppercase tracking-wide text-slate-400">

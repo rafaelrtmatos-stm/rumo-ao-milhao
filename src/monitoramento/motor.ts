@@ -26,8 +26,17 @@
 // - Cores: azul = disponível; amarelo = marcado no grupo aguardando
 //   confirmação no mapa oficial; vermelho = confirmado no mapa oficial.
 // - Reserva tem validade CONFIGURÁVEL (horas, dias ou até o fim do dia);
-//   vencida sem cadastro/pagamento vira "reserva vencida — a confirmar" e o
-//   sistema NUNCA libera o lote sozinho.
+//   vencida sem cadastro/pagamento e SEM mapa novo posterior vira "reserva
+//   vencida — a confirmar" (decisão humana, não libera sozinha).
+// - CICLO DA RESERVA COM MAPA NOVO (regra do Rafael, 23/12/2026 16:20):
+//   quando chega um mapa atualizado DEPOIS da marcação e o lote NÃO
+//   aparece vendido nele, a reserva entra em "EM NEGOCIAÇÃO" (interro-
+//   gação — "Em negociação, consultar o corretor") enquanto o prazo da
+//   reserva corre; passado o prazo da reserva sem o mapa confirmar, a
+//   reserva CAI e o lote volta a disponível (liberada pela regra do
+//   prazo). O relógio é a VALIDADE DA RESERVA (expiraEm), não mais o
+//   prazo de confirmação de 4h — esse continua valendo só pro ranking
+//   e pro alerta de venda sem confirmação.
 // - Ranking: só conta marcação CONFIRMADA no mapa oficial (vermelho) dentro
 //   do prazo configurável (padrão 4h). Se nenhum mapa novo chegou, não pune.
 //   Duplicidade só conta depois de resolvida, para quem ficar com o lote.
@@ -48,12 +57,18 @@ export type Confianca = "alta" | "media" | "baixa";
 export type EstadoMarcacao =
   | "aguardando_confirmacao"
   | "confirmada" // mapa oficial confirmou (vermelho)
+  | "em_negociacao" // mapa novo chegou, o lote NÃO ficou vermelho e a
+  // reserva ainda está dentro do prazo: interrogação — "Em negociação,
+  // consultar o corretor" (regra de 23/12/2026 16:20)
   | "cancelada"
   | "liberada"
   | "corrigida" // substituída por uma correção posterior
   | "vencida_a_confirmar"
-  | "lote_livre"; // mapa novo chegou, o prazo passou e o lote NÃO ficou
+  | "lote_livre"; // o prazo da reserva passou e o lote NÃO ficou
   // vermelho: a marcação não se confirmou e o lote está livre de novo
+
+/** Rótulo exato do estado "em negociação" (regra do Rafael, 23/12/2026). */
+export const ROTULO_EM_NEGOCIACAO = "Em negociação — consultar o corretor";
 
 export type TipoAlerta =
   | "duplicidade"
@@ -168,6 +183,10 @@ export interface EstadoLote {
   corBolinha: CorBolinha;
   corHex: string;
   marcacoesAtivas: Marcacao[];
+  /** Alguma marcação vigente do lote está "em negociação" (mapa novo
+   *  sem o lote vendido + reserva dentro do prazo): a tela mostra a
+   *  interrogação com ROTULO_EM_NEGOCIACAO. A bolinha segue amarela. */
+  emNegociacao?: boolean;
 }
 
 // ── Normalização ────────────────────────────────────────────────────────────
@@ -1174,6 +1193,7 @@ export function processarMensagens(
   const ativas = marcacoes.filter(
     (m) =>
       m.estado === "aguardando_confirmacao" ||
+      m.estado === "em_negociacao" ||
       m.estado === "confirmada" ||
       m.estado === "vencida_a_confirmar"
   );
@@ -1218,24 +1238,49 @@ export function resumoDuplicidade(a: Marcacao, b: Marcacao): string {
   );
 }
 
-// ── LOTE LIVRE: marcação que o mapa oficial não confirmou ──────────────────
+// ── CICLO DA RESERVA: EM NEGOCIAÇÃO × LOTE LIVRE ───────────────────────────
 //
-// Regra do Rafael (ampliada em 19/12/2026): lote MARCADO no grupo (amarelo,
-// aguardando confirmação) + o prazo de confirmação (padrão 4h, configurável)
-// VENCE + o lote continua LIVRE no mapa oficial mais recente → a marcação
-// não se confirmou: LOTE LIVRE (a bolinha volta a disponível/azul e a
-// marcação não conta no ranking). Vale nos DOIS cenários:
-//   (a) "mapa_novo"     — chegou mapa novo depois da marcação e o lote não
-//                         ficou vermelho nele;
-//   (b) "sem_mapa_novo" — nenhum mapa novo chegou desde a marcação, o prazo
-//                         venceu e o lote segue livre no último mapa.
-// Antes do prazo vencer: sem alerta (é o tempo do cronômetro na tela).
-// Se o lote ficar vermelho dentro do prazo: confirma, sem alerta.
-// Vale só para MARCAÇÃO/reserva (tipo "marcacao"): uma VENDA declarada no
-// grupo não é liberada sozinha pelo sistema — ela segue gerando o alerta
-// "venda_sem_confirmacao_mapa" para decisão humana. E uma reserva cuja
-// VALIDADE venceu primeiro vira "vencida_a_confirmar" (decisão humana)
-// antes desta regra ser avaliada — precedência definida no cruzarComMapa.
+// Regra do Rafael (23/12/2026 16:20, substituindo a leitura de 19/12/2026
+// que usava o prazo de confirmação de 4h): o relógio da reserva é a
+// VALIDADE configurada dela (expiraEm, calculado na marcação a partir de
+// config.reservaValidade). Quando chega um mapa oficial NOVO depois da
+// marcação:
+//   - lote VERMELHO no mapa → confirma (tratado no cruzarComMapa);
+//   - lote NÃO vermelho + reserva DENTRO do prazo → EM NEGOCIAÇÃO: a
+//     reserva segue viva, o lote ganha a interrogação ("Em negociação,
+//     consultar o corretor") — não conta como vendido, não libera;
+//   - lote NÃO vermelho + reserva FORA do prazo (vencida) → LIBERADA:
+//     a reserva cai e o lote volta a disponível (LOTE LIVRE).
+// Sem mapa novo posterior, a reserva que vence continua virando
+// "vencida_a_confirmar" (decisão humana) — EXCETO a que já estava
+// "em_negociacao": o prazo dela acabar sem mapa novo que a confirme
+// libera pela regra do prazo (base "prazo").
+// Vale só para MARCAÇÃO/reserva (tipo "marcacao"): uma VENDA declarada
+// no grupo não é liberada sozinha pelo sistema — ela segue gerando o
+// alerta "venda_sem_confirmacao_mapa" para decisão humana. Reserva com
+// cadastro/pagamento localizado (temCadastro) também não é liberada
+// por esta regra: segue o caminho "vencida_a_confirmar".
+
+/** Dia de calendário local de uma data, como número comparável. */
+function diaLocalMs(d: Date): number {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/**
+ * EXCEÇÃO do Rafael (23/12/2026, ~16:39): a confirmação pelo mapa
+ * só vale a partir da atualização do dia SEGUINTE ao da marcação.
+ * Marcação de hoje fica amarela hoje mesmo que o mapa de hoje a
+ * pinte de vermelho — ela permanece reservada/em negociação até um
+ * mapa de dia posterior ou o fim do prazo. Retorna true quando o
+ * mapa é de um dia de calendário POSTERIOR ao dia da marcação.
+ */
+export function mapaDeDiaPosterior(
+  marcacaoEm: Date,
+  mapaEm: Date | null | undefined
+): boolean {
+  if (!mapaEm) return false;
+  return diaLocalMs(mapaEm) > diaLocalMs(marcacaoEm);
+}
 
 export interface EntradaLoteLivre {
   marcacao: Marcacao;
@@ -1249,50 +1294,81 @@ export interface EntradaLoteLivre {
 
 export interface AvaliacaoLoteLivre {
   loteLivre: boolean;
-  /** Qual cenário disparou (ou null quando não disparou). */
-  base: "mapa_novo" | "sem_mapa_novo" | null;
+  /** A reserva está "em negociação" (mapa novo sem o lote + dentro do prazo). */
+  emNegociacao: boolean;
+  /** Qual cenário disparou a liberação (ou null quando não liberou). */
+  base: "mapa_novo" | "prazo" | null;
   /** Explicação curta da decisão (para log, teste e conferência). */
   motivo: string;
 }
 
 export function avaliarLoteLivre(entrada: EntradaLoteLivre): AvaliacaoLoteLivre {
-  const config = entrada.config ?? CONFIG_PADRAO;
   const agora = entrada.agora ?? new Date();
   const m = entrada.marcacao;
+  const nao = (motivo: string): AvaliacaoLoteLivre => ({
+    loteLivre: false,
+    emNegociacao: false,
+    base: null,
+    motivo,
+  });
   if (m.tipo !== "marcacao") {
-    return { loteLivre: false, base: null, motivo: "venda declarada não é liberada automaticamente" };
+    return nao("venda declarada não é liberada automaticamente");
   }
-  if (m.estado !== "aguardando_confirmacao") {
-    return {
-      loteLivre: false,
-      base: null,
-      motivo: `marcação não está aguardando confirmação (estado: ${m.estado})`,
-    };
+  if (m.estado !== "aguardando_confirmacao" && m.estado !== "em_negociacao") {
+    return nao(
+      `marcação fora do ciclo da reserva (estado: ${m.estado})`
+    );
   }
-  if (statusEhVermelho(entrada.statusNoMapaNovo)) {
-    return {
-      loteLivre: false,
-      base: null,
-      motivo: "o lote está vermelho no mapa oficial mais recente — marcação confirmada",
-    };
+  // Vermelho em mapa do MESMO dia da marcação ainda NÃO confirma
+  // (exceção de 23/12/2026): para o ciclo, esse vermelho não conta
+  // como vendido — a reserva segue o ciclo normal (em negociação
+  // dentro do prazo; liberada com o prazo vencido). Sem data de
+  // mapa (retrato sem versão), o vermelho vale como sempre.
+  const vermelhoQueConfirma =
+    statusEhVermelho(entrada.statusNoMapaNovo) &&
+    (entrada.mapaNovoEm == null ||
+      mapaDeDiaPosterior(m.dataHora, entrada.mapaNovoEm));
+  if (vermelhoQueConfirma) {
+    return nao("o lote está vermelho num mapa de dia posterior ao da marcação — marcação confirmada");
   }
-  const prazoMs = config.prazoConfirmacaoHoras * 3600_000;
-  if (agora.getTime() < m.dataHora.getTime() + prazoMs) {
-    return { loteLivre: false, base: null, motivo: "o prazo de confirmação ainda não venceu" };
+  if (m.temCadastro) {
+    return nao("reserva com cadastro localizado não é liberada pela regra — vai a confirmar");
   }
+  if (!m.expiraEm) {
+    return nao("reserva sem validade calculada — o relógio da regra não corre");
+  }
+  const expirada = agora.getTime() > m.expiraEm.getTime();
   const mapaPosterior =
     !!entrada.mapaNovoEm && entrada.mapaNovoEm.getTime() > m.dataHora.getTime();
-  return mapaPosterior
-    ? {
+  if (mapaPosterior) {
+    if (expirada) {
+      return {
         loteLivre: true,
+        emNegociacao: false,
         base: "mapa_novo",
-        motivo: "mapa novo posterior à marcação, prazo vencido e lote não ficou vermelho",
-      }
-    : {
-        loteLivre: true,
-        base: "sem_mapa_novo",
-        motivo: "nenhum mapa novo desde a marcação, prazo vencido e lote segue livre",
+        motivo: "mapa novo posterior à marcação, prazo da reserva vencido e lote não ficou vermelho",
       };
+    }
+    return {
+      loteLivre: false,
+      emNegociacao: true,
+      base: null,
+      motivo: "mapa novo posterior à marcação sem o lote vendido e a reserva ainda está no prazo — em negociação",
+    };
+  }
+  if (m.estado === "em_negociacao" && expirada) {
+    return {
+      loteLivre: true,
+      emNegociacao: false,
+      base: "prazo",
+      motivo: "reserva em negociação chegou ao fim do prazo sem mapa novo que a confirmasse — liberada pela regra do prazo",
+    };
+  }
+  return nao(
+    expirada
+      ? "sem mapa novo posterior: reserva vencida segue para confirmação humana"
+      : "o prazo da reserva ainda não venceu"
+  );
 }
 
 // ── Cruzamento com o mapa oficial ───────────────────────────────────────────
@@ -1336,6 +1412,7 @@ export function cruzarComMapa(
   const ativas = marcacoes.filter(
     (m) =>
       m.estado === "aguardando_confirmacao" ||
+      m.estado === "em_negociacao" ||
       m.estado === "confirmada" ||
       m.estado === "vencida_a_confirmar"
   );
@@ -1357,14 +1434,61 @@ export function cruzarComMapa(
     // Só confirma a marcação se o vermelho é NOVO: se o lote já era
     // vermelho na versão anterior, aquele vermelho não confirma nada —
     // é o alerta "lote indisponível marcado de novo" (mais abaixo).
-    if (vermelho && !jaEraVermelho && m.estado !== "confirmada") {
+    // E pela exceção de 23/12/2026 (~16:39), o vermelho só confirma
+    // quando o mapa é de um dia POSTERIOR ao da marcação — mapa do
+    // mesmo dia deixa a marcação amarela (o ciclo abaixo a trata
+    // como em negociação/liberada). Sem data de mapa (retrato sem
+    // versão datada, ex.: demonstração), confirma como sempre.
+    if (
+      vermelho &&
+      !jaEraVermelho &&
+      m.estado !== "confirmada" &&
+      (opcoes.ultimaVersaoMapaEm == null ||
+        mapaDeDiaPosterior(m.dataHora, opcoes.ultimaVersaoMapaEm))
+    ) {
       m.estado = "confirmada";
       m.confirmadaEm = opcoes.ultimaVersaoMapaEm ?? null;
     }
-    // Reserva vencida: só vira "a confirmar" — NUNCA libera sozinha.
-    // Avaliada ANTES do lote livre: se a validade da reserva venceu
-    // primeiro, o caso é de decisão humana (vencida_a_confirmar) e a
-    // regra do lote livre nem é aplicada (ela exige "aguardando").
+    // CICLO DA RESERVA (regra de 23/12/2026 16:20): avaliado ANTES
+    // da reserva vencida. Com mapa novo posterior à marcação e o lote
+    // fora do vermelho, quem manda é o ciclo: dentro do prazo da
+    // reserva → EM NEGOCIAÇÃO (sem alerta; o estado é o sinal); fora
+    // do prazo → LIBERADA (lote_livre). A marcação liberada sai das
+    // ativas do lote (a bolinha volta a azul na seção 4) e NÃO conta
+    // no ranking (nunca ganha confirmadaEm).
+    const avalLivre = avaliarLoteLivre({
+      marcacao: m,
+      mapaNovoEm: opcoes.ultimaVersaoMapaEm ?? null,
+      statusNoMapaNovo: ponto?.status ?? null,
+      config,
+      agora,
+    });
+    if (avalLivre.loteLivre) {
+      m.estado = "lote_livre";
+      const baseTexto =
+        avalLivre.base === "mapa_novo"
+          ? `O mapa oficial foi atualizado em ${dataCurta(opcoes.ultimaVersaoMapaEm!)} sem o lote ` +
+            `ficar vermelho e o prazo da reserva acabou`
+          : `A reserva estava em negociação e o prazo acabou sem um mapa novo que a confirmasse`;
+      alertas.push({
+        tipo: "lote_livre",
+        chave: m.chave,
+        quadra: m.quadra,
+        lote: m.lote,
+        resumo:
+          `${m.corretorNome} marcou a Quadra ${m.quadra}, Lote ${m.lote}` +
+          `${m.clienteNome ? ` para ${m.clienteNome}` : ""} às ${horaCurta(m.dataHora)}. ` +
+          `${baseTexto}: a reserva não se confirmou e o lote está livre de novo.`,
+        marcacaoIds: [m.id],
+        evidencias: [m.textoOriginal],
+        criadoEm: agora,
+      });
+    } else if (avalLivre.emNegociacao && m.estado === "aguardando_confirmacao") {
+      m.estado = "em_negociacao";
+    }
+    // Reserva vencida SEM mapa novo posterior que a enquadre no
+    // ciclo: só vira "a confirmar" — NUNCA libera sozinha (decisão
+    // humana). Com mapa novo, o ciclo acima já tratou o caso.
     if (
       m.tipo === "marcacao" &&
       m.estado === "aguardando_confirmacao" &&
@@ -1388,43 +1512,6 @@ export function cruzarComMapa(
         criadoEm: agora,
       });
     }
-    // LOTE LIVRE: prazo de confirmação vencido + lote segue LIVRE no mapa
-    // oficial mais recente → a marcação não se confirmou, nos dois
-    // cenários da regra (mapa novo sem vermelho, ou nenhum mapa novo).
-    // Ela sai do estado "aguardando" (a bolinha volta a azul na seção 4,
-    // porque a marcação liberada não entra nas ativas do lote) e NÃO
-    // conta no ranking (nunca ganha confirmadaEm). Tem precedência sobre
-    // o alerta genérico de "venda sem confirmação" para o mesmo caso.
-    const avalLivre = avaliarLoteLivre({
-      marcacao: m,
-      mapaNovoEm: opcoes.ultimaVersaoMapaEm ?? null,
-      statusNoMapaNovo: ponto?.status ?? null,
-      config,
-      agora,
-    });
-    if (avalLivre.loteLivre) {
-      m.estado = "lote_livre";
-      const baseTexto =
-        avalLivre.base === "mapa_novo"
-          ? `O mapa oficial foi atualizado em ${dataCurta(opcoes.ultimaVersaoMapaEm!)} e, passado o prazo ` +
-            `de ${config.prazoConfirmacaoHoras}h, o lote não ficou vermelho`
-          : `Nenhum mapa novo chegou desde a marcação` +
-            `${opcoes.ultimaVersaoMapaEm ? ` (o mapa oficial mais recente é de ${dataCurta(opcoes.ultimaVersaoMapaEm)})` : ""}` +
-            ` e, passado o prazo de ${config.prazoConfirmacaoHoras}h, o lote segue livre`;
-      alertas.push({
-        tipo: "lote_livre",
-        chave: m.chave,
-        quadra: m.quadra,
-        lote: m.lote,
-        resumo:
-          `${m.corretorNome} marcou a Quadra ${m.quadra}, Lote ${m.lote}` +
-          `${m.clienteNome ? ` para ${m.clienteNome}` : ""} às ${horaCurta(m.dataHora)}. ` +
-          `${baseTexto}: a marcação não se confirmou e o lote está livre de novo.`,
-        marcacaoIds: [m.id],
-        evidencias: [m.textoOriginal],
-        criadoEm: agora,
-      });
-    }
     // Lote que JÁ era vermelho na versão anterior marcado de novo.
     if (jaEraVermelho) {
       alertas.push({
@@ -1442,9 +1529,11 @@ export function cruzarComMapa(
       });
     }
     // Venda/marcação antiga + mapa NOVO chegou e o lote segue disponível.
-    // (Quando o caso já virou LOTE LIVRE, este alerta não se repete.)
+    // (Quando o caso já virou LOTE LIVRE, este alerta não se repete;
+    // marcação EM NEGOCIAÇÃO também não — o estado dela já é o sinal.)
     if (
       !avalLivre.loteLivre &&
+      m.estado !== "em_negociacao" &&
       opcoes.ultimaVersaoMapaEm &&
       ponto &&
       !statusEhVermelho(ponto.status) &&
@@ -1556,6 +1645,12 @@ export function cruzarComMapa(
       corBolinha: cor,
       corHex: COR_BOLINHA[cor],
       marcacoesAtivas: lista,
+      // Em negociação: bolinha segue amarela, mas a tela mostra a
+      // interrogação com o rótulo (regra de 23/12/2026 16:20).
+      ...(!statusEhVermelho(ponto?.status) &&
+      lista.some((x) => x.estado === "em_negociacao")
+        ? { emNegociacao: true }
+        : {}),
     });
   }
 

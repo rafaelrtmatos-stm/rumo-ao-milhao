@@ -60,6 +60,15 @@ import {
   gruposMonitoradosDoAgente,
   montarAlertasAgente,
 } from "./agente";
+import {
+  classificarReservaCiclo,
+  contarReservasPorCorretor,
+  mapaDeDiaPosteriorMs,
+  ordenarPorColocacao,
+  reservaCorrendo,
+  ROTULO_EM_NEGOCIACAO_RESERVA,
+  type EstadoReservaCiclo,
+} from "./reservas";
 
 export interface MarcacaoPainel {
   id: string;
@@ -319,6 +328,11 @@ export function PainelMonitoramento({
   const [gruposSel, setGruposSel] = useState<
     Array<{ jid: string; nome: string; fotoUrl?: string; vinculo: string }>
   >([]);
+  // Ciclo da reserva (23/12/2026): quando chegou a versão de mapa
+  // vigente de cada empreendimento (nome normalizado → ISO), vindo
+  // do GET /monitoramento/painel. Sem mapa posterior à marcação, a
+  // reserva nunca entra em negociação/liberada pelo mapa.
+  const [mapasVigentes, setMapasVigentes] = useState<Record<string, string>>({});
   const [eu, setEu] = useState<{ nome: string; isAdmin: boolean }>({
     nome: "",
     isAdmin: false,
@@ -357,6 +371,12 @@ export function PainelMonitoramento({
         j.selecao || { configurada: false, vinculos: {} }
       );
       setGruposSel(Array.isArray(j.gruposSelecionados) ? j.gruposSelecionados : []);
+      setMapasVigentes(
+        j.ultimoMapaPorEmpreendimento &&
+          typeof j.ultimoMapaPorEmpreendimento === "object"
+          ? j.ultimoMapaPorEmpreendimento
+          : {}
+      );
       setEu(j.eu || { nome: "", isAdmin: false });
       setErro("");
     } catch (e: any) {
@@ -546,7 +566,11 @@ export function PainelMonitoramento({
     origem: "grupo" | "manual";
     manualId?: string;
   }
-  const reservas = useMemo<ReservaAtiva[]>(() => {
+  /** ReservaAtiva + o estado do ciclo de vida (regra 23/12/2026). */
+  interface ReservaCiclo extends ReservaAtiva {
+    estadoCiclo: EstadoReservaCiclo;
+  }
+  const reservasCiclo = useMemo<ReservaCiclo[]>(() => {
     const liberadosSet = new Set(
       estado.liberados.map(
         (l) =>
@@ -597,28 +621,94 @@ export function PainelMonitoramento({
         manualId: r.id,
       });
     }
-    // Sai da lista: venda confirmada no mapa, venda marcada
-    // depois da reserva, ou liberação registrada depois dela.
-    return [...porChave.values()]
-      .filter((r) => {
-        const status = mapaStatus
-          .get(normTexto(r.empreendimento))
-          ?.get(chaveLote(r.quadra, r.lote))?.status;
-        if (status === "vendido") return false;
-        const vendaDepois = marcacoes.some(
-          (m) =>
-            m.tipo === "venda" &&
-            normTexto(m.empreendimento) === normTexto(r.empreendimento) &&
-            chaveLote(m.quadra, m.lote) === chaveLote(r.quadra, r.lote) &&
-            new Date(m.dataHora).getTime() >= new Date(r.criadaEm).getTime()
-        );
-        if (vendaDepois) return false;
-        if (liberadoDepois(r.empreendimento, r.quadra, r.lote, new Date(r.criadaEm).getTime()))
-          return false;
-        return true;
-      })
-      .sort((a, b) => a.expiraEm - b.expiraEm);
-  }, [marcacoes, estado.reservas, estado.liberados, estado.config.prazoReservaHoras, mapaStatus]);
+    // Ciclo de vida da reserva (regra do Rafael, 23/12/2026 16:20):
+    // cada reserva é classificada cruzando o mapa oficial atual, a
+    // chegada do mapa vigente do empreendimento e o relógio dela
+    // (criadaEm → expiraEm pela duração configurada). Confirmada e
+    // liberada saem das "correndo"; em negociação e vencida (sem
+    // mapa novo) continuam segurando o lote.
+    return [...porChave.values()].map((r) => {
+      const criadaMs = new Date(r.criadaEm).getTime();
+      const status = mapaStatus
+        .get(normTexto(r.empreendimento))
+        ?.get(chaveLote(r.quadra, r.lote))?.status;
+      const vendaDepois = marcacoes.some(
+        (m) =>
+          m.tipo === "venda" &&
+          normTexto(m.empreendimento) === normTexto(r.empreendimento) &&
+          chaveLote(m.quadra, m.lote) === chaveLote(r.quadra, r.lote) &&
+          new Date(m.dataHora).getTime() >= criadaMs
+      );
+      const mapaIso = mapasVigentes[normTexto(r.empreendimento)];
+      const mapaMs = mapaIso ? new Date(mapaIso).getTime() : NaN;
+      const estadoCiclo = classificarReservaCiclo({
+        criadaEmMs: criadaMs,
+        expiraEmMs: r.expiraEm,
+        agoraMs: agora,
+        statusMapa: status ?? null,
+        ultimoMapaEmMs: Number.isNaN(mapaMs) ? null : mapaMs,
+        liberadaManualmente: liberadoDepois(
+          r.empreendimento,
+          r.quadra,
+          r.lote,
+          criadaMs
+        ),
+        vendaDepois,
+      });
+      return { ...r, estadoCiclo };
+    });
+  }, [marcacoes, estado.reservas, estado.liberados, estado.config.prazoReservaHoras, mapaStatus, mapasVigentes, agora]);
+
+  // Só as correndo (ativa · em negociação · vencida a confirmar),
+  // na ordem de vencimento — é a lista que os alertas, a checagem
+  // de duplicada da reserva manual e o Agente consomem.
+  const reservas = useMemo<ReservaCiclo[]>(
+    () =>
+      reservasCiclo
+        .filter((r) => reservaCorrendo(r.estadoCiclo))
+        .sort((a, b) => a.expiraEm - b.expiraEm),
+    [reservasCiclo]
+  );
+
+  // Chaves (empreendimento|quadra|lote) com reserva EM NEGOCIAÇÃO —
+  // a lista de marcações usa pra trocar o chip "reserva" pelo "?".
+  const chavesEmNegociacao = useMemo(
+    () =>
+      new Set(
+        reservasCiclo
+          .filter((r) => r.estadoCiclo === "em_negociacao")
+          .map((r) => r.chave)
+      ),
+    [reservasCiclo]
+  );
+
+  // ── Seção Reservas: "quantas reservas cada pessoa tem" + a lista
+  // em ORDEM DE COLOCAÇÃO (cronológica pela marcação), com as
+  // encerradas recentes (liberada/confirmada, até 20) no mesmo
+  // fluxo cronológico.
+  const contagemReservas = useMemo(
+    () =>
+      contarReservasPorCorretor(
+        reservasCiclo.map((r) => ({
+          corretorNome: r.corretorNome,
+          estado: r.estadoCiclo,
+        }))
+      ).filter((c) => c.correndo > 0),
+    [reservasCiclo]
+  );
+  const listaReservas = useMemo<ReservaCiclo[]>(() => {
+    const correndo = reservasCiclo.filter((r) =>
+      reservaCorrendo(r.estadoCiclo)
+    );
+    const encerradas = reservasCiclo
+      .filter((r) => !reservaCorrendo(r.estadoCiclo))
+      .sort(
+        (a, b) =>
+          new Date(b.criadaEm).getTime() - new Date(a.criadaEm).getTime()
+      )
+      .slice(0, 20);
+    return ordenarPorColocacao([...correndo, ...encerradas]);
+  }, [reservasCiclo]);
 
   // ── AGENTE (Fase 1, 23/12/2026): dados dos 3 blocos enxutos ──
   // Grupos monitorados = SÓ a seleção liberada (regra 1 do
@@ -641,7 +731,10 @@ export function PainelMonitoramento({
       montarAlertasAgente({
         duplicidades,
         statusDup: dupEstado,
-        reservas,
+        // O Agente recebe o estado do ciclo junto: liberada e
+        // confirmada não alertam; em negociação só alerta na
+        // janela de aviso; vencida (sem mapa novo) mantém o alerta.
+        reservas: reservas.map((r) => ({ ...r, estado: r.estadoCiclo })),
         agoraMs: agora,
         avisoReservaMin: estado.config.avisoReservaMin,
       }),
@@ -651,9 +744,22 @@ export function PainelMonitoramento({
   );
 
   // ── Classificação ──────────────────────────────────────────
+  // EXCEÇÃO do Rafael (23/12/2026, ~16:39): a confirmação pelo mapa
+  // só vale a partir da atualização do dia SEGUINTE ao da marcação.
+  // Venda marcada hoje com o lote vermelho no mapa de hoje ainda
+  // NÃO conta como confirmada — só quando a versão vigente do mapa
+  // for de dia posterior ao da marcação (sem versão datada, vale o
+  // retrato como sempre).
   const confirmada = useCallback(
-    (m: MarcacaoPainel) => m.tipo === "venda" && statusDe(m) === "vendido",
-    [statusDe]
+    (m: MarcacaoPainel) => {
+      if (m.tipo !== "venda" || statusDe(m) !== "vendido") return false;
+      const mapaIso = mapasVigentes[normTexto(m.empreendimento)];
+      if (!mapaIso) return true;
+      const mapaMs = new Date(mapaIso).getTime();
+      if (Number.isNaN(mapaMs)) return true;
+      return mapaDeDiaPosteriorMs(new Date(m.dataHora).getTime(), mapaMs);
+    },
+    [statusDe, mapasVigentes]
   );
   const corretores = useMemo(() => {
     const nomes = new Set<string>();
@@ -896,6 +1002,20 @@ export function PainelMonitoramento({
     });
 
   const chipStatusMarcacao = (m: MarcacaoPainel) => {
+    if (
+      m.tipo === "marcacao" &&
+      chavesEmNegociacao.has(
+        `${normTexto(m.empreendimento)}|${chaveLote(m.quadra, m.lote)}`
+      )
+    )
+      return (
+        <span
+          className="rounded-full bg-amber-200 text-amber-900 px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap"
+          title={ROTULO_EM_NEGOCIACAO_RESERVA}
+        >
+          ? em negociação
+        </span>
+      );
     if (m.tipo === "marcacao")
       return (
         <span className="rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap">
@@ -1555,28 +1675,69 @@ export function PainelMonitoramento({
         className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
       >
         <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
-          <Clock size={14} /> Reservas correndo
+          <Clock size={14} /> Reservas
         </h3>
         <p className="px-3.5 pb-2 text-[11.5px] text-slate-400">
-          Prazo padrão de {estado.config.prazoReservaHoras}h (o admin
-          ajusta no Alerta do corretor). Reserva vencida NÃO libera
-          sozinha — fica “a confirmar” até você decidir.
+          O relógio corre da marcação no grupo; o prazo é a duração
+          configurada ({estado.config.prazoReservaHoras}h — o admin ajusta
+          no Alerta do corretor). Chegando um mapa atualizado: lote
+          vendido num mapa de dia posterior confirma; sem o lote e com o
+          prazo vencido, a reserva é liberada; sem o lote e dentro do
+          prazo, fica “? em negociação”. Sem mapa novo, a vencida fica a
+          confirmar — não libera sozinha.
         </p>
-        {reservas.length === 0 ? (
+        {contagemReservas.length > 0 && (
+          <div className="px-3.5 pb-2 flex flex-wrap gap-1.5">
+            {contagemReservas.map((c) => (
+              <span
+                key={c.corretor}
+                className="rounded-full bg-slate-100 text-slate-600 px-2 py-0.5 text-[11px] font-bold"
+              >
+                {c.corretor} · {c.correndo} correndo
+                {c.emNegociacao > 0 ? ` (${c.emNegociacao} em negociação)` : ""}
+              </span>
+            ))}
+          </div>
+        )}
+        {listaReservas.length === 0 ? (
           <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
-            Nenhuma reserva correndo agora.
+            Nenhuma reserva no período.
           </p>
         ) : (
-          reservas.map((r) => {
+          listaReservas.map((r) => {
             const falta = r.expiraEm - agora;
-            const vencida = falta <= 0;
-            const vencendo = !vencida && falta <= 3600000;
+            const correndo = reservaCorrendo(r.estadoCiclo);
             const marcacaoOrigem = marcacoes.find(
               (m) =>
                 m.tipo === "marcacao" &&
                 normTexto(m.empreendimento) === normTexto(r.empreendimento) &&
                 chaveLote(m.quadra, m.lote) === chaveLote(r.quadra, r.lote)
             );
+            const chip =
+              r.estadoCiclo === "em_negociacao"
+                ? {
+                    texto: `? ${ROTULO_EM_NEGOCIACAO_RESERVA}`,
+                    classe: "bg-amber-200 text-amber-900",
+                  }
+                : r.estadoCiclo === "ativa"
+                  ? {
+                      texto:
+                        falta <= 3600000
+                          ? `ativa · faltam ${fmtDuracao(falta)}`
+                          : "ativa",
+                      classe: "bg-emerald-100 text-emerald-800",
+                    }
+                  : r.estadoCiclo === "vencida"
+                    ? {
+                        texto: `vencida há ${fmtDuracao(-falta)} — a confirmar`,
+                        classe: "bg-red-100 text-red-700",
+                      }
+                    : r.estadoCiclo === "liberada"
+                      ? { texto: "liberada", classe: "bg-slate-200 text-slate-600" }
+                      : {
+                          texto: "confirmada no mapa",
+                          classe: "bg-emerald-100 text-emerald-800",
+                        };
             return (
               <div
                 key={`${r.chave}|${r.criadaEm}`}
@@ -1598,34 +1759,27 @@ export function PainelMonitoramento({
                       {r.corretorNome} · {r.empreendimento}
                     </span>
                     <span className="block text-[12px] text-slate-500">
-                      Quadra {r.quadra} · Lote {r.lote} · reservado{" "}
-                      {fmtHora(r.criadaEm)}
+                      Quadra {r.quadra} · Lote {r.lote} · marcado{" "}
+                      {fmtHora(r.criadaEm)} · vence{" "}
+                      {fmtHora(new Date(r.expiraEm).toISOString())}
                       {r.origem === "manual" ? " · pelo painel" : ""}
                     </span>
                   </span>
                   <span
-                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${
-                      vencida
-                        ? "bg-red-100 text-red-700"
-                        : vencendo
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-emerald-100 text-emerald-800"
-                    }`}
+                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${chip.classe}`}
                   >
-                    {vencida
-                      ? `vencida há ${fmtDuracao(-falta)} — a confirmar`
-                      : `faltam ${fmtDuracao(falta)}`}
+                    {chip.texto}
                   </span>
                   <ChevronRight size={15} className="text-slate-300 shrink-0" />
                 </button>
-                {isAdmin && (
+                {isAdmin && correndo && (
                   <div className="flex flex-wrap gap-1.5 px-3.5 pb-2.5">
                     <button
                       type="button"
                       onClick={() =>
                         void liberarReserva(
                           r,
-                          vencida
+                          r.estadoCiclo === "vencida"
                             ? "Reserva vencida — lote liberado pelo admin"
                             : "Reserva liberada pelo admin"
                         )

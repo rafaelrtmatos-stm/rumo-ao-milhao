@@ -522,14 +522,16 @@ teste("23. Relatório: três listas montadas e marcação anterior ao mapa não 
   );
 });
 
-// 24) LOTE LIVRE: mapa novo + prazo vencido + lote não vermelho ----------------
-teste("24. Lote livre: mapa novo chegou, prazo passou e o lote não ficou vermelho", () => {
+// 24) LOTE LIVRE: mapa novo + VALIDADE DA RESERVA vencida + lote não vermelho --
+// (Regra de 23/12/2026 16:20: o relógio é a validade da reserva — no
+// CONFIG_PADRAO, 48h — e não mais o prazo de confirmação de 4h.)
+teste("24. Lote livre: mapa novo chegou, a validade da reserva venceu e o lote não ficou vermelho", () => {
   const r = processarMensagens([
     msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
   ]);
   const pontos = [ponto("15", "06", "disponivel")];
   const cruz = cruzarComMapa(r.marcacoes, pontos, CONFIG_PADRAO, {
-    agora: D(16),
+    agora: D(12, 0, 17), // 17/12 12:00 — a reserva de 48h venceu às 10:00
     ultimaVersaoMapaEm: D(15, 30),
   });
   const alerta = cruz.alertas.find((a) => a.tipo === "lote_livre");
@@ -551,55 +553,132 @@ teste("24. Lote livre: mapa novo chegou, prazo passou e o lote não ficou vermel
     mapaNovoEm: D(15, 30),
     statusNoMapaNovo: "disponivel",
     config: CONFIG_PADRAO,
-    agora: D(16),
+    agora: D(12, 0, 17),
   });
   ok(aval.loteLivre, "avaliarLoteLivre confirma o caso diretamente");
-  igual(aval.base, "mapa_novo", "base do alerta: mapa novo sem confirmação");
+  igual(aval.base, "mapa_novo", "base do alerta: mapa novo + prazo vencido");
 });
 
-// 25) LOTE LIVRE (b): lote ficou vermelho dentro do prazo → confirma -----------
-teste("25. Lote livre NÃO dispara quando o mapa novo confirma (vermelho) no prazo", () => {
-  const r = processarMensagens([
-    msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
-  ]);
-  const cruz = cruzarComMapa(r.marcacoes, [ponto("15", "06", "indisponivel")], CONFIG_PADRAO, {
-    agora: D(12, 30),
-    ultimaVersaoMapaEm: D(12),
-    pontosAnteriores: [ponto("15", "06", "disponivel")],
-  });
-  ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "sem alerta de lote livre");
-  igual(cruz.marcacoes[0].estado, "confirmada", "marcação confirmada pelo mapa");
-  ok(cruz.marcacoes[0].confirmadaEm !== null, "confirmadaEm carimbado");
-  const estado = cruz.estados.find((e) => e.chave === "15-6");
-  igual(estado!.corBolinha, "vermelho", "bolinha vermelha (confirmado)");
-});
-
-// 26) LOTE LIVRE (c): nenhum mapa novo + prazo vencido + lote livre → ALERTA ---
-// (Regra ampliada em 19/12/2026: o cenário sem mapa novo TAMBÉM libera,
-// com a narrativa diferenciada da base "sem_mapa_novo".)
-teste("26. Lote livre dispara SEM mapa novo quando o prazo vence e o lote segue livre", () => {
+// 24b) EM NEGOCIAÇÃO: mapa novo + reserva DENTRO do prazo + lote não vermelho -
+teste("24b. Em negociação: mapa novo chegou, a reserva está no prazo e o lote não ficou vermelho", () => {
   const r = processarMensagens([
     msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
   ]);
   const cruz = cruzarComMapa(r.marcacoes, [ponto("15", "06", "disponivel")], CONFIG_PADRAO, {
-    agora: D(20), // 10h depois: o prazo de 4h já venceu faz tempo
+    agora: D(16), // 15/12 16:00 — reserva de 48h ainda correndo
+    ultimaVersaoMapaEm: D(15, 30),
   });
-  const alerta = cruz.alertas.find((a) => a.tipo === "lote_livre");
-  ok(!!alerta, "sem mapa novo + prazo vencido + lote livre = alerta LOTE LIVRE");
-  ok(alerta!.resumo.includes("Nenhum mapa novo"), "narrativa diferencia a base: nenhum mapa novo");
-  ok(alerta!.resumo.includes("segue livre"), "narrativa diz que o lote segue livre");
-  igual(cruz.marcacoes[0].estado, "lote_livre", "marcação liberada");
+  ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "sem alerta de lote livre");
+  ok(!cruz.alertas.some((a) => a.tipo === "reserva_vencida"), "sem alerta de reserva vencida");
+  ok(
+    !cruz.alertas.some((a) => a.tipo === "venda_sem_confirmacao_mapa"),
+    "em negociação não gera alerta de venda sem confirmação"
+  );
+  igual(cruz.marcacoes[0].estado, "em_negociacao", "marcação entrou em negociação");
   const estado = cruz.estados.find((e) => e.chave === "15-6");
-  igual(estado!.corBolinha, "azul", "bolinha volta a azul");
+  igual(estado!.corBolinha, "amarelo", "bolinha segue amarela (reservado)");
+  igual(estado!.emNegociacao, true, "EstadoLote sinaliza a interrogação (em negociação)");
+  igual(estado!.marcacoesAtivas.length, 1, "a reserva segue vigente no lote");
   const aval = avaliarLoteLivre({
+    marcacao: { ...r.marcacoes[0], estado: "aguardando_confirmacao" },
+    mapaNovoEm: D(15, 30),
+    statusNoMapaNovo: "disponivel",
+    config: CONFIG_PADRAO,
+    agora: D(16),
+  });
+  ok(!aval.loteLivre && aval.emNegociacao, "avaliarLoteLivre: em negociação, não libera");
+});
+
+// 25) CONFIRMAÇÃO PELO MAPA × EXCEÇÃO DO MESMO DIA (23/12/2026 ~16:39) --------
+// Mapa do MESMO dia da marcação com o lote vermelho NÃO confirma: a
+// marcação de hoje fica amarela hoje (em negociação). Só o mapa de
+// dia POSTERIOR confirma.
+teste("25. Vermelho no mapa do mesmo dia NÃO confirma; no mapa do dia seguinte, confirma", () => {
+  const r = processarMensagens([
+    msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
+  ]);
+  // (a) mapa de HOJE (15/12, 12:00) com o lote vermelho.
+  const cruzHoje = cruzarComMapa(
+    r.marcacoes.map((m) => ({ ...m })),
+    [ponto("15", "06", "indisponivel")],
+    CONFIG_PADRAO,
+    {
+      agora: D(12, 30),
+      ultimaVersaoMapaEm: D(12),
+      pontosAnteriores: [ponto("15", "06", "disponivel")],
+    }
+  );
+  ok(!cruzHoje.alertas.some((a) => a.tipo === "lote_livre"), "sem alerta de lote livre");
+  igual(cruzHoje.marcacoes[0].estado, "em_negociacao", "mapa de hoje não confirma: segue em negociação");
+  igual(cruzHoje.marcacoes[0].confirmadaEm, null, "sem carimbo de confirmação");
+  const estadoHoje = cruzHoje.estados.find((e) => e.chave === "15-6");
+  igual(estadoHoje!.marcacoesAtivas.length, 1, "a marcação segue vigente (amarela) hoje");
+
+  // (b) mapa do DIA SEGUINTE (16/12) com o lote vermelho → confirma.
+  const cruzAmanha = cruzarComMapa(
+    r.marcacoes.map((m) => ({ ...m })),
+    [ponto("15", "06", "indisponivel")],
+    CONFIG_PADRAO,
+    {
+      agora: D(13, 0, 16),
+      ultimaVersaoMapaEm: D(12, 0, 16),
+      pontosAnteriores: [ponto("15", "06", "disponivel")],
+    }
+  );
+  ok(!cruzAmanha.alertas.some((a) => a.tipo === "lote_livre"), "sem alerta de lote livre");
+  igual(cruzAmanha.marcacoes[0].estado, "confirmada", "mapa do dia seguinte confirma");
+  ok(cruzAmanha.marcacoes[0].confirmadaEm !== null, "confirmadaEm carimbado");
+  const estadoAmanha = cruzAmanha.estados.find((e) => e.chave === "15-6");
+  igual(estadoAmanha!.corBolinha, "vermelho", "bolinha vermelha (confirmado)");
+});
+
+// 26) SEM MAPA NOVO: reserva vencida NÃO libera sozinha (decisão humana);
+// quem libera pela regra do prazo é a reserva que já estava EM NEGOCIAÇÃO.
+// (Regra de 23/12/2026 16:20 — substitui a ampliação de 19/12/2026, que
+// liberava também sem mapa novo.)
+teste("26. Sem mapa novo: aguardando vencida NÃO libera; em negociação vencida libera pelo prazo", () => {
+  const r = processarMensagens([
+    msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
+  ]);
+  // (a) aguardando + validade vencida + NENHUM mapa novo → a confirmar.
+  const cruz = cruzarComMapa(
+    r.marcacoes.map((m) => ({ ...m })),
+    [ponto("15", "06", "disponivel")],
+    CONFIG_PADRAO,
+    { agora: D(12, 0, 17) } // validade de 48h vencida, sem mapa novo
+  );
+  ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "sem mapa novo, nada libera sozinho");
+  ok(cruz.alertas.some((a) => a.tipo === "reserva_vencida"), "alerta de reserva vencida (a confirmar)");
+  igual(cruz.marcacoes[0].estado, "vencida_a_confirmar", "segue para decisão humana");
+  const avalA = avaliarLoteLivre({
     marcacao: { ...r.marcacoes[0], estado: "aguardando_confirmacao" },
     mapaNovoEm: null,
     statusNoMapaNovo: "disponivel",
     config: CONFIG_PADRAO,
-    agora: D(20),
+    agora: D(12, 0, 17),
   });
-  ok(aval.loteLivre, "avaliarLoteLivre confirma o cenário (b)");
-  igual(aval.base, "sem_mapa_novo", "base do alerta: sem mapa novo");
+  ok(!avalA.loteLivre && avalA.base === null, "avaliarLoteLivre: sem mapa novo não libera");
+
+  // (b) EM NEGOCIAÇÃO + prazo acabou sem mapa novo que confirme → libera.
+  const emNegociacao = { ...r.marcacoes[0], estado: "em_negociacao" as const };
+  const cruz2 = cruzarComMapa([emNegociacao], [ponto("15", "06", "disponivel")], CONFIG_PADRAO, {
+    agora: D(12, 0, 17),
+  });
+  const alerta2 = cruz2.alertas.find((a) => a.tipo === "lote_livre");
+  ok(!!alerta2, "em negociação + prazo vencido = LOTE LIVRE pela regra do prazo");
+  ok(alerta2!.resumo.includes("em negociação"), "narrativa cita a negociação");
+  igual(cruz2.marcacoes[0].estado, "lote_livre", "marcação liberada");
+  const estado2 = cruz2.estados.find((e) => e.chave === "15-6");
+  igual(estado2!.corBolinha, "azul", "bolinha volta a azul");
+  const avalB = avaliarLoteLivre({
+    marcacao: { ...r.marcacoes[0], estado: "em_negociacao" },
+    mapaNovoEm: null,
+    statusNoMapaNovo: "disponivel",
+    config: CONFIG_PADRAO,
+    agora: D(12, 0, 17),
+  });
+  ok(avalB.loteLivre, "avaliarLoteLivre confirma a liberação pelo prazo");
+  igual(avalB.base, "prazo", "base do alerta: prazo da reserva em negociação");
 });
 
 // 28) LOTE LIVRE (c2): nenhum mapa novo + prazo AINDA correndo → sem alerta ----
@@ -608,7 +687,7 @@ teste("28. Lote livre NÃO dispara sem mapa novo enquanto o prazo não vence", (
     msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
   ]);
   const cruz = cruzarComMapa(r.marcacoes, [ponto("15", "06", "disponivel")], CONFIG_PADRAO, {
-    agora: D(12), // 2h depois: prazo de 4h ainda correndo (tempo do cronômetro)
+    agora: D(12), // 2h depois: validade da reserva (48h) ainda correndo
   });
   ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "prazo correndo, sem alerta");
   igual(cruz.marcacoes[0].estado, "aguardando_confirmacao", "segue aguardando confirmação");
@@ -624,27 +703,30 @@ teste("28. Lote livre NÃO dispara sem mapa novo enquanto o prazo não vence", (
   ok(!aval.loteLivre && aval.motivo.includes("prazo"), "motivo: prazo ainda não venceu");
 });
 
-// 27) LOTE LIVRE (d): mapa novo chegou, mas o prazo ainda não venceu -----------
-teste("27. Lote livre NÃO dispara enquanto o prazo de confirmação não vence", () => {
+// 27) LOTE LIVRE (d): mapa novo chegou, mas a validade da reserva não venceu --
+// → EM NEGOCIAÇÃO (regra de 23/12/2026): não libera, não confirma; a
+// reserva segue viva com a interrogação até o prazo acabar.
+teste("27. Mapa novo dentro da validade da reserva vira EM NEGOCIAÇÃO (não libera)", () => {
   const r = processarMensagens([
     msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
   ]);
   const cruz = cruzarComMapa(r.marcacoes, [ponto("15", "06", "disponivel")], CONFIG_PADRAO, {
-    agora: D(12), // 2h depois: prazo de 4h ainda correndo
+    agora: D(12), // 2h depois: validade de 48h ainda correndo
     ultimaVersaoMapaEm: D(11),
   });
-  ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "prazo correndo, sem alerta");
-  igual(cruz.marcacoes[0].estado, "aguardando_confirmacao", "segue aguardando confirmação");
+  ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "validade correndo, sem liberação");
+  igual(cruz.marcacoes[0].estado, "em_negociacao", "marcação entrou em negociação");
   const estado = cruz.estados.find((e) => e.chave === "15-6");
   igual(estado!.corBolinha, "amarelo", "bolinha segue amarela");
+  igual(estado!.emNegociacao, true, "EstadoLote sinaliza em negociação");
   const aval = avaliarLoteLivre({
-    marcacao: r.marcacoes[0],
+    marcacao: { ...r.marcacoes[0], estado: "aguardando_confirmacao" },
     mapaNovoEm: D(11),
     statusNoMapaNovo: "disponivel",
     config: CONFIG_PADRAO,
     agora: D(12),
   });
-  ok(!aval.loteLivre && aval.motivo.includes("prazo"), "motivo: prazo ainda não venceu");
+  ok(!aval.loteLivre && aval.emNegociacao, "avaliarLoteLivre: em negociação dentro do prazo");
 });
 
 // ── GRUPO MULTI-EMPREENDIMENTOS (22/12/2026) ────────────────────────────────

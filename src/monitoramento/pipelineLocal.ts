@@ -13,6 +13,7 @@
 
 import {
   CONFIG_PADRAO,
+  calcularExpiracao,
   chaveLote,
   cruzarComMapa,
   processarMensagens,
@@ -330,23 +331,34 @@ export function rodarPipelineLocal(
 
   // ── Demonstração do LOTE LIVRE (Mararu Ville 2) ──────────────────────────
   // Uma marcação de demonstração num lote hoje disponível do Mararu 2,
-  // feita 6h atrás, cruzada com um "mapa novo" de 1h atrás: com o prazo
-  // padrão de 4h, o motor gera o alerta LOTE LIVRE de verdade (a marcação
-  // não se confirmou e o lote voltou a ficar livre). Se o Rafael aumentar
-  // o prazo nas Configurações para mais de 6h, o alerta some — é a regra
-  // funcionando sobre a configuração dele.
+  // cruzada com um "mapa novo" de 1h atrás. Pela regra do ciclo da
+  // reserva (23/12/2026), o lote só libera quando a VALIDADE da reserva
+  // já venceu na chegada do mapa novo — então a marcação de demonstração
+  // é colocada longe o bastante no passado para a validade configurada
+  // (seja ela qual for) já ter acabado: o motor gera o alerta LOTE
+  // LIVRE de verdade. Dentro da validade, o mesmo cenário viraria
+  // EM NEGOCIAÇÃO (sem alerta) — é a regra funcionando sobre a
+  // configuração dele.
   const alertasLivre: AlertaMon[] = [];
   const pontosMararu2 = dados?.["MARARU VILLE 2"];
   if (pontosMararu2) {
     const pontoLivre = pontosMararu2.find((p) => p[2] === "disponivel");
     if (pontoLivre) {
       const agora = new Date();
+      let idadeHoras = 6;
+      while (
+        idadeHoras < 24 * 40 &&
+        calcularExpiracao(new Date(agora.getTime() - idadeHoras * 3600_000), configMotor).getTime() >
+          agora.getTime() - 30 * 60000
+      ) {
+        idadeHoras += 24;
+      }
       const msgLivre: MensagemEntrada = {
         id: "demo-livre-1",
         grupoId: "grupo-mararu-ville-2",
         remetenteNome: "Rafael Sousa",
         texto: `Q${pontoLivre[0]} L${pontoLivre[1]} reservado para Marta`,
-        dataHora: new Date(agora.getTime() - 6 * 3600_000),
+        dataHora: new Date(agora.getTime() - idadeHoras * 3600_000),
       };
       const procLivre = processarMensagens([msgLivre], configMotor);
       const cruzLivre = cruzarComMapa(
@@ -384,7 +396,12 @@ export function rodarPipelineLocal(
   // Fichas de nível "só marcação" a partir das marcações vigentes do motor.
   const fichas: Record<string, FichaLote> = {};
   for (const m of cruz.marcacoes) {
-    if (m.estado !== "aguardando_confirmacao" && m.estado !== "confirmada" && m.estado !== "vencida_a_confirmar") {
+    if (
+      m.estado !== "aguardando_confirmacao" &&
+      m.estado !== "confirmada" &&
+      m.estado !== "vencida_a_confirmar" &&
+      m.estado !== "em_negociacao"
+    ) {
       continue;
     }
     const chave = chaveLote(m.quadra, m.lote);
@@ -394,6 +411,7 @@ export function rodarPipelineLocal(
         corretor: m.corretorNome,
         cliente: m.clienteNome || "—",
         quando: `Hoje, às ${horaCurta(m.dataHora)}`,
+        ...(m.estado === "em_negociacao" ? { emNegociacao: true } : {}),
       };
     }
   }
