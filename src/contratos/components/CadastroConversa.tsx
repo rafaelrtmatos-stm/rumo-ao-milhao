@@ -90,7 +90,10 @@ interface CadastroConversaProps {
   developments: Empreendimento[];
   // Só muda o contexto exibido no cabeçalho: o formulário de
   // origem é o mesmo (o unificado), nos dois modos.
-  modo: 'venda' | 'contrato';
+  // 'recibo' (rodada 22/12/2026): a mesma conversa servindo o
+  // Recibo (avulso e o modal da venda) — campos do recibo e
+  // conclusão própria, ver o bloco MODO RECIBO mais abaixo.
+  modo: 'venda' | 'contrato' | 'recibo';
   // Nome do usuário logado — é o VENDEDOR do cadastro.
   vendedorNome: string;
   // Botão "Preencher o formulário": entrega os dados finais
@@ -455,6 +458,217 @@ function montarBlocoCadastro(
 }
 
 // ============================================================
+// MODO RECIBO (rodada 22/12/2026 — pedido do Rafael: "o estilo
+// WhatsApp que tem é o botão de colar, assim como tem na Nova
+// Venda e em Contrato; em Recibo deve ter também"): a MESMA
+// conversa e os MESMOS extratores (parseFicha + regras de
+// frase do interpretarMensagemLivre), com o conjunto de
+// campos do recibo: nome de quem pagou, valor, referente
+// (empreendimento/quadra/lote ou texto livre) e forma de
+// pagamento QUANDO citada (nunca cobrada — sem ela, vale a
+// que já está selecionada no recibo). A conclusão mostra o
+// resumo do recibo pra conferência e entrega __recibo no
+// onPreencher; quem chamou aplica nos campos do recibo
+// (formulário do avulso ou ReciboModalPadrao). A conversa
+// não salva venda nenhuma — o avulso segue temporário.
+// ============================================================
+
+const CAMPOS_FALTA_RECIBO: { chave: string; rotulo: string }[] = [
+  { chave: 'nome', rotulo: 'nome de quem pagou' },
+  { chave: 'valor', rotulo: 'valor' },
+  { chave: 'referente', rotulo: 'referente (empreendimento/quadra/lote ou o que é o pagamento)' },
+];
+
+// Referente exibido do recibo: o estruturado (empreendimento
+// — quadra/lote) quando existe; o texto livre entra junto
+// quando ele trouxe os dois.
+export const referenteRecibo = (d: Record<string, any>): string => {
+  const partes: string[] = [];
+  if (String(d.empreendimento || '').trim()) partes.push(String(d.empreendimento).trim());
+  const ql: string[] = [];
+  if (String(d.quadra || '').trim()) ql.push(`Quadra ${String(d.quadra).trim()}`);
+  if (String(d.lote || '').trim()) ql.push(`Lote ${String(d.lote).trim()}`);
+  if (ql.length) partes.push(ql.join(', '));
+  if (String(d.referenteLivre || '').trim()) partes.push(String(d.referenteLivre).trim());
+  return partes.join(' — ');
+};
+
+export const calcularFaltantesRecibo = (d: Record<string, any>) =>
+  CAMPOS_FALTA_RECIBO.filter((c) => {
+    if (c.chave === 'nome') return !String(d.nome || '').trim();
+    if (c.chave === 'valor') return !(Number(d.valor) > 0);
+    return !referenteRecibo(d);
+  });
+
+// Forma de pagamento citada no texto: só entra quando ele
+// diz. "Cartão" sozinho NÃO chuta crédito × débito.
+const FORMAS_PAGAMENTO_RECIBO: [RegExp, string][] = [
+  [/\bcart[ãa]o\s+de\s+cr[ée]dito\b/i, 'Cartão de crédito'],
+  [/\bcart[ãa]o\s+de\s+d[ée]bito\b/i, 'Cartão de débito'],
+  [/\btransfer[êe]ncia\b/i, 'Transferência'],
+  [/\bpix\b/i, 'Pix'],
+  [/\bdinheiro\b/i, 'Dinheiro'],
+  [/\bboleto\b/i, 'Boleto'],
+];
+
+const moedaDeTexto = (s: string) =>
+  parseFloat(String(s).replace(/R\$\s*/gi, '').replace(/\./g, '').replace(',', '.')) || 0;
+
+export function interpretarMensagemRecibo(
+  texto: string,
+  developments: Empreendimento[]
+): Record<string, any> {
+  const t = (texto || '').trim();
+  const out: Record<string, any> = {};
+  if (!t) return out;
+
+  // 1) Ficha rotulada (≥2 linhas "CHAVE: valor") passa pelo
+  // parseFicha — o mesmo extrator do cadastro.
+  const linhasChave = t
+    .split(/\r?\n/)
+    .filter((l) => /^[A-Za-zÀ-Ú][^:\n]{1,30}:/.test(l.trim())).length;
+  const ficha =
+    linhasChave >= 2 || /cadastro do comprador/i.test(t) ? parseFicha(t) : {};
+
+  // 2) Regras nomeadas da frase corrida (as do cadastro):
+  // nome, quadra, lote, empreendimento, valor total, entrada.
+  const livre = interpretarMensagemLivre(t, [
+    'nome',
+    'quadra',
+    'lote',
+    'empreendimento',
+    'valorTotal',
+    'entrada',
+  ]);
+
+  // NOME de quem pagou: ficha/regra nomeada, ou as formas
+  // ditadas "recebi de FULANO" / "quem pagou foi FULANO"
+  // (a captura para na vírgula, no valor ou na palavra de
+  // outro campo — nunca engole o resto da frase).
+  const capturaNome = (m: RegExpMatchArray | null) => {
+    if (!m) return '';
+    return m[1]
+      .replace(/\s+(?:no|na|via|pelo|pela|por|em)\s+(?:pix|dinheiro|cart[ãa]o|boleto|transfer[êe]ncia).*$/i, '')
+      .trim();
+  };
+  const nome =
+    ficha.nome ||
+    livre.nome ||
+    capturaNome(t.match(/\brecebi(?:do)?\s+de\s+([A-Za-zÀ-Ú][A-Za-zÀ-Ú ]{2,60}?)(?=\s*(?:,|R\$|\d|referente|quadra|lote|empreendimento|valor|entrada|$))/i)) ||
+    capturaNome(t.match(/\bquem\s+pagou\s*(?:foi|:)?\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú ]{2,60}?)(?=\s*(?:,|R\$|\d|referente|quadra|lote|empreendimento|valor|entrada|$))/i));
+  if (nome) out.nome = nome;
+
+  // VALOR: o da ficha (total ou entrada — no recibo, o que
+  // vale é o recebido), R$ explícito, "X reais" ou o valor
+  // solto quando a mensagem é só ele.
+  let valor =
+    Number(ficha.valorTotal) || Number(ficha.entrada) ||
+    Number(livre.valorTotal) || Number(livre.entrada) || 0;
+  if (!valor) {
+    const mRs = t.match(/R\$\s*([\d.,]+)/i);
+    if (mRs) valor = moedaDeTexto(mRs[1]);
+  }
+  if (!valor) {
+    const mReais = t.match(/([\d.,]+)\s*reais\b/i);
+    if (mReais) valor = moedaDeTexto(mReais[1]);
+  }
+  if (!valor && /^(?:R\$\s*)?(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+,\d{1,2}|\d+)$/.test(t)) {
+    valor = moedaDeTexto(t);
+  }
+  if (valor > 0) out.valor = valor;
+
+  // QUADRA/LOTE: ficha ou regra nomeada.
+  const quadra = ficha.quadra || livre.quadra;
+  const lote = ficha.lote || livre.lote;
+  if (quadra) out.quadra = String(quadra);
+  if (lote) out.lote = String(lote);
+
+  // EMPREENDIMENTO: o nome citado (ficha ou "empreendimento
+  // X") resolvido pela busca tolerante de sempre; sem citação
+  // rotulada, o nome oficial que aparece no meio da frase
+  // (contenção do nome cadastrado) também resolve. Ambíguo
+  // ou não encontrado: fica o texto como ele escreveu (o
+  // referente do recibo é texto — não trava).
+  let candidatoEmp = ficha.empreendimento || '';
+  if (!candidatoEmp && livre.empreendimento) {
+    // O interpretarMensagemLivre usa o texto inteiro como
+    // empreendimento quando nada mais casa — pro recibo isso
+    // só vale se o nome resolver de verdade.
+    const s = sugerirEmpreendimentoDetalhado(String(livre.empreendimento), developments);
+    if (s?.match || /\bempreendimento\b/i.test(t)) candidatoEmp = String(livre.empreendimento);
+  }
+  if (!candidatoEmp) {
+    const norm = (s: string) =>
+      s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const tNorm = norm(t);
+    let melhor: Empreendimento | null = null;
+    for (const dev of developments) {
+      const nomeNorm = norm(dev.nome || '');
+      if (nomeNorm.length >= 6 && tNorm.includes(nomeNorm)) {
+        if (!melhor || (dev.nome || '').length > (melhor.nome || '').length) melhor = dev;
+      }
+    }
+    if (melhor) {
+      out.empreendimento = melhor.nome;
+      out.empreendimentoId = melhor.id;
+    }
+  }
+  if (candidatoEmp && !out.empreendimento) {
+    const s = sugerirEmpreendimentoDetalhado(candidatoEmp, developments);
+    if (s?.match) {
+      out.empreendimento = s.match.nome;
+      out.empreendimentoId = s.match.id;
+    } else {
+      out.empreendimento = candidatoEmp;
+    }
+  }
+
+  // FORMA DE PAGAMENTO: só a citada.
+  for (const [re, forma] of FORMAS_PAGAMENTO_RECIBO) {
+    if (re.test(t)) {
+      out.formaPagamento = forma;
+      break;
+    }
+  }
+
+  // REFERENTE LIVRE: o "referente/obs:" explícito; ou a
+  // mensagem inteira quando ela não trouxe nenhum outro dado
+  // (é o "o que é o pagamento" em texto corrido). Se o livre
+  // só repete quadra/lote já estruturados, não duplica.
+  const mRef = t.match(/(?:referente|refer[êe]ncia|observa[çc][ãa]o|obs)\s*(?::|a|ao|à)?\s*([^\n]+)/i);
+  if (mRef && mRef[1].trim()) {
+    out.referenteLivre = mRef[1].trim();
+  } else if (
+    !out.nome && !out.valor && !out.quadra && !out.lote && !out.empreendimento &&
+    !out.formaPagamento && t.length >= 3
+  ) {
+    out.referenteLivre = t;
+  }
+  return out;
+}
+
+// Resumo do recibo no cartão de conclusão (conferência dele
+// antes de preencher — NÃO é a ficha do cadastro).
+function montarBlocoRecibo(d: Record<string, any>): string {
+  const valorFmt = new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(Number(d.valor) || 0);
+  return [
+    'RECIBO',
+    `NOME: ${String(d.nome || '').toUpperCase()}`,
+    `VALOR: ${valorFmt}`,
+    `REFERENTE: ${referenteRecibo(d).toUpperCase()}`,
+    ...(d.formaPagamento
+      ? [`FORMA DE PAGAMENTO: ${String(d.formaPagamento).toUpperCase()}`]
+      : []),
+  ].join('\n');
+}
+
+const textoSaudacaoRecibo = () =>
+  `Olá, **${saudacaoPorHorario().toLowerCase()}**! Pode colar os dados do recibo ou ir mandando em pedaços — por texto ou áudio. Eu junto tudo aqui: **nome de quem pagou**, **valor** e o **referente** (empreendimento, quadra e lote, ou o que é o pagamento). A **forma de pagamento** eu pego quando você citar (Pix, dinheiro...).`;
+
+// ============================================================
 // REAJUSTE PELO PLANO (esclarecimento do Rafael, 22/12/2026
 // 10:41): empreendimento cujas condições cadastradas têm
 // VÁRIOS planos com totais DIFERENTES (ex.: 36/120/180
@@ -722,8 +936,10 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   vendedorNome,
   onPreencher,
 }) => {
+  const ehRecibo = modo === 'recibo';
+  const saudacaoInicial = () => (ehRecibo ? textoSaudacaoRecibo() : textoSaudacao());
   const [msgs, setMsgs] = useState<MsgConversa[]>(() => [
-    { id: 1, autor: 'sistema', tipo: 'texto', texto: textoSaudacao(), hora: horaAgora() },
+    { id: 1, autor: 'sistema', tipo: 'texto', texto: saudacaoInicial(), hora: horaAgora() },
   ]);
   const [dados, setDados] = useState<Record<string, any>>({});
   const [devEscolhidoId, setDevEscolhidoId] = useState<string | null>(null);
@@ -780,7 +996,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   const limparConversa = () => {
     idRef.current = 1;
     setMsgs([
-      { id: 1, autor: 'sistema', tipo: 'texto', texto: textoSaudacao(), hora: horaAgora() },
+      { id: 1, autor: 'sistema', tipo: 'texto', texto: saudacaoInicial(), hora: horaAgora() },
     ]);
     setDados({});
     setDevEscolhidoId(null);
@@ -824,8 +1040,11 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   const nomeEmpFinal = devMatch?.nome || String(dados.empreendimento || '');
 
   const faltantes = calcularFaltantes(dados, statusEmp, contatoDispensado);
-  const completo = faltantes.length === 0;
-  const coletados = CAMPOS_FALTA.length - faltantes.length;
+  // Modo recibo: o progresso conta os campos do recibo.
+  const faltantesRec = ehRecibo ? calcularFaltantesRecibo(dados) : [];
+  const completo = ehRecibo ? faltantesRec.length === 0 : faltantes.length === 0;
+  const totalCampos = ehRecibo ? CAMPOS_FALTA_RECIBO.length : CAMPOS_FALTA.length;
+  const coletados = totalCampos - (ehRecibo ? faltantesRec.length : faltantes.length);
 
   useEffect(() => {
     const el = chatRef.current;
@@ -896,6 +1115,79 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         })
         .catch(() => {});
     }
+  };
+
+  // Núcleo da conversa no MODO RECIBO: junta o que chegou,
+  // responde o que falta (nome/valor/referente) ou conclui
+  // com o cartão-resumo do recibo. Sem plano, sem CEP, sem
+  // gênero — o recibo não tem nada disso.
+  const processarNovosDadosRecibo = (novoParsed: Record<string, any>) => {
+    const merged = mesclarDados(dados, novoParsed);
+    setDados(merged);
+    const faltam = calcularFaltantesRecibo(merged);
+    const recebidos: string[] = [];
+    if (novoParsed.nome) recebidos.push('nome');
+    if (Number(novoParsed.valor) > 0) recebidos.push('valor');
+    if (
+      novoParsed.empreendimento ||
+      novoParsed.quadra ||
+      novoParsed.lote ||
+      novoParsed.referenteLivre
+    ) {
+      recebidos.push('referente');
+    }
+    if (novoParsed.formaPagamento) recebidos.push('forma de pagamento');
+
+    if (faltam.length === 0) {
+      const parsedFinal: Record<string, any> = {
+        __recibo: true,
+        clienteNome: String(merged.nome || ''),
+        valor: Number(merged.valor) || 0,
+        formaPagamento: merged.formaPagamento || '',
+        empreendimento: merged.empreendimento || '',
+        empreendimentoId: merged.empreendimentoId || '',
+        quadra: merged.quadra ? String(merged.quadra) : '',
+        lote: merged.lote ? String(merged.lote) : '',
+        referente: referenteRecibo(merged),
+        referenteLivre: merged.referenteLivre || '',
+      };
+      setMsgs((prev) => [
+        ...prev,
+        {
+          id: novoId(),
+          autor: 'sistema',
+          tipo: 'conclusao',
+          hora: horaAgora(),
+          obs: '',
+          bloco: montarBlocoRecibo(merged),
+          parsedFinal,
+        },
+      ]);
+      return;
+    }
+    const partes: string[] = [];
+    if (recebidos.length) {
+      partes.push(`Recebi ✓ ${juntarLista(recebidos)}.`);
+    } else {
+      partes.push(
+        'Não consegui identificar os dados do recibo nessa mensagem. Pode mandar assim: **"Recebi de NOME, R$ VALOR, referente ao EMPREENDIMENTO quadra X lote Y, via Pix"** — ou em pedaços, que eu junto.'
+      );
+    }
+    if (faltam.length === 1) {
+      partes.push(`**Falta só 1 dado:** ${faltam[0].rotulo}.`);
+    } else {
+      partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
+    }
+    setMsgs((prev) => [
+      ...prev,
+      {
+        id: novoId(),
+        autor: 'sistema',
+        tipo: 'texto',
+        texto: partes.join('\n\n'),
+        hora: horaAgora(),
+      },
+    ]);
   };
 
   // Núcleo da conversa: junta o que chegou, recalcula o que
@@ -1154,6 +1446,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       ...prev,
       { id: novoId(), autor: 'eu', tipo: 'texto', texto, hora: horaAgora() },
     ]);
+    // MODO RECIBO: interpretação própria (nome/valor/
+    // referente/forma), sem valor ambíguo, CEP ou plano.
+    if (ehRecibo) {
+      const parsedRecibo = interpretarMensagemRecibo(texto, developments);
+      responderSistema(() => processarNovosDadosRecibo(parsedRecibo));
+      return;
+    }
     // Resposta ao valor ambíguo (ajuste 22/12): ele nomeou o
     // campo ("entrada", "valor total") → o valor guardado vai
     // pra aquele campo.
@@ -1325,6 +1624,15 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     setProcessando('Lendo a foto...');
     try {
       const data = await geminiService.extractFromFiles(lista);
+      // MODO RECIBO: da foto do documento só o NOME de quem
+      // pagou interessa ao recibo.
+      if (ehRecibo) {
+        const norm = normalizarDadosChat(data || {});
+        responderSistema(() =>
+          processarNovosDadosRecibo(norm.nome ? { nome: String(norm.nome) } : {})
+        );
+        return;
+      }
       // O "Lendo a foto..." cobre a espera do processamento; o
       // responderSistema só completa o que faltar pro mínimo
       // de 1s desde que a foto entrou. A foto também passa
@@ -1450,9 +1758,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
             </svg>
           </div>
           <div className="flex-1 min-w-0">
-            <div className="font-semibold text-[16px] leading-tight">Cadastro por conversa</div>
+            <div className="font-semibold text-[16px] leading-tight">
+              {ehRecibo ? 'Recibo por conversa' : 'Cadastro por conversa'}
+            </div>
             <div className="text-[12px] text-white/85 truncate">
-              {modo === 'venda' ? 'Nova Venda' : 'Contrato'} · voltar leva ao formulário
+              {ehRecibo
+                ? 'Recibo · voltar leva ao recibo'
+                : `${modo === 'venda' ? 'Nova Venda' : 'Contrato'} · voltar leva ao formulário`}
             </div>
           </div>
         </div>
@@ -1464,7 +1776,12 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         style={{ backgroundColor: '#dcf8c6', color: '#075e54', borderBottom: '1px solid #cfe3bb' }}
       >
         {completo ? (
-          <strong>Cadastro completo ✓</strong>
+          <strong>{ehRecibo ? 'Recibo completo ✓' : 'Cadastro completo ✓'}</strong>
+        ) : ehRecibo ? (
+          <>
+            Dados do recibo: <strong>{coletados} de {totalCampos}</strong> — nome de quem pagou,
+            valor e referente
+          </>
         ) : (
           <>
             Dados coletados: <strong>{coletados} de {CAMPOS_FALTA.length}</strong> — o valor da
@@ -1532,7 +1849,9 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                   style={{ borderRadius: '10px', borderTopLeftRadius: '2px' }}
                 >
                   <h4 className="text-[14.5px] font-bold mb-1.5" style={{ color: '#075e54' }}>
-                    ✓ Cadastro completo — não falta nada
+                    {ehRecibo
+                      ? '✓ Recibo pronto — confira os dados'
+                      : '✓ Cadastro completo — não falta nada'}
                   </h4>
                   {m.obs && <div className="text-[13px] text-[#444] mb-2">{m.obs}</div>}
                   <pre
@@ -1551,7 +1870,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                       className="mt-2.5 w-full text-white text-center font-semibold text-[15px] py-3 rounded-lg transition-colors cursor-pointer"
                       style={{ backgroundColor: '#00a884' }}
                     >
-                      Preencher o formulário
+                      {ehRecibo ? 'Preencher o recibo' : 'Preencher o formulário'}
                     </button>
                   )}
                   <span className="block text-right text-[11px] text-[#667781] mt-1">{m.hora}</span>

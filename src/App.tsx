@@ -25168,6 +25168,10 @@ const ReciboModalPadrao = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [reciboDownloading, setReciboDownloading] = useState<'img' | 'pdf' | 'docx' | null>(null);
+  // RECIBO POR CONVERSA (rodada 22/12/2026): o mesmo botão/
+  // fluxo do Cadastro por Conversa da Nova Venda e do
+  // Contrato, aqui no recibo (pedido do Rafael).
+  const [conversaReciboAberta, setConversaReciboAberta] = useState(false);
 
   const client = clients.find((c) => c.id === vendaAtual.clienteId) || null;
 
@@ -25322,8 +25326,22 @@ const ReciboModalPadrao = ({
       const imgData = canvas.toDataURL('image/png');
       const pdf = new JsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
       const pdfW = pdf.internal.pageSize.getWidth();
-      const pdfH = (canvas.height * pdfW) / canvas.width;
-      pdf.addImage(imgData, 'PNG', 0, 0, pdfW, pdfH);
+      const pdfH = pdf.internal.pageSize.getHeight();
+      // A folha INTEIRA tem que caber na página (correção
+      // 22/12/2026): a conta antiga escalava só pela LARGURA
+      // (210mm) e a altura passava de 297mm sempre que a folha
+      // crescia além de ~1273px (observação, extenso em 2
+      // linhas, lotes adicionais) — o jsPDF desenhava o resto
+      // FORA da página e o rodapé dourado saía cortado no meio
+      // (telefone pela metade, Instagram fora — defeito real
+      // do recibo do JOSE MARCIO). A IMAGEM sempre saiu certa
+      // porque é o canvas cru, sem página. Agora a escala é a
+      // MENOR entre largura e altura: a folha cabe inteira,
+      // centrada na horizontal, sem mudar o layout dela.
+      const escalaPdf = Math.min(pdfW / canvas.width, pdfH / canvas.height);
+      const imgW = canvas.width * escalaPdf;
+      const imgH = canvas.height * escalaPdf;
+      pdf.addImage(imgData, 'PNG', (pdfW - imgW) / 2, 0, imgW, imgH);
       const nomeCliente = (vendaAtual?.clienteNome || 'Cliente').replace(/[^a-zA-ZÀ-ÿ0-9\s]/g, '').replace(/\s+/g, '_').trim();
       const nomeEmp = (vendaAtual?.empreendimentoNome || '').replace(/[^a-zA-ZÀ-ÿ0-9\s]/g, '').replace(/\s+/g, '_').trim();
       const quadra = vendaAtual?.quadra || '';
@@ -25339,6 +25357,49 @@ const ReciboModalPadrao = ({
       setReciboDownloading(null);
     }
   };
+  // RECIBO POR CONVERSA — aplicação da conclusão: a conversa
+  // entrega nome/valor/referente/forma e TUDO entra num patch
+  // só do persistir (chamadas seguidas sobrescreveriam uma à
+  // outra, porque o persistir parte do vendaAtual do closure).
+  // Nome e valor valem pra qualquer recibo (o valor vai pro
+  // campo que a folha usa: à vista = valor do lote; parcelado
+  // = entrada). Empreendimento/quadra/lote do referente só
+  // mudam no recibo AVULSO (a "venda" dele é temporária) —
+  // numa venda real, o imóvel é o da própria venda.
+  const aplicarConversaRecibo = (parsed: Record<string, any>) => {
+    setConversaReciboAberta(false);
+    if (!parsed || !parsed.__recibo) return;
+    const patch: Record<string, any> = {};
+    if (parsed.clienteNome) patch.clienteNome = parsed.clienteNome;
+    const valorConv = Number(parsed.valor) || 0;
+    if (valorConv > 0) {
+      if (vendaAtual.quantidadeParcelas === 0) {
+        patch.valorLote = valorConv;
+        patch.valorEntrada = valorConv;
+      } else {
+        patch.valorEntrada = valorConv;
+      }
+    }
+    const ehAvulso = String(vendaAtual.id || '').startsWith('avulso-');
+    if (ehAvulso) {
+      if (parsed.empreendimento) {
+        patch.empreendimentoNome = parsed.empreendimento;
+        if (parsed.empreendimentoId) patch.empreendimentoId = parsed.empreendimentoId;
+      }
+      if (parsed.quadra) patch.quadra = parsed.quadra;
+      if (parsed.lote) patch.numeroLote = parsed.lote;
+    }
+    if (parsed.formaPagamento) {
+      setReciboFormaPagamento(parsed.formaPagamento);
+      patch.reciboFormaPagamento = parsed.formaPagamento;
+    }
+    if (parsed.referenteLivre) {
+      setReciboObservacao(parsed.referenteLivre);
+      patch.reciboObservacao = parsed.referenteLivre;
+    }
+    if (Object.keys(patch).length) persistir(patch as Partial<Venda>);
+  };
+
   // Valores derivados da folha nova (modelo do Rafael, 20/12/2026).
   const fmtBRL = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
   const valorRecibo = vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada;
@@ -25416,6 +25477,15 @@ const ReciboModalPadrao = ({
                   ) : (
                     <><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.4 2.4 4.6-5.4"/></svg> Marcar como pago</>
                   )}
+                </button>
+                {/* RECIBO POR CONVERSA (rodada 22/12/2026): o
+                    mesmo botão estilo WhatsApp da Nova Venda e
+                    do Contrato — cola/dita os dados e a conversa
+                    preenche nome, valor, referente e forma. */}
+                <button type="button" onClick={() => setConversaReciboAberta(true)}
+                  className="mb-3 w-full h-12 rounded-2xl text-sm font-black uppercase tracking-widest flex items-center justify-center gap-2 transition-all active:scale-[0.98] bg-[#00a884] text-white shadow-md hover:bg-[#019376]">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                  Preencher por conversa
                 </button>
                 {!perfilRecibo?.assinaturaReciboUrl && (
                   <div className="mb-3 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
@@ -25846,6 +25916,18 @@ const ReciboModalPadrao = ({
           </div>
         )}
       </AnimatePresence>
+      {/* RECIBO POR CONVERSA: fica MONTADA enquanto o modal
+          vive (isOpen só mostra/esconde) — fechar pela seta e
+          reabrir mantém mensagens e dados coletados, igual à
+          conversa da Nova Venda/Contrato. */}
+      <CadastroConversa
+        isOpen={conversaReciboAberta}
+        onClose={() => setConversaReciboAberta(false)}
+        developments={developments || []}
+        modo="recibo"
+        vendedorNome={validadoPorNome}
+        onPreencher={aplicarConversaRecibo}
+      />
     </>
   );
 };
@@ -33262,10 +33344,36 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   const [reciboVenda, setReciboVenda] = useState<Venda | null>(null);
   const [showPixModal, setShowPixModal] = useState(false);
   const [showReciboAvulso, setShowReciboAvulso] = useState(false);
+  // RECIBO POR CONVERSA no avulso (rodada 22/12/2026): a
+  // conversa abre NO LUGAR do formulário (o modal do avulso é
+  // z-[9999] e a conversa, z-[200] — um por vez) e devolve os
+  // dados pro formulário, que reabre preenchido.
+  const [reciboAvulsoConversaAberta, setReciboAvulsoConversaAberta] = useState(false);
   const [reciboAvulsoData, setReciboAvulsoData] = useState({
     clienteNome: '', clienteCpf: '', quadra: '', lote: '',
     empreendimento: '', valor: '', observacao: '', vendedor: ''
   });
+  const aplicarConversaReciboAvulso = (parsed: Record<string, any>) => {
+    setReciboAvulsoConversaAberta(false);
+    if (parsed && parsed.__recibo) {
+      setReciboAvulsoData((p) => ({
+        ...p,
+        clienteNome: parsed.clienteNome || p.clienteNome,
+        // O campo Valor do formulário é texto livre no mesmo
+        // formato que ele digitaria ("5.000,00").
+        valor: Number(parsed.valor) > 0
+          ? Number(parsed.valor).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+          : p.valor,
+        // O select do formulário casa pelo NOME oficial — a
+        // conversa já resolveu (ou manteve o texto dele).
+        empreendimento: parsed.empreendimento || p.empreendimento,
+        quadra: parsed.quadra || p.quadra,
+        lote: parsed.lote || p.lote,
+        observacao: parsed.referenteLivre || p.observacao,
+      }));
+    }
+    setShowReciboAvulso(true);
+  };
   const [avulsoLotesAdicionais, setAvulsoLotesAdicionais] = useState<{quadra: string; lotes: string}[]>([]);
   const [docPreviewModal, setDocPreviewModal] = useState<{docs:{nome:string;url:string;tipo?:string}[];idx:number}|null>(null);
   // Usuários do sistema — carregado no App para uso em vendas/corretores
@@ -34931,6 +35039,16 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             </div>
             {/* Form */}
             <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {/* RECIBO POR CONVERSA (rodada 22/12/2026): o
+                  mesmo botão estilo WhatsApp da Nova Venda e
+                  do Contrato — cola/dita os dados e a conversa
+                  preenche o formulário. */}
+              <button type="button"
+                onClick={() => { setShowReciboAvulso(false); setReciboAvulsoConversaAberta(true); }}
+                className="w-full py-3 rounded-2xl bg-[#00a884] text-white font-black text-sm active:scale-95 transition-all flex items-center justify-center gap-2 shadow-md hover:bg-[#019376]">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                Preencher por conversa
+              </button>
               <div className="grid grid-cols-2 gap-3">
                 <div className="col-span-2">
                   <label className="label">Nome do Cliente *</label>
@@ -35077,6 +35195,19 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           </div>
         </div>
       )}
+
+      {/* RECIBO POR CONVERSA do avulso: montada no nível do
+          App (memória da conversa ao fechar/reabrir, igual às
+          outras); concluir OU voltar devolve ao formulário do
+          avulso — concluir já com os campos preenchidos. */}
+      <CadastroConversa
+        isOpen={reciboAvulsoConversaAberta}
+        onClose={() => { setReciboAvulsoConversaAberta(false); setShowReciboAvulso(true); }}
+        developments={developments || []}
+        modo="recibo"
+        vendedorNome={limparCargoDoNome(userProfile?.nome || '')}
+        onPreencher={aplicarConversaReciboAvulso}
+      />
 
       {/* Modal "Gerar Recibo" padrão — abre direto a partir de
           qualquer entrada (pós-venda, recibo avulso), com os dados

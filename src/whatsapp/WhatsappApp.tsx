@@ -56,8 +56,38 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { createPortal } from "react-dom";
 import { ConexaoWhatsappLive } from "../monitoramento/ConexaoWhatsapp";
 import { authFetch } from "../lib/authFetch";
+
+// FRENTE 3 (rodada recibo 22/12/2026): "é celular" pela MESMA
+// fronteira das classes max-md/md do Tailwind (768px) — o
+// portal e a trava de rolagem só valem onde a conversa é tela
+// cheia (abaixo de md).
+function useEhMobile() {
+  const [ehMobile, setEhMobile] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 767.98px)").matches
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function")
+      return;
+    const mq = window.matchMedia("(max-width: 767.98px)");
+    const aoMudar = () => setEhMobile(mq.matches);
+    aoMudar();
+    if (typeof mq.addEventListener === "function")
+      mq.addEventListener("change", aoMudar);
+    else mq.addListener(aoMudar);
+    return () => {
+      if (typeof mq.removeEventListener === "function")
+        mq.removeEventListener("change", aoMudar);
+      else mq.removeListener(aoMudar);
+    };
+  }, []);
+  return ehMobile;
+}
 
 // ── Tipos (espelho das rotas /api/whatsapp/*) ──────────────────
 interface UltimaMsg {
@@ -709,6 +739,62 @@ export default function WhatsappApp() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const selJidRef = useRef<string | null>(null);
   const areaTextoRef = useRef<HTMLTextAreaElement | null>(null);
+  // FRENTE 3 (rodada recibo 22/12/2026): no celular, com uma
+  // conversa aberta, o quadro vai pro <body> (createPortal) e a
+  // página de trás fica TRAVADA — sem isso, no iPhone a rolagem
+  // da página (rubber-band) arrasta o overlay por baixo da
+  // barra de status e o cabeçalho some ("a caixa do WhatsApp
+  // está passando por cima", relato do Rafael 22/12 23:24).
+  const ehMobile = useEhMobile();
+  const quadroRef = useRef<HTMLDivElement | null>(null);
+  const conversaAbertaMobile = ehMobile && !!selJid;
+
+  useEffect(() => {
+    if (!conversaAbertaMobile) return;
+    const body = document.body;
+    const scrollY = window.scrollY || 0;
+    const anterior = {
+      position: body.style.position,
+      top: body.style.top,
+      left: body.style.left,
+      right: body.style.right,
+      width: body.style.width,
+      overflow: body.style.overflow,
+    };
+    body.style.position = "fixed";
+    body.style.top = `-${scrollY}px`;
+    body.style.left = "0";
+    body.style.right = "0";
+    body.style.width = "100%";
+    body.style.overflow = "hidden";
+    return () => {
+      body.style.position = anterior.position;
+      body.style.top = anterior.top;
+      body.style.left = anterior.left;
+      body.style.right = anterior.right;
+      body.style.width = anterior.width;
+      body.style.overflow = anterior.overflow;
+      window.scrollTo(0, scrollY);
+    };
+  }, [conversaAbertaMobile]);
+
+  // Altura da tela cheia com FALLBACK: onde 100dvh não existe
+  // (Safari antigo), a classe max-md:h-[100dvh] é ignorada e o
+  // quadro encolheria — com a conversa aberta no celular, a
+  // altura é posta inline (100dvh onde há suporte; 100vh onde
+  // não há). Fora desse estado o efeito NÃO toca na altura: o
+  // style do React (calc no desktop/lista) manda.
+  useEffect(() => {
+    if (!conversaAbertaMobile) return;
+    const el = quadroRef.current;
+    if (!el) return;
+    const suportaDvh =
+      typeof window !== "undefined" &&
+      typeof window.CSS !== "undefined" &&
+      typeof window.CSS.supports === "function" &&
+      window.CSS.supports("height: 100dvh");
+    el.style.height = suportaDvh ? "100dvh" : "100vh";
+  }, [conversaAbertaMobile, selJid]);
 
   const eu = lista?.eu || null;
 
@@ -1004,71 +1090,19 @@ export default function WhatsappApp() {
     </button>
   );
 
-  return (
-    <div
-      style={{ fontFamily: "'Segoe UI','Helvetica Neue',Arial,sans-serif" }}
-      className="text-[#111b21]"
-    >
-      {/* barra da aba */}
-      <div className="flex items-center gap-2 mb-3 flex-wrap">
-        {botaoVista("conversas", "Conversas")}
-        {botaoVista(
-          "conexao",
-          <span className="inline-flex items-center gap-1.5">
-            <QrCode size={14} /> Conexão
-          </span>
-        )}
-        <span
-          className="ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
-          style={{
-            backgroundColor: lista
-              ? conectado
-                ? "#e7f6f0"
-                : "#fef3c7"
-              : erroLista
-                ? "#fdecec"
-                : "#fef3c7",
-            color: lista
-              ? conectado
-                ? "#075e54"
-                : "#92400e"
-              : erroLista
-                ? "#b42318"
-                : "#92400e",
-          }}
-        >
-          <span
-            className="w-2 h-2 rounded-full"
-            style={{
-              backgroundColor: lista
-                ? conectado
-                  ? "#25d366"
-                  : "#f59e0b"
-                : erroLista
-                  ? "#ea0038"
-                  : "#f59e0b",
-            }}
-          />
-          {lista
-            ? conectado
-              ? `Conectado${lista.conexao.numero ? ` · ${lista.conexao.numero}` : ""}`
-              : "Não conectado"
-            : erroLista
-              ? "Erro ao verificar"
-              : "Verificando…"}
-        </span>
-      </div>
-
-      {vista === "conexao" && <PainelConexao isAdmin={!!eu?.isAdmin} />}
-
-      {vista === "conversas" && (
+  // FRENTE 3 (rodada recibo 22/12/2026): o quadro lista+conversa
+  // vira uma constante pra poder SAIR da árvore do app no
+  // celular — com uma conversa aberta, ele é renderizado por
+  // createPortal direto no <body> (ver o retorno, abaixo).
+  const quadroConversas = (
         <div
+          ref={quadroRef}
           className={`relative flex overflow-hidden rounded-md border border-black/10 bg-white shadow-sm ${
             selJid
               ? "max-md:fixed max-md:inset-0 max-md:z-[200] max-md:h-[100dvh] max-md:rounded-none max-md:border-0 md:h-[calc(100dvh-175px)] md:min-h-[520px]"
               : ""
           }`}
-          style={selJid ? undefined : { height: "calc(100dvh - 175px)", minHeight: 520 }}
+          style={selJid ? { overscrollBehavior: "none" } : { height: "calc(100dvh - 175px)", minHeight: 520, overscrollBehavior: "none" }}
         >
           {/* ── LISTA ─────────────────────────────────────────── */}
           <div
@@ -1314,7 +1348,7 @@ export default function WhatsappApp() {
 
                 <div
                   ref={scrollRef}
-                  className="flex-1 overflow-y-auto px-3 sm:px-8 lg:px-14 py-2"
+                  className="flex-1 overflow-y-auto px-3 sm:px-8 lg:px-14 py-2 [overscroll-behavior:contain]"
                   onClick={() => menuMsgId && setMenuMsgId(null)}
                 >
                   {carregandoConversa && !conversa && (
@@ -1678,7 +1712,69 @@ export default function WhatsappApp() {
             )}
           </div>
         </div>
-      )}
+  );
+
+  return (
+    <div
+      style={{ fontFamily: "'Segoe UI','Helvetica Neue',Arial,sans-serif" }}
+      className="text-[#111b21]"
+    >
+      {/* barra da aba */}
+      <div className="flex items-center gap-2 mb-3 flex-wrap">
+        {botaoVista("conversas", "Conversas")}
+        {botaoVista(
+          "conexao",
+          <span className="inline-flex items-center gap-1.5">
+            <QrCode size={14} /> Conexão
+          </span>
+        )}
+        <span
+          className="ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
+          style={{
+            backgroundColor: lista
+              ? conectado
+                ? "#e7f6f0"
+                : "#fef3c7"
+              : erroLista
+                ? "#fdecec"
+                : "#fef3c7",
+            color: lista
+              ? conectado
+                ? "#075e54"
+                : "#92400e"
+              : erroLista
+                ? "#b42318"
+                : "#92400e",
+          }}
+        >
+          <span
+            className="w-2 h-2 rounded-full"
+            style={{
+              backgroundColor: lista
+                ? conectado
+                  ? "#25d366"
+                  : "#f59e0b"
+                : erroLista
+                  ? "#ea0038"
+                  : "#f59e0b",
+            }}
+          />
+          {lista
+            ? conectado
+              ? `Conectado${lista.conexao.numero ? ` · ${lista.conexao.numero}` : ""}`
+              : "Não conectado"
+            : erroLista
+              ? "Erro ao verificar"
+              : "Verificando…"}
+        </span>
+      </div>
+
+      {vista === "conexao" && <PainelConexao isAdmin={!!eu?.isAdmin} />}
+
+      {vista === "conversas" &&
+        (ehMobile && selJid
+          ? createPortal(quadroConversas, document.body)
+          : quadroConversas)}
     </div>
   );
 }
