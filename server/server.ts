@@ -10,6 +10,7 @@ import type { RequestHandler } from "express";
 import { localUsersService } from "./localUsersService.js";
 import { createContratosRouter, handleAssinarOgPage } from "./contratosApi.js";
 import { createMonitoramentoRouter } from "./monitoramentoWebhook.js";
+import { createAgenteRouter } from "./agenteRouter.js";
 import { createVercelConsumoRouter } from "./vercelConsumo.js";
 import { supabase } from "./supabase.js";
 import { gerarContratoParceladoPadrao } from "./contratoParceladoPadrao.js";
@@ -734,6 +735,7 @@ const resolverUsuarioAdmin = (req: any) => {
   return u?.id ? { id: u.id, email: u.email, isAdmin: !!u.isAdmin } : null;
 };
 app.use("/api", createMonitoramentoRouter(resolverUsuarioAdmin));
+app.use("/api", createAgenteRouter(resolverUsuarioAdmin));
 app.use("/api", createVercelConsumoRouter(resolverUsuarioAdmin));
 
 // Página pública de assinatura com o nome do cliente no título

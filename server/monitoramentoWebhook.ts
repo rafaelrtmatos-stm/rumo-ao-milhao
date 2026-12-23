@@ -147,6 +147,13 @@ import {
   interpretarColagem,
 } from "../src/monitoramento/colarConversa.js";
 import { normalizarTexto } from "../src/monitoramento/motor.js";
+import {
+  decidirAcoesDaMensagem,
+  decidirAcaoPdf,
+  grupoLiberadoParaAgente,
+  duracaoReservaHorasDaConfig,
+  type AcaoAgente,
+} from "./agenteMotor.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -1681,6 +1688,155 @@ export function avaliarLoteNoCadastro(
 /** Status que BLOQUEIA o envio sem confirmação (lote já vendido). */
 export const STATUS_LOTE_VENDIDO = new Set(["vendido", "indisponivel", "bloqueado"]);
 
+// ── Gancho ao vivo do Agente (Fase 2, 23/12/2026) ─────────────
+// O desenho da Fase 2 (cabeçalho de server/agenteMotor.ts) deixou
+// a camada de decisão pronta e pura, consumida sob demanda pela
+// rota /monitoramento/agente/acao. Este gancho é a outra ponta:
+// o webhook chama a MESMA camada sobre as SAÍDAS do pipeline a
+// cada mensagem de grupo monitorado (marcação/revisão/PDF) e a
+// cada REVOKE de marcação, e registra as decisões no log do
+// servidor. A APLICAÇÃO continua sendo a do pipeline de sempre
+// (marcação persiste, reserva deduz, apagada desfaz, PDF entra na
+// fila; os alertas do Painel são derivados na leitura) — o agente
+// NÃO aplica nada por fora, pra não duplicar o pipeline.
+// Trava de segurança: a chamada nos pontos de uso é
+// fire-and-forget (void + catch) e registrarDecisoesAgenteAoVivo
+// nunca lança — falha da camada do agente NÃO quebra o webhook.
+export interface SaidasPipelineAgente {
+  grupoJid: string;
+  /** ID da mensagem (no REVOKE: o ID da mensagem ALVO). */
+  mensagemId: string;
+  selecao: {
+    configurada: boolean;
+    jids: ReadonlySet<string> | readonly string[];
+  } | null;
+  marcacao?: {
+    mensagemId: string;
+    empreendimento?: string;
+    quadra: string;
+    lote: string;
+    chave: string;
+    tipo: "marcacao" | "venda";
+    clienteNome: string | null;
+    corretorNome: string;
+  } | null;
+  revisao?: { motivo: string } | null;
+  marcacoesAtivasDoLote?: Array<{
+    mensagemId: string;
+    clienteNome: string | null;
+    tipo: "marcacao" | "venda";
+  }>;
+  statusLoteCadastro?: string | null;
+  apagadaQueEraMarcacao?: boolean;
+  pdf?: {
+    empreendimentoIdentificado: string | null;
+    nomeArquivo: string;
+  } | null;
+  agora?: Date;
+}
+
+/** Puro: monta as decisões do agente pras saídas de UMA mensagem. */
+export function montarDecisoesAgenteAoVivo(
+  s: SaidasPipelineAgente
+): AcaoAgente[] {
+  const liberado = grupoLiberadoParaAgente(s.selecao, s.grupoJid);
+  const decisoes = decidirAcoesDaMensagem({
+    grupoLiberado: liberado,
+    marcacao: s.marcacao ?? null,
+    revisao: s.revisao ?? null,
+    apagadaQueEraMarcacao: s.apagadaQueEraMarcacao,
+    marcacoesAtivasDoLote: s.marcacoesAtivasDoLote,
+    statusLoteCadastro: s.statusLoteCadastro ?? null,
+    duracaoReservaHoras: duracaoReservaHorasDaConfig(CONFIG_PADRAO),
+    agora: s.agora ?? new Date(),
+  });
+  // Regra 1 vale pro PDF também: grupo fora da seleção liberada,
+  // o agente nem lê — nenhuma decisão de PDF pra ele.
+  if (liberado && s.pdf) {
+    decisoes.push(
+      ...decidirAcaoPdf({
+        empreendimentoIdentificado: s.pdf.empreendimentoIdentificado,
+        nomeArquivo: s.pdf.nomeArquivo,
+      })
+    );
+  }
+  return decisoes;
+}
+
+function resumirDecisaoAgente(d: AcaoAgente): string {
+  switch (d.tipo) {
+    case "alerta":
+      return d.resumo;
+    case "aplicar_vendido":
+    case "aplicar_reserva":
+    case "aplicar_liberacao":
+      return `lote ${d.chave}${d.empreendimento ? ` (${d.empreendimento})` : ""}`;
+    case "atualizar_bolinhas":
+      return `empreendimento ${d.empreendimento}`;
+    case "revisao":
+      return `motivo ${d.motivo}`;
+    case "desfazer_marcacao":
+      return "marcação desfeita pela mensagem apagada";
+    default:
+      return "";
+  }
+}
+
+/**
+ * Roda a camada de decisão sobre as saídas de uma mensagem ao
+ * vivo e LOGA as decisões (o registro do que o agente decidiu;
+ * a aplicação é do pipeline). Busca o status do lote no cadastro
+ * quando a marcação tem empreendimento (é o que alimenta o
+ * alerta de divergência). NUNCA lança: qualquer falha vira log
+ * e o fluxo do webhook segue intacto.
+ */
+export async function registrarDecisoesAgenteAoVivo(
+  s: SaidasPipelineAgente
+): Promise<AcaoAgente[]> {
+  try {
+    if (!grupoLiberadoParaAgente(s.selecao, s.grupoJid)) return [];
+    let status = s.statusLoteCadastro ?? null;
+    if (status == null && s.marcacao?.empreendimento) {
+      try {
+        const supabase = clienteServicoSupabase();
+        if (supabase) {
+          const { data } = await supabase
+            .from("empreendimentos")
+            .select("data");
+          if (Array.isArray(data)) {
+            const av = avaliarLoteNoCadastro(
+              data as Array<{ data: any }>,
+              s.marcacao.empreendimento,
+              s.marcacao.quadra,
+              s.marcacao.lote
+            );
+            if (av.encontrado && av.status) status = av.status;
+          }
+        }
+      } catch {
+        /* cadastro indisponível: decide sem o status do lote */
+      }
+    }
+    const decisoes = montarDecisoesAgenteAoVivo({
+      ...s,
+      statusLoteCadastro: status,
+    });
+    for (const d of decisoes) {
+      if (d.tipo === "ignorar") continue;
+      console.log(
+        `[Monitoramento][Agente] decisão ${d.tipo} — grupo ${s.grupoJid}, mensagem ${s.mensagemId}: ${resumirDecisaoAgente(d)}`
+      );
+    }
+    return decisoes;
+  } catch (e: any) {
+    console.error(
+      "[Monitoramento][Agente] falha na camada de decisão (o webhook segue normal):",
+      e?.message || e
+    );
+    return [];
+  }
+}
+
 // ── Router ──────────────────────────────────────────────────
 export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   const router = Router();
@@ -2677,9 +2833,28 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // enquanto a original seguia normal — a venda apagada
       // continuava contando no mapa em silêncio.
       if (m.apagada) {
+        // GANCHO DO AGENTE AO VIVO (Fase 2, 23/12/2026): a linha
+        // do ALVO é lida ANTES de o desfazer reescrever o
+        // resultado dela — é o resultado anterior que diz se ela
+        // era marcação. A leitura dispara sem bloquear o fluxo e
+        // a decisão (desfazer + Revisão) é registrada no log pela
+        // mesma camada das outras mensagens, em fire-and-forget.
+        const linhaAlvoPromise = m.citadaId
+          ? buscarLinhaMensagem(m.grupoJid, m.citadaId).catch(() => null)
+          : Promise.resolve(null);
         const aplicada = await processarMensagemApagada(m).catch(
           () => false
         );
+        void (async () => {
+          const linha: any = await linhaAlvoPromise;
+          const tipo = linha?.resultado?.tipo;
+          await registrarDecisoesAgenteAoVivo({
+            grupoJid: m.grupoJid,
+            mensagemId: m.citadaId || m.mensagemId,
+            selecao: await lerSelecaoGrupos().catch(() => null),
+            apagadaQueEraMarcacao: tipo === "marcacao" || tipo === "venda",
+          });
+        })().catch(() => {});
         resultados.push({
           mensagemId: m.mensagemId,
           grupoJid: m.grupoJid,
@@ -2957,6 +3132,49 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           nomeArquivo: documentoFila.nomeArquivo,
         }).catch(() => false);
       }
+
+      // GANCHO DO AGENTE AO VIVO (Fase 2, 23/12/2026): a camada
+      // de decisão (server/agenteMotor.ts) roda sobre as saídas
+      // DESTA mensagem — marcação, revisão e/ou PDF — e registra
+      // as decisões no log do servidor. Fire-and-forget com
+      // catch: a decisão do agente nunca atrasa nem quebra o
+      // webhook, e quem APLICA segue sendo este pipeline.
+      void registrarDecisoesAgenteAoVivo({
+        grupoJid: m.grupoJid,
+        mensagemId: m.mensagemId,
+        selecao,
+        marcacao: marcacao
+          ? {
+              mensagemId: marcacao.mensagemId,
+              ...(marcacao.empreendimento
+                ? { empreendimento: marcacao.empreendimento }
+                : {}),
+              quadra: marcacao.quadra,
+              lote: marcacao.lote,
+              chave: marcacao.chave,
+              tipo: marcacao.tipo,
+              clienteNome: marcacao.clienteNome,
+              corretorNome: marcacao.corretorNome,
+            }
+          : null,
+        revisao: itemRevisao ? { motivo: itemRevisao.motivo } : null,
+        marcacoesAtivasDoLote: marcacao
+          ? processamento.marcacoes
+              .filter((x) => x.chave === marcacao.chave)
+              .map((x) => ({
+                mensagemId: x.mensagemId,
+                clienteNome: x.clienteNome,
+                tipo: x.tipo,
+              }))
+          : [],
+        pdf: documentoFila
+          ? {
+              empreendimentoIdentificado:
+                documentoFila.empreendimento ?? null,
+              nomeArquivo: documentoFila.nomeArquivo,
+            }
+          : null,
+      }).catch(() => {});
 
       resultados.push({
         mensagemId: m.mensagemId,

@@ -19,6 +19,7 @@ import { gerarReciboAVistaPadrao } from "../server/reciboAVistaPadrao.js";
 import { localUsersService } from "../server/localUsersService.js";
 import { createContratosRouter, handleAssinarOgPage } from "../server/contratosApi.js";
 import { createMonitoramentoRouter } from "../server/monitoramentoWebhook.js";
+import { createAgenteRouter } from "../server/agenteRouter.js";
 import { createVercelConsumoRouter } from "../server/vercelConsumo.js";
 import {
   CAMPOS_IMAGEM_DEV,
@@ -2809,6 +2810,7 @@ const resolverUsuarioAdmin = (req: any) => {
   return u?.id ? { id: u.id, email: u.email, isAdmin: !!u.isAdmin } : null;
 };
 app.use("/api", createMonitoramentoRouter(resolverUsuarioAdmin));
+app.use("/api", createAgenteRouter(resolverUsuarioAdmin));
 app.use("/api", createVercelConsumoRouter(resolverUsuarioAdmin));
 
 // Página pública de assinatura: injeta o nome do cliente no título

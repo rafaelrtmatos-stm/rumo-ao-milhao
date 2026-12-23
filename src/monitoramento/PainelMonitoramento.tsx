@@ -19,6 +19,18 @@
 // Regra dele: marcação só conta como VENDA CONFIRMADA quando o
 // mapa oficial mostrar o lote vermelho em até 4h; sem mapa novo
 // no prazo, a marcação NÃO penaliza (fica "aguardando mapa").
+//
+// ── FASE 1 DO AGENTE (23/12/2026) ──
+// O Painel ganha o desenho ENXUTO em 3 blocos no topo: Status do
+// Agente + Alertas pra decidir (BlocoAgente.tsx), Resumo (os 4
+// cartões de sempre) + Histórico de atualizações dos mapas
+// (HistoricoAtualizacoes, no lugar da Fila de PDFs como seção —
+// a fila completa segue viva, recolhida dentro do histórico, até
+// a Fase 2 assumir o processamento automático). As seções de
+// detalhe (Empreendimentos, Classificação, Duplicidades, Reservas,
+// Vendidos, Alerta do corretor) NÃO saíram: são as superfícies
+// onde as decisões dos alertas acontecem. As regras do agente
+// moram em agente.ts (REGRAS_AGENTE).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -42,8 +54,12 @@ import {
   GruposWhatsappLive,
   RevisaoLive,
 } from "./ConexaoWhatsapp";
-import { FilaPdfs } from "./FilaPdfs";
 import { lerGruposIntencao } from "./pipelineLocal";
+import { BlocoAgente, HistoricoAtualizacoes } from "./BlocoAgente";
+import {
+  gruposMonitoradosDoAgente,
+  montarAlertasAgente,
+} from "./agente";
 
 export interface MarcacaoPainel {
   id: string;
@@ -604,6 +620,36 @@ export function PainelMonitoramento({
       .sort((a, b) => a.expiraEm - b.expiraEm);
   }, [marcacoes, estado.reservas, estado.liberados, estado.config.prazoReservaHoras, mapaStatus]);
 
+  // ── AGENTE (Fase 1, 23/12/2026): dados dos 3 blocos enxutos ──
+  // Grupos monitorados = SÓ a seleção liberada (regra 1 do
+  // agente.ts). Última atualização e "lendo agora" saem da
+  // marcação mais recente gravada — sem marcação, a tela diz que
+  // não há, sem inventar.
+  const gruposAgente = useMemo(
+    () => gruposMonitoradosDoAgente(selecao, gruposSel, marcacoes),
+    [selecao, gruposSel, marcacoes]
+  );
+  const marcacaoMaisRecente = useMemo(() => {
+    let melhor: MarcacaoPainel | null = null;
+    for (const m of marcacoes) {
+      if (!melhor || (m.dataHora || "") > (melhor.dataHora || "")) melhor = m;
+    }
+    return melhor;
+  }, [marcacoes]);
+  const alertasAgente = useMemo(
+    () =>
+      montarAlertasAgente({
+        duplicidades,
+        statusDup: dupEstado,
+        reservas,
+        agoraMs: agora,
+        avisoReservaMin: estado.config.avisoReservaMin,
+      }),
+    // dupEstado lê estado.duplicidades — entra nas dependências.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [duplicidades, estado.duplicidades, reservas, agora, estado.config.avisoReservaMin]
+  );
+
   // ── Classificação ──────────────────────────────────────────
   const confirmada = useCallback(
     (m: MarcacaoPainel) => m.tipo === "venda" && statusDe(m) === "vendido",
@@ -1077,7 +1123,17 @@ export function PainelMonitoramento({
         </p>
       )}
 
-      {/* ── Números do topo (clicáveis) ─────────────────── */}
+      {/* ── AGENTE: blocos 1 (Status) + 2 (Alertas pra decidir) ── */}
+      <BlocoAgente
+        isAdmin={isAdmin}
+        gruposMonitorados={gruposAgente}
+        grupoLeituraAtual={marcacaoMaisRecente?.grupoNome}
+        ultimaAtualizacao={marcacaoMaisRecente?.dataHora}
+        alertasBase={alertasAgente}
+        onIrPara={irPara}
+      />
+
+      {/* ── Números do topo (clicáveis) — o RESUMO do bloco 3 ── */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         {[
           {
@@ -1123,6 +1179,9 @@ export function PainelMonitoramento({
           </button>
         ))}
       </div>
+
+      {/* ── Bloco 3 (histórico): atualizações dos mapas ──── */}
+      {isAdmin && <HistoricoAtualizacoes />}
 
       {/* ── 1 · Empreendimentos → grupos → mini-resumo ──── */}
       <section
@@ -1254,7 +1313,11 @@ export function PainelMonitoramento({
               intencoes={lerGruposIntencao()}
             />
           </div>
-          <FilaPdfs />
+          {/* A Fila de PDFs SAIU daqui como seção (Fase 1 do
+              Agente, 23/12/2026): o registro dela virou o
+              "Histórico de atualizações dos mapas" no bloco 3, e
+              a fila completa segue recolhida dentro dele até a
+              Fase 2 assumir o processamento automático. */}
         </section>
       )}
 
