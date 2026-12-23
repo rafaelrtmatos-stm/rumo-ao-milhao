@@ -31,6 +31,21 @@
 // Vendidos, Alerta do corretor) NÃO saíram: são as superfícies
 // onde as decisões dos alertas acontecem. As regras do agente
 // moram em agente.ts (REGRAS_AGENTE).
+//
+// ── DUAS ABAS (23/12/2026, pedido dele: "não estou entendendo
+// o painel") ──
+// A tela do ADMIN separa INFORMAÇÃO de CONFIGURAÇÃO:
+//   · Aba "Painel": linha compacta do Agente, Alertas pra
+//     decidir, Resumo, Ranking (Classificação), Marcações
+//     (Empreendimentos e grupos), Reservas, Duplicidades,
+//     Vendidos/liberados e Histórico de atualizações — nenhum
+//     controle de configuração aqui.
+//   · Aba "Configuração": Conexão do WhatsApp, Grupos ligados
+//     ao robô, Status completo + Pacote de ligação do Agente e
+//     Alerta do corretor e prazos (incl. o prazo da reserva — o
+//     relógio único que motor e Agente leem do estado daqui).
+// O usuário comum não vê a barra de abas nem a Configuração:
+// pra ele é sempre a aba Painel, como já era.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -55,7 +70,12 @@ import {
   RevisaoLive,
 } from "./ConexaoWhatsapp";
 import { lerGruposIntencao } from "./pipelineLocal";
-import { BlocoAgente, HistoricoAtualizacoes } from "./BlocoAgente";
+import {
+  AgenteConfiguracao,
+  BlocoAgente,
+  HistoricoAtualizacoes,
+  LinhaStatusAgente,
+} from "./BlocoAgente";
 import {
   gruposMonitoradosDoAgente,
   montarAlertasAgente,
@@ -339,6 +359,14 @@ export function PainelMonitoramento({
   });
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
+  // DUAS ABAS (23/12/2026): "painel" = só informação (ranking,
+  // marcações, reservas, histórico, alertas); "configuracao" =
+  // só ajustes (grupos, conexão, agente, prazos) — SÓ ADMIN. O
+  // usuário comum nem vê a barra de abas: pra ele é sempre o
+  // painel de informação, como já era.
+  const [abaPainel, setAbaPainel] = useState<"painel" | "configuracao">(
+    "painel"
+  );
   const [periodo, setPeriodo] = useState<Periodo>("hoje");
   const [periodoDe, setPeriodoDe] = useState("");
   const [periodoAte, setPeriodoAte] = useState("");
@@ -1001,6 +1029,17 @@ export function PainelMonitoramento({
       block: "start",
     });
 
+  // Alerta de conexão caída (e qualquer atalho pra ajuste): leva
+  // o admin pra aba Configuração e rola até a carta de Conexão.
+  const abrirConfiguracao = useCallback(() => {
+    setAbaPainel("configuracao");
+    setTimeout(() => {
+      document
+        .getElementById("mon-conexao")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
+  }, []);
+
   const chipStatusMarcacao = (m: MarcacaoPainel) => {
     if (
       m.tipo === "marcacao" &&
@@ -1168,6 +1207,11 @@ export function PainelMonitoramento({
     .filter((l) => noPeriodo(l.quando))
     .sort((a, b) => b.quando.localeCompare(a.quando));
 
+  // DUAS ABAS: a principal mostra INFORMAÇÃO; a Configuração
+  // (só admin) mostra AJUSTES. Usuário comum: sempre a principal.
+  const naPrincipal = !isAdmin || abaPainel === "painel";
+  const naConfig = isAdmin && abaPainel === "configuracao";
+
   return (
     <div className="space-y-4">
       {/* ── Cabeçalho + período ─────────────────────────── */}
@@ -1179,7 +1223,7 @@ export function PainelMonitoramento({
           <p className="text-[12px] text-slate-500">
             {selecao.configurada
               ? `${Object.keys(selecao.vinculos).length} grupo(s) ligado(s) ao robô dos mapas`
-              : "Nenhum grupo ligado ao robô ainda — ative na seção Grupos."}
+              : "Nenhum grupo ligado ao robô ainda — ative na aba Configuração."}
           </p>
         </div>
         {onAbrirWhatsapp && (
@@ -1192,6 +1236,37 @@ export function PainelMonitoramento({
           </button>
         )}
       </div>
+      {/* ── DUAS ABAS (só admin): Painel × Configuração ──── */}
+      {isAdmin && (
+        <div
+          className="flex gap-1.5"
+          role="tablist"
+          aria-label="Seções do Monitoramento"
+        >
+          {(
+            [
+              { id: "painel", rotulo: "Painel" },
+              { id: "configuracao", rotulo: "Configuração" },
+            ] as const
+          ).map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              role="tab"
+              aria-selected={abaPainel === a.id}
+              onClick={() => setAbaPainel(a.id)}
+              className={`rounded-full px-4 py-2 text-[13px] font-bold border ${
+                abaPainel === a.id
+                  ? "bg-[#1a3009] text-white border-[#1a3009]"
+                  : "bg-white text-slate-600 border-slate-200"
+              }`}
+            >
+              {a.rotulo}
+            </button>
+          ))}
+        </div>
+      )}
+      {naPrincipal && (
       <div className="flex flex-wrap items-center gap-1.5">
         {ROTULOS_PERIODO.map((p) => (
           <button
@@ -1225,6 +1300,7 @@ export function PainelMonitoramento({
           </span>
         )}
       </div>
+      )}
       {erro && (
         <p className="rounded-lg bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">
           {erro}
@@ -1243,14 +1319,19 @@ export function PainelMonitoramento({
         </p>
       )}
 
-      {/* ── AGENTE: blocos 1 (Status) + 2 (Alertas pra decidir) ── */}
-      <BlocoAgente
+{naPrincipal && (
+        <>
+      {/* ── Agente: linha compacta de status + Alertas pra decidir ── */}
+      <LinhaStatusAgente
         isAdmin={isAdmin}
-        gruposMonitorados={gruposAgente}
         grupoLeituraAtual={marcacaoMaisRecente?.grupoNome}
         ultimaAtualizacao={marcacaoMaisRecente?.dataHora}
+      />
+      <BlocoAgente
+        isAdmin={isAdmin}
         alertasBase={alertasAgente}
         onIrPara={irPara}
+        onAbrirConfiguracao={abrirConfiguracao}
       />
 
       {/* ── Números do topo (clicáveis) — o RESUMO do bloco 3 ── */}
@@ -1299,147 +1380,6 @@ export function PainelMonitoramento({
           </button>
         ))}
       </div>
-
-      {/* ── Bloco 3 (histórico): atualizações dos mapas ──── */}
-      {isAdmin && <HistoricoAtualizacoes />}
-
-      {/* ── 1 · Empreendimentos → grupos → mini-resumo ──── */}
-      <section
-        ref={(el) => {
-          secoesRef.current.empreendimentos = el;
-        }}
-        className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
-      >
-        <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
-          <MapPin size={14} /> Empreendimentos e grupos
-        </h3>
-        {empreendimentosPainel.length === 0 &&
-          gruposMulti.length === 0 &&
-          gruposOrfaos.length === 0 && (
-            <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
-              Nenhum grupo vinculado ainda. Ative os grupos na seção
-              Grupos aqui embaixo — as marcações deles aparecem aqui.
-            </p>
-          )}
-        {empreendimentosPainel.map((emp) => {
-          const porChave = mapaStatus.get(normTexto(emp));
-          let v = 0,
-            r = 0,
-            d = 0;
-          if (porChave)
-            for (const x of porChave.values()) {
-              if (x.status === "vendido") v++;
-              else if (x.status === "reservado") r++;
-              else d++;
-            }
-          return (
-            <div key={emp} className="border-t border-slate-100">
-              <div className="px-3.5 pt-2.5 pb-1 flex flex-wrap items-baseline gap-x-2">
-                <span className="text-[14.5px] font-bold text-slate-900">
-                  {emp}
-                </span>
-                {porChave && (
-                  <span className="text-[11.5px] text-slate-500">
-                    {v} vendidos · {r} reservados · {d} disponíveis (mapa
-                    oficial)
-                  </span>
-                )}
-              </div>
-              {gruposDoEmpreendimento(emp).map(([jid]) =>
-                blocoGrupo(
-                  emp,
-                  jid,
-                  nomeDoGrupo(jid),
-                  (m) => m.empreendimento === emp,
-                  infoGrupoPorJid.get(jid)?.fotoUrl
-                )
-              )}
-              {gruposDoEmpreendimento(emp).length === 0 && (
-                <p className="px-3.5 pb-2.5 text-[12px] text-slate-400">
-                  Sem grupo vinculado — as marcações nomeando este
-                  empreendimento aparecem nos grupos MULTI.
-                </p>
-              )}
-            </div>
-          );
-        })}
-        {gruposMulti.length > 0 && (
-          <div className="border-t border-slate-100">
-            <div className="px-3.5 pt-2.5 pb-1">
-              <span className="text-[14.5px] font-bold text-slate-900">
-                Grupos de vários empreendimentos (MULTI)
-              </span>
-              <span className="block text-[11.5px] text-slate-500">
-                A marcação entra no empreendimento que a mensagem
-                nomear; sem nome ou ambígua, vai pra Revisão.
-              </span>
-            </div>
-            {gruposMulti.map(([jid]) =>
-              blocoGrupo(
-                "MULTI",
-                jid,
-                nomeDoGrupo(jid),
-                () => true,
-                infoGrupoPorJid.get(jid)?.fotoUrl
-              )
-            )}
-            {isAdmin && (
-              <div className="px-3.5 pb-3">
-                <RevisaoLive />
-              </div>
-            )}
-          </div>
-        )}
-        {gruposOrfaos.length > 0 && (
-          <div className="border-t border-slate-100">
-            <div className="px-3.5 pt-2.5 pb-1">
-              <span className="text-[14.5px] font-bold text-slate-900">
-                Outros grupos com marcações
-              </span>
-            </div>
-            {gruposOrfaos.map(([jid, nome]) =>
-              blocoGrupo(
-                "ORFAO",
-                jid,
-                nomeDoGrupo(jid) || nome,
-                () => true,
-                infoGrupoPorJid.get(jid)?.fotoUrl
-              )
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* ── 2 · Ativação dos grupos + fila de PDF ───────── */}
-      {isAdmin && (
-        <section className="space-y-3">
-          {/* Carta de conexão NESTA tela (correção 23/12/2026): o
-              botão CONECTAR da carta de grupos rola até o id
-              "mon-conexao" — antes esse id não existia em tela
-              nenhuma do Monitoramento e o botão era morto. Aqui a
-              carta gera o QR sem sair do Painel. */}
-          <div id="mon-conexao" className="scroll-mt-4">
-            <h3 className="text-[13px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
-              Conexão do WhatsApp
-            </h3>
-            <ConexaoWhatsappLive />
-          </div>
-          <div>
-            <h3 className="text-[13px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
-              Grupos ligados ao robô dos mapas
-            </h3>
-            <GruposWhatsappLive
-              opcoesEmpreendimento={opcoesEmpreendimento}
-              intencoes={lerGruposIntencao()}
-            />
-          </div>
-          {/* A Fila de PDFs SAIU daqui como seção (Fase 1 do
-              Agente, 23/12/2026): o registro dela virou o
-              "Histórico de atualizações dos mapas" no bloco 3, e
-              a fila completa segue recolhida dentro dele até a
-              Fase 2 assumir o processamento automático. */}
-        </section>
-      )}
 
       {/* ── 3 · Classificação ───────────────────────────── */}
       <section
@@ -1545,125 +1485,110 @@ export function PainelMonitoramento({
         )}
       </section>
 
-      {/* ── 4 · Duplicidades ────────────────────────────── */}
+      {/* ── 1 · Empreendimentos → grupos → mini-resumo ──── */}
       <section
         ref={(el) => {
-          secoesRef.current.duplicidades = el;
+          secoesRef.current.empreendimentos = el;
         }}
         className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
       >
-        <h3 className="px-3.5 pt-3 pb-2 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
-          <AlertTriangle size={14} /> Duplicidades entre corretores
+        <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+          <MapPin size={14} /> Empreendimentos e grupos
         </h3>
-        {duplicidades.length === 0 ? (
-          <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
-            Nenhuma duplicidade encontrada nas marcações.
-          </p>
-        ) : (
-          <>
-            {duplicidades
-              .filter((d) => dupEstado(d) === "pendente" || dupEstado(d) === "aguardando")
-              .map((d) => (
-                <div
-                  key={d.id}
-                  className="border-t border-red-100 bg-red-50/50 px-3.5 py-3"
-                >
-                  <p className="text-[13.5px] font-bold text-slate-900">
-                    {d.empreendimento} · Quadra {d.quadra} · Lote {d.lote}
-                  </p>
-                  <p className="text-[12px] text-red-700 font-medium">
-                    {d.tipo === "dois_corretores"
-                      ? `Dois corretores marcaram o mesmo lote${d.diferencaMin !== undefined ? ` — diferença de ${fmtDuracao(d.diferencaMin * 60000)}` : ""}.`
-                      : "O lote já estava vendido no mapa oficial quando foi marcado."}
-                  </p>
-                  <div className="mt-2 space-y-1">
-                    {d.lados.map((lado, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() =>
-                          abrirNoGrupo(lado.grupoJid, lado.mensagemId)
-                        }
-                        className="w-full flex items-center gap-2 rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-left"
-                      >
-                        <span className="flex-1 min-w-0 text-[12.5px]">
-                          <strong className="text-slate-800">
-                            {lado.corretorNome}
-                          </strong>{" "}
-                          <span className="text-slate-500">
-                            · {fmtHora(lado.dataHora)} · {lado.grupoNome}
-                          </span>
-                          <span className="block text-slate-500 italic truncate">
-                            “{lado.texto}”
-                          </span>
-                        </span>
-                        <ExternalLink size={13} className="text-slate-300 shrink-0" />
-                      </button>
-                    ))}
-                  </div>
-                  {isAdmin && (
-                    <div className="flex flex-wrap gap-1.5 mt-2.5">
-                      {ESTADOS_DUP.map((e) => (
-                        <button
-                          key={e.id}
-                          type="button"
-                          onClick={() => void mudarEstadoDup(d, e.id)}
-                          className={`rounded-full px-2.5 py-1 text-[11.5px] font-semibold border ${
-                            dupEstado(d) === e.id
-                              ? "bg-[#1a3009] text-white border-[#1a3009]"
-                              : "bg-white text-slate-600 border-slate-300"
-                          }`}
-                        >
-                          {e.rotulo}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-            {duplicidades.some(
-              (d) => dupEstado(d) !== "pendente" && dupEstado(d) !== "aguardando"
-            ) && (
-              <div className="border-t border-slate-100">
-                <p className="px-3.5 pt-2.5 pb-1 text-[11.5px] font-bold uppercase tracking-wide text-slate-400">
-                  Histórico (resolvidas)
+        {empreendimentosPainel.length === 0 &&
+          gruposMulti.length === 0 &&
+          gruposOrfaos.length === 0 && (
+            <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+              Nenhum grupo vinculado ainda. Ative os grupos na aba
+              Configuração — as marcações deles aparecem aqui.
+            </p>
+          )}
+        {empreendimentosPainel.map((emp) => {
+          const porChave = mapaStatus.get(normTexto(emp));
+          let v = 0,
+            r = 0,
+            d = 0;
+          if (porChave)
+            for (const x of porChave.values()) {
+              if (x.status === "vendido") v++;
+              else if (x.status === "reservado") r++;
+              else d++;
+            }
+          return (
+            <div key={emp} className="border-t border-slate-100">
+              <div className="px-3.5 pt-2.5 pb-1 flex flex-wrap items-baseline gap-x-2">
+                <span className="text-[14.5px] font-bold text-slate-900">
+                  {emp}
+                </span>
+                {porChave && (
+                  <span className="text-[11.5px] text-slate-500">
+                    {v} vendidos · {r} reservados · {d} disponíveis (mapa
+                    oficial)
+                  </span>
+                )}
+              </div>
+              {gruposDoEmpreendimento(emp).map(([jid]) =>
+                blocoGrupo(
+                  emp,
+                  jid,
+                  nomeDoGrupo(jid),
+                  (m) => m.empreendimento === emp,
+                  infoGrupoPorJid.get(jid)?.fotoUrl
+                )
+              )}
+              {gruposDoEmpreendimento(emp).length === 0 && (
+                <p className="px-3.5 pb-2.5 text-[12px] text-slate-400">
+                  Sem grupo vinculado — as marcações nomeando este
+                  empreendimento aparecem nos grupos MULTI.
                 </p>
-                {duplicidades
-                  .filter(
-                    (d) => dupEstado(d) !== "pendente" && dupEstado(d) !== "aguardando"
-                  )
-                  .map((d) => {
-                    const reg = estado.duplicidades[d.id];
-                    return (
-                      <div
-                        key={d.id}
-                        className="flex items-center gap-2 px-3.5 py-2 border-t border-slate-100 first:border-t-0"
-                      >
-                        <span className="flex-1 min-w-0 text-[12.5px] text-slate-600">
-                          <strong className="text-slate-800">
-                            {d.empreendimento} · Q{d.quadra} L{d.lote}
-                          </strong>{" "}
-                          —{" "}
-                          {ESTADOS_DUP.find((e) => e.id === reg?.status)
-                            ?.rotulo || reg?.status}
-                          {reg?.por ? ` por ${reg.por}` : ""}
-                          {reg?.quando ? ` em ${fmtHora(reg.quando)}` : ""}
-                        </span>
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => void mudarEstadoDup(d, "pendente")}
-                            className="text-[11.5px] font-semibold text-emerald-700 shrink-0"
-                          >
-                            Reabrir
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
+              )}
+            </div>
+          );
+        })}
+        {gruposMulti.length > 0 && (
+          <div className="border-t border-slate-100">
+            <div className="px-3.5 pt-2.5 pb-1">
+              <span className="text-[14.5px] font-bold text-slate-900">
+                Grupos de vários empreendimentos (MULTI)
+              </span>
+              <span className="block text-[11.5px] text-slate-500">
+                A marcação entra no empreendimento que a mensagem
+                nomear; sem nome ou ambígua, vai pra Revisão.
+              </span>
+            </div>
+            {gruposMulti.map(([jid]) =>
+              blocoGrupo(
+                "MULTI",
+                jid,
+                nomeDoGrupo(jid),
+                () => true,
+                infoGrupoPorJid.get(jid)?.fotoUrl
+              )
+            )}
+            {isAdmin && (
+              <div className="px-3.5 pb-3">
+                <RevisaoLive />
               </div>
             )}
-          </>
+          </div>
+        )}
+        {gruposOrfaos.length > 0 && (
+          <div className="border-t border-slate-100">
+            <div className="px-3.5 pt-2.5 pb-1">
+              <span className="text-[14.5px] font-bold text-slate-900">
+                Outros grupos com marcações
+              </span>
+            </div>
+            {gruposOrfaos.map(([jid, nome]) =>
+              blocoGrupo(
+                "ORFAO",
+                jid,
+                nomeDoGrupo(jid) || nome,
+                () => true,
+                infoGrupoPorJid.get(jid)?.fotoUrl
+              )
+            )}
+          </div>
         )}
       </section>
 
@@ -1680,7 +1605,7 @@ export function PainelMonitoramento({
         <p className="px-3.5 pb-2 text-[11.5px] text-slate-400">
           O relógio corre da marcação no grupo; o prazo é a duração
           configurada ({estado.config.prazoReservaHoras}h — o admin ajusta
-          no Alerta do corretor). Chegando um mapa atualizado: lote
+          na aba Configuração). Chegando um mapa atualizado: lote
           vendido num mapa de dia posterior confirma; sem o lote e com o
           prazo vencido, a reserva é liberada; sem o lote e dentro do
           prazo, fica “? em negociação”. Sem mapa novo, a vencida fica a
@@ -1898,6 +1823,128 @@ export function PainelMonitoramento({
         )}
       </section>
 
+      {/* ── 4 · Duplicidades ────────────────────────────── */}
+      <section
+        ref={(el) => {
+          secoesRef.current.duplicidades = el;
+        }}
+        className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-4"
+      >
+        <h3 className="px-3.5 pt-3 pb-2 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+          <AlertTriangle size={14} /> Duplicidades entre corretores
+        </h3>
+        {duplicidades.length === 0 ? (
+          <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+            Nenhuma duplicidade encontrada nas marcações.
+          </p>
+        ) : (
+          <>
+            {duplicidades
+              .filter((d) => dupEstado(d) === "pendente" || dupEstado(d) === "aguardando")
+              .map((d) => (
+                <div
+                  key={d.id}
+                  className="border-t border-red-100 bg-red-50/50 px-3.5 py-3"
+                >
+                  <p className="text-[13.5px] font-bold text-slate-900">
+                    {d.empreendimento} · Quadra {d.quadra} · Lote {d.lote}
+                  </p>
+                  <p className="text-[12px] text-red-700 font-medium">
+                    {d.tipo === "dois_corretores"
+                      ? `Dois corretores marcaram o mesmo lote${d.diferencaMin !== undefined ? ` — diferença de ${fmtDuracao(d.diferencaMin * 60000)}` : ""}.`
+                      : "O lote já estava vendido no mapa oficial quando foi marcado."}
+                  </p>
+                  <div className="mt-2 space-y-1">
+                    {d.lados.map((lado, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() =>
+                          abrirNoGrupo(lado.grupoJid, lado.mensagemId)
+                        }
+                        className="w-full flex items-center gap-2 rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-left"
+                      >
+                        <span className="flex-1 min-w-0 text-[12.5px]">
+                          <strong className="text-slate-800">
+                            {lado.corretorNome}
+                          </strong>{" "}
+                          <span className="text-slate-500">
+                            · {fmtHora(lado.dataHora)} · {lado.grupoNome}
+                          </span>
+                          <span className="block text-slate-500 italic truncate">
+                            “{lado.texto}”
+                          </span>
+                        </span>
+                        <ExternalLink size={13} className="text-slate-300 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                  {isAdmin && (
+                    <div className="flex flex-wrap gap-1.5 mt-2.5">
+                      {ESTADOS_DUP.map((e) => (
+                        <button
+                          key={e.id}
+                          type="button"
+                          onClick={() => void mudarEstadoDup(d, e.id)}
+                          className={`rounded-full px-2.5 py-1 text-[11.5px] font-semibold border ${
+                            dupEstado(d) === e.id
+                              ? "bg-[#1a3009] text-white border-[#1a3009]"
+                              : "bg-white text-slate-600 border-slate-300"
+                          }`}
+                        >
+                          {e.rotulo}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            {duplicidades.some(
+              (d) => dupEstado(d) !== "pendente" && dupEstado(d) !== "aguardando"
+            ) && (
+              <div className="border-t border-slate-100">
+                <p className="px-3.5 pt-2.5 pb-1 text-[11.5px] font-bold uppercase tracking-wide text-slate-400">
+                  Histórico (resolvidas)
+                </p>
+                {duplicidades
+                  .filter(
+                    (d) => dupEstado(d) !== "pendente" && dupEstado(d) !== "aguardando"
+                  )
+                  .map((d) => {
+                    const reg = estado.duplicidades[d.id];
+                    return (
+                      <div
+                        key={d.id}
+                        className="flex items-center gap-2 px-3.5 py-2 border-t border-slate-100 first:border-t-0"
+                      >
+                        <span className="flex-1 min-w-0 text-[12.5px] text-slate-600">
+                          <strong className="text-slate-800">
+                            {d.empreendimento} · Q{d.quadra} L{d.lote}
+                          </strong>{" "}
+                          —{" "}
+                          {ESTADOS_DUP.find((e) => e.id === reg?.status)
+                            ?.rotulo || reg?.status}
+                          {reg?.por ? ` por ${reg.por}` : ""}
+                          {reg?.quando ? ` em ${fmtHora(reg.quando)}` : ""}
+                        </span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => void mudarEstadoDup(d, "pendente")}
+                            className="text-[11.5px] font-semibold text-emerald-700 shrink-0"
+                          >
+                            Reabrir
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
       {/* ── 6 · Vendidos e lotes que liberaram ──────────── */}
       <section
         ref={(el) => {
@@ -1941,6 +1988,52 @@ export function PainelMonitoramento({
           </>
         )}
       </section>
+
+      {/* ── Bloco 3 (histórico): atualizações dos mapas ──── */}
+      {isAdmin && <HistoricoAtualizacoes />}
+
+        </>
+      )}
+
+{naConfig && (
+        <>
+      {/* ── 2 · Ativação dos grupos + fila de PDF ───────── */}
+      {isAdmin && (
+        <section className="space-y-3">
+          {/* Carta de conexão NESTA tela (correção 23/12/2026): o
+              botão CONECTAR da carta de grupos rola até o id
+              "mon-conexao" — antes esse id não existia em tela
+              nenhuma do Monitoramento e o botão era morto. Aqui a
+              carta gera o QR sem sair da aba Configuração. */}
+          <div id="mon-conexao" className="scroll-mt-4">
+            <h3 className="text-[13px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+              Conexão do WhatsApp
+            </h3>
+            <ConexaoWhatsappLive />
+          </div>
+          <div>
+            <h3 className="text-[13px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+              Grupos ligados ao robô dos mapas
+            </h3>
+            <GruposWhatsappLive
+              opcoesEmpreendimento={opcoesEmpreendimento}
+              intencoes={lerGruposIntencao()}
+            />
+          </div>
+          {/* A Fila de PDFs SAIU daqui como seção (Fase 1 do
+              Agente, 23/12/2026): o registro dela virou o
+              "Histórico de atualizações dos mapas" no bloco 3, e
+              a fila completa segue recolhida dentro dele até a
+              Fase 2 assumir o processamento automático. */}
+        </section>
+      )}
+
+      {/* ── Agente: status completo + pacote de ligação ── */}
+      <AgenteConfiguracao
+        gruposMonitorados={gruposAgente}
+        grupoLeituraAtual={marcacaoMaisRecente?.grupoNome}
+        ultimaAtualizacao={marcacaoMaisRecente?.dataHora}
+      />
 
       {/* ── 7 · Alerta do corretor + prazos (admin) ─────── */}
       {isAdmin && (
@@ -2037,6 +2130,8 @@ export function PainelMonitoramento({
             </span>
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

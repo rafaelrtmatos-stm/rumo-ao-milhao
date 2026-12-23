@@ -524,14 +524,15 @@ teste("23. Relatório: três listas montadas e marcação anterior ao mapa não 
 
 // 24) LOTE LIVRE: mapa novo + VALIDADE DA RESERVA vencida + lote não vermelho --
 // (Regra de 23/12/2026 16:20: o relógio é a validade da reserva — no
-// CONFIG_PADRAO, 48h — e não mais o prazo de confirmação de 4h.)
+// CONFIG_PADRAO, 24h — o relógio único do Painel — e não mais o
+// prazo de confirmação de 4h.)
 teste("24. Lote livre: mapa novo chegou, a validade da reserva venceu e o lote não ficou vermelho", () => {
   const r = processarMensagens([
     msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
   ]);
   const pontos = [ponto("15", "06", "disponivel")];
   const cruz = cruzarComMapa(r.marcacoes, pontos, CONFIG_PADRAO, {
-    agora: D(12, 0, 17), // 17/12 12:00 — a reserva de 48h venceu às 10:00
+    agora: D(12, 0, 17), // 17/12 12:00 — a reserva de 24h venceu em 16/12 às 10:00
     ultimaVersaoMapaEm: D(15, 30),
   });
   const alerta = cruz.alertas.find((a) => a.tipo === "lote_livre");
@@ -565,7 +566,7 @@ teste("24b. Em negociação: mapa novo chegou, a reserva está no prazo e o lote
     msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
   ]);
   const cruz = cruzarComMapa(r.marcacoes, [ponto("15", "06", "disponivel")], CONFIG_PADRAO, {
-    agora: D(16), // 15/12 16:00 — reserva de 48h ainda correndo
+    agora: D(16), // 15/12 16:00 — reserva de 24h ainda correndo
     ultimaVersaoMapaEm: D(15, 30),
   });
   ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "sem alerta de lote livre");
@@ -645,7 +646,7 @@ teste("26. Sem mapa novo: aguardando vencida NÃO libera; em negociação vencid
     r.marcacoes.map((m) => ({ ...m })),
     [ponto("15", "06", "disponivel")],
     CONFIG_PADRAO,
-    { agora: D(12, 0, 17) } // validade de 48h vencida, sem mapa novo
+    { agora: D(12, 0, 17) } // validade de 24h vencida, sem mapa novo
   );
   ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "sem mapa novo, nada libera sozinho");
   ok(cruz.alertas.some((a) => a.tipo === "reserva_vencida"), "alerta de reserva vencida (a confirmar)");
@@ -687,7 +688,7 @@ teste("28. Lote livre NÃO dispara sem mapa novo enquanto o prazo não vence", (
     msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
   ]);
   const cruz = cruzarComMapa(r.marcacoes, [ponto("15", "06", "disponivel")], CONFIG_PADRAO, {
-    agora: D(12), // 2h depois: validade da reserva (48h) ainda correndo
+    agora: D(12), // 2h depois: validade da reserva (24h) ainda correndo
   });
   ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "prazo correndo, sem alerta");
   igual(cruz.marcacoes[0].estado, "aguardando_confirmacao", "segue aguardando confirmação");
@@ -711,7 +712,7 @@ teste("27. Mapa novo dentro da validade da reserva vira EM NEGOCIAÇÃO (não li
     msg("m1", "Daniel Andrade", "Q15 L06 reservado para Carlos", D(10)),
   ]);
   const cruz = cruzarComMapa(r.marcacoes, [ponto("15", "06", "disponivel")], CONFIG_PADRAO, {
-    agora: D(12), // 2h depois: validade de 48h ainda correndo
+    agora: D(12), // 2h depois: validade de 24h ainda correndo
     ultimaVersaoMapaEm: D(11),
   });
   ok(!cruz.alertas.some((a) => a.tipo === "lote_livre"), "validade correndo, sem liberação");

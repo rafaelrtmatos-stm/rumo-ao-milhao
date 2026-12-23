@@ -132,6 +132,7 @@ import {
   identificarEmpreendimentoNoTexto,
   restringirAosDoGrupo,
   assinaturaNomeArquivoMapa,
+  type ConfigMonitoramento,
   type ContextoGrupoMotor,
   type MensagemEntrada,
 } from "../src/monitoramento/motor.js";
@@ -1733,7 +1734,38 @@ export interface SaidasPipelineAgente {
     empreendimentoIdentificado: string | null;
     nomeArquivo: string;
   } | null;
+  /**
+   * Prazo da reserva em horas LIDO DA CONFIG PERSISTIDA DO PAINEL
+   * (relógio único, 23/12/2026). Quem chama pelo router passa o
+   * valor do Painel; sem ele, vale o fallback do CONFIG_PADRAO
+   * (as mesmas 24h — nunca um relógio paralelo).
+   */
+  duracaoReservaHoras?: number;
   agora?: Date;
+}
+
+/**
+ * RELÓGIO ÚNICO DA RESERVA (23/12/2026): monta a config do motor
+ * a partir do estado PERSISTIDO do Painel — a `reservaValidade`
+ * sai de `config.prazoReservaHoras` (padrão 24h, editável pelo
+ * admin), que é a MESMA fonte que o Painel usa pra classificar e
+ * exibir. Pura: recebe o estado (ou null) e devolve a config;
+ * valor salvo inválido/ausente cai no padrão de 24h do
+ * CONFIG_PADRAO. Mudar o prazo no Painel muda motor, pipeline do
+ * servidor e Agente juntos — não existe outro relógio.
+ */
+export function configMotorDoEstadoPainel(
+  estado: { config?: { prazoReservaHoras?: unknown } } | null | undefined
+): ConfigMonitoramento {
+  const bruto = Number(estado?.config?.prazoReservaHoras);
+  const horas =
+    Number.isFinite(bruto) && bruto >= 1 && bruto <= 168
+      ? Math.round(bruto)
+      : CONFIG_PADRAO.reservaValidade.valor;
+  return {
+    ...CONFIG_PADRAO,
+    reservaValidade: { modo: "horas", valor: horas },
+  };
 }
 
 /** Puro: monta as decisões do agente pras saídas de UMA mensagem. */
@@ -1748,7 +1780,13 @@ export function montarDecisoesAgenteAoVivo(
     apagadaQueEraMarcacao: s.apagadaQueEraMarcacao,
     marcacoesAtivasDoLote: s.marcacoesAtivasDoLote,
     statusLoteCadastro: s.statusLoteCadastro ?? null,
-    duracaoReservaHoras: duracaoReservaHorasDaConfig(CONFIG_PADRAO),
+    // Relógio único: o prazo vem da config persistida do Painel
+    // (quem chama pelo router lê e passa); sem leitura, o fallback
+    // é o CONFIG_PADRAO — as mesmas 24h, nunca 48h paralelas.
+    duracaoReservaHoras:
+      typeof s.duracaoReservaHoras === "number" && s.duracaoReservaHoras > 0
+        ? s.duracaoReservaHoras
+        : duracaoReservaHorasDaConfig(CONFIG_PADRAO),
     agora: s.agora ?? new Date(),
   });
   // Regra 1 vale pro PDF também: grupo fora da seleção liberada,
@@ -2668,7 +2706,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       if (selecao?.configurada && !selecao.jids.has(jid)) continue;
       const proc = processarMensagens(
         grupo.mensagens,
-        CONFIG_PADRAO,
+        await configMotorDoPainel(),
         contextoDoGrupo(selecao, jid, nomesCtx, await empreendimentosDoGrupo(jid), await lerLotesPorEmpreendimentoCadastro().catch(() => lotesCadastroMemoria))
       );
       for (const item of proc.revisao) {
@@ -3042,7 +3080,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // de REVISÃO do processamento (nada é marcado).
       const processamento = processarMensagens(
         grupo.mensagens,
-        CONFIG_PADRAO,
+        await configMotorDoPainel(),
         contextoDoGrupo(
           selecao,
           m.grupoJid,
@@ -3140,10 +3178,17 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // as decisões no log do servidor. Fire-and-forget com
       // catch: a decisão do agente nunca atrasa nem quebra o
       // webhook, e quem APLICA segue sendo este pipeline.
+      // Relógio único (23/12/2026): o prazo da reserva que o
+      // agente usa é o da config persistida do Painel (leitura
+      // com cache de 30s; sem leitura, undefined → fallback 24h).
+      const prazoAgente = await prazoReservaHorasDoPainel().catch(
+        () => undefined
+      );
       void registrarDecisoesAgenteAoVivo({
         grupoJid: m.grupoJid,
         mensagemId: m.mensagemId,
         selecao,
+        duracaoReservaHoras: prazoAgente,
         marcacao: marcacao
           ? {
               mensagemId: marcacao.mensagemId,
@@ -4376,7 +4421,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
 
     const processamento = processarMensagens(
       historico,
-      CONFIG_PADRAO,
+      await configMotorDoPainel(),
       contextoDoGrupo(
         selecao,
         jid,
@@ -7370,6 +7415,20 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return gravarChaveConfigCompartilhada(CHAVE_PAINEL, novo).catch(() => false);
   }
 
+  // RELÓGIO ÚNICO DA RESERVA (23/12/2026): TODOS os consumidores
+  // de servidor do prazo (motor via processarMensagens e o gancho
+  // do Agente) leem a config DESTE estado persistido — a mesma
+  // que o Painel salva quando o admin ajusta o prazo. Sem leitura
+  // (dev/teste), cai no padrão honesto de 24h da função pura.
+  async function configMotorDoPainel(): Promise<ConfigMonitoramento> {
+    const estado = await lerPainelEstado().catch(() => null);
+    return configMotorDoEstadoPainel(estado);
+  }
+
+  async function prazoReservaHorasDoPainel(): Promise<number> {
+    return (await configMotorDoPainel()).reservaValidade.valor;
+  }
+
   // ── GET /monitoramento/painel ─────────────────────────────────
   router.get("/monitoramento/painel", async (req: any, res: any) => {
     const u = exigirUsuario(req, res);
@@ -7469,7 +7528,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       for (const [jid, grupo] of gruposEstado.entries()) {
         const proc = processarMensagens(
           grupo.mensagens,
-          CONFIG_PADRAO,
+          await configMotorDoPainel(),
           contextoDoGrupo(
             selecao,
             jid,

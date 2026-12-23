@@ -120,8 +120,12 @@ export function grupoLiberadoParaAgente(
  * Converte a configuração de validade da reserva do sistema
  * (ConfigMonitoramento.reservaValidade) pra horas. O Rafael
  * configura 4, 8 ou 24h no modo "horas"; "dias" multiplica por
- * 24; "fim_do_dia" usa o teto do período ((valor+1) dias) — o
- * Painel continua sendo a fonte da verdade do prazo exibido.
+ * 24; "fim_do_dia" usa o teto do período ((valor+1) dias).
+ * RELÓGIO ÚNICO (23/12/2026): a fonte da verdade é a config
+ * PERSISTIDA do Painel (`prazoReservaHoras`) — o webhook lê esse
+ * valor e o passa pronto pra decisão (duracaoReservaHoras); esta
+ * conversão sobre o CONFIG_PADRAO é só o fallback (24h) quando
+ * nenhuma leitura foi passada.
  */
 export function duracaoReservaHorasDaConfig(config: {
   reservaValidade: { modo: "horas" | "dias" | "fim_do_dia"; valor: number };

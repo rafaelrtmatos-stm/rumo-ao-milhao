@@ -25,6 +25,13 @@
 // baixar o arquivo de instruções e revogar a sessão. As rotas
 // são as de server/agenteRouter.ts — a chave aparece UMA vez na
 // tela (ao gerar) e nunca mais; o servidor guarda só o hash.
+//
+// RODADA DAS DUAS ABAS (23/12/2026): o Painel separou INFORMAÇÃO
+// de CONFIGURAÇÃO. Na aba principal ficam só a LINHA COMPACTA de
+// status do agente (LinhaStatusAgente) e os ALERTAS PRA DECIDIR
+// (BlocoAgente). O Status completo (mini navegador + grupos
+// monitorados) e o Pacote de ligação viraram GERENCIAMENTO e
+// moram na aba Configuração (AgenteConfiguracao, neste arquivo).
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -111,6 +118,98 @@ function usePdfsDoMonitoramento(habilitado: boolean): LeituraPdfs {
     return () => clearInterval(t);
   }, [carregar]);
   return leitura;
+}
+
+// ── Estado REAL da conexão do agente ───────────────────────────────────────
+// O endpoint é só-admin: usuário comum não lê (e ninguém finge
+// estado pra ele). Compartilhado pela linha compacta, pelos
+// alertas e pela tela de Configuração do agente.
+function useConexaoAgente(isAdmin: boolean): ConexaoAgente | null {
+  const [conexao, setConexao] = useState<ConexaoAgente | null>(null);
+  useEffect(() => {
+    if (!isAdmin) return;
+    let vivo = true;
+    const carregar = async () => {
+      try {
+        const r = await authFetch("/api/monitoramento/conexao");
+        const j = await r.json().catch(() => null);
+        if (vivo && r.ok && j) setConexao(j as ConexaoAgente);
+      } catch {
+        /* sem leitura: quem mostra diz "sem leitura", nunca inventa */
+      }
+    };
+    void carregar();
+    const t = setInterval(() => void carregar(), 60000);
+    return () => {
+      vivo = false;
+      clearInterval(t);
+    };
+  }, [isAdmin]);
+  return conexao;
+}
+
+// ── Linha COMPACTA de status do agente (topo da aba principal) ─────────────
+// Uma linha só: ligado/desligado + último evento. O detalhamento
+// (mini navegador, grupos, pacote) é gerenciamento — aba
+// Configuração (AgenteConfiguracao).
+export function LinhaStatusAgente({
+  isAdmin,
+  grupoLeituraAtual,
+  ultimaAtualizacao,
+}: {
+  isAdmin: boolean;
+  grupoLeituraAtual?: string;
+  ultimaAtualizacao?: string;
+}) {
+  const conexao = useConexaoAgente(isAdmin);
+  const conectado = conexao?.conectado === true;
+  return (
+    <section className="bg-white rounded-xl border border-slate-200 shadow-sm px-3.5 py-2.5 flex items-center gap-2.5">
+      <span
+        className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+          isAdmin && conexao != null && !conectado
+            ? "bg-amber-100 text-amber-700"
+            : "bg-emerald-600 text-white"
+        }`}
+      >
+        <Bot size={17} />
+      </span>
+      <div className="flex-1 min-w-0">
+        <p className="text-[13px] font-bold text-slate-900 leading-tight truncate">
+          Agente dos mapas
+          <span className="font-semibold text-slate-500">
+            {" · "}
+            {!isAdmin
+              ? "vigia duplicados, reservas e vendidos"
+              : conexao == null
+                ? "lendo o estado da conexão…"
+                : conectado
+                  ? "conectado · lendo os grupos"
+                  : "desconectado"}
+          </span>
+        </p>
+        <p className="text-[11.5px] text-slate-500 leading-tight truncate">
+          {conectado && grupoLeituraAtual
+            ? `Lendo agora: ${grupoLeituraAtual} · `
+            : ""}
+          Última atualização:{" "}
+          {ultimaAtualizacao
+            ? fmtDataHoraAgente(ultimaAtualizacao)
+            : "nenhuma marcação gravada ainda"}
+          {isAdmin && conexao != null && !conectado
+            ? ` · última conexão: ${fmtDataHoraAgente(conexao.ultimaConexaoEm)}`
+            : ""}
+        </p>
+      </div>
+      {isAdmin &&
+        conexao != null &&
+        (conectado ? (
+          <Wifi size={16} className="text-emerald-600 shrink-0" />
+        ) : (
+          <WifiOff size={16} className="text-amber-500 shrink-0" />
+        ))}
+    </section>
+  );
 }
 
 // ── Ícone por tipo de alerta ─────────────────────────────────────────────────
@@ -346,54 +445,25 @@ function PacoteLigacaoAgente() {
   );
 }
 
-// ── Blocos 1 + 2: Status do Agente e Alertas pra decidir ────────────────────
+// ── ALERTAS PRA DECIDIR (aba principal do Painel) ───────────────────────────
 
 export function BlocoAgente({
   isAdmin,
-  gruposMonitorados,
-  grupoLeituraAtual,
-  ultimaAtualizacao,
   alertasBase,
   onIrPara,
+  onAbrirConfiguracao,
 }: {
   isAdmin: boolean;
-  /** SÓ os grupos da seleção liberada (gruposMonitoradosDoAgente). */
-  gruposMonitorados: GrupoMonitoradoAgente[];
-  /** Grupo da marcação mais recente — o que o agente "está lendo". */
-  grupoLeituraAtual?: string;
-  /** ISO da marcação mais recente gravada. */
-  ultimaAtualizacao?: string;
   /** Duplicidades, divergências e reservas (montarAlertasAgente). */
   alertasBase: AlertaAgente[];
   onIrPara: (secao: string) => void;
+  /** Alerta de conexão caída: a carta de Conexão mora na aba
+   *  Configuração — o botão leva o admin pra lá. */
+  onAbrirConfiguracao?: () => void;
 }) {
-  const [conexao, setConexao] = useState<ConexaoAgente | null>(null);
+  const conexao = useConexaoAgente(isAdmin);
   const pdfs = usePdfsDoMonitoramento(isAdmin);
 
-  // Estado REAL da conexão (o mesmo endpoint da carta de Conexão;
-  // ele é só-admin, então usuário comum não lê — e o bloco não
-  // finge estado pra ele).
-  useEffect(() => {
-    if (!isAdmin) return;
-    let vivo = true;
-    const carregar = async () => {
-      try {
-        const r = await authFetch("/api/monitoramento/conexao");
-        const j = await r.json().catch(() => null);
-        if (vivo && r.ok && j) setConexao(j as ConexaoAgente);
-      } catch {
-        /* sem leitura: o bloco mostra "sem leitura", nunca inventa */
-      }
-    };
-    void carregar();
-    const t = setInterval(() => void carregar(), 60000);
-    return () => {
-      vivo = false;
-      clearInterval(t);
-    };
-  }, [isAdmin]);
-
-  const conectado = conexao?.conectado === true;
   const alertas = useMemo<AlertaAgente[]>(() => {
     const lista = [...alertasBase];
     const daConexao = alertaDeConexao(conexao);
@@ -404,6 +474,10 @@ export function BlocoAgente({
 
   const irDecidir = (a: AlertaAgente) => {
     if (a.tipo === "conexao_caida") {
+      if (onAbrirConfiguracao) {
+        onAbrirConfiguracao();
+        return;
+      }
       document
         .getElementById("mon-conexao")
         ?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -417,6 +491,74 @@ export function BlocoAgente({
     }
     if (a.secao) onIrPara(a.secao);
   };
+
+  return (
+    <>
+      {/* ── 2 · ALERTAS PRA DECIDIR ──────────────────────── */}
+      <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+          <AlertTriangle size={14} /> Alertas pra decidir
+          {alertas.length > 0 && (
+            <span className="text-[10px] font-black bg-red-600 text-white rounded-full px-2 py-0.5">
+              {alertas.length}
+            </span>
+          )}
+        </h3>
+        {alertas.length === 0 ? (
+          <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
+            Nada esperando sua decisão. Duplicidade, divergência com o
+            mapa, reserva vencendo, mapa não entendido e conexão caída
+            aparecem aqui — o resto o agente resolve sozinho.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {alertas.map((a) => (
+              <div key={a.id} className="px-3.5 py-2.5 flex gap-2.5">
+                {iconeAlerta(a.tipo)}
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13px] font-bold text-slate-900 leading-snug">
+                    {a.titulo}
+                  </p>
+                  <p className="text-[12px] text-slate-500 leading-snug mt-0.5">
+                    {a.detalhe}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => irDecidir(a)}
+                  className="self-center shrink-0 inline-flex items-center gap-0.5 rounded-full bg-[#1a3009] text-white px-3 py-1.5 text-[11.5px] font-bold active:scale-95 transition-all"
+                >
+                  Decidir <ChevronRight size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
+
+// ── CONFIGURAÇÃO DO AGENTE (aba Configuração, SÓ ADMIN) ────────────────────
+// O Status COMPLETO do agente (mini navegador + grupos que ele
+// monitora) e o PACOTE DE LIGAÇÃO: gerenciamento, fora da aba
+// principal. Na principal fica só a LinhaStatusAgente (compacta).
+
+export function AgenteConfiguracao({
+  gruposMonitorados,
+  grupoLeituraAtual,
+  ultimaAtualizacao,
+}: {
+  /** SÓ os grupos da seleção liberada (gruposMonitoradosDoAgente). */
+  gruposMonitorados: GrupoMonitoradoAgente[];
+  /** Grupo da marcação mais recente — o que o agente "está lendo". */
+  grupoLeituraAtual?: string;
+  /** ISO da marcação mais recente gravada. */
+  ultimaAtualizacao?: string;
+}) {
+  const isAdmin = true; // esta tela só é montada pro admin
+  const conexao = useConexaoAgente(true);
+  const conectado = conexao?.conectado === true;
 
   return (
     <>
@@ -496,7 +638,7 @@ export function BlocoAgente({
                 <>
                   <br />
                   Sem conexão, o agente não enxerga os grupos — reconecte
-                  na carta Conexão do WhatsApp, aqui no Painel.
+                  na carta Conexão do WhatsApp, aqui na Configuração.
                 </>
               )}
             </div>
@@ -511,8 +653,9 @@ export function BlocoAgente({
           {gruposMonitorados.length === 0 ? (
             <p className="text-[12.5px] text-slate-400">
               Nenhum grupo liberado ainda. O agente só lê os grupos
-              ativados na seção “Grupos ligados ao robô dos mapas” —
-              fora dessa lista, ele não monitora nada.
+              ativados na seção “Grupos ligados ao robô dos mapas”,
+              aqui na Configuração — fora dessa lista, ele não
+              monitora nada.
             </p>
           ) : (
             <div className="space-y-1.5">
@@ -537,55 +680,15 @@ export function BlocoAgente({
           )}
         </div>
 
-        {/* Pacote de ligação (Fase 2): SÓ ADMIN — usuário comum nem
-            recebe este pedaço (a trava de verdade é no servidor). */}
+        {/* Pacote de ligação (Fase 2): esta tela é SÓ ADMIN — o
+            usuário comum nem recebe a aba Configuração (e a trava
+            de verdade é no servidor). */}
         {isAdmin && <PacoteLigacaoAgente />}
-      </section>
-
-      {/* ── 2 · ALERTAS PRA DECIDIR ──────────────────────── */}
-      <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
-          <AlertTriangle size={14} /> Alertas pra decidir
-          {alertas.length > 0 && (
-            <span className="text-[10px] font-black bg-red-600 text-white rounded-full px-2 py-0.5">
-              {alertas.length}
-            </span>
-          )}
-        </h3>
-        {alertas.length === 0 ? (
-          <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
-            Nada esperando sua decisão. Duplicidade, divergência com o
-            mapa, reserva vencendo, mapa não entendido e conexão caída
-            aparecem aqui — o resto o agente resolve sozinho.
-          </p>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {alertas.map((a) => (
-              <div key={a.id} className="px-3.5 py-2.5 flex gap-2.5">
-                {iconeAlerta(a.tipo)}
-                <div className="min-w-0 flex-1">
-                  <p className="text-[13px] font-bold text-slate-900 leading-snug">
-                    {a.titulo}
-                  </p>
-                  <p className="text-[12px] text-slate-500 leading-snug mt-0.5">
-                    {a.detalhe}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => irDecidir(a)}
-                  className="self-center shrink-0 inline-flex items-center gap-0.5 rounded-full bg-[#1a3009] text-white px-3 py-1.5 text-[11.5px] font-bold active:scale-95 transition-all"
-                >
-                  Decidir <ChevronRight size={13} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
     </>
   );
 }
+
 
 // ── Bloco 3 (parte do histórico): atualizações dos mapas ────────────────────
 

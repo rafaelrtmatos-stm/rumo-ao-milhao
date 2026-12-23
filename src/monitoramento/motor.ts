@@ -87,8 +87,19 @@ export interface ConfigMonitoramento {
   prazoConfirmacaoHoras: number;
 }
 
+/**
+ * RELÓGIO ÚNICO DA RESERVA (23/12/2026, decisão do Rafael: "tudo
+ * nas 24h do Painel, configurável"). A fonte da verdade do prazo é
+ * a configuração PERSISTIDA do Painel (`config.prazoReservaHoras`
+ * do estado `monitoramentoPainel`, padrão 24h, editável pelo
+ * admin): o servidor monta a config do motor a partir dela
+ * (configMotorDoPainel em server/monitoramentoWebhook.ts) e o
+ * gancho do Agente recebe o mesmo número. Este CONFIG_PADRAO é só
+ * o FALLBACK honesto — o valor que vale quando nada foi salvo —
+ * e por isso carrega as mesmas 24h, nunca um prazo paralelo.
+ */
 export const CONFIG_PADRAO: ConfigMonitoramento = {
-  reservaValidade: { modo: "horas", valor: 48 },
+  reservaValidade: { modo: "horas", valor: 24 },
   prazoConfirmacaoHoras: 4,
 };
 

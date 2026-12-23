@@ -95,14 +95,36 @@ async function main() {
   }
 
   // 4) Marcação (reserva) → aplicar_reserva com o prazo do
-  // CONFIG_PADRAO (48h) correndo a partir de agora.
+  // CONFIG_PADRAO correndo a partir de agora. RELÓGIO ÚNICO
+  // (23/12/2026): o padrão do sistema é o do Painel — 24h (o
+  // fallback do CONFIG_PADRAO carrega as mesmas 24h, não 48h).
   {
     const d = montarDecisoesAgenteAoVivo(
       base({ marcacao: { ...marcacaoVenda, tipo: "marcacao" } })
     );
-    const esperado = new Date(agora.getTime() + 48 * 3600_000).toISOString();
+    const esperado = new Date(agora.getTime() + 24 * 3600_000).toISOString();
     teste(
-      "marcação → aplicar_reserva com expiraEm = agora + 48h",
+      "marcação → aplicar_reserva com expiraEm = agora + 24h (padrão único do Painel)",
+      d.length === 1 &&
+        d[0].tipo === "aplicar_reserva" &&
+        (d[0] as any).expiraEm === esperado,
+      JSON.stringify(d)
+    );
+  }
+
+  // 4b) RELÓGIO ÚNICO: com o prazo lido da config persistida do
+  // Painel (duracaoReservaHoras passado por quem chama), é ELE
+  // que corre — mudar o prazo no Painel muda o agente junto.
+  {
+    const d = montarDecisoesAgenteAoVivo(
+      base({
+        marcacao: { ...marcacaoVenda, tipo: "marcacao" },
+        duracaoReservaHoras: 8,
+      })
+    );
+    const esperado = new Date(agora.getTime() + 8 * 3600_000).toISOString();
+    teste(
+      "marcação com prazo do Painel (8h) → expiraEm = agora + 8h",
       d.length === 1 &&
         d[0].tipo === "aplicar_reserva" &&
         (d[0] as any).expiraEm === esperado,
