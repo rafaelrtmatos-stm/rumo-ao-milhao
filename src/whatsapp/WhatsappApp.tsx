@@ -83,6 +83,15 @@ import {
   carregarNomesEmpreendimentos,
   type MapaLotesEmpreendimento,
 } from "./lotesCadastro";
+import {
+  PRELOAD_MAX_CONVERSAS,
+  gravarConversaPreload,
+  gravarListaPreload,
+  gravarMidiaPreload,
+  lerConversaPreload,
+  lerListaPreload,
+  lerMidiaPreload,
+} from "./preloadStore";
 
 // FRENTE 3 (rodada recibo 22/12/2026): "é celular" pela MESMA
 // fronteira das classes max-md/md do Tailwind (768px) — o
@@ -188,6 +197,11 @@ interface ConversaResp {
 // POR USUÁRIO (a chave leva o id do token de login — só pra
 // separar os caches no mesmo aparelho; quem manda no que pode
 // ver continua sendo o servidor, a cada atualização).
+// REFORÇO (23/12/2026, mesma data, queixa "não fica salvo"): o
+// localStorage acima virou só a pintura imediata/fallback — a
+// guarda FORTE é o preload em IndexedDB (preloadStore.ts): lista
+// + 15 conversas + os BYTES das mídias (foto/PDF/áudio, teto de
+// 40 MB com LRU), que o iOS não apaga junto do localStorage.
 function usuarioIdDoToken(): string {
   try {
     const token =
@@ -262,13 +276,16 @@ function salvarCacheConversa(conversa: ConversaResp) {
       salvaEm: new Date().toISOString(),
       conversa,
     };
-    // Guarda só as 10 conversas mais recentes (localStorage é
+    // Guarda só as conversas mais recentes (localStorage é
     // pequeno; mídia não mora aqui — só os metadados das bolhas).
+    // Os BYTES das mídias moram no preload de IndexedDB
+    // (preloadStore.ts, 23/12/2026), que é a guarda forte.
     const ordenadas = Object.entries(mapa).sort((a, b) =>
       String(b[1].salvaEm).localeCompare(String(a[1].salvaEm))
     );
     const enxuto: CacheConvsSalvas = {};
-    for (const [jid, item] of ordenadas.slice(0, 10)) enxuto[jid] = item;
+    for (const [jid, item] of ordenadas.slice(0, PRELOAD_MAX_CONVERSAS))
+      enxuto[jid] = item;
     localStorage.setItem(chave, JSON.stringify(enxuto));
   } catch {
     /* sem cache: a aba segue normal */
@@ -488,6 +505,39 @@ function pedirUrlMidia(jid: string, mensagemId: string): Promise<string> {
   return cacheUrlMidia.get(chave)!;
 }
 
+// ── Bytes da mídia no preload (IndexedDB, 23/12/2026) ──────
+// A primeira exibição de uma mídia baixa da rede pela URL
+// assinada (comportamento anterior) e guarda os BYTES no preload
+// por trás; da segunda em diante, a bolha monta uma object URL do
+// aparelho e abre NA HORA, sem rede — é isso que faz a conversa
+// "ficar salva" de verdade, inclusive foto/PDF/áudio.
+const urlsObjetoMidia = new Map<string, string>();
+const guardandoMidia = new Set<string>();
+
+function urlObjetoMidia(chave: string, blob: Blob): string {
+  let u = urlsObjetoMidia.get(chave);
+  if (!u) {
+    u = URL.createObjectURL(blob);
+    urlsObjetoMidia.set(chave, u);
+  }
+  return u;
+}
+
+function guardarBytesMidia(jid: string, mensagemId: string, url: string) {
+  const uid = usuarioIdDoToken();
+  if (!uid) return;
+  const chave = `${jid}:${mensagemId}`;
+  if (guardandoMidia.has(chave)) return;
+  guardandoMidia.add(chave);
+  fetch(url)
+    .then((r) => (r.ok ? r.blob() : null))
+    .then((blob) => {
+      if (blob) void gravarMidiaPreload(uid, jid, mensagemId, blob);
+    })
+    .catch(() => {})
+    .finally(() => guardandoMidia.delete(chave));
+}
+
 function useMidiaUrl(jid: string | null, mensagemId: string | null) {
   const [url, setUrl] = useState<string | null>(null);
   const [erro, setErro] = useState(false);
@@ -496,13 +546,31 @@ function useMidiaUrl(jid: string | null, mensagemId: string | null) {
     setUrl(null);
     setErro(false);
     if (!jid || !mensagemId) return;
-    pedirUrlMidia(jid, mensagemId)
-      .then((u) => {
-        if (vivo) setUrl(u);
-      })
-      .catch(() => {
+    (async () => {
+      // 1) Preload (IndexedDB): bytes guardados → object URL na
+      // hora, sem rede.
+      const uid = usuarioIdDoToken();
+      if (uid) {
+        const blob = await lerMidiaPreload(uid, jid, mensagemId).catch(
+          () => null
+        );
+        if (!vivo) return;
+        if (blob) {
+          setUrl(urlObjetoMidia(`${jid}:${mensagemId}`, blob));
+          return;
+        }
+      }
+      // 2) Rede: URL assinada curta (como antes) + guarda os
+      // bytes no preload por trás, pra próxima abertura.
+      try {
+        const u = await pedirUrlMidia(jid, mensagemId);
+        if (!vivo) return;
+        setUrl(u);
+        guardarBytesMidia(jid, mensagemId, u);
+      } catch {
         if (vivo) setErro(true);
-      });
+      }
+    })();
     return () => {
       vivo = false;
     };
@@ -644,7 +712,12 @@ function VisualizadorMidia({
   dados: MidiaAberta;
   onFechar: () => void;
 }) {
-  const baixarUrl = `${dados.url}${dados.url.includes("?") ? "&" : "?"}baixar=1`;
+  // Mídia vinda do preload chega como object URL (blob:) — nela
+  // não existe o parâmetro baixar=1 do servidor; o próprio href
+  // com o atributo download já salva o arquivo com o nome certo.
+  const baixarUrl = dados.url.startsWith("blob:")
+    ? dados.url
+    : `${dados.url}${dados.url.includes("?") ? "&" : "?"}baixar=1`;
   const [pdfEstado, setPdfEstado] = useState<"verificando" | "ok" | "erro">(
     "verificando"
   );
@@ -1912,6 +1985,9 @@ export default function WhatsappApp() {
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
       setLista(j as ListaResp);
       salvarCacheLista(j as ListaResp);
+      // Preload forte (IndexedDB): a mesma lista é regravada na
+      // guarda que o iOS não apaga junto do localStorage.
+      void gravarListaPreload(usuarioIdDoToken(), j as ListaResp);
       setErroLista("");
     } catch (e: any) {
       if (!silencioso) setErroLista(e?.message || "Falha ao carregar as conversas.");
@@ -1922,6 +1998,27 @@ export default function WhatsappApp() {
     // Com cache na tela, a primeira carga é SILENCIOSA (nada de
     // "carregando" por cima do que já abriu pronto).
     void carregarLista(lerCacheLista() != null);
+  }, [carregarLista]);
+
+  // Preload forte (23/12/2026): se o localStorage abriu vazio (o
+  // iOS apaga essa guarda com facilidade), a lista é hidratada do
+  // IndexedDB assim que ele responde — bem antes da rede — e a
+  // atualização segue silenciosa por trás.
+  useEffect(() => {
+    if (lerCacheLista() != null) return;
+    const uid = usuarioIdDoToken();
+    if (!uid) return;
+    let vivo = true;
+    lerListaPreload<ListaResp>(uid)
+      .then((l) => {
+        if (!vivo || !l) return;
+        setLista((atual) => atual ?? l);
+        void carregarLista(true);
+      })
+      .catch(() => {});
+    return () => {
+      vivo = false;
+    };
   }, [carregarLista]);
 
   const rolarProFim = useCallback(() => {
@@ -1945,6 +2042,10 @@ export default function WhatsappApp() {
         if (selJidRef.current !== jid) return;
         setConversa(j as ConversaResp);
         salvarCacheConversa(j as ConversaResp);
+        // Preload forte (IndexedDB): regrava a conversa na guarda
+        // persistente — metadados aqui, bytes das mídias pelo
+        // useMidiaUrl quando cada bolha é exibida.
+        void gravarConversaPreload(usuarioIdDoToken(), j as ConversaResp);
         const msgs = (j as ConversaResp).mensagens || [];
         if (msgs.length > 0) marcarVisto(jid, msgs[msgs.length - 1].em);
         if (!opts?.silencioso) {
@@ -2035,6 +2136,23 @@ export default function WhatsappApp() {
     } else {
       setConversa(null);
       void carregarConversa(jid);
+      // Preload forte (23/12/2026): fora do cache do localStorage,
+      // tenta o IndexedDB — se a conversa estiver lá, pinta na
+      // hora (a rede segue por trás e substitui quando chegar;
+      // quem já pintou da rede não é sobrescrito).
+      const uid = usuarioIdDoToken();
+      if (uid) {
+        void lerConversaPreload<ConversaResp>(uid, jid)
+          .then((c) => {
+            if (!c || selJidRef.current !== jid) return;
+            setConversa((atual) =>
+              atual && atual.jid === jid ? atual : c
+            );
+            setCarregandoConversa(false);
+            rolarProFim();
+          })
+          .catch(() => {});
+      }
     }
     void puxarHistoricoAuto(jid);
   };

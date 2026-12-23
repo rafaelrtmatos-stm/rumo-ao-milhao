@@ -377,7 +377,10 @@ interface MensagemEvolution {
   ehCliente?: boolean;
   /** ID da mensagem citada (resposta/reply) — dedup por citação no motor. */
   citadaId?: string;
-  /** Mensagem apagada/revogada (protocolMessage REVOKE) — motor ignora. */
+  /** Mensagem apagada/revogada (protocolMessage REVOKE): o alvo
+   *  (citadaId = protocolMessage.key.id) ganha o selo de apagada e
+   *  a marcação dele é desfeita/sinalizada — ver
+   *  processarMensagemApagada. O evento em si NÃO vira bolha. */
   apagada?: boolean;
   /** Documento bruto (só quando tipoMidia = "documento"): a key e a
    *  message originais do evento, pra baixar o arquivo pela
@@ -2451,6 +2454,60 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         });
       }
     }
+    // Marcações DESFEITAS por mensagem apagada (23/12/2026): o
+    // motor ignora a mensagem apagada, então ela nunca apareceria
+    // aqui pela memória — quem sinaliza é o registro gravado
+    // (resultado tipo "revisao", motivo "mensagem_apagada", gravado
+    // por processarMensagemApagada). Mescla best-effort: sem banco,
+    // a lista segue só com a memória.
+    try {
+      const supabaseRev = clienteServicoSupabase();
+      const donoRev = await resolverUsuarioDonoMonitoramento().catch(
+        () => null
+      );
+      if (supabaseRev && donoRev) {
+        const { data } = await supabaseRev
+          .from("mon_mensagens")
+          .select(
+            "grupo_jid, mensagem_id, remetente_nome, texto_original, recebida_em, resultado"
+          )
+          .eq("user_id", donoRev)
+          .eq("tipo_midia", "apagada")
+          .order("recebida_em", { ascending: false })
+          .limit(500);
+        for (const r of (data || []) as any[]) {
+          const resultado: any = r.resultado || {};
+          if (
+            resultado.tipo !== "revisao" ||
+            resultado.motivo !== "mensagem_apagada"
+          )
+            continue;
+          if (selecao?.configurada && !selecao.jids.has(r.grupo_jid))
+            continue;
+          const chave = `${r.grupo_jid}:${r.mensagem_id}`;
+          if (vistos.has(chave)) continue;
+          vistos.add(chave);
+          itens.push({
+            id: chave,
+            grupoJid: r.grupo_jid,
+            mensagemId: r.mensagem_id,
+            remetenteNome: r.remetente_nome || null,
+            texto: r.texto_original || "",
+            dataHora: r.recebida_em,
+            motivo: "mensagem_apagada",
+            ...(typeof resultado.chave === "string" && resultado.chave
+              ? { chave: resultado.chave }
+              : {}),
+            ...(typeof resultado.empreendimento === "string" &&
+            resultado.empreendimento
+              ? { empreendimento: resultado.empreendimento }
+              : {}),
+          });
+        }
+      }
+    } catch {
+      /* best-effort: a revisão da memória já foi montada */
+    }
     itens.sort((a, b) => String(b.dataHora).localeCompare(String(a.dataHora)));
     return res.json({ ok: true, itens });
   });
@@ -2528,6 +2585,26 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           mensagemId: m.mensagemId,
           grupoJid: m.grupoJid,
           edicao: { alvo: m.edicao.alvoId, aplicada },
+        });
+        continue;
+      }
+      // ── MENSAGEM APAGADA NO WHATSAPP (23/12/2026): protocolMessage
+      // REVOKE — também NÃO é bolha: o evento tem ID próprio, mas
+      // quem muda é a mensagem ORIGINAL (a de protocolMessage.key.id,
+      // que a extração entrega em citadaId): ela ganha o selo de
+      // apagada e, se tinha gerado marcação, a marcação é DESFEITA
+      // e sinalizada na Revisão. Antes o evento caía no fluxo comum
+      // e virava uma linha solta (a das 08:46 de 23/12, do Max Igor),
+      // enquanto a original seguia normal — a venda apagada
+      // continuava contando no mapa em silêncio.
+      if (m.apagada) {
+        const aplicada = await processarMensagemApagada(m).catch(
+          () => false
+        );
+        resultados.push({
+          mensagemId: m.mensagemId,
+          grupoJid: m.grupoJid,
+          revogada: { alvo: m.citadaId || null, aplicada },
         });
         continue;
       }
@@ -4079,6 +4156,133 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       }
     }
     return true;
+  }
+
+  /** MENSAGEM APAGADA NO WHATSAPP (23/12/2026): aplica o selo de
+   *  apagada na mensagem ORIGINAL (alvo = citadaId da extração do
+   *  REVOKE) e reconcilia a marcação dela, no mesmo espírito da
+   *  edição. Conversa de cliente e grupo só-da-aba: sem motor — só
+   *  o selo (tipo_midia "apagada" + flag no resultado), que é o que
+   *  a bolha da aba usa pra renderizar "Mensagem apagada". Grupo
+   *  MONITORADO: além do selo, se a mensagem tinha gerado marcação
+   *  (resultado venda/marcacao ou etiqueta estruturada), a marcação
+   *  é DESFEITA — o resultado vira tipo "revisao" com motivo
+   *  "mensagem_apagada" e a marcação anterior fica guardada em
+   *  marcacaoAnterior — pra venda apagada não continuar contando
+   *  no mapa em silêncio e o Rafael ver o caso na Revisão. Alvo
+   *  inexistente (nem na memória nem no banco): ignora sem erro e
+   *  devolve false. Devolve true quando o alvo foi localizado. */
+  async function processarMensagemApagada(
+    m: MensagemEvolution
+  ): Promise<boolean> {
+    const alvoId = m.citadaId || "";
+    if (!alvoId) return false;
+    const jid = m.grupoJid;
+
+    // Conversa de CLIENTE (1:1): sem motor — só o selo.
+    if (m.ehCliente) {
+      const conv = clientesEstado.get(jid);
+      const alvo = conv?.mensagens.find((x) => x.mensagemId === alvoId);
+      if (alvo) alvo.tipoMidia = "apagada";
+      await atualizarRegistroMensagem(jid, alvoId, {
+        tipoMidia: "apagada",
+        resultadoPatch: { apagada: true },
+      });
+      return !!alvo;
+    }
+
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+    const monitorado = !selecao?.configurada || selecao.jids.has(jid);
+
+    // Grupo só da ABA (fora da seleção do Monitor): sem motor —
+    // só o selo, igual ao cliente.
+    if (!monitorado) {
+      const grupo = estadoDoGrupo(jid);
+      const alvo = grupo.mensagens.find((x) => x.id === alvoId);
+      if (alvo) alvo.apagada = true;
+      await atualizarRegistroMensagem(jid, alvoId, {
+        tipoMidia: "apagada",
+        resultadoPatch: { apagada: true },
+      });
+      return !!alvo;
+    }
+
+    // Grupo MONITORADO: selo na memória (o motor ignora apagadas —
+    // a marcação some das próximas rodadas) + reconciliação no
+    // registro gravado, que é a fonte viva do painel.
+    const grupo = estadoDoGrupo(jid);
+    const alvoMem = grupo.mensagens.find((x) => x.id === alvoId);
+    if (alvoMem) alvoMem.apagada = true;
+
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento();
+    if (!supabase || !userId) return !!alvoMem;
+    try {
+      const { data } = await supabase
+        .from("mon_mensagens")
+        .select("id, resultado")
+        .eq("user_id", userId)
+        .eq("grupo_jid", jid)
+        .eq("mensagem_id", alvoId)
+        .limit(1);
+      const row = (data || [])[0] as any;
+      if (!row) return !!alvoMem;
+      const antigo: Record<string, any> = (row.resultado as any) || {};
+      const preservado: Record<string, unknown> = {};
+      for (const k of [
+        "deMim",
+        "citadaId",
+        "citada",
+        "reacoes",
+        "transcricao",
+        "nomeArquivo",
+        "mimeType",
+        "editada",
+      ]) {
+        if (antigo[k] !== undefined) preservado[k] = antigo[k];
+      }
+      const tinhaMarcacao =
+        antigo.tipo === "venda" ||
+        antigo.tipo === "marcacao" ||
+        (antigo.etiqueta &&
+          Array.isArray(antigo.etiqueta.itens) &&
+          antigo.etiqueta.itens.length > 0);
+      const novoResultado: Record<string, unknown> = tinhaMarcacao
+        ? {
+            // Marcação DESFEITA e sinalizada: sai do painel como
+            // venda/marcacao e entra na Revisão como
+            // "mensagem_apagada", com o antes guardado.
+            tipo: "revisao",
+            motivo: "mensagem_apagada",
+            apagada: true,
+            ...(typeof antigo.chave === "string" && antigo.chave
+              ? { chave: antigo.chave }
+              : {}),
+            ...(antigo.empreendimento
+              ? { empreendimento: antigo.empreendimento }
+              : {}),
+            marcacaoAnterior: {
+              tipo:
+                typeof antigo.tipo === "string" ? antigo.tipo : "marcacao",
+              ...(antigo.chave ? { chave: antigo.chave } : {}),
+              ...(antigo.empreendimento
+                ? { empreendimento: antigo.empreendimento }
+                : {}),
+              ...(antigo.confianca ? { confianca: antigo.confianca } : {}),
+              ...(antigo.etiqueta ? { etiqueta: antigo.etiqueta } : {}),
+            },
+            ...preservado,
+          }
+        : { ...antigo, apagada: true };
+      await supabase
+        .from("mon_mensagens")
+        .update({ tipo_midia: "apagada", resultado: novoResultado })
+        .eq("id", row.id);
+      return true;
+    } catch {
+      /* best-effort: a memória já reflete nesta sessão */
+      return !!alvoMem;
+    }
   }
 
   router.post("/monitoramento/whatsapp/permissoes", async (req: any, res: any) => {

@@ -727,7 +727,10 @@ interface ItemRevisaoLive {
   remetenteNome?: string | null;
   texto: string;
   dataHora: string;
-  motivo: "sem_empreendimento_identificado" | "empreendimento_ambiguo";
+  motivo:
+    | "sem_empreendimento_identificado"
+    | "empreendimento_ambiguo"
+    | "mensagem_apagada";
   candidatos?: string[];
 }
 
@@ -793,7 +796,9 @@ export function RevisaoLive() {
               <ClipboardList size={13} />
               {item.motivo === "empreendimento_ambiguo"
                 ? "Empreendimento ambíguo"
-                : "Sem empreendimento identificado"}
+                : item.motivo === "mensagem_apagada"
+                  ? "Marcação desfeita — mensagem apagada"
+                  : "Sem empreendimento identificado"}
             </p>
             <span className="text-[11px] font-bold text-slate-400 shrink-0">
               {new Date(item.dataHora).toLocaleString("pt-BR", {

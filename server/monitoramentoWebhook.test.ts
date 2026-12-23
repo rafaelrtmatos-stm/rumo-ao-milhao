@@ -151,7 +151,10 @@ async function main() {
     JSON.stringify(citacao.resultados)
   );
 
-  // 8) Mensagem apagada (protocolMessage REVOKE) é ignorada
+  // 8) Mensagem apagada (protocolMessage REVOKE): aplicada na
+  // original (selo + reconciliação) — comportamento corrigido em
+  // 23/12/2026; antes o evento era só "ignorado" e a original
+  // seguia contando.
   const revogada = await (
     await fetch(`${base}/webhook`, {
       method: "POST",
@@ -183,8 +186,15 @@ async function main() {
     })
   ).json();
   teste(
-    "mensagem apagada (REVOKE) é ignorada",
-    revogada.resultados?.[0]?.ignorada === "apagada",
+    // CORREÇÃO 23/12/2026: o REVOKE deixou de ser "ignorado" — ele
+    // é APLICADO na mensagem original (selo de apagada + marcação
+    // desfeita/sinalizada; cobertura completa na suíte
+    // rodada-apagada-lotes-preload-23dez). Aqui, sem banco, vale o
+    // caminho da memória: alvo localizado e selo aplicado.
+    "mensagem apagada (REVOKE) é aplicada na original (selo), sem gerar marcação",
+    revogada.resultados?.[0]?.revogada?.alvo === "MSG-TESTE-1" &&
+      revogada.resultados?.[0]?.revogada?.aplicada === true &&
+      !revogada.resultados?.[0]?.marcacao,
     JSON.stringify(revogada.resultados)
   );
 

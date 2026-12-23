@@ -484,6 +484,8 @@ export function extrairQuadraLote(
  * vários lotes de uma vez). Formatos:
  * - os clássicos de extrairQuadraLote ("Q15 L06", "QUADRA 15 LOTE 06"...);
  * - "Lote 4/5 Quadra 34" → quadra 34, lotes 4 e 5 (vários lotes, 1 quadra);
+ * - "Lote 09, 10 Quadra 03" → quadra 03, lotes 9 e 10 (lista por vírgula,
+ *   com "e" opcional antes do último: "Lotes 09, 10 e 11 Quadra 03");
  * - formato QUADRA-LOTE solto: "34-4", "34-5" (todos os pares do texto).
  * O formato QUADRA-LOTE solto só é tentado quando nenhum padrão explícito
  * QUADRA/LOTE aparece — é a convenção dos grupos ("Lote 4/5 Quadra 34"
@@ -502,6 +504,23 @@ export function extrairLotes(
     return multi[1]
       .split("/")
       .map((l) => ({ quadra: multi[2], lote: l.trim() }));
+  }
+
+  // Vários lotes de uma quadra separados por VÍRGULA (e "e" antes do
+  // último): "LOTE 09, 10 QUADRA 03" / "LOTES 09, 10 E 11 QUADRA 03" /
+  // "LOTE 09 E 10 QUADRA 03" (23/12/2026 — as marcações reais do
+  // Realiza Monte Alegre das 08:59 e 09:00 caíram como sem_marcacao
+  // porque só a barra "/" era aceita como separador de lista; o
+  // padrão exige 2+ números, então o lote único segue intocado).
+  const multiVirgula = t.match(
+    /LOTES?\s+(\d{1,3}(?:\s*,\s*\d{1,3})+(?:\s*,?\s+E\s+\d{1,3})?|\d{1,3}\s+E\s+\d{1,3})\s+(?:DA\s+)?QUADRA\s+(\d{1,3})/
+  );
+  if (multiVirgula) {
+    return multiVirgula[1]
+      .split(/\s*,\s*|\s+E\s+/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => ({ quadra: multiVirgula[2], lote: l }));
   }
 
   const unico = extrairQuadraLote(texto);
