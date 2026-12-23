@@ -1223,7 +1223,23 @@ app.get("/api/config", isAuthenticated, async (_req: any, res) => {
 app.post("/api/config", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    await db.insert(appConfig).values({ userId: SHARED_USER, data: req.body }).onConflictDoUpdate({ target: appConfig.userId, set: { data: req.body } });
+    // MERGE, nunca substituição (correção 23/12/2026): a linha 'shared'
+    // do app_config guarda também chaves que são SÓ do servidor
+    // (monitoramentoGruposSelecionados, monitoramentoWhatsappAceites,
+    // HistAuto, Responder, GruposCache, snapshots do painel...). O
+    // objeto que o app cliente envia não conhece essas chaves — gravar
+    // o objeto inteiro por cima APAGAVA todas elas a cada salvamento
+    // de config (era por isso que a seleção de grupos do Monitoramento
+    // "salvava e depois sumia"). Agora: lê o atual, mescla com o que o
+    // cliente mandou (chave do cliente vence na chave dele) e grava o
+    // mesclado, preservando o que o cliente não conhece.
+    const [row] = await db.select().from(appConfig).where(eq(appConfig.userId, SHARED_USER));
+    const atual: Record<string, any> =
+      row?.data && typeof row.data === "object" ? (row.data as Record<string, any>) : {};
+    const parcial: Record<string, any> =
+      req.body && typeof req.body === "object" ? req.body : {};
+    const mesclado = { ...atual, ...parcial };
+    await db.insert(appConfig).values({ userId: SHARED_USER, data: mesclado }).onConflictDoUpdate({ target: appConfig.userId, set: { data: mesclado } });
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to save config" });

@@ -1325,14 +1325,49 @@ app.delete("/api/vendas/:id", isAuthenticated, async (req: any, res) => {
 });
 
 // --- App Config ---
+// CORREÇÃO 23/12/2026 (seleção de grupos do Monitoramento "salvava e
+// sumia"): a linha canônica do app_config é user_id = SHARED_DATA_USER
+// ('shared'). Leituras antigas usavam .limit(1) SEM filtro — com mais
+// de uma linha na tabela, a linha devolvida era arbitrária. E o POST
+// gravava o objeto do cliente INTEIRO por cima da linha, apagando as
+// chaves que são só do servidor (monitoramentoGruposSelecionados,
+// monitoramentoWhatsappAceites, HistAuto, Responder, GruposCache).
+// Daqui pra frente: leitura SEMPRE filtrada pela linha 'shared' e
+// escrita SEMPRE por merge (lê o atual → mescla → grava), preservando
+// as chaves que quem grava não conhece.
+async function lerConfigCompartilhadaSupabase(): Promise<Record<string, any> | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from("app_config")
+    .select("data")
+    .eq("user_id", SHARED_DATA_USER)
+    .maybeSingle();
+  if (error || !data?.data) return null;
+  return data.data as Record<string, any>;
+}
+
+async function gravarConfigCompartilhadaMerge(
+  parcial: Record<string, any>
+): Promise<Record<string, any>> {
+  const atual = (await lerConfigCompartilhadaSupabase()) ?? {};
+  const mesclado = { ...atual, ...parcial };
+  if (supabase) {
+    const { error } = await supabase
+      .from("app_config")
+      .upsert({ user_id: SHARED_DATA_USER, data: mesclado });
+    if (error) console.warn("[Config] merge upsert aviso:", error.message);
+  }
+  return mesclado;
+}
+
 app.get("/api/config", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     if (supabase) {
-      const { data, error } = await supabase.from("app_config").select("data").limit(1);
-      if (!error && data && data.length > 0 && data[0].data) {
-        inMemoryConfig = data[0].data;
-        return res.json(data[0].data);
+      const dados = await lerConfigCompartilhadaSupabase();
+      if (dados) {
+        inMemoryConfig = dados;
+        return res.json(dados);
       }
     }
   } catch (e: any) {
@@ -1340,7 +1375,7 @@ app.get("/api/config", isAuthenticated, async (req: any, res) => {
   }
   try {
     if (isDbAvailable) {
-      const [row] = await db.select().from(appConfig);
+      const [row] = await db.select().from(appConfig).where(eq(appConfig.userId, SHARED_DATA_USER));
       if (row?.data) return res.json(row.data);
     }
   } catch (e: any) {
@@ -1352,17 +1387,24 @@ app.get("/api/config", isAuthenticated, async (req: any, res) => {
 app.post("/api/config", isAuthenticated, async (req: any, res) => {
   try {
     const config = req.body;
-    inMemoryConfig = config;
+    inMemoryConfig = { ...inMemoryConfig, ...config };
     saveConfigFile();
 
     res.json({ ok: true });
 
-    syncSupabaseInBackground("app_config", "upsert", {
-      user_id: SHARED_DATA_USER,
-      data: config,
-    });
+    // Merge no Supabase (nunca substituição): preserva as chaves de
+    // servidor que o objeto do cliente não conhece.
+    void (async () => {
+      const mesclado = await gravarConfigCompartilhadaMerge(config);
+      inMemoryConfig = mesclado;
+      saveConfigFile();
+    })().catch((e: any) => console.warn("[Config] merge aviso:", e?.message));
     syncDbInBackground(async () => {
-      await db.insert(appConfig).values({ userId: SHARED_DATA_USER, data: config }).onConflictDoUpdate({ target: appConfig.userId, set: { data: config } });
+      const [rowDb] = await db.select().from(appConfig).where(eq(appConfig.userId, SHARED_DATA_USER));
+      const atualDb: Record<string, any> =
+        rowDb?.data && typeof rowDb.data === "object" ? (rowDb.data as Record<string, any>) : {};
+      const mescladoDb = { ...atualDb, ...config };
+      await db.insert(appConfig).values({ userId: SHARED_DATA_USER, data: mescladoDb }).onConflictDoUpdate({ target: appConfig.userId, set: { data: mescladoDb } });
     });
   } catch (e: any) {
     console.error("POST /api/config error:", e);
@@ -1376,15 +1418,12 @@ app.post("/api/config", isAuthenticated, async (req: any, res) => {
 app.post("/api/recibo/proximo-numero", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    // Recarrega a config mais recente antes de incrementar, pra não
-    // sobrescrever mudanças feitas em outra sessão.
+    // Recarrega a config mais recente (linha 'shared', leitura
+    // filtrada) antes de incrementar, pra não sobrescrever mudanças
+    // feitas em outra sessão.
     try {
-      if (supabase) {
-        const { data, error } = await supabase.from("app_config").select("data").limit(1);
-        if (!error && data && data.length > 0 && data[0].data) {
-          inMemoryConfig = data[0].data;
-        }
-      }
+      const dados = await lerConfigCompartilhadaSupabase();
+      if (dados) inMemoryConfig = dados;
     } catch (e: any) {
       console.warn("[Recibo] Supabase fetch error:", e?.message);
     }
@@ -1392,10 +1431,11 @@ app.post("/api/recibo/proximo-numero", isAuthenticated, async (req: any, res) =>
     const proximo = atual + 1;
     inMemoryConfig = { ...inMemoryConfig, reciboContador: proximo };
     saveConfigFile();
-    syncSupabaseInBackground("app_config", "upsert", {
-      user_id: SHARED_DATA_USER,
-      data: inMemoryConfig,
-    });
+    // Merge: grava SÓ o contador por cima do objeto atual da linha —
+    // nunca o objeto inteiro (preserva as chaves de servidor).
+    void gravarConfigCompartilhadaMerge({ reciboContador: proximo }).catch(
+      (e: any) => console.warn("[Recibo] merge aviso:", e?.message)
+    );
     syncDbInBackground(async () => {
       await db.insert(appConfig).values({ userId: SHARED_DATA_USER, data: inMemoryConfig }).onConflictDoUpdate({ target: appConfig.userId, set: { data: inMemoryConfig } });
     });
@@ -1686,9 +1726,9 @@ async function preloadSupabaseData() {
       console.log(`[Supabase] Carregadas ${inMemoryVendas.size} vendas no cache.`);
     }
 
-    const { data: cfg, error: errCfg } = await supabase.from("app_config").select("data").limit(1);
-    if (!errCfg && cfg && cfg.length > 0 && cfg[0].data) {
-      inMemoryConfig = cfg[0].data;
+    const cfgDados = await lerConfigCompartilhadaSupabase();
+    if (cfgDados) {
+      inMemoryConfig = cfgDados;
       saveConfigFile();
       console.log(`[Supabase] Configuração carregada com sucesso.`);
     }
