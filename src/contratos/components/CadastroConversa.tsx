@@ -20,11 +20,19 @@ import {
 } from '../utils/vendaPrefill';
 import { fetchAddressByCEP, fetchAddressByStreet } from '../utils/validators';
 import {
+  extrairPlanosCompletosDoRegistro,
+  planoPorEntradaEParcelas,
   planoPorNumeroParcelas,
   planoPorValorParcela,
   resolverPlanosEmpreendimento,
   temPlanosMultiplosComTotaisDistintos,
+  type PlanoCondicao,
 } from '../utils/planosEmpreendimento';
+import {
+  detectarCorrecaoGenero,
+  rotuloGenero,
+  sugerirGeneroPorNome,
+} from '../utils/generoNome';
 
 // ============================================================
 // CADASTRO POR CONVERSA (22/12/2026) — substitui o modal do
@@ -206,7 +214,7 @@ function campoPreenchido(
 // conclui sem ele (o campo fica vazio no formulário). Com 1
 // telefone válido o contato já conta como coletado: o "(3)"
 // da ficha é teto, nunca exigência de 2º/3º número.
-const calcularFaltantes = (
+export const calcularFaltantes = (
   d: Record<string, any>,
   statusEmp: StatusEmpreendimento,
   semContato = false
@@ -219,7 +227,7 @@ const calcularFaltantes = (
 // sobrescreve, número só entra se for > 0 (uma linha ilegível
 // não apaga o que já estava certo), entrada aceita 0 (linha
 // presente na ficha é informação, mesmo zerada).
-function mesclarDados(
+export function mesclarDados(
   base: Record<string, any>,
   novo: Record<string, any>
 ): Record<string, any> {
@@ -241,7 +249,7 @@ function mesclarDados(
 // Chat), adaptadas: em vez de responder ao "campo atual", o
 // fragmento é lido pelo que AINDA FALTA (ex.: "180" sozinho =
 // o plano, quando só falta ele).
-function interpretarMensagemLivre(
+export function interpretarMensagemLivre(
   texto: string,
   faltantesChaves: string[]
 ): Record<string, any> {
@@ -269,6 +277,12 @@ function interpretarMensagemLivre(
     [/\brg\s*(?:é|eh|:)?\s*([\d.\-]{5,15})/i, 'RG'],
     [/\bcep\s*(?:é|eh|:)?\s*(\d{5}-?\d{3})/i, 'CEP'],
     [/\bentrada\s*(?:é|eh|:|de)?\s*(?:R\$\s*)?([\d.,]+)/i, 'ENTRADA'],
+    // Entrada INVERTIDA da frase ditada: "500 reais de entrada"
+    // (o valor vem ANTES da palavra) — FRENTE 5, 22/12/2026.
+    [/(?:R\$\s*)?([\d.,]+)\s*(?:reais\s+)?de\s+entrada\b/i, 'ENTRADA'],
+    // Telefone nomeado na frase: "telefone 939-921-2108" (o
+    // formato 3-3-4 incluso) — FRENTE 5, 22/12/2026.
+    [/\b(?:telefone|contato|celular|fone)\s*(?:é|eh|:)?\s*(\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|\d{3}[-\s]\d{3}[-\s]\d{4}|9?\d{4}[-\s]?\d{4})/i, 'CONTATO'],
     [/\bvencimento\s*(?:é|eh|:)?\s*(?:dia\s*)?(\d{1,2})\b/i, 'DATA DE VENCIMENTO'],
     [/\b(?:nascimento|anivers[aá]rio)\s*(?:é|eh|:)?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})/i, 'DATA DE ANIVERSARIO'],
     [/\bbairro\b\s*(?:é|eh|:)?\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú0-9 ]{1,40})/i, 'BAIRRO'],
@@ -279,6 +293,47 @@ function interpretarMensagemLivre(
     const m = t.match(re);
     if (m) sintetico.push(`${chave}: ${m[1].trim()}`);
   }
+
+  // FRENTE 5 (22/12/2026) — a frase CORRIDA ditada (não é ficha
+  // rotulada): estado civil solto, endereço com número e plano
+  // por extenso também são extraídos da mesma frase.
+  const mCivil = t.match(
+    /\b(solteir[oa]|casad[oa]|divorciad[oa]|viuv[oa]|viúv[oa]|união estável|uniao estavel)\b/i
+  );
+  if (mCivil) sintetico.push(`ESTADO CIVIL: ${mCivil[1]}`);
+  // "Avenida Maracanã, número 287" → endereço + nº (bairro/CEP
+  // seguem de fora — não são chutados). Um 3º segmento depois
+  // do número só vira bairro se não for palavra de outro campo
+  // ("..., 287, telefone ..." não é bairro).
+  const mEndNum =
+    t.match(
+      /\b(avenida|av\.?|rua|travessa|alameda|rodovia|estrada|beco|praça|praca)\s+([^,;]+?)\s*,\s*(?:número|numero|nº|n\.?|num\.?)?\s*(\d+|s\/n)(?:\s*,\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú ]{1,40}?))?(?=\s*(?:,|;|\.|$))/i
+    ) ||
+    // Sem vírgula, mas com a palavra "número": "Avenida
+    // Maracanã número 287".
+    t.match(
+      /\b(avenida|av\.?|rua|travessa|alameda|rodovia|estrada|beco|praça|praca)\s+([^,;]+?)\s+(?:número|numero|nº|num)\s*(\d+|s\/n)\b/i
+    );
+  if (mEndNum) {
+    sintetico.push(`ENDERECO: ${mEndNum[1]} ${mEndNum[2].trim()}`);
+    sintetico.push(`NUMERO: ${mEndNum[3]}`);
+    const seg = (mEndNum[4] || '').trim();
+    if (
+      seg &&
+      !/^(quadra|lote|empreendimento|telefone|contato|celular|fone|entrada|vencimento|parcelas?|cep|cpf|rg|nome)\b/i.test(seg)
+    ) {
+      sintetico.push(`BAIRRO: ${seg}`);
+    }
+  }
+  // "100 parcelas de 300" (e "100 parcelas" sozinho).
+  const mPlano = t.match(/(\d+)\s*parcelas?\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)/i);
+  if (mPlano) {
+    sintetico.push(`PARCELAS: ${mPlano[1]} de ${mPlano[2]}`);
+  } else {
+    const mPlanoSo = t.match(/(\d+)\s*parcelas?\b/i);
+    if (mPlanoSo) sintetico.push(`PARCELAS: ${mPlanoSo[1]}`);
+  }
+
   if (sintetico.length) {
     Object.assign(out, parseFicha(sintetico.join('\n')));
   }
@@ -418,7 +473,64 @@ export function derivarDoPlano(
 ): { dados: Record<string, any>; nota: string | null } {
   if (!dev || d?.avista) return { dados: d, nota: null };
   const planos = resolverPlanosEmpreendimento(dev as any);
-  if (!temPlanosMultiplosComTotaisDistintos(planos)) return { dados: d, nota: null };
+  if (temPlanosMultiplosComTotaisDistintos(planos)) {
+    const r = derivarPlanosMultiplos(d, planos);
+    if (r.nota || (r.dados as any).__planoCadastrado) return r;
+    // Total já informado por ele manda — nada mais a derivar.
+    if (Number(r.dados.valorTotal) > 0) return r;
+    // Sem derivação pelos planos múltiplos: o estágio B ainda
+    // pode casar pela entrada (cai pro código abaixo).
+  }
+  // ── ESTÁGIO B: casamento por ENTRADA + PARCELAS (+ parcela)
+  // (FRENTE 5, 22/12/2026). Empreendimento cuja tabela é de
+  // plano único por entrada (ex.: Paes de Carvalho — entrada
+  // R$ 500 + 100 × R$ 300 = R$ 30.500, tudo na regra de preço
+  // do cadastro) NÃO dispara a regra dos planos múltiplos, mas
+  // o total mora no cadastro: dados entrada + nº de parcelas
+  // (+ valor da parcela) que casam com UM plano gravado, o
+  // total vem dele e NÃO é pedido — e a nota MOSTRA o total
+  // assumido pra conferência. Sem casamento, ou casamento
+  // ambíguo com totais diferentes, nada é chutado: o total
+  // continua sendo perguntado. Total digitado manda sempre.
+  const totalAtual = Number(d.valorTotal) || 0;
+  if (totalAtual <= 0) {
+    const entrada = Number(d.entrada) || 0;
+    const n = Number(d.numeroParcelas) || 0;
+    if (entrada > 0 && n > 0) {
+      const casamento = planoPorEntradaEParcelas(
+        extrairPlanosCompletosDoRegistro(dev as any),
+        entrada,
+        n,
+        Number(d.valorParcela) || 0
+      );
+      if (casamento.plano) {
+        const plano = casamento.plano;
+        return {
+          dados: {
+            ...d,
+            valorTotal: plano.total,
+            valorParcela: plano.valorParcela || d.valorParcela,
+            __planoCadastrado: true,
+            __parcelaDoPlano: true,
+          },
+          nota: `Pelo plano cadastrado desse empreendimento (entrada de **${fmtValor(plano.entrada)}** e **${plano.parcelas} parcelas de ${fmtValor(plano.valorParcela)}**), o valor total é **${fmtValor(plano.total)}** — não precisa me passar o total. ✔`,
+        };
+      }
+      if (casamento.ambiguo) {
+        return {
+          dados: d,
+          nota: `A entrada de **${fmtValor(entrada)}** com **${n} parcelas** aparece em mais de uma faixa desse empreendimento, com totais diferentes — me confirma o valor da parcela (ou o valor total) pra eu fechar no plano certo.`,
+        };
+      }
+    }
+  }
+  return { dados: d, nota: null };
+}
+
+function derivarPlanosMultiplos(
+  d: Record<string, any>,
+  planos: PlanoCondicao[]
+): { dados: Record<string, any>; nota: string | null } {
   const n = Number(d.numeroParcelas) || 0;
   if (n <= 0) {
     // SEGUNDA VIA (refino do Rafael, 22/12/2026 13:43): sem o nº
@@ -635,6 +747,10 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   // o sistema pergunta em vez de chutar; a resposta dele com
   // o nome do campo resolve usando este valor guardado).
   const valorPendenteRef = useRef<{ valor: number; valorTexto: string; campos: string[] } | null>(null);
+  // Gênero (FRENTE 6, só modo contrato): já avisou a sugestão
+  // nesta conversa? / ele corrigiu manualmente?
+  const generoAnunciadoRef = useRef(false);
+  const generoManualRef = useRef(false);
   // Botão COLAR (pedido do Rafael, 22/12 13:38): no iPhone o
   // toque longo no campo web falha pra colar — o botão lê a
   // área de transferência com um toque. Se o navegador negar
@@ -672,6 +788,8 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     setContatoDispensado(false);
     setEscolhaFoto(false);
     valorPendenteRef.current = null;
+    generoAnunciadoRef.current = false;
+    generoManualRef.current = false;
   };
 
   // Aplica uma resposta do sistema respeitando a demora
@@ -785,7 +903,8 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   const processarNovosDados = (
     novoParsed: Record<string, any>,
     dadosAnteriores: Record<string, any>,
-    escolhaDevId: string | null
+    escolhaDevId: string | null,
+    textoBruto?: string
   ) => {
     // Valor solto ambíguo (ajuste 22/12): NÃO atribui nada —
     // guarda o valor e pergunta a qual campo ele pertence,
@@ -846,7 +965,32 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     // guardado já é o derivado, então progresso, "o que falta"
     // e conclusão enxergam o total como resolvido.
     const derivPlano = derivarDoPlano(merged, match);
-    const dadosFinais = derivPlano.dados;
+    let dadosFinais = derivPlano.dados;
+    // ── GÊNERO (FRENTE 6 — SOMENTE modo contrato; na venda
+    // não existe campo de gênero e este bloco não roda) ──
+    // Sugere pelo nome quando o nome chega; a correção dele
+    // ("é masculino") ajusta na hora e MANDA sobre a sugestão.
+    let notaGenero: string | null = null;
+    if (modo === 'contrato') {
+      const correcao = textoBruto ? detectarCorrecaoGenero(textoBruto) : null;
+      if (correcao) {
+        if (dadosFinais.genero !== correcao) {
+          dadosFinais = { ...dadosFinais, genero: correcao };
+          notaGenero = `Corrigido: gênero **${rotuloGenero(correcao)}** ✔`;
+        }
+        generoManualRef.current = true;
+        generoAnunciadoRef.current = true;
+      } else if (!dadosFinais.genero && dadosFinais.nome) {
+        const sugestaoGenero = sugerirGeneroPorNome(String(dadosFinais.nome));
+        if (sugestaoGenero) {
+          dadosFinais = { ...dadosFinais, genero: sugestaoGenero };
+          if (!generoAnunciadoRef.current) {
+            generoAnunciadoRef.current = true;
+            notaGenero = `Gênero: **${rotuloGenero(sugestaoGenero)}** (pelo nome) — se estiver errado, é só me dizer "${sugestaoGenero === 'F' ? 'é masculino' : 'é feminino'}" que eu corrijo.`;
+          }
+        }
+      }
+    }
     setDados(dadosFinais);
     empEnriquecerCep(dadosFinais);
     const faltam = calcularFaltantes(dadosFinais, status, contatoDispensado);
@@ -890,14 +1034,22 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       delete parsedFinal.__planoCadastrado;
       delete parsedFinal.__parcelaDoPlano;
       if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
+      // Gênero no cartão de conclusão (só contrato): mostra o
+      // que foi assumido e de onde veio — ele confere e pode
+      // corrigir antes de preencher o formulário.
+      const obsGenero =
+        modo === 'contrato' && dadosFinais.genero
+          ? `Gênero: ${rotuloGenero(dadosFinais.genero)} (${generoManualRef.current ? 'definido por você' : 'sugerido pelo nome'}).`
+          : '';
+      const obsBase = cepViaEndereco
+        ? `${plano.obs}${plano.obs ? ' ' : ''}CEP localizado pela rua: ${cepViaEndereco} ✔`
+        : plano.obs;
       novas.push({
         id: novoId(),
         autor: 'sistema',
         tipo: 'conclusao',
         hora: horaAgora(),
-        obs: cepViaEndereco
-          ? `${plano.obs}${plano.obs ? ' ' : ''}CEP localizado pela rua: ${cepViaEndereco} ✔`
-          : plano.obs,
+        obs: [obsBase, notaGenero, obsGenero].filter(Boolean).join(' '),
         bloco: montarBlocoCadastro(dadosFinais, nomeFinal, vendedorNome),
         parsedFinal,
       });
@@ -915,6 +1067,9 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       }
       if (derivPlano.nota) {
         partes.push(derivPlano.nota);
+      }
+      if (notaGenero) {
+        partes.push(notaGenero);
       }
       const notaSemPlano = notaPlanoSemCorrespondencia(dadosFinais, match);
       if (notaSemPlano) {
@@ -1022,7 +1177,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     const faltamChaves = calcularFaltantes(dados, statusEmp, contatoDispensado).map((f) => f.chave);
     const parsed = interpretarMensagemLivre(texto, faltamChaves);
     if ((parsed as any).__ambiguo) {
-      responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId));
+      responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId, texto));
       return;
     }
     // CEP pelo endereço: a pesquisa entra antes da resposta
@@ -1030,11 +1185,11 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     if (precisaCepPeloEndereco(mesclarDados(dados, parsed))) {
       setDigitando(true);
       comCepPesquisado(parsed, dados).then((final) =>
-        responderSistema(() => processarNovosDados(final, dados, devEscolhidoId))
+        responderSistema(() => processarNovosDados(final, dados, devEscolhidoId, texto))
       );
       return;
     }
-    responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId));
+    responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId, texto));
   };
 
   const escolherDev = (dev: Empreendimento) => {

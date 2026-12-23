@@ -166,8 +166,32 @@ export function listarCamposObrigatoriosFaltantes(contract: ContractData): strin
   return faltantes;
 }
 
+// ============================================================
+// GÊNERO NA GERAÇÃO (FRENTE 6, 22/12/2026): se o gênero de
+// vendedor/comprador chegou VAZIO à geração, o sistema sugere
+// pelo primeiro nome ANTES da trava — nome conhecido resolve
+// os pronomes sem ele precisar voltar ao formulário. Nome
+// ambíguo/desconhecido NÃO é chutado: fica vazio e a trava
+// abaixo nomeia o campo, como sempre (regra atual mantida).
+// Gênero já escolhido (M/F/O) nunca é tocado — a escolha dele
+// manda. A mutação é no próprio objeto do contrato, que é o
+// mesmo que os motores renderizam em seguida.
+// ============================================================
+import { sugerirGeneroPorNome } from './generoNome';
+
+export function sugerirGenerosFaltantes(contract: ContractData): void {
+  for (const parte of [contract?.vendedor, contract?.comprador]) {
+    if (!parte) continue;
+    const g = String((parte as any).genero || '').trim();
+    if (g === 'M' || g === 'F' || g === 'O') continue;
+    const sugestao = sugerirGeneroPorNome(String((parte as any).nome || ''));
+    if (sugestao) (parte as any).genero = sugestao;
+  }
+}
+
 /** Trava de geração: lança CamposObrigatoriosFaltantesError nomeando tudo que falta. */
 export function garantirCamposObrigatorios(contract: ContractData): void {
+  sugerirGenerosFaltantes(contract);
   const faltantes = listarCamposObrigatoriosFaltantes(contract);
   if (faltantes.length > 0) {
     throw new CamposObrigatoriosFaltantesError(faltantes);

@@ -13,6 +13,8 @@
 // junto pelo mesmo motivo.
 // ============================================================
 
+import { separarRgOrgao } from './masks';
+
 export function parseFicha(text: string): Record<string, any> {
   const result: Record<string, any> = {};
   const lines = text.split(/\r?\n/);
@@ -29,13 +31,14 @@ export function parseFicha(text: string): Record<string, any> {
   // o 1º válido vira o contato principal e o 2º, o secundário
   // (sem sobrescrever o que um rótulo explícito já deu).
   const RE_FONE_COM_DDD = /^\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}$/;
+  const RE_FONE_334 = /^\d{3}[-\s]\d{3}[-\s]\d{4}$/;
   const RE_FONE_SEM_DDD = /^9\d{4}[-\s]?\d{4}$/;
   // Fixo/celular antigo SEM DDD e SEM o 9: 8 dígitos COM separador
   // (ex.: "3522-1234", "9243 6963"). O separador é exigido pra não
   // confundir com RG/CEP soltos de 8 dígitos sem formatação.
   const RE_FONE_8_DIGITOS = /^\d{4}[-\s]\d{4}$/;
   const ehTelefoneSolto = (p: string) =>
-    RE_FONE_COM_DDD.test(p) || RE_FONE_SEM_DDD.test(p) || RE_FONE_8_DIGITOS.test(p);
+    RE_FONE_COM_DDD.test(p) || RE_FONE_334.test(p) || RE_FONE_SEM_DDD.test(p) || RE_FONE_8_DIGITOS.test(p);
   const registrarTelefonesDaLinha = (linha: string) => {
     const partes = linha.split(/[/,]/).map((p) => p.trim()).filter(Boolean);
     if (!partes.length) return;
@@ -54,8 +57,12 @@ export function parseFicha(text: string): Record<string, any> {
   // só com a frase inteira — os dois números se perdiam pro
   // formulário. Quem chama usa esta extração e só cai pro texto
   // cru quando NENHUM padrão casa (formato exótico digitado à mão).
+  // FRENTE 5 (22/12/2026): o formato ditado "939-921-2108"
+  // (3-3-4, com traço ou espaço) não casava com nenhum padrão —
+  // o telefone se perdia na frase corrida. A alternativa nova
+  // vem PRIMEIRO (casamento mais longo vence na alternância).
   const RE_FONES_NO_TEXTO =
-    /\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|9\d{4}[-\s]?\d{4}|\d{4}[-\s]\d{4}/g;
+    /\d{3}[-\s]\d{3}[-\s]\d{4}|\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|9\d{4}[-\s]?\d{4}|\d{4}[-\s]\d{4}/g;
   const extrairTelefones = (texto: string): string[] =>
     (String(texto || "").match(RE_FONES_NO_TEXTO) || []).map((p) => p.trim());
 
@@ -83,14 +90,26 @@ export function parseFicha(text: string): Record<string, any> {
     if (!val) continue;
 
     if (key === "NOME") { result.nome = val; }
-    else if (key === "RG") { result.rg = val; }
+    // RG SEM LETRAS (FRENTE 7, 22/12/2026): o campo guarda só
+    // o NÚMERO; o sufixo de emissor ("— MTE/PA", "SSP/PA",
+    // "MTE-PA") vai pra orgaoEmissor.
+    else if (key === "RG") {
+      const sepRg = separarRgOrgao(val);
+      result.rg = sepRg.rg || val.replace(/[^\d.\-]/g, "");
+      if (sepRg.orgao && !result.orgaoEmissor) result.orgaoEmissor = sepRg.orgao;
+    }
+    else if (["ORGAO EMISSOR", "ORGAO", "EMISSOR", "ORGAO EXPEDIDOR"].includes(key)) { result.orgaoEmissor = val; }
     else if (key === "CPF") { result.cpf = val; }
     else if (key === "ESTADO CIVIL") { result.estadoCivil = val; }
     else if (["DATA DE ANIVERSARIO", "NASCIMENTO", "DATA NASC", "DATA NASCIMENTO", "ANIVERSARIO", "DATA DE NASCIMENTO"].includes(key)) {
       result.nascimento = toISODate(val);
     }
     else if (["ENDERECO", "RUA"].includes(key)) { result.endereco = val; }
-    else if (["No", "NUMERO", "NUM", "Nº"].includes(key.replace(/[ºo]/i, "o"))) { result.numero = val; }
+    // Correção 22/12/2026 (FRENTE 5): a condição antiga trocava
+    // o "O" de "NUMERO" por "o" ANTES de comparar, então a
+    // chave "NUMERO" nunca casava (só "Nº" funcionava) e o nº
+    // da casa se perdia. Compara a chave crua primeiro.
+    else if (["NUMERO", "NUM"].includes(key) || ["No", "Nº"].includes(key.replace(/[ºo]/i, "o"))) { result.numero = val; }
     else if (key === "BAIRRO") { result.bairro = val; }
     else if (key === "CEP") { result.cep = val; }
     else if (["CONTATO", "TELEFONE", "FONE", "TEL", "CONTATO PRINCIPAL"].includes(key)) {
@@ -161,7 +180,12 @@ export function normalizarDadosChat(d: Record<string, any>): Record<string, any>
   const out: Record<string, any> = {};
   const put = (k: string, v: any) => { if (v !== undefined && v !== null && v !== "") out[k] = v; };
   put("nome", d.nome || d.nomeComprador);
-  put("rg", d.rg);
+  // RG SEM LETRAS (FRENTE 7, 22/12/2026): a saída do Gemini/
+  // foto pode trazer "0635847 — MTE/PA" — o rg sai só com o
+  // número e o emissor vai pro campo próprio.
+  const sepRgChat = d.rg ? separarRgOrgao(String(d.rg)) : null;
+  put("rg", sepRgChat ? sepRgChat.rg : d.rg);
+  put("orgaoEmissor", d.orgaoEmissor || d.rgOrgao || (sepRgChat ? sepRgChat.orgao : undefined));
   put("cpf", d.cpf);
   put("estadoCivil", d.estadoCivil);
   put("profissao", d.profissao);
@@ -395,13 +419,34 @@ export function sugerirEmpreendimentoPorNome<T extends { nome?: any }>(
     return { match: null, via: "ambiguo", candidatos: empatados.map((x) => x.d), score: 0.9 };
   }
 
-  // 3) todos os tokens relevantes de um lado estão no outro
+  // 3) tokens com COBERTURA do alvo: todo token relevante do
+  // que foi DITO precisa ter par no candidato (exato ou fuzzy
+  // ≥ 0,6 por token). Correção 22/12/2026 (caso real do
+  // Rafael): "Paz de Carvalho" casava com "Da Paz" porque os
+  // tokens DELE (só "paz") estavam contidos no alvo — mas o
+  // alvo traz "carvalho", que o "Da Paz" não cobre; quem
+  // compartilha as palavras distintivas do que foi dito é o
+  // "Paes de Carvalho" (paz≈paes pela fonética + carvalho
+  // exato). Candidato curto contido no alvo NÃO resolve mais
+  // sozinho neste nível: a via reversa (candidato inteiro
+  // dentro do alvo) só vale com 2+ tokens relevantes E sem
+  // número de etapa em jogo — etapa continua nunca aproximada.
   const tAlvo = tokensRelevantesEmp(alvo);
   if (tAlvo.length) {
+    const cobre = (de: string[], em: string[]) =>
+      de.every((t) =>
+        em.some((c) => similaridadeTokenEmpreendimento(t, c) >= 0.6)
+      );
+    const digitosAlvo = tAlvo.filter((t) => /^\d+$/.test(t)).join(",");
     const porTokens = comNorm.filter((x) => {
       const tDev = tokensRelevantesEmp(x.n);
       if (!tDev.length) return false;
-      return tAlvo.every((t) => tDev.includes(t)) || tDev.every((t) => tAlvo.includes(t));
+      if (cobre(tAlvo, tDev)) return true;
+      if (tDev.length < 2) return false;
+      if (digitosAlvo && tDev.filter((t) => /^\d+$/.test(t)).join(",") !== digitosAlvo) {
+        return false;
+      }
+      return cobre(tDev, tAlvo);
     });
     if (porTokens.length === 1) {
       return { match: porTokens[0].d, via: "tokens", candidatos: [porTokens[0].d], score: 0.9 };

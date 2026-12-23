@@ -130,7 +130,7 @@ import { authFetch } from "./lib/authFetch";
 import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
 import { buildNomeArquivoContratoPadrao } from "./contratos/utils/pdfFileName";
 import { LOGO_RT_DATA_URL } from "./lib/logoRt";
-import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF } from "./lib/masks";
+import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF, separarRgOrgao } from "./lib/masks";
 import { geminiService } from "./geminiService";
 import BussolaInterativa from "./components/BussolaInterativa";
 import ClimaCard from "./components/ClimaCard";
@@ -169,6 +169,7 @@ import {
 } from "./contratos/utils/vendaPrefill";
 import { fetchSavedParties } from "./contratos/utils/savedPartiesRepository";
 import { CadastroConversa } from "./contratos/components/CadastroConversa";
+import { sugerirGeneroPorNome } from "./contratos/utils/generoNome";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
 // Vite empacota o worker como asset local (sem depender de CDN externo como cdnjs.cloudflare.com,
@@ -1814,9 +1815,13 @@ function validarCPF(cpf: string): boolean {
 }
 
 function validarRG(rg: string): boolean {
-  const clean = rg.replace(/\s+/g, "").trim();
+  // FRENTE 7 (22/12/2026): valida a PARTE NUMÉRICA do RG —
+  // órgão emissor colado ("0635847 — MTE/PA") não reprova um
+  // RG bom, e letra nenhuma conta como RG válido.
+  const clean = separarRgOrgao(rg || "").rg.replace(/\s+/g, "").trim();
   if (clean.length < 5 || clean.length > 14) return false;
-  return /^[a-zA-Z0-9.\-/]+$/.test(clean);
+  if (!/^[\d.\-]+$/.test(clean)) return false;
+  return clean.replace(/\D/g, "").length >= 5;
 }
 
 function cpfStatus(v: string | undefined | null): "empty" | "valid" | "invalid" {
@@ -20151,6 +20156,20 @@ const VendasSection = ({
       ["Solteira", "Casada", "Divorciada", "Viúva"].includes(estadoCivil) ? "F" :
       ["Solteiro", "Casado", "Divorciado", "Viúvo"].includes(estadoCivil) ? "M" : undefined;
 
+    // Gênero final (FRENTE 6, 22/12/2026 — SÓ contrato): a
+    // ordem é (1) gênero explícito vindo da conversa em modo
+    // contrato (sugerido lá e corrigível por ele), (2) o
+    // detectado pelo estado civil flexionado, (3) a sugestão
+    // pelo nome — esta última SOMENTE em modo contrato. No
+    // modo venda nada muda: sem campo de gênero, sem sugestão.
+    const generoExplicito: "F" | "M" | undefined =
+      data.genero === "F" || data.genero === "M" ? data.genero : undefined;
+    const generoSugeridoNome: "F" | "M" | undefined =
+      !generoExplicito && !generoDetectado && modoContratoAtivo && data.nome
+        ? sugerirGeneroPorNome(String(data.nome)) || undefined
+        : undefined;
+    const generoFinal = generoExplicito || generoDetectado || generoSugeridoNome;
+
     // Build dataVencimento date from diaVencimento day number
     let dataVencimento: string | undefined;
     const diaVenc = data.diaVencimento ? String(data.diaVencimento).replace(/\D/g, "") : "";
@@ -20169,10 +20188,11 @@ const VendasSection = ({
       ...prev,
       ...(data.nome ? { nome: textoMaiusculo(data.nome) } : {}),
       ...(data.nacionalidade ? { nacionalidade: data.nacionalidade } : {}),
-      ...(data.rg ? { rg: data.rg } : {}),
+      ...(data.rg ? { rg: maskRG(String(data.rg)) } : {}),
+      ...(data.orgaoEmissor ? { orgaoEmissor: String(data.orgaoEmissor) } : {}),
       ...(data.cpf ? { cpf: maskCPF(String(data.cpf)) } : {}),
       ...(estadoCivil ? { estadoCivil } : {}),
-      ...(generoDetectado ? { genero: generoDetectado } : {}),
+      ...(generoFinal ? { genero: generoFinal } : {}),
       ...(data.profissao ? { profissao: data.profissao } : {}),
       ...(data.nascimento ? { nascimento: data.nascimento } : {}),
       ...(data.telefone1 ? { telefone1: maskPhone(String(data.telefone1)) } : {}),
@@ -20392,7 +20412,8 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       ...prev,
       nome: data.nome || data.nomeComprador || prev.nome,
       nacionalidade: data.nacionalidade || prev.nacionalidade,
-      rg: data.rg || prev.rg,
+      rg: data.rg ? maskRG(String(data.rg)) : prev.rg,
+      orgaoEmissor: data.orgaoEmissor || (prev as any).orgaoEmissor,
       cpf: data.cpf ? maskCPF(data.cpf) : prev.cpf,
       estadoCivil: data.estadoCivil || prev.estadoCivil,
       profissao: data.profissao || prev.profissao,
@@ -20697,10 +20718,24 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       return;
     }
 
+    // FRENTE 7 (22/12/2026): o que SALVA é o RG limpo (só o
+    // número) — a normalização roda antes de montar o cliente
+    // em TODOS os caminhos abaixo (edição, lote único e
+    // multi-lote), com o emissor separado no campo próprio.
+    const rgCompradorLimpo = maskRG(String(clientData.rg || ""));
+    const orgaoComprador =
+      (clientData as any).orgaoEmissor || separarRgOrgao(String(clientData.rg || "")).orgao || "";
+    const comprador2Limpo =
+      hasSecondBuyer && secondBuyerData
+        ? { ...secondBuyerData, rg: maskRG(String(secondBuyerData.rg || "")) }
+        : secondBuyerData;
+
     if (editingEntry && onUpdateVendaFull) {
       const updatedCliente: Cliente = normalizarNomeObrigatorio({
         ...(editingEntry.cliente || ({ id: Date.now().toString(), dataCadastro: new Date().toISOString() } as Cliente)),
         ...(clientData as Cliente),
+        rg: rgCompradorLimpo,
+        ...(orgaoComprador ? { orgaoEmissor: orgaoComprador } : {}),
         estado: (clientData.estado || "").toUpperCase(),
       } as Cliente);
       const updatedVenda: Venda = {
@@ -20710,7 +20745,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         clienteNome: updatedCliente.nome,
         empreendimentoNome: dev?.nome || editingEntry.venda.empreendimentoNome,
         valorParcela: saleData.valorParcela || 0,
-        comprador2: hasSecondBuyer ? secondBuyerData : undefined,
+        comprador2: hasSecondBuyer ? comprador2Limpo : undefined,
       };
       onUpdateVendaFull(updatedVenda, updatedCliente);
       setLastSavedVenda(updatedVenda);
@@ -20733,6 +20768,8 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       const { quadra, lote } = pares[0];
       const cliente: Cliente = normalizarNomeObrigatorio({
         ...(clientData as Cliente),
+        rg: rgCompradorLimpo,
+        ...(orgaoComprador ? { orgaoEmissor: orgaoComprador } : {}),
         estado: (clientData.estado || "").toUpperCase(),
         id: Date.now().toString(),
         dataCadastro: new Date().toISOString(),
@@ -20749,7 +20786,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         status: "pendente",
         quadra,
         numeroLote: lote,
-        comprador2: hasSecondBuyer ? secondBuyerData : undefined,
+        comprador2: hasSecondBuyer ? comprador2Limpo : undefined,
       };
       const lotSituation = getLotStatusForSale(dev, quadra, lote, sales, editingEntry?.venda?.id);
       if (lotSituation.status === "vendido") {
@@ -20816,6 +20853,8 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     const salvarTodosOsLotes = () => {
       const clienteBase: Cliente = normalizarNomeObrigatorio({
         ...(clientData as Cliente),
+        rg: rgCompradorLimpo,
+        ...(orgaoComprador ? { orgaoEmissor: orgaoComprador } : {}),
         estado: (clientData.estado || "").toUpperCase(),
         id: Date.now().toString(),
         dataCadastro: new Date().toISOString(),
@@ -20836,7 +20875,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           status: "pendente",
           quadra,
           numeroLote: lote,
-          comprador2: hasSecondBuyer ? secondBuyerData : undefined,
+          comprador2: hasSecondBuyer ? comprador2Limpo : undefined,
         };
         const saved = onSaveVenda(venda, clienteBase);
         lastVenda = saved;

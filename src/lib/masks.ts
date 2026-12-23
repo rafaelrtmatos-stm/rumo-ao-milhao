@@ -7,14 +7,47 @@ export const maskCPF = (value: string) => {
     .replace(/(-\d{2})\d+?$/, '$1');
 };
 
+// ============================================================
+// RG SEM LETRAS (FRENTE 7, 22/12/2026 — regra do Rafael: "o RG
+// não deve vir nada de letras; o sistema não puxa letras para
+// RG"). Caso real: a extração trouxe "0635847 — MTE/PA" (número
+// + órgão emissor colados) e a validação rejeitou, bloqueando
+// o Finalizar Venda. separarRgOrgao parte o valor em NÚMERO
+// (dígitos + formatação . e -) e ÓRGÃO EMISSOR (o resto); o
+// campo RG guarda SÓ o número, e o emissor vai pro campo de
+// órgão emissor onde ele existir (senão é descartado do RG).
+// ============================================================
+export const separarRgOrgao = (value: string): { rg: string; orgao: string } => {
+  const bruto = String(value || '').trim();
+  if (!bruto) return { rg: '', orgao: '' };
+  const m = bruto.match(/^([\d][\d.\-]*)/);
+  if (!m) return { rg: '', orgao: bruto };
+  const rg = m[1].replace(/[.\-]+$/, '');
+  const orgao = bruto
+    .slice(m[1].length)
+    .replace(/^[\s—–\-/,;:]+/, '')
+    .trim();
+  return { rg, orgao };
+};
+
 export const maskRG = (value: string) => {
-  return value.replace(/\s+/g, '').slice(0, 14);
+  const { rg, orgao } = separarRgOrgao(value);
+  let out = rg;
+  // Digitando: um separador no fim (antes do próximo dígito)
+  // não some enquanto ele ainda está compondo o número.
+  if (!orgao && out.length > 0 && out.length < 14 && /[.\-]\s*$/.test(String(value || ''))) {
+    out += String(value).trim().slice(-1);
+  }
+  return out.slice(0, 14);
 };
 
 export const validateRG = (rg: string): boolean => {
-  const clean = rg.replace(/\s+/g, '').trim();
+  // Valida a PARTE NUMÉRICA: emissor colado (legado/extração)
+  // não pode reprovar um RG bom.
+  const clean = separarRgOrgao(rg || '').rg.replace(/\s+/g, '').trim();
   if (clean.length < 5 || clean.length > 14) return false;
-  return /^[a-zA-Z0-9.\-/]+$/.test(clean);
+  if (!/^[\d.\-]+$/.test(clean)) return false;
+  return clean.replace(/\D/g, '').length >= 5;
 };
 
 export const maskCEP = (value: string) => {

@@ -283,3 +283,75 @@ export function planoPorValorParcela(
   }
   return { plano: null, ambiguo: candidatos.length > 1, candidatos };
 }
+
+// ── CASAMENTO POR ENTRADA + PARCELAS (FRENTE 5, 22/12/2026) ──
+// Pergunta do Rafael: "500 de entrada e 100 parcelas de 300 no
+// Paes — o sistema não sabe o total?" Sabe: no cadastro do
+// Paes, a tabela mora nas REGRAS DE PREÇO (a regra da cor:
+// valor 30500, entrada 500, parcela 300, parcelas 100). A
+// extração de planos IGNORA as regras de cor de propósito (a
+// lição do Mararu: pintura não é plano) — mas pro CASAMENTO
+// por entrada elas são a tabela de preços do empreendimento.
+// extrairPlanosCompletosDoRegistro = planos normais + as
+// regras de cor como planos candidatos, sem duplicar tuplas.
+// NADA é inventado: só casa o que está gravado no cadastro.
+export function extrairPlanosCompletosDoRegistro(dev: any): PlanoCondicao[] {
+  const out: PlanoCondicao[] = [...extrairPlanosDoRegistro(dev)];
+  const chave = (p: PlanoCondicao) =>
+    `${p.parcelas}|${Math.round(p.entrada * 100)}|${Math.round(p.valorParcela * 100)}|${Math.round(p.total * 100)}`;
+  const vistos = new Set(out.map(chave));
+  const regras: any[] = Array.isArray(dev?.precosRegras) ? dev.precosRegras : [];
+  for (const r of regras) {
+    if (!r) continue;
+    // Só as regras DE COR entram aqui — as demais já vieram
+    // pela extração normal (que as trata como plano).
+    if (r.cor == null || String(r.cor).trim() === '') continue;
+    const script = String(r.script || '');
+    const doScript = (re: RegExp) => script.match(re)?.[1];
+    const plano: PlanoCondicao = {
+      parcelas: Math.round(numDe(r.parcelas ?? r.numeroParcelas ?? r.meses ?? doScript(/PARCELAS:\s*(\d+)/i))),
+      total: numDe(r.valor ?? r.preco ?? r.valorTotal ?? r.total ?? doScript(/VALOR:\s*([\d.,]+)/i)),
+      entrada: numDe(r.entrada ?? doScript(/ENTRADA:\s*([\d.,]+)/i)),
+      valorParcela: numDe(r.parcela ?? r.valorParcela ?? doScript(/PARCELA:\s*([\d.,]+)/i)),
+    };
+    if (!(plano.parcelas > 0) || !(plano.total > 0)) continue;
+    if (vistos.has(chave(plano))) continue;
+    vistos.add(chave(plano));
+    out.push(plano);
+  }
+  return out.sort((a, b) => a.parcelas - b.parcelas);
+}
+
+export interface CasamentoEntradaPlano {
+  plano: PlanoCondicao | null;
+  ambiguo: boolean;
+  candidatos: PlanoCondicao[];
+}
+
+// Casa ENTRADA + Nº DE PARCELAS (+ valor da parcela, quando
+// informado) com os planos do cadastro. Um total só entre os
+// candidatos → resolve (candidatos com o mesmo total são o
+// mesmo plano pra efeito de total). Totais diferentes →
+// ambíguo: quem chama NÃO chuta. Sem candidato → sem casamento
+// (aí o total continua sendo perguntado, como sempre).
+export function planoPorEntradaEParcelas(
+  planos: PlanoCondicao[],
+  entrada: any,
+  numeroParcelas: any,
+  valorParcela?: any
+): CasamentoEntradaPlano {
+  const n = Math.round(numDe(numeroParcelas));
+  const e = Math.round(numDe(entrada) * 100);
+  if (!(n > 0) || !(e > 0)) return { plano: null, ambiguo: false, candidatos: [] };
+  const vp = Math.round(numDe(valorParcela) * 100);
+  const candidatos = (planos || []).filter(
+    (p) =>
+      p.parcelas === n &&
+      Math.round(p.entrada * 100) === e &&
+      (!(vp > 0) || Math.abs(Math.round(p.valorParcela * 100) - vp) <= 5)
+  );
+  if (!candidatos.length) return { plano: null, ambiguo: false, candidatos };
+  const totais = new Set(candidatos.map((p) => Math.round(p.total * 100)));
+  if (totais.size === 1) return { plano: candidatos[0], ambiguo: false, candidatos };
+  return { plano: null, ambiguo: true, candidatos };
+}
