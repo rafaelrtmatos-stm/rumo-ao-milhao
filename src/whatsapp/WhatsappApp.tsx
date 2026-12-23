@@ -893,8 +893,12 @@ export default function WhatsappApp() {
 
       {vista === "conversas" && (
         <div
-          className="relative flex overflow-hidden rounded-md border border-black/10 bg-white shadow-sm"
-          style={{ height: "calc(100dvh - 175px)", minHeight: 520 }}
+          className={`relative flex overflow-hidden rounded-md border border-black/10 bg-white shadow-sm ${
+            selJid
+              ? "max-md:fixed max-md:inset-0 max-md:z-[200] max-md:h-[100dvh] max-md:rounded-none max-md:border-0 md:h-[calc(100dvh-175px)] md:min-h-[520px]"
+              : ""
+          }`}
+          style={selJid ? undefined : { height: "calc(100dvh - 175px)", minHeight: 520 }}
         >
           {/* ── LISTA ─────────────────────────────────────────── */}
           <div
@@ -1093,7 +1097,7 @@ export default function WhatsappApp() {
             ) : (
               <>
                 <div
-                  className="flex items-center gap-2.5 px-3 sm:px-4 py-2 shrink-0 z-10"
+                  className="flex items-center gap-2.5 px-3 sm:px-4 py-2 shrink-0 z-10 max-md:pt-[max(0.5rem,env(safe-area-inset-top))]"
                   style={{ backgroundColor: "#f0f2f5" }}
                 >
                   <button
@@ -1356,7 +1360,7 @@ export default function WhatsappApp() {
 
                 {/* barra de digitação */}
                 <div
-                  className="flex items-end gap-2 px-2 sm:px-3 py-2 shrink-0"
+                  className="flex items-end gap-2 px-2 sm:px-3 py-2 shrink-0 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]"
                   style={{ backgroundColor: "#f0f2f5" }}
                 >
                   {podeEnviar && (

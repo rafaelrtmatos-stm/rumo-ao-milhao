@@ -19889,6 +19889,22 @@ const VendasSection = ({
   const [rgErr, setRgErr] = useState<string | null>(null);
   const [cpf2Err, setCpf2Err] = useState<string | null>(null);
   const [rg2Err, setRg2Err] = useState<string | null>(null);
+  // Bloqueio VISÍVEL do Finalizar Venda (rodada cache-whatsapp,
+  // 22/12/2026): mensagem-resumo exibida num banner junto dos
+  // botões finais quando a validação trava o envio — antes as
+  // saídas eram silenciosas (só shake/foco) e o clique parecia
+  // morto, como o Rafael pegou ao vivo numa venda Mararu 180.
+  const [erroFinalizar, setErroFinalizar] = useState<string | null>(null);
+  const erroFinalizarRef = useRef<HTMLDivElement>(null);
+  const mostrarErroFinalizar = (mensagem: string) => {
+    setErroFinalizar(mensagem);
+    setTimeout(() => {
+      erroFinalizarRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }, 60);
+  };
   const [invalidSaleFields, setInvalidSaleFields] = useState<Record<string, string>>({});
   const [showNameDropdown, setShowNameDropdown] = useState(false);
   const [showCpfDropdown, setShowCpfDropdown] = useState(false);
@@ -20090,10 +20106,18 @@ const VendasSection = ({
     setInvalidSaleFields(missing);
     const first = Object.keys(missing)[0];
     if (first) {
+      // Bloqueio VISÍVEL: o banner junto dos botões finais lista
+      // TODOS os rótulos que faltam (não só o primeiro, como o
+      // aviso antigo no topo do formulário). Destaques vermelhos,
+      // foco e shake continuam como estavam.
+      mostrarErroFinalizar(
+        `Falta preencher: ${Object.values(missing).join(", ")}`
+      );
       focusInvalidSaleField(first);
       triggerShake(vendasFormRef.current);
       return false;
     }
+    setErroFinalizar(null);
     return true;
   };
 
@@ -20603,6 +20627,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       return;
     }
     if (!clientData.nome) {
+      mostrarErroFinalizar("Falta preencher: Nome completo do comprador");
       triggerShake(vendasFormRef.current);
       return;
     }
@@ -20614,18 +20639,30 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
     if (clientData.cpf && cpfStatus(clientData.cpf) === "invalid") {
       setCpfErr("CPF inválido");
+      mostrarErroFinalizar(
+        "CPF do comprador inválido — confira os números digitados e tente de novo."
+      );
       return;
     }
     if (clientData.rg && rgStatus(clientData.rg) === "invalid") {
       setRgErr("RG inválido ou incompleto");
+      mostrarErroFinalizar(
+        "RG do comprador inválido ou incompleto — confira e tente de novo."
+      );
       return;
     }
     if (hasSecondBuyer && secondBuyerData?.cpf && cpfStatus(secondBuyerData.cpf) === "invalid") {
       setCpf2Err("CPF inválido");
+      mostrarErroFinalizar(
+        "CPF do segundo comprador inválido — confira os números digitados e tente de novo."
+      );
       return;
     }
     if (hasSecondBuyer && secondBuyerData?.rg && rgStatus(secondBuyerData.rg) === "invalid") {
       setRg2Err("RG inválido ou incompleto");
+      mostrarErroFinalizar(
+        "RG do segundo comprador inválido ou incompleto — confira e tente de novo."
+      );
       return;
     }
     const dev = developments.find((d) => d.id === saleData.empreendimentoId);
@@ -24061,6 +24098,26 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   </div>
                 </div>
               </div>
+
+              {/* Bloqueio VISÍVEL do Finalizar Venda/Gerar Contrato:
+                  quando a validação trava, este banner diz exatamente
+                  o que falta — nunca mais um clique "morto". */}
+              {erroFinalizar && (
+                <div
+                  ref={erroFinalizarRef}
+                  id="erro-finalizar-venda"
+                  role="alert"
+                  className="flex items-start gap-3 rounded-2xl border border-red-300 bg-red-50 px-4 py-3.5 text-red-800"
+                >
+                  <AlertTriangle size={20} className="mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-xs font-black uppercase tracking-widest">
+                      {modoContratoAtivo ? "Contrato não gerado" : "Venda não finalizada"}
+                    </p>
+                    <p className="text-sm font-bold mt-0.5">{erroFinalizar}</p>
+                  </div>
+                </div>
+              )}
 
               {/* AÇÕES FINAIS — Cancelar sempre requer confirmação */}
               <div className="flex flex-col gap-3">

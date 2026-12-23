@@ -43,7 +43,12 @@
 //   GET  /api/whatsapp/conversas → (usuário logado) lista da aba:
 //          SÓ grupos ACEITOS pelo admin e, por usuário, só as
 //          conversas que o admin aceitou pra ele (trava no
-//          servidor); aceita ?vistos={jid:iso} e devolve naoLidas
+//          servidor); aceita ?vistos={jid:iso} e devolve naoLidas.
+//          Nome/foto/participantes vêm do CACHE SALVO da lista
+//          (chave monitoramentoWhatsappGruposCache na config
+//          compartilhada, stale-while-revalidate de 5 min —
+//          rodada cache-whatsapp 22/12/2026): a rota NÃO espera
+//          fetchAllGroups nem foto por grupo quando há cache.
 //   GET  /api/whatsapp/conversas/:jid/mensagens → mensagens da
 //          conversa; grupo não aceito = 404, sem aceite de
 //          visibilidade = 403 NO SERVIDOR
@@ -2719,6 +2724,179 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return { ultima, total: minhas.length, naoLidas: Math.min(naoLidas, 99) };
   }
 
+  // ── CACHE PERSISTENTE DA LISTA DE GRUPOS DA ABA (22/12/2026,
+  //    rodada cache-whatsapp) ───────────────────────────────────
+  // Queixa do Rafael: "demora o carregamento dos grupos, não fica
+  // nada salvo". Antes, TODA abertura da aba refazia ao vivo o
+  // trabalho pesado: fetchAllGroups na Evolution + 1 chamada de
+  // foto POR grupo e POR cliente — e o único cache de fotos era
+  // um Map em memória (10 min) que o serverless apaga a cada
+  // instância nova.
+  // Desenho (stale-while-revalidate, no padrão da casa):
+  //  - A lista (jid, nome, fotoUrl, nº de participantes) fica
+  //    SALVA na config compartilhada (app_config 'shared', chave
+  //    abaixo) + espelho em memória. Só a URL da foto — a imagem
+  //    nunca é baixada nem guardada.
+  //  - Havendo lista salva, a rota responde NA HORA com ela
+  //    (aceites e visibilidade aplicados por cima, como sempre) e,
+  //    se ela estiver vencida (> 5 min) ou faltar algum grupo
+  //    aceito, dispara a atualização em segundo plano, sem travar
+  //    a resposta; o front recarrega a lista a cada 30s, então a
+  //    novidade aparece sozinha no ciclo seguinte.
+  //  - Sem lista salva (primeira vez), busca ao vivo uma vez,
+  //    salva e responde.
+  //  - Falha da Evolution com lista salva existente = responde a
+  //    salva: a atualização só sobrescreve o cache quando o
+  //    fetchAllGroups devolve grupos — nunca apaga o que estava
+  //    bom. A aba não quebra por causa da Evolution.
+  const CHAVE_CACHE_GRUPOS_WA = "monitoramentoWhatsappGruposCache";
+  const TTL_CACHE_GRUPOS_WA_MS = 5 * 60_000;
+
+  interface GrupoCacheWa {
+    jid: string;
+    nome: string;
+    fotoUrl: string | null;
+    participantes?: number;
+  }
+  interface CacheGruposWa {
+    grupos: GrupoCacheWa[];
+    fotosClientes: Record<string, string | null>;
+    atualizadoEm: string;
+  }
+  let cacheGruposWaMemoria: CacheGruposWa | null = null;
+  let cacheGruposWaLeitura: {
+    valor: CacheGruposWa | null;
+    expira: number;
+  } | null = null;
+  let refreshGruposWaEmAndamento: Promise<void> | null = null;
+
+  function normalizarCacheGruposWa(bruto: any): CacheGruposWa | null {
+    if (!bruto || typeof bruto !== "object" || !Array.isArray(bruto.grupos)) {
+      return null;
+    }
+    const grupos: GrupoCacheWa[] = [];
+    for (const g of bruto.grupos) {
+      if (!g || typeof g.jid !== "string" || !g.jid.endsWith("@g.us")) continue;
+      grupos.push({
+        jid: g.jid,
+        nome: typeof g.nome === "string" && g.nome ? g.nome : rotuloGrupoSemNome(g.jid),
+        fotoUrl: typeof g.fotoUrl === "string" && g.fotoUrl ? g.fotoUrl : null,
+        ...(typeof g.participantes === "number"
+          ? { participantes: g.participantes }
+          : {}),
+      });
+    }
+    if (!grupos.length) return null;
+    const fotosClientes: Record<string, string | null> = {};
+    if (bruto.fotosClientes && typeof bruto.fotosClientes === "object") {
+      for (const [jid, url] of Object.entries(bruto.fotosClientes)) {
+        fotosClientes[jid] =
+          typeof url === "string" && url ? (url as string) : null;
+      }
+    }
+    return {
+      grupos,
+      fotosClientes,
+      atualizadoEm:
+        typeof bruto.atualizadoEm === "string" && bruto.atualizadoEm
+          ? bruto.atualizadoEm
+          : new Date(0).toISOString(),
+    };
+  }
+
+  async function lerCacheGruposWa(): Promise<CacheGruposWa | null> {
+    const agora = Date.now();
+    if (cacheGruposWaLeitura && cacheGruposWaLeitura.expira > agora) {
+      return cacheGruposWaLeitura.valor;
+    }
+    let valor: CacheGruposWa | null = cacheGruposWaMemoria;
+    const cfg = await lerConfigCompartilhada().catch(() => null);
+    const normalizado = normalizarCacheGruposWa(cfg?.[CHAVE_CACHE_GRUPOS_WA]);
+    if (normalizado) valor = normalizado;
+    cacheGruposWaMemoria = valor;
+    cacheGruposWaLeitura = { valor, expira: agora + 30_000 };
+    return valor;
+  }
+
+  function definirCacheGruposWa(valor: CacheGruposWa) {
+    cacheGruposWaMemoria = valor;
+    cacheGruposWaLeitura = { valor, expira: Date.now() + 30_000 };
+    void gravarChaveConfigCompartilhada(CHAVE_CACHE_GRUPOS_WA, valor).catch(
+      () => false
+    );
+  }
+
+  /** Busca ao vivo (fetchAllGroups + foto por grupo/cliente) e
+   *  SALVA o resultado. Só sobrescreve o cache quando a Evolution
+   *  devolve a lista de grupos: erro ou lista vazia mantém o que
+   *  estava salvo. Chamadas simultâneas dividem a mesma busca. */
+  async function atualizarCacheGruposWa(): Promise<void> {
+    if (refreshGruposWaEmAndamento) return refreshGruposWaEmAndamento;
+    refreshGruposWaEmAndamento = (async () => {
+      try {
+        const infos = await infosDaInstancia();
+        if (!infos.size) return; // Evolution falhou/vazia: mantém o salvo
+        const grupos: GrupoCacheWa[] = [];
+        await Promise.all(
+          [...infos.entries()].map(async ([jid, info]) => {
+            grupos.push({
+              jid,
+              nome: info.nome,
+              fotoUrl: await fotoDoChat(jid),
+              ...(info.participantes
+                ? { participantes: info.participantes }
+                : {}),
+            });
+          })
+        );
+        grupos.sort((a, b) => a.nome.localeCompare(b.nome));
+        const registros =
+          (await lerRegistrosRecentes().catch(() => null)) ??
+          registrosDaMemoria();
+        const jidsClientes: string[] = [
+          ...new Set<string>(
+            registros
+              .filter((r) => r.jid.endsWith("@s.whatsapp.net"))
+              .map((r) => String(r.jid))
+          ),
+        ];
+        const fotosClientes: Record<string, string | null> = {};
+        await Promise.all(
+          jidsClientes.map(async (jid) => {
+            fotosClientes[jid] = await fotoDoChat(jid);
+          })
+        );
+        definirCacheGruposWa({
+          grupos,
+          fotosClientes,
+          atualizadoEm: new Date().toISOString(),
+        });
+      } catch {
+        /* o cache antigo segue valendo */
+      }
+    })();
+    try {
+      await refreshGruposWaEmAndamento;
+    } finally {
+      refreshGruposWaEmAndamento = null;
+    }
+  }
+
+  /** Dispara a atualização em segundo plano quando o cache está
+   *  vencido ou não cobre algum grupo aceito. Nunca trava a rota. */
+  function talvezAtualizarCacheGruposWa(
+    cache: CacheGruposWa,
+    jidsAceitos: string[]
+  ) {
+    const vencido =
+      Date.now() - new Date(cache.atualizadoEm).getTime() >
+      TTL_CACHE_GRUPOS_WA_MS;
+    const faltaAceito = jidsAceitos.some(
+      (jid) => !cache.grupos.some((g) => g.jid === jid)
+    );
+    if (vencido || faltaAceito) void atualizarCacheGruposWa();
+  }
+
   // ── Lista de conversas da aba ───────────────────────────────
   router.get("/whatsapp/conversas", async (req: any, res: any) => {
     const u = exigirUsuario(req, res);
@@ -2745,10 +2923,53 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     ]);
     const registros: RegistroMensagem[] =
       (await lerRegistrosRecentes().catch(() => null)) ?? registrosDaMemoria();
-    const infos = await infosDaInstancia();
-    const nomes = await nomesDosGrupos(aceites.grupos).catch(
-      () => new Map<string, string>()
-    );
+    // CACHE DA LISTA (rodada cache-whatsapp): com lista salva, nome,
+    // foto e participantes vêm DELA — nenhuma chamada à Evolution
+    // nesta rota — e a atualização roda em segundo plano. Sem
+    // lista salva, busca ao vivo uma vez (comportamento antigo),
+    // coleta as fotos e SALVA pra próxima abertura ser imediata.
+    const cacheWa = await lerCacheGruposWa().catch(() => null);
+    const fotosColetadas = new Map<string, string | null>();
+    const fotosClientesColetadas = new Map<string, string | null>();
+    let infos: Map<string, { nome: string; participantes?: number }>;
+    let nomes: Map<string, string>;
+    let fotoDoGrupo: (jid: string) => Promise<string | null>;
+    let fotoDoCliente: (jid: string) => Promise<string | null>;
+    if (cacheWa) {
+      infos = new Map(
+        cacheWa.grupos.map((g) => [
+          g.jid,
+          {
+            nome: g.nome,
+            ...(g.participantes ? { participantes: g.participantes } : {}),
+          },
+        ])
+      );
+      nomes = new Map<string, string>(
+        cacheWa.grupos.map((g) => [g.jid, g.nome] as [string, string])
+      );
+      const fotoPorGrupo = new Map<string, string | null>(
+        cacheWa.grupos.map((g) => [g.jid, g.fotoUrl] as [string, string | null])
+      );
+      fotoDoGrupo = async (jid) => fotoPorGrupo.get(jid) ?? null;
+      fotoDoCliente = async (jid) => cacheWa.fotosClientes[jid] ?? null;
+      talvezAtualizarCacheGruposWa(cacheWa, aceites.grupos);
+    } else {
+      infos = await infosDaInstancia();
+      nomes = await nomesDosGrupos(aceites.grupos).catch(
+        () => new Map<string, string>()
+      );
+      fotoDoGrupo = async (jid) => {
+        const f = await fotoDoChat(jid);
+        fotosColetadas.set(jid, f);
+        return f;
+      };
+      fotoDoCliente = async (jid) => {
+        const f = await fotoDoChat(jid);
+        fotosClientesColetadas.set(jid, f);
+        return f;
+      };
+    }
     const grupos = await Promise.all(
       aceites.grupos
         .filter((jid) => podeVerConversaAba(u, aceites, jid))
@@ -2766,7 +2987,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             ...(info?.participantes
               ? { participantes: info.participantes }
               : {}),
-            ...(conexao.conectado ? { fotoUrl: await fotoDoChat(jid) } : {}),
+            ...(cacheWa || conexao.conectado
+              ? { fotoUrl: await fotoDoGrupo(jid) }
+              : {}),
             vinculo: selecao?.vinculos?.[jid] || "",
             possoResponder: podeResponderEm(u, responder, jid),
             ultima: ultima
@@ -2807,7 +3030,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             tipo: "cliente" as const,
             jid,
             nome: ultComNome?.remetenteNome || nomeClienteSemNome(jid),
-            ...(conexao.conectado ? { fotoUrl: await fotoDoChat(jid) } : {}),
+            ...(cacheWa || conexao.conectado
+              ? { fotoUrl: await fotoDoCliente(jid) }
+              : {}),
             possoResponder: false,
             ultima: ultima
               ? {
@@ -2824,6 +3049,24 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         })
     );
     clientes.sort((a, b) => String(b.em || "").localeCompare(String(a.em || "")));
+    // Primeira vez (sem cache): salva a lista recém-buscada pra
+    // próxima abertura responder na hora (rodada cache-whatsapp).
+    if (!cacheWa && infos.size) {
+      const fotosClientesObj: Record<string, string | null> = {};
+      for (const [jid, f] of fotosClientesColetadas) {
+        fotosClientesObj[jid] = f;
+      }
+      definirCacheGruposWa({
+        grupos: [...infos.entries()].map(([jid, info]) => ({
+          jid,
+          nome: info.nome,
+          fotoUrl: fotosColetadas.get(jid) ?? null,
+          ...(info.participantes ? { participantes: info.participantes } : {}),
+        })),
+        fotosClientes: fotosClientesObj,
+        atualizadoEm: new Date().toISOString(),
+      });
+    }
     // Pendentes de aceite (só o admin vê): grupos que existem na
     // instância ou já têm mensagens gravadas e ainda NÃO foram
     // aceitos — é a fila "represada" do CRM.
@@ -2835,9 +3078,13 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           .filter((r) => r.jid.endsWith("@g.us"))
           .map((r) => r.jid),
       ]);
-      const nomesPend = await nomesDosGrupos([...conhecidos]).catch(
-        () => new Map<string, string>()
-      );
+      // Com cache, os nomes dos pendentes já estão no mapa salvo —
+      // nada de buscar ao vivo só pra montar esta lista.
+      const nomesPend = cacheWa
+        ? nomes
+        : await nomesDosGrupos([...conhecidos]).catch(
+            () => new Map<string, string>()
+          );
       pendentesAceite = [...conhecidos]
         .filter((jid) => !aceites.grupos.includes(jid))
         .map((jid) => ({
@@ -2909,23 +3156,43 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       }));
       let nome = rotuloGrupoSemNome(jid);
       let participantes: number | undefined;
+      // Nome, participantes e foto: primeiro o CACHE SALVO da
+      // lista (rodada cache-whatsapp) — abrir a conversa também
+      // não pode esperar a Evolution. Sem o jid no cache, cai pro
+      // caminho ao vivo de sempre.
+      const cacheMsg = await lerCacheGruposWa().catch(() => null);
+      if (cacheMsg) talvezAtualizarCacheGruposWa(cacheMsg, aceites.grupos);
+      let fotoUrl: string | null = null;
+      let fotoResolvida = false;
       if (ehGrupo) {
-        const infos = await infosDaInstancia();
-        const info = infos.get(jid);
-        if (info) {
-          nome = info.nome;
-          participantes = info.participantes;
+        const gCache = cacheMsg?.grupos.find((g) => g.jid === jid);
+        if (gCache) {
+          nome = gCache.nome;
+          participantes = gCache.participantes;
+          fotoUrl = gCache.fotoUrl;
+          fotoResolvida = true;
         } else {
-          const nomes = await nomesDosGrupos([jid]).catch(
-            () => new Map<string, string>()
-          );
-          nome = nomes.get(jid) || nome;
+          const infos = await infosDaInstancia();
+          const info = infos.get(jid);
+          if (info) {
+            nome = info.nome;
+            participantes = info.participantes;
+          } else {
+            const nomes = await nomesDosGrupos([jid]).catch(
+              () => new Map<string, string>()
+            );
+            nome = nomes.get(jid) || nome;
+          }
         }
       } else {
         const ultComNome = [...registros]
           .reverse()
           .find((r) => r.remetenteNome);
         nome = ultComNome?.remetenteNome || nomeClienteSemNome(jid);
+        if (cacheMsg && jid in cacheMsg.fotosClientes) {
+          fotoUrl = cacheMsg.fotosClientes[jid];
+          fotoResolvida = true;
+        }
       }
       return res.json({
         ok: true,
@@ -2933,7 +3200,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         tipo: ehGrupo ? "grupo" : "cliente",
         nome,
         ...(participantes ? { participantes } : {}),
-        ...(conexao.conectado ? { fotoUrl: await fotoDoChat(jid) } : {}),
+        ...(fotoResolvida
+          ? { fotoUrl }
+          : conexao.conectado
+            ? { fotoUrl: await fotoDoChat(jid) }
+            : {}),
         vinculo: ehGrupo ? selecao?.vinculos?.[jid] || "" : "",
         possoResponder: ehGrupo ? podeResponderEm(u, responder, jid) : false,
         conectado: conexao.conectado,
