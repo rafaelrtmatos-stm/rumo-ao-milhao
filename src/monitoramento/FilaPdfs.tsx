@@ -1,18 +1,25 @@
 // ============================================================
 // Fila de PDFs recebidos dos grupos (aba Monitor, SOMENTE
-// admin) — acréscimo pedido pelo Rafael em 22/12/2026: as
-// marcações também chegam como PDFs nos grupos, vários de uma
-// vez. O sistema baixa e guarda cada PDF (servidor), e esta
-// fila lista os recebidos — pendentes primeiro — pra ele abrir
-// e marcar como processado DEPOIS de lançar as marcações à mão.
+// admin) — as marcações também chegam como PDFs de mapa nos
+// grupos. O sistema baixa e guarda cada PDF (servidor) e esta
+// fila lista os recebidos — pendentes primeiro.
 //
-// A leitura do PDF e o lançamento das marcações são MANUAIS,
-// fora do sistema: nada aqui interpreta o PDF nem cria marcação.
+// MAPAS AUTOMÁTICOS (23/12/2026, desenho do Rafael): cada mapa
+// é IDENTIFICADO sozinho (nome do arquivo, conteúdo, padrão
+// aprendido ou vínculo do grupo) e, por empreendimento, vale
+// SÓ O MAPA MAIS NOVO — os anteriores viram "substituído" e
+// saem dos pendentes (arquivo e registro ficam guardados).
+// Mapa que o sistema não reconheceu mostra a pergunta "de qual
+// empreendimento é este mapa?" UMA vez: a resposta ensina o
+// sistema (padrão do nome + vínculo do grupo).
 //
-// Estados honestos: persistência não configurada, fila vazia
-// (nenhum PDF chegou ainda — inclusive enquanto a conexão com
-// os grupos não entra no ar) e arquivo que não pôde ser baixado
-// (com o motivo registrado pelo servidor).
+// PRÉVIA (23/12/2026): tocar no PDF abre a PRÉVIA dentro do
+// sistema; baixar é um botão dentro da prévia, e o Fechar volta
+// pra fila. Nada de baixar primeiro pra ver.
+//
+// A leitura do conteúdo do mapa e o lançamento das marcações
+// continuam MANUAIS, fora do sistema: nada aqui interpreta as
+// bolinhas do PDF nem cria marcação.
 // ============================================================
 
 import { useCallback, useEffect, useState } from "react";
@@ -21,8 +28,10 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  HelpCircle,
   RefreshCw,
   RotateCcw,
+  X,
 } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
 
@@ -31,11 +40,14 @@ interface ItemFilaPdf {
   grupoJid: string;
   grupoNome?: string;
   empreendimento?: string;
+  identificadoPor?: string;
   remetenteNome?: string;
   remetenteNumero?: string;
   nomeArquivo: string;
   recebidaEm: string;
-  status: "pendente" | "processado";
+  status: "pendente" | "processado" | "substituido";
+  atual?: boolean;
+  substituidoPor?: string;
   processadoEm?: string;
   arquivoSalvo: boolean;
   erroDownload?: string;
@@ -59,9 +71,15 @@ export function FilaPdfs() {
   );
   const [mensagem, setMensagem] = useState("");
   const [itens, setItens] = useState<ItemFilaPdf[]>([]);
+  const [nomesEmpreendimentos, setNomesEmpreendimentos] = useState<string[]>([]);
   const [abrindoId, setAbrindoId] = useState<string | null>(null);
   const [salvandoId, setSalvandoId] = useState<string | null>(null);
   const [aviso, setAviso] = useState("");
+  // Prévia dentro do sistema: { item, url assinada }.
+  const [previa, setPrevia] = useState<{ item: ItemFilaPdf; url: string } | null>(null);
+  // Identificação manual: itemId → empreendimento escolhido.
+  const [escolhaIdent, setEscolhaIdent] = useState<Record<string, string>>({});
+  const [identificandoId, setIdentificandoId] = useState<string | null>(null);
 
   const carregar = useCallback(async () => {
     setEstado("carregando");
@@ -83,6 +101,11 @@ export function FilaPdfs() {
         return;
       }
       setItens(Array.isArray(j?.itens) ? j.itens : []);
+      setNomesEmpreendimentos(
+        Array.isArray(j?.empreendimentosConhecidos)
+          ? j.empreendimentosConhecidos
+          : []
+      );
       setEstado("ok");
     } catch {
       setMensagem("Não foi possível consultar a fila agora (sem conexão com o servidor do Rumo?).");
@@ -103,7 +126,8 @@ export function FilaPdfs() {
       );
       const j = await r.json().catch(() => null);
       if (!r.ok || !j?.url) throw new Error(j?.error || `HTTP ${r.status}`);
-      window.open(j.url, "_blank", "noopener");
+      // PRÉVIA dentro do sistema (não abre aba nova nem baixa).
+      setPrevia({ item, url: j.url });
     } catch (e: any) {
       setAviso(e?.message || "Não foi possível abrir o PDF agora.");
     }
@@ -129,6 +153,32 @@ export function FilaPdfs() {
       setAviso(e?.message || "Não foi possível atualizar a fila agora.");
     }
     setSalvandoId(null);
+  };
+
+  const identificar = async (item: ItemFilaPdf) => {
+    const empreendimento = (escolhaIdent[item.id] || "").trim();
+    if (!empreendimento) {
+      setAviso("Escolha o empreendimento deste mapa primeiro.");
+      return;
+    }
+    setIdentificandoId(item.id);
+    setAviso("");
+    try {
+      const r = await authFetch(
+        `/api/monitoramento/pdfs/${encodeURIComponent(item.id)}/identificar`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ empreendimento }),
+        }
+      );
+      const j = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      await carregar();
+    } catch (e: any) {
+      setAviso(e?.message || "Não foi possível identificar o mapa agora.");
+    }
+    setIdentificandoId(null);
   };
 
   if (estado === "carregando") {
@@ -176,9 +226,10 @@ export function FilaPdfs() {
       </div>
       {itens.length === 0 && (
         <p className="text-xs text-slate-500 font-medium leading-snug">
-          Quando um PDF chegar num grupo monitorado, ele é baixado e guardado automaticamente e
-          aparece aqui. A leitura e o lançamento das marcações continuam manuais, fora do
-          sistema — aqui é só a fila, com abrir/baixar e marcar como processado.
+          Quando um PDF de mapa chegar num grupo monitorado, ele é baixado, guardado e
+          identificado automaticamente pelo nome do arquivo — e por empreendimento vale
+          sempre só o mapa mais novo. A leitura das bolinhas e o lançamento das marcações
+          continuam manuais, fora do sistema.
         </p>
       )}
       {aviso && (
@@ -190,7 +241,9 @@ export function FilaPdfs() {
           className={`rounded-xl border p-3 space-y-2 ${
             item.status === "pendente"
               ? "border-amber-200 bg-amber-50/40"
-              : "border-slate-200 bg-slate-50/50"
+              : item.status === "substituido"
+                ? "border-slate-200 bg-slate-50/60 opacity-75"
+                : "border-slate-200 bg-slate-50/50"
           }`}
         >
           <div className="flex items-start justify-between gap-2">
@@ -202,10 +255,16 @@ export function FilaPdfs() {
               className={`text-[11px] font-black uppercase tracking-wide border rounded-full px-2 py-0.5 shrink-0 ${
                 item.status === "pendente"
                   ? "bg-amber-50 text-amber-700 border-amber-200"
-                  : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : item.status === "substituido"
+                    ? "bg-slate-100 text-slate-500 border-slate-300"
+                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
               }`}
             >
-              {item.status === "pendente" ? "Pendente" : "Processado"}
+              {item.status === "pendente"
+                ? "Pendente"
+                : item.status === "substituido"
+                  ? "Substituído"
+                  : "Processado"}
             </span>
           </div>
           <div className="space-y-0.5 text-xs font-semibold text-slate-500">
@@ -215,6 +274,11 @@ export function FilaPdfs() {
                 {item.grupoNome || item.grupoJid}
                 {item.empreendimento ? ` · ${item.empreendimento}` : ""}
               </span>
+              {item.atual && (
+                <span className="ml-1.5 text-[10px] font-black uppercase tracking-wide bg-emerald-600 text-white rounded-full px-1.5 py-0.5 align-middle">
+                  Mapa atual
+                </span>
+              )}
             </p>
             <p>
               Enviado por:{" "}
@@ -229,6 +293,20 @@ export function FilaPdfs() {
                 ? ` · processado em ${fmtDataHora(item.processadoEm)}`
                 : ""}
             </p>
+            {item.status === "substituido" && (
+              <p>
+                Saiu da fila: chegou um mapa mais novo deste empreendimento
+                {item.substituidoPor ? (
+                  <>
+                    {" "}
+                    (<span className="text-slate-700">{item.substituidoPor}</span>)
+                  </>
+                ) : (
+                  ""
+                )}
+                . O arquivo continua guardado.
+              </p>
+            )}
           </div>
           {!item.arquivoSalvo && (
             <p className="text-[11px] text-red-600 font-bold leading-snug flex items-start gap-1.5">
@@ -237,6 +315,45 @@ export function FilaPdfs() {
               {item.erroDownload ? `: ${item.erroDownload}` : "."}
             </p>
           )}
+          {/* Pergunta ÚNICA pros mapas não identificados: a resposta
+              ensina o sistema (padrão do nome + vínculo do grupo). */}
+          {!item.empreendimento && (
+            <div className="rounded-lg bg-white border border-sky-200 p-2.5 space-y-2">
+              <p className="text-[11.5px] font-bold text-sky-800 leading-snug flex items-start gap-1.5">
+                <HelpCircle size={13} className="shrink-0 mt-px" />
+                Não reconheci este mapa. De qual empreendimento ele é? (você
+                responde uma vez — os próximos com o mesmo nome são
+                reconhecidos sozinhos)
+              </p>
+              <div className="flex gap-2 flex-wrap">
+                <select
+                  value={escolhaIdent[item.id] || ""}
+                  onChange={(e) =>
+                    setEscolhaIdent((atual) => ({
+                      ...atual,
+                      [item.id]: e.target.value,
+                    }))
+                  }
+                  className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-700 bg-white outline-none"
+                >
+                  <option value="">Escolha o empreendimento…</option>
+                  {nomesEmpreendimentos.map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => identificar(item)}
+                  disabled={identificandoId === item.id || !escolhaIdent[item.id]}
+                  className="px-3 py-2 rounded-xl bg-sky-700 text-white text-[11px] font-black uppercase tracking-wide active:scale-[0.98] transition-all disabled:opacity-50"
+                >
+                  {identificandoId === item.id ? "Salvando…" : "Salvar"}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="flex gap-2 flex-wrap">
             <button
               type="button"
@@ -244,32 +361,77 @@ export function FilaPdfs() {
               disabled={!item.arquivoSalvo || abrindoId === item.id}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-primary-main text-primary-contrast text-[11px] font-black uppercase tracking-wide active:scale-[0.98] transition-all disabled:bg-slate-100 disabled:text-slate-400 disabled:active:scale-100"
             >
-              <Download size={13} />
-              {abrindoId === item.id ? "Abrindo…" : "Abrir / baixar PDF"}
+              <FileText size={13} />
+              {abrindoId === item.id ? "Abrindo…" : "Ver PDF"}
             </button>
-            <button
-              type="button"
-              onClick={() => alternarProcessado(item)}
-              disabled={salvandoId === item.id}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-black uppercase tracking-wide active:scale-[0.98] transition-all disabled:opacity-60 ${
-                item.status === "pendente"
-                  ? "border-emerald-300 bg-white text-emerald-700"
-                  : "border-slate-300 bg-white text-slate-600"
-              }`}
-            >
-              {item.status === "pendente" ? (
-                <>
-                  <CheckCircle2 size={13} /> Marcar como processado
-                </>
-              ) : (
-                <>
-                  <RotateCcw size={13} /> Voltar para pendente
-                </>
-              )}
-            </button>
+            {item.status !== "substituido" && (
+              <button
+                type="button"
+                onClick={() => alternarProcessado(item)}
+                disabled={salvandoId === item.id}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-[11px] font-black uppercase tracking-wide active:scale-[0.98] transition-all disabled:opacity-60 ${
+                  item.status === "pendente"
+                    ? "border-emerald-300 bg-white text-emerald-700"
+                    : "border-slate-300 bg-white text-slate-600"
+                }`}
+              >
+                {item.status === "pendente" ? (
+                  <>
+                    <CheckCircle2 size={13} /> Marcar como processado
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw size={13} /> Voltar para pendente
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
       ))}
+
+      {/* PRÉVIA do PDF dentro do sistema: vê primeiro; baixar é o
+          botão aqui dentro; Fechar volta pra fila. */}
+      {previa && (
+        <div
+          className="fixed inset-0 z-[90] flex flex-col"
+          style={{ backgroundColor: "rgba(11,20,26,0.94)" }}
+        >
+          <div
+            className="flex items-center gap-2 px-3 py-2.5 shrink-0"
+            style={{ backgroundColor: "#1f2c34", color: "#e9edef" }}
+          >
+            <FileText size={18} className="shrink-0" />
+            <span className="flex-1 min-w-0 text-[14px] font-medium truncate">
+              {previa.item.nomeArquivo}
+            </span>
+            <a
+              href={previa.url}
+              download={previa.item.nomeArquivo}
+              className="rounded-full p-2 hover:bg-white/10 shrink-0"
+              title="Baixar o arquivo"
+              aria-label="Baixar o arquivo"
+            >
+              <Download size={19} />
+            </a>
+            <button
+              type="button"
+              onClick={() => setPrevia(null)}
+              className="rounded-full p-2 hover:bg-white/10 shrink-0"
+              aria-label="Fechar e voltar pra fila"
+            >
+              <X size={20} />
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 p-2 sm:p-4">
+            <iframe
+              src={previa.url}
+              title={previa.item.nomeArquivo}
+              className="w-full h-full rounded bg-white"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

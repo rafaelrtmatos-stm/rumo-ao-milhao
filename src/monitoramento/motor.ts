@@ -308,6 +308,68 @@ export function identificarEmpreendimentoNoTexto(
   return { ambiguo: casados.map((c) => c.nome) };
 }
 
+/** ── Identificação de mapa pelo NOME DO ARQUIVO (23/12/2026) ──
+ *  Os mapas chegam nos grupos como PDF com o empreendimento no
+ *  nome ("bela_vista_do_mararu_mapa_lotes_22-12-2026_16h41.pdf").
+ *  Limpa o nome (extensão fora, separadores viram espaço) e roda
+ *  a MESMA identificação das mensagens MULTI: os tokens extras
+ *  (MAPA, LOTES, datas) não atrapalham — o casamento é pelas
+ *  palavras significativas do nome do empreendimento. */
+export function identificarEmpreendimentoNoNomeArquivo(
+  nomeArquivo: string,
+  empreendimentos: string[]
+): IdentificacaoEmpreendimento {
+  const limpo = (nomeArquivo || "")
+    .replace(/\.pdf$/i, "")
+    .replace(/[_\-.]+/g, " ");
+  return identificarEmpreendimentoNoTexto(limpo, empreendimentos);
+}
+
+const TOKENS_GENERICOS_ARQUIVO = new Set([
+  "MAPA",
+  "LOTES",
+  "LOTE",
+  "PLANTA",
+  "PDF",
+  "ATUALIZADO",
+  "ATUALIZADA",
+  "VERSAO",
+  "FINAL",
+  "NOVO",
+  "NOVA",
+  "CORRIGIDO",
+  "CORRIGIDA",
+]);
+
+/** Assinatura estável do nome de um arquivo de mapa: a parte do
+ *  nome ANTES da data/hora (os arquivos da Realiza terminam em
+ *  "_DD-MM-AAAA_HHhMM"), sem os tokens genéricos. É a chave do
+ *  APRENDIZADO: quando o Rafael diz de qual empreendimento é um
+ *  arquivo, a assinatura fica gravada e o próximo arquivo com a
+ *  mesma assinatura é identificado sozinho. */
+export function assinaturaNomeArquivoMapa(nomeArquivo: string): string {
+  const limpo = (nomeArquivo || "")
+    .replace(/\.pdf$/i, "")
+    .replace(/[_\-.]+/g, " ");
+  const tokens = normalizarTexto(limpo).split(" ").filter(Boolean);
+  const parteNome: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const prox = tokens[i + 1] || "";
+    const ehComecoDeData =
+      (/^\d{1,2}$/.test(t) && /^\d{1,2}$/.test(prox)) ||
+      /^\d{4}$/.test(t) ||
+      /^\d{1,2}H\d{2}$/.test(t) ||
+      /^\d{1,2}:\d{2}$/.test(t);
+    if (ehComecoDeData) break;
+    parteNome.push(t);
+  }
+  return parteNome
+    .filter((t) => !TOKENS_GENERICOS_ARQUIVO.has(t))
+    .join(" ")
+    .trim();
+}
+
 function horaCurta(d: Date): string {
   const h = String(d.getHours()).padStart(2, "0");
   const m = String(d.getMinutes()).padStart(2, "0");

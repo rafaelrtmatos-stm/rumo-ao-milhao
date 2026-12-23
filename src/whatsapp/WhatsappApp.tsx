@@ -41,14 +41,17 @@ import {
   Download,
   Eye,
   FileText,
+  Forward,
   History,
   Image as ImageIcon,
   Loader2,
   Lock,
   LogOut,
   Mic,
+  Paperclip,
   Pause,
   Pencil,
+  Pin,
   Play,
   QrCode,
   RefreshCw,
@@ -56,9 +59,12 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Smile,
+  Sticker,
   Tag,
   Trash2,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { createPortal } from "react-dom";
@@ -154,6 +160,8 @@ interface MensagemItem {
   transcricao?: string;
   /** Nome do arquivo de um documento (Frente 4). */
   nomeArquivo?: string;
+  /** Reações na mensagem (23/12/2026): deMim = a minha conta. */
+  reacoes?: Array<{ emoji: string; nome?: string; deMim: boolean }>;
 }
 interface ConversaResp {
   ok: boolean;
@@ -166,6 +174,101 @@ interface ConversaResp {
   possoResponder: boolean;
   conectado: boolean;
   mensagens: MensagemItem[];
+}
+
+// ── Cache local da aba (Frente 6, 23/12/2026) ────────────────
+// Queixa dele: "o WhatsApp não fica carregado igual ao do CRM —
+// eu abro e depois vem carregando". Igual ao CRM: a lista e as
+// conversas abrem DO CACHE (localStorage) na hora, e a rede
+// atualiza em segundo plano, sem tela de carregamento. O cache é
+// POR USUÁRIO (a chave leva o id do token de login — só pra
+// separar os caches no mesmo aparelho; quem manda no que pode
+// ver continua sendo o servidor, a cada atualização).
+function usuarioIdDoToken(): string {
+  try {
+    const token =
+      localStorage.getItem("rumo_auth_token") ||
+      localStorage.getItem("token") ||
+      "";
+    const parte = token.split(".")[1];
+    if (!parte) return "";
+    const json = JSON.parse(
+      atob(parte.replace(/-/g, "+").replace(/_/g, "/"))
+    );
+    return String(json?.id || json?.sub || json?.userId || json?.email || "");
+  } catch {
+    return "";
+  }
+}
+function chaveCacheLista(): string {
+  const uid = usuarioIdDoToken();
+  return uid ? `rumo-wa-cache-lista-v1:${uid}` : "";
+}
+function chaveCacheConvs(): string {
+  const uid = usuarioIdDoToken();
+  return uid ? `rumo-wa-cache-conversas-v1:${uid}` : "";
+}
+function lerCacheLista(): ListaResp | null {
+  try {
+    const chave = chaveCacheLista();
+    if (!chave) return null;
+    const bruto = localStorage.getItem(chave);
+    if (!bruto) return null;
+    const j = JSON.parse(bruto);
+    if (j && Array.isArray(j.grupos) && Array.isArray(j.clientes) && j.eu) {
+      return j as ListaResp;
+    }
+  } catch {
+    /* cache inválido: ignora */
+  }
+  return null;
+}
+function salvarCacheLista(lista: ListaResp) {
+  try {
+    const chave = chaveCacheLista();
+    if (!chave) return;
+    localStorage.setItem(chave, JSON.stringify(lista));
+  } catch {
+    /* armazenamento cheio/indisponível: a aba segue sem cache */
+  }
+}
+type CacheConvsSalvas = Record<
+  string,
+  { salvaEm: string; conversa: ConversaResp }
+>;
+function lerCacheConvs(): CacheConvsSalvas {
+  try {
+    const chave = chaveCacheConvs();
+    if (!chave) return {};
+    const bruto = localStorage.getItem(chave);
+    if (!bruto) return {};
+    const j = JSON.parse(bruto);
+    if (j && typeof j === "object") return j as CacheConvsSalvas;
+  } catch {
+    /* cache inválido: ignora */
+  }
+  return {};
+}
+function salvarCacheConversa(conversa: ConversaResp) {
+  try {
+    const chave = chaveCacheConvs();
+    if (!chave) return;
+    const mapa = lerCacheConvs();
+    mapa[conversa.jid] = {
+      salvaEm: new Date().toISOString(),
+      conversa,
+    };
+    // Guarda só as 10 conversas mais recentes (localStorage é
+    // pequeno; mídia não mora aqui — só os metadados das bolhas).
+    const ordenadas = Object.entries(mapa).sort((a, b) =>
+      String(b[1].salvaEm).localeCompare(String(a[1].salvaEm))
+    );
+    const enxuto: CacheConvsSalvas = {};
+    for (const [jid, item] of ordenadas.slice(0, 10)) enxuto[jid] = item;
+    localStorage.setItem(chave, JSON.stringify(enxuto));
+  } catch {
+    /* sem cache: a aba segue normal */
+  }
 }
 
 
@@ -265,8 +368,10 @@ function rotuloDia(iso: string): string {
 
 const ROTULO_MIDIA: Record<string, string> = {
   imagem: "Foto",
+  video: "Vídeo",
   audio: "Áudio",
   documento: "Documento",
+  figurinha: "Figurinha",
   apagada: "Mensagem apagada",
 };
 function previaTexto(u?: UltimaMsg): string {
@@ -281,8 +386,10 @@ function previaTexto(u?: UltimaMsg): string {
 }
 function IconeMidia({ tipo, size = 14 }: { tipo: string; size?: number }) {
   if (tipo === "imagem") return <ImageIcon size={size} />;
+  if (tipo === "video") return <Video size={size} />;
   if (tipo === "audio") return <Mic size={size} />;
   if (tipo === "documento") return <FileText size={size} />;
+  if (tipo === "figurinha") return <Sticker size={size} />;
   if (tipo === "apagada") return <Ban size={size} />;
   return null;
 }
@@ -776,7 +883,8 @@ function ConteudoMidia({
   const precisaUrl =
     msg.tipoMidia === "imagem" ||
     msg.tipoMidia === "video" ||
-    msg.tipoMidia === "documento";
+    msg.tipoMidia === "documento" ||
+    msg.tipoMidia === "figurinha";
   const { url, erro } = useMidiaUrl(
     precisaUrl ? jid : null,
     precisaUrl ? msg.id : null
@@ -828,6 +936,24 @@ function ConteudoMidia({
           />
         ) : (
           <div className="w-[240px] h-[150px] rounded-lg bg-[#f0f2f5] flex items-center justify-center text-[#8696a0]">
+            <Loader2 size={20} className="animate-spin" />
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (msg.tipoMidia === "figurinha") {
+    return (
+      <div className="pb-1">
+        {url ? (
+          <img
+            src={url}
+            alt="Figurinha"
+            className="w-[140px] h-[140px] object-contain"
+            loading="lazy"
+          />
+        ) : (
+          <div className="w-[140px] h-[140px] rounded-lg bg-[#f0f2f5] flex items-center justify-center text-[#8696a0]">
             <Loader2 size={20} className="animate-spin" />
           </div>
         )}
@@ -893,6 +1019,8 @@ function Bolha({
   onAcao,
   onAbrirMidia,
   onPedirTranscricao,
+  onReagir,
+  fixada,
 }: {
   msg: MensagemItem;
   ehGrupo: boolean;
@@ -904,9 +1032,22 @@ function Bolha({
   destaque?: boolean;
   onMenu: (id: string | null) => void;
   menuAberto: boolean;
-  onAcao: (acao: "responder" | "editar" | "apagar", msg: MensagemItem) => void;
+  onAcao: (
+    acao:
+      | "responder"
+      | "editar"
+      | "apagar"
+      | "encaminhar"
+      | "fixar"
+      | "salvar-figurinha",
+    msg: MensagemItem
+  ) => void;
   onAbrirMidia?: (dados: MidiaAberta) => void;
   onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
+  /** Reagir (emoji) ou remover a minha reação (emoji ""). */
+  onReagir?: (msg: MensagemItem, emoji: string) => void;
+  /** Esta mensagem é a fixada da conversa. */
+  fixada?: boolean;
 }) {
   const minha = msg.deMim;
   const apagada = msg.tipoMidia === "apagada";
@@ -919,7 +1060,9 @@ function Bolha({
     (msg.tipoMidia === "imagem" ||
       msg.tipoMidia === "video" ||
       msg.tipoMidia === "audio" ||
-      msg.tipoMidia === "documento");
+      msg.tipoMidia === "documento" ||
+      msg.tipoMidia === "figurinha");
+  const minhaReacao = (msg.reacoes || []).find((r) => r.deMim)?.emoji;
   return (
     <div
       data-mid={msg.id}
@@ -1030,6 +1173,39 @@ function Bolha({
               )}
             </>
           )}
+          {fixada && !apagada && (
+            <div
+              className="absolute top-1 right-6 flex items-center"
+              style={{ color: "#8696a0" }}
+              title="Mensagem fixada"
+            >
+              <Pin size={11} />
+            </div>
+          )}
+          {msg.reacoes && msg.reacoes.length > 0 && !apagada && (
+            <div className="flex flex-wrap gap-1 mt-0.5 mb-3.5">
+              {Object.entries(
+                msg.reacoes.reduce<Record<string, number>>((acc, r) => {
+                  acc[r.emoji] = (acc[r.emoji] || 0) + 1;
+                  return acc;
+                }, {})
+              ).map(([emoji, n]) => (
+                <span
+                  key={emoji}
+                  className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[12px] leading-none shadow-sm"
+                  style={{ backgroundColor: "rgba(0,0,0,0.07)" }}
+                  title={(msg.reacoes || [])
+                    .filter((r) => r.emoji === emoji)
+                    .map((r) => r.nome || (r.deMim ? "Você" : ""))
+                    .filter(Boolean)
+                    .join(", ")}
+                >
+                  {emoji}
+                  {n > 1 && <span className="text-[11px] font-semibold">{n}</span>}
+                </span>
+              ))}
+            </div>
+          )}
           <div
             className="absolute bottom-1 right-2 flex items-center gap-1"
             style={{ color: "#667781" }}
@@ -1059,9 +1235,36 @@ function Bolha({
           )}
           {menuAberto && (
             <div
-              className="absolute top-6 right-1 z-30 w-44 rounded-md py-1.5 shadow-lg"
+              className="absolute top-6 right-1 z-30 w-48 rounded-md py-1.5 shadow-lg"
               style={{ backgroundColor: "#ffffff", color: "#111b21" }}
             >
+              {onReagir && (
+                <div className="flex items-center justify-between px-2.5 pb-1.5 pt-0.5 border-b border-[#e9edef]">
+                  {["👍", "❤️", "😂", "😮", "😢", "🙏"].map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      aria-label={`Reagir com ${emoji}`}
+                      title={
+                        minhaReacao === emoji
+                          ? "Toque de novo pra tirar a reação"
+                          : `Reagir com ${emoji}`
+                      }
+                      className="text-[19px] leading-none p-1 rounded-full hover:bg-[#f0f2f5]"
+                      style={
+                        minhaReacao === emoji
+                          ? { backgroundColor: "#d9fdd3" }
+                          : undefined
+                      }
+                      onClick={() =>
+                        onReagir(msg, minhaReacao === emoji ? "" : emoji)
+                      }
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
               <button
                 type="button"
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
@@ -1069,6 +1272,29 @@ function Bolha({
               >
                 <Reply size={15} /> Responder
               </button>
+              <button
+                type="button"
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
+                onClick={() => onAcao("encaminhar", msg)}
+              >
+                <Forward size={15} /> Encaminhar
+              </button>
+              <button
+                type="button"
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
+                onClick={() => onAcao("fixar", msg)}
+              >
+                <Pin size={15} /> {fixada ? "Desafixar mensagem" : "Fixar mensagem"}
+              </button>
+              {msg.tipoMidia === "figurinha" && (
+                <button
+                  type="button"
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
+                  onClick={() => onAcao("salvar-figurinha", msg)}
+                >
+                  <Sticker size={15} /> Salvar figurinha
+                </button>
+              )}
               {minha && (
                 <>
                   <button
@@ -1307,9 +1533,113 @@ function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
 }
 
 // ── Componente principal da aba ────────────────────────────────
+// ── Conversa completa (23/12/2026): tipos das rotas novas ────
+interface FixadosResp {
+  conversas: string[];
+  mensagens: Record<
+    string,
+    { mensagemId: string; texto: string; autor?: string; em: string }
+  >;
+}
+interface ParticipanteItem {
+  jid: string;
+  numero: string;
+  nome?: string;
+  admin: boolean;
+  fotoUrl: string | null;
+}
+interface FigurinhaItem {
+  id: string;
+  nome: string;
+  jid: string;
+  mensagemId: string;
+  salvaEm: string;
+}
+
+/** Converte o áudio gravado (webm/ogg do navegador) pra WAV
+ *  16 kHz mono — o formato que a Evolution aceita como nota de
+ *  voz (mecanismo do CRM). Se a conversão falhar, devolve o blob
+ *  original (a Evolution tenta mesmo assim). */
+async function converterAudioParaWav(blob: Blob): Promise<Blob> {
+  try {
+    const arrayBuffer = await blob.arrayBuffer();
+    const Ctx: typeof AudioContext =
+      window.AudioContext || (window as any).webkitAudioContext;
+    const ctx = new Ctx();
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    void ctx.close().catch(() => {});
+    const taxa = 16000;
+    const offline = new OfflineAudioContext(
+      1,
+      Math.max(1, Math.ceil(audioBuffer.duration * taxa)),
+      taxa
+    );
+    const fonte = offline.createBufferSource();
+    fonte.buffer = audioBuffer;
+    fonte.connect(offline.destination);
+    fonte.start(0);
+    const renderizado = await offline.startRendering();
+    const canal = renderizado.getChannelData(0);
+    const bufferWav = new ArrayBuffer(44 + canal.length * 2);
+    const view = new DataView(bufferWav);
+    const escreverTexto = (off: number, s: string) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+    };
+    escreverTexto(0, "RIFF");
+    view.setUint32(4, 36 + canal.length * 2, true);
+    escreverTexto(8, "WAVE");
+    escreverTexto(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, taxa, true);
+    view.setUint32(28, taxa * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    escreverTexto(36, "data");
+    view.setUint32(40, canal.length * 2, true);
+    let off = 44;
+    for (let i = 0; i < canal.length; i++, off += 2) {
+      const s = Math.max(-1, Math.min(1, canal[i]));
+      view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Blob([bufferWav], { type: "audio/wav" });
+  } catch {
+    return blob;
+  }
+}
+
+/** Miniatura de uma figurinha do acervo (busca os bytes pela API
+ *  de mídia da conversa de origem, igual às bolhas). */
+function FigurinhaThumb({
+  item,
+  onClick,
+}: {
+  item: FigurinhaItem;
+  onClick: () => void;
+}) {
+  const { url } = useMidiaUrl(item.jid, item.mensagemId);
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={item.nome}
+      className="w-[72px] h-[72px] rounded-lg bg-[#f0f2f5] flex items-center justify-center overflow-hidden hover:ring-2 hover:ring-[#00a884]"
+    >
+      {url ? (
+        <img src={url} alt={item.nome} className="w-full h-full object-contain" />
+      ) : (
+        <Sticker size={22} style={{ color: "#8696a0" }} />
+      )}
+    </button>
+  );
+}
+
 export default function WhatsappApp() {
   const [vista, setVista] = useState<"conversas" | "conexao">("conversas");
-  const [lista, setLista] = useState<ListaResp | null>(null);
+  // Frente 6: a lista JÁ NASCE do cache local (abertura
+  // instantânea, igual ao CRM); a rede atualiza em segundo plano.
+  const [lista, setLista] = useState<ListaResp | null>(() => lerCacheLista());
   const [erroLista, setErroLista] = useState("");
   const [busca, setBusca] = useState("");
   const [selJid, setSelJid] = useState<string | null>(null);
@@ -1347,6 +1677,32 @@ export default function WhatsappApp() {
   const [erroEnvio, setErroEnvio] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [vistos, setVistos] = useState<Record<string, string>>({});
+  // ── Conversa completa (23/12/2026) ──
+  const [fixados, setFixados] = useState<FixadosResp>({
+    conversas: [],
+    mensagens: {},
+  });
+  const [encaminharMsg, setEncaminharMsg] = useState<MensagemItem | null>(null);
+  const [encaminhando, setEncaminhando] = useState(false);
+  const [participantesAberto, setParticipantesAberto] = useState(false);
+  const [participantes, setParticipantes] = useState<ParticipanteItem[] | null>(
+    null
+  );
+  const [participantesErro, setParticipantesErro] = useState("");
+  const [anexoAberto, setAnexoAberto] = useState(false);
+  const [figurinhasAberto, setFigurinhasAberto] = useState(false);
+  const [figurinhas, setFigurinhas] = useState<FigurinhaItem[]>([]);
+  const [enviandoMidia, setEnviandoMidia] = useState(false);
+  const [gravando, setGravando] = useState(false);
+  const [segundosGrav, setSegundosGrav] = useState(0);
+  const [gravacao, setGravacao] = useState<{ blob: Blob; url: string } | null>(
+    null
+  );
+  const inputMidiaRef = useRef<HTMLInputElement | null>(null);
+  const inputDocRef = useRef<HTMLInputElement | null>(null);
+  const gravadorRef = useRef<MediaRecorder | null>(null);
+  const pedacosGravRef = useRef<Blob[]>([]);
+  const timerGravRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const vistosRef = useRef<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const selJidRef = useRef<string | null>(null);
@@ -1456,6 +1812,7 @@ export default function WhatsappApp() {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
       setLista(j as ListaResp);
+      salvarCacheLista(j as ListaResp);
       setErroLista("");
     } catch (e: any) {
       if (!silencioso) setErroLista(e?.message || "Falha ao carregar as conversas.");
@@ -1463,7 +1820,9 @@ export default function WhatsappApp() {
   }, []);
 
   useEffect(() => {
-    void carregarLista();
+    // Com cache na tela, a primeira carga é SILENCIOSA (nada de
+    // "carregando" por cima do que já abriu pronto).
+    void carregarLista(lerCacheLista() != null);
   }, [carregarLista]);
 
   const rolarProFim = useCallback(() => {
@@ -1486,6 +1845,7 @@ export default function WhatsappApp() {
         if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
         if (selJidRef.current !== jid) return;
         setConversa(j as ConversaResp);
+        salvarCacheConversa(j as ConversaResp);
         const msgs = (j as ConversaResp).mensagens || [];
         if (msgs.length > 0) marcarVisto(jid, msgs[msgs.length - 1].em);
         if (!opts?.silencioso) {
@@ -1556,7 +1916,6 @@ export default function WhatsappApp() {
 
   const abrirConversa = (jid: string) => {
     setSelJid(jid);
-    setConversa(null);
     setTexto("");
     setCitando(null);
     setEditando(null);
@@ -1566,7 +1925,18 @@ export default function WhatsappApp() {
     setMenuMsgId(null);
     setHistAutoAviso("");
     setDestaqueMsgId(null);
-    void carregarConversa(jid);
+    // Frente 6: conversa em cache abre NA HORA (sem spinner) e a
+    // rede só atualiza por cima, em silêncio.
+    const emCache = lerCacheConvs()[jid]?.conversa;
+    if (emCache) {
+      setConversa(emCache);
+      setCarregandoConversa(false);
+      rolarProFim();
+      void carregarConversa(jid, { silencioso: true });
+    } else {
+      setConversa(null);
+      void carregarConversa(jid);
+    }
     void puxarHistoricoAuto(jid);
   };
 
@@ -1602,38 +1972,12 @@ export default function WhatsappApp() {
     []
   );
 
-  // Varredura silenciosa (igual ao CRM): ao abrir a conversa, os
-  // últimos áudios RECEBIDOS sem transcrição são transcritos em
-  // segundo plano — no máximo 3 por abertura, sem travar a tela.
-  const transcricoesTentadasRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!conversa || conversa.jid !== selJid) return;
-    const pendentes = (conversa.mensagens || [])
-      .filter(
-        (m) =>
-          m.tipoMidia === "audio" &&
-          !m.deMim &&
-          !m.transcricao &&
-          !transcricoesTentadasRef.current.has(`${conversa.jid}:${m.id}`)
-      )
-      .slice(-3);
-    if (pendentes.length === 0) return;
-    let cancelado = false;
-    void (async () => {
-      for (const m of pendentes) {
-        if (cancelado) return;
-        transcricoesTentadasRef.current.add(`${conversa.jid}:${m.id}`);
-        try {
-          await pedirTranscricao(m);
-        } catch {
-          /* silencioso: o botão "Transcrever áudio" continua lá */
-        }
-      }
-    })();
-    return () => {
-      cancelado = true;
-    };
-  }, [conversa, selJid, pedirTranscricao]);
+  // TRANSCRIÇÃO SÓ SOB TOQUE (regra do Rafael, 23/12/2026):
+  // NADA de transcrição automática — nem ao abrir a conversa,
+  // nem varredura em segundo plano. Áudio só toca; transcrever
+  // é só pelo botão "Transcrever áudio" da própria bolha
+  // (BolhaAudio → pedirTranscricao). As transcrições já gravadas
+  // no servidor continuam aparecendo normalmente.
 
   // ── Deep link do painel do Monitoramento ────────────────────
   // O painel grava { jid, mensagemId } em sessionStorage
@@ -1748,10 +2092,23 @@ export default function WhatsappApp() {
     if (!lista) return [] as ConversaItem[];
     const todas = [...lista.grupos, ...lista.clientes];
     todas.sort((a, b) => String(b.em || "").localeCompare(String(a.em || "")));
+    // Fixadas primeiro (na ordem em que foram fixadas), igual ao
+    // WhatsApp/CRM; o resto segue por recência.
+    const fix = fixados.conversas;
+    if (fix.length) {
+      todas.sort((a, b) => {
+        const ia = fix.indexOf(a.jid);
+        const ib = fix.indexOf(b.jid);
+        if (ia === -1 && ib === -1) return 0;
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      });
+    }
     const termo = busca.trim().toLowerCase();
     if (!termo) return todas;
     return todas.filter((c) => c.nome.toLowerCase().includes(termo));
-  }, [lista, busca]);
+  }, [lista, busca, fixados]);
 
   const porId = useMemo(() => {
     const mapa = new Map<string, MensagemItem>();
@@ -1860,7 +2217,13 @@ export default function WhatsappApp() {
   };
 
   const acaoMensagem = (
-    acao: "responder" | "editar" | "apagar",
+    acao:
+      | "responder"
+      | "editar"
+      | "apagar"
+      | "encaminhar"
+      | "fixar"
+      | "salvar-figurinha",
     msg: MensagemItem
   ) => {
     setMenuMsgId(null);
@@ -1873,8 +2236,361 @@ export default function WhatsappApp() {
       setEditando(msg);
       setTexto(msg.texto);
       areaTextoRef.current?.focus();
+    } else if (acao === "encaminhar") {
+      setEncaminharMsg(msg);
+    } else if (acao === "fixar") {
+      void alternarFixarMensagem(msg);
+    } else if (acao === "salvar-figurinha") {
+      void salvarFigurinha(msg);
     } else {
       setConfirmarApagar(msg);
+    }
+  };
+
+  // ── Conversa completa (23/12/2026): fixados ──────────────────
+  const carregarFixados = useCallback(async () => {
+    try {
+      const r = await authFetch("/api/whatsapp/fixados");
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j?.fixados) setFixados(j.fixados as FixadosResp);
+    } catch {
+      /* fixar é complementar */
+    }
+  }, []);
+
+  useEffect(() => {
+    void carregarFixados();
+  }, [carregarFixados]);
+
+  const postFixado = async (corpo: Record<string, unknown>) => {
+    const r = await authFetch("/api/whatsapp/fixados", {
+      method: "POST",
+      body: JSON.stringify(corpo),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+    if (j?.fixados) setFixados(j.fixados as FixadosResp);
+  };
+
+  const alternarFixarConversa = async (jid: string) => {
+    const fixada = fixados.conversas.includes(jid);
+    try {
+      await postFixado({ tipo: "conversa", jid, fixar: !fixada });
+    } catch (e: any) {
+      setErroEnvio(e?.message || "Não foi possível fixar a conversa.");
+    }
+  };
+
+  const alternarFixarMensagem = async (msg: MensagemItem) => {
+    if (!selJid) return;
+    const atual = fixados.mensagens[selJid];
+    const jaFixada = atual?.mensagemId === msg.id;
+    try {
+      await postFixado({
+        tipo: "mensagem",
+        jid: selJid,
+        fixar: !jaFixada,
+        mensagemId: msg.id,
+        texto:
+          msg.texto ||
+          ROTULO_MIDIA[msg.tipoMidia] ||
+          "Mensagem",
+        autor: msg.autor,
+        em: msg.em,
+      });
+    } catch (e: any) {
+      setErroEnvio(e?.message || "Não foi possível fixar a mensagem.");
+    }
+  };
+
+  // ── Reagir ───────────────────────────────────────────────────
+  const reagir = async (msg: MensagemItem, emoji: string) => {
+    if (!selJid) return;
+    setMenuMsgId(null);
+    // Otimista: a bolha mostra na hora; o servidor confirma.
+    setConversa((atual) => {
+      if (!atual || atual.jid !== selJid) return atual;
+      return {
+        ...atual,
+        mensagens: atual.mensagens.map((m) => {
+          if (m.id !== msg.id) return m;
+          const outras = (m.reacoes || []).filter((r) => !r.deMim);
+          return {
+            ...m,
+            reacoes: emoji
+              ? [...outras, { emoji, deMim: true }]
+              : outras,
+          };
+        }),
+      };
+    });
+    try {
+      const r = await authFetch("/api/whatsapp/reagir", {
+        method: "POST",
+        body: JSON.stringify({ jid: selJid, mensagemId: msg.id, emoji }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+    } catch (e: any) {
+      setErroEnvio(e?.message || "Falha ao reagir.");
+      void carregarConversa(selJid, { silencioso: true });
+    }
+  };
+
+  // ── Encaminhar ───────────────────────────────────────────────
+  const encaminharPara = async (paraJid: string) => {
+    if (!selJid || !encaminharMsg || encaminhando) return;
+    setEncaminhando(true);
+    setErroEnvio("");
+    try {
+      const r = await authFetch("/api/whatsapp/encaminhar", {
+        method: "POST",
+        body: JSON.stringify({
+          deJid: selJid,
+          mensagemId: encaminharMsg.id,
+          paraJid,
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      setEncaminharMsg(null);
+      abrirConversa(paraJid);
+    } catch (e: any) {
+      setErroEnvio(e?.message || "Falha ao encaminhar.");
+    } finally {
+      setEncaminhando(false);
+    }
+  };
+
+  // ── Figurinhas ───────────────────────────────────────────────
+  const salvarFigurinha = async (msg: MensagemItem) => {
+    if (!selJid) return;
+    try {
+      const r = await authFetch("/api/whatsapp/figurinhas/salvar", {
+        method: "POST",
+        body: JSON.stringify({ jid: selJid, mensagemId: msg.id }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      if (Array.isArray(j?.itens)) setFigurinhas(j.itens);
+      setHistAutoAviso(j?.mensagem || "Figurinha salva no acervo.");
+    } catch (e: any) {
+      setErroEnvio(e?.message || "Falha ao salvar a figurinha.");
+    }
+  };
+
+  const abrirFigurinhas = async () => {
+    setFigurinhasAberto((v) => !v);
+    try {
+      const r = await authFetch("/api/whatsapp/figurinhas");
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && Array.isArray(j?.itens)) setFigurinhas(j.itens);
+    } catch {
+      /* acervo vazio */
+    }
+  };
+
+  const enviarFigurinha = async (item: FigurinhaItem) => {
+    if (!selJid || enviandoMidia) return;
+    setEnviandoMidia(true);
+    setErroEnvio("");
+    try {
+      const r = await authFetch("/api/whatsapp/enviar-figurinha", {
+        method: "POST",
+        body: JSON.stringify({ jid: selJid, figurinhaId: item.id }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      setFigurinhasAberto(false);
+      await carregarConversa(selJid, { silencioso: true });
+      rolarProFim();
+      void carregarLista(true);
+    } catch (e: any) {
+      setErroEnvio(e?.message || "Falha ao enviar a figurinha.");
+    } finally {
+      setEnviandoMidia(false);
+    }
+  };
+
+  // ── Enviar arquivo (foto/vídeo/documento/áudio) ─────────────
+  // O arquivo NÃO passa pelo corpo da API: sobe direto pro
+  // Storage com URL assinada e a Evolution baixa de lá.
+  const enviarBlobMidia = async (args: {
+    blob: Blob;
+    nomeArquivo: string;
+    tipo: "imagem" | "video" | "documento" | "audio";
+    legenda?: string;
+  }) => {
+    if (!selJid) throw new Error("Conversa fechada.");
+    const r1 = await authFetch("/api/whatsapp/midia-upload-url", {
+      method: "POST",
+      body: JSON.stringify({ jid: selJid, nomeArquivo: args.nomeArquivo }),
+    });
+    const j1 = await r1.json().catch(() => ({}));
+    if (!r1.ok || !j1?.uploadUrl || !j1?.storagePath) {
+      throw new Error(j1?.error || `HTTP ${r1.status}`);
+    }
+    const subida = await fetch(j1.uploadUrl as string, {
+      method: "PUT",
+      headers: { "Content-Type": args.blob.type || "application/octet-stream" },
+      body: args.blob,
+    });
+    if (!subida.ok) {
+      throw new Error(`Falha ao subir o arquivo (HTTP ${subida.status}).`);
+    }
+    const r2 = await authFetch("/api/whatsapp/enviar-midia", {
+      method: "POST",
+      body: JSON.stringify({
+        jid: selJid,
+        tipo: args.tipo,
+        storagePath: j1.storagePath,
+        mimeType: args.blob.type || "application/octet-stream",
+        nomeArquivo: args.nomeArquivo,
+        legenda: args.legenda || "",
+        ...(citando ? { citadaId: citando.id } : {}),
+      }),
+    });
+    const j2 = await r2.json().catch(() => ({}));
+    if (!r2.ok) throw new Error(j2?.error || `HTTP ${r2.status}`);
+  };
+
+  const aoEscolherArquivo = async (
+    file: File | null,
+    forcarDocumento = false
+  ) => {
+    if (!file || !selJid) return;
+    const ehImagem = file.type.startsWith("image/");
+    const ehVideo = file.type.startsWith("video/");
+    const ehAudio = file.type.startsWith("audio/");
+    const tipo = forcarDocumento
+      ? "documento"
+      : ehImagem
+        ? "imagem"
+        : ehVideo
+          ? "video"
+          : ehAudio
+            ? "audio"
+            : "documento";
+    const limiteMB = tipo === "video" ? 64 : tipo === "imagem" ? 16 : 100;
+    if (file.size > limiteMB * 1024 * 1024) {
+      setErroEnvio(
+        `Arquivo grande demais — o limite pra ${tipo} é ${limiteMB} MB.`
+      );
+      return;
+    }
+    setEnviandoMidia(true);
+    setErroEnvio("");
+    try {
+      await enviarBlobMidia({
+        blob: file,
+        nomeArquivo: file.name || "arquivo",
+        tipo,
+        legenda: tipo === "imagem" || tipo === "video" ? texto.trim() : "",
+      });
+      setTexto("");
+      setCitando(null);
+      await carregarConversa(selJid, { silencioso: true });
+      rolarProFim();
+      void carregarLista(true);
+    } catch (e: any) {
+      setErroEnvio(e?.message || "Falha ao enviar o arquivo.");
+    } finally {
+      setEnviandoMidia(false);
+    }
+  };
+
+  // ── Gravar áudio (ouvir antes de enviar, igual ao CRM) ──────
+  const pararTimerGrav = () => {
+    if (timerGravRef.current) {
+      clearInterval(timerGravRef.current);
+      timerGravRef.current = null;
+    }
+  };
+
+  const iniciarGravacao = async () => {
+    setErroEnvio("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      pedacosGravRef.current = [];
+      const rec = new MediaRecorder(stream);
+      gravadorRef.current = rec;
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) pedacosGravRef.current.push(e.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        pararTimerGrav();
+        setGravando(false);
+        const blob = new Blob(pedacosGravRef.current, {
+          type: rec.mimeType || "audio/webm",
+        });
+        if (blob.size > 0) {
+          setGravacao({ blob, url: URL.createObjectURL(blob) });
+        }
+      };
+      rec.start(250);
+      setGravando(true);
+      setSegundosGrav(0);
+      timerGravRef.current = setInterval(
+        () => setSegundosGrav((s) => s + 1),
+        1000
+      );
+    } catch {
+      setErroEnvio(
+        "Não consegui acessar o microfone — confira a permissão do navegador."
+      );
+    }
+  };
+
+  const pararGravacao = () => {
+    gravadorRef.current?.stop();
+  };
+
+  const descartarGravacao = () => {
+    if (gravacao) URL.revokeObjectURL(gravacao.url);
+    setGravacao(null);
+  };
+
+  const enviarGravacao = async () => {
+    if (!gravacao || !selJid || enviandoMidia) return;
+    setEnviandoMidia(true);
+    setErroEnvio("");
+    try {
+      const wav = await converterAudioParaWav(gravacao.blob);
+      await enviarBlobMidia({
+        blob: wav,
+        nomeArquivo: "audio.wav",
+        tipo: "audio",
+      });
+      descartarGravacao();
+      setCitando(null);
+      await carregarConversa(selJid, { silencioso: true });
+      rolarProFim();
+      void carregarLista(true);
+    } catch (e: any) {
+      setErroEnvio(e?.message || "Falha ao enviar o áudio.");
+    } finally {
+      setEnviandoMidia(false);
+    }
+  };
+
+  // ── Participantes do grupo (com foto) ────────────────────────
+  const abrirParticipantes = async () => {
+    if (!selJid) return;
+    setParticipantesAberto(true);
+    setParticipantes(null);
+    setParticipantesErro("");
+    try {
+      const r = await authFetch(
+        `/api/whatsapp/grupos/${encodeURIComponent(selJid)}/participantes`
+      );
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      setParticipantes((j.participantes || []) as ParticipanteItem[]);
+    } catch (e: any) {
+      setParticipantesErro(
+        e?.message || "Não foi possível carregar os participantes."
+      );
     }
   };
 
@@ -2030,6 +2746,35 @@ export default function WhatsappApp() {
                         <span className="flex-1 truncate text-[16px] text-[#111b21]">
                           {c.nome}
                         </span>
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          aria-label={
+                            fixados.conversas.includes(c.jid)
+                              ? "Desafixar conversa"
+                              : "Fixar conversa no topo"
+                          }
+                          title={
+                            fixados.conversas.includes(c.jid)
+                              ? "Desafixar conversa"
+                              : "Fixar conversa no topo (máx. 3)"
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void alternarFixarConversa(c.jid);
+                          }}
+                          className="shrink-0 rounded-full p-0.5 hover:bg-black/10 self-center"
+                          style={{
+                            color: fixados.conversas.includes(c.jid)
+                              ? "#00a884"
+                              : "#8696a0",
+                            opacity: fixados.conversas.includes(c.jid)
+                              ? 1
+                              : 0.45,
+                          }}
+                        >
+                          <Pin size={13} />
+                        </span>
                         {c.em && (
                           <span
                             className="text-[12px] shrink-0"
@@ -2150,7 +2895,66 @@ export default function WhatsappApp() {
                       {conversa.vinculo}
                     </span>
                   )}
+                  {conversa?.tipo === "grupo" && (
+                    <button
+                      type="button"
+                      onClick={() => void abrirParticipantes()}
+                      className="rounded-full p-2 hover:bg-black/5 shrink-0"
+                      style={{ color: "#54656f" }}
+                      title="Ver participantes do grupo (com foto)"
+                      aria-label="Participantes do grupo"
+                    >
+                      <Users size={20} />
+                    </button>
+                  )}
                 </div>
+
+                {/* mensagem fixada da conversa */}
+                {selJid && fixados.mensagens[selJid] && (
+                  <div
+                    className="flex items-center gap-2 px-3 sm:px-4 py-1.5 shrink-0 z-10 cursor-pointer"
+                    style={{ backgroundColor: "#ffffff", borderBottom: "1px solid #e9edef" }}
+                    onClick={() => {
+                      const alvo = fixados.mensagens[selJid!];
+                      setDestaqueMsgId(alvo.mensagemId);
+                      document
+                        .querySelector(
+                          `[data-mid="${CSS.escape(alvo.mensagemId)}"]`
+                        )
+                        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }}
+                    title="Ir pra mensagem fixada"
+                  >
+                    <Pin size={14} style={{ color: "#00a884" }} className="shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[11.5px] font-semibold" style={{ color: "#00a884" }}>
+                        Mensagem fixada
+                        {fixados.mensagens[selJid].autor
+                          ? ` · ${fixados.mensagens[selJid].autor}`
+                          : ""}
+                      </div>
+                      <div className="text-[12.5px] text-[#54656f] truncate">
+                        {fixados.mensagens[selJid].texto}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Desafixar mensagem"
+                      className="rounded-full p-1 hover:bg-black/5 shrink-0"
+                      style={{ color: "#54656f" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void postFixado({
+                          tipo: "mensagem",
+                          jid: selJid,
+                          fixar: false,
+                        }).catch(() => {});
+                      }}
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                )}
 
                 <div
                   ref={scrollRef}
@@ -2234,6 +3038,10 @@ export default function WhatsappApp() {
                           menuAberto={menuMsgId === m.id}
                           onMenu={setMenuMsgId}
                           onAcao={acaoMensagem}
+                          onReagir={(mm, emoji) => void reagir(mm, emoji)}
+                          fixada={
+                            fixados.mensagens[selJid!]?.mensagemId === m.id
+                          }
                         />
                       </React.Fragment>
                     );
@@ -2542,57 +3350,262 @@ export default function WhatsappApp() {
                   </div>
                 )}
 
+                {/* painel de figurinhas do acervo */}
+                {figurinhasAberto && podeEnviar && (
+                  <div
+                    className="mx-2 sm:mx-3 mt-1 rounded-t-lg px-3 py-2.5 shrink-0 max-h-[40vh] overflow-y-auto"
+                    style={{ backgroundColor: "#f0f2f5" }}
+                  >
+                    <div className="flex items-center gap-2 mb-2">
+                      <Sticker size={15} style={{ color: "#075e54" }} />
+                      <span className="text-[12.8px] font-semibold text-[#3b4a54] flex-1">
+                        Figurinhas salvas — toque pra enviar
+                      </span>
+                      <button
+                        type="button"
+                        className="rounded-full p-1 hover:bg-black/5"
+                        style={{ color: "#54656f" }}
+                        onClick={() => setFigurinhasAberto(false)}
+                        aria-label="Fechar figurinhas"
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                    {figurinhas.length === 0 ? (
+                      <p className="text-[12.5px] text-[#54656f]">
+                        Nenhuma figurinha salva ainda. Quando chegar uma
+                        figurinha numa conversa, abra o menu dela (setinha) e
+                        toque em “Salvar figurinha”.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {figurinhas.map((f) => (
+                          <FigurinhaThumb
+                            key={f.id}
+                            item={f}
+                            onClick={() => void enviarFigurinha(f)}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* barra de digitação */}
                 <div
                   className="flex items-end gap-2 px-2 sm:px-3 py-2 shrink-0 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]"
                   style={{ backgroundColor: "#f0f2f5" }}
                 >
+                  <input
+                    ref={inputMidiaRef}
+                    type="file"
+                    accept="image/*,video/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      e.target.value = "";
+                      void aoEscolherArquivo(f);
+                    }}
+                  />
+                  <input
+                    ref={inputDocRef}
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      e.target.value = "";
+                      void aoEscolherArquivo(f, true);
+                    }}
+                  />
+                  {podeEnviar && !gravando && !gravacao && (
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        title="Anexar foto, vídeo ou documento"
+                        onClick={() => setAnexoAberto((v) => !v)}
+                        className="rounded-full p-2 hover:bg-black/5"
+                        style={{ color: "#54656f" }}
+                        aria-label="Anexar"
+                      >
+                        <Paperclip size={22} />
+                      </button>
+                      {anexoAberto && (
+                        <div
+                          className="absolute bottom-11 left-0 z-30 w-52 rounded-md py-1.5 shadow-lg"
+                          style={{ backgroundColor: "#ffffff", color: "#111b21" }}
+                        >
+                          <button
+                            type="button"
+                            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
+                            onClick={() => {
+                              setAnexoAberto(false);
+                              inputMidiaRef.current?.click();
+                            }}
+                          >
+                            <ImageIcon size={15} /> Foto ou vídeo
+                          </button>
+                          <button
+                            type="button"
+                            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
+                            onClick={() => {
+                              setAnexoAberto(false);
+                              inputDocRef.current?.click();
+                            }}
+                          >
+                            <FileText size={15} /> Documento / PDF
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {podeEnviar && !gravando && !gravacao && (
+                    <button
+                      type="button"
+                      title="Figurinhas salvas"
+                      onClick={() => void abrirFigurinhas()}
+                      className="rounded-full p-2 hover:bg-black/5 shrink-0"
+                      style={{
+                        color: figurinhasAberto ? "#00a884" : "#54656f",
+                      }}
+                      aria-label="Figurinhas"
+                    >
+                      <Sticker size={22} />
+                    </button>
+                  )}
                   {podeEnviar && (
                     <button
                       type="button"
-                      title="Mensagem sobre lotes (confere se já vendeu)"
+                      title="Marcar lotes deste empreendimento (confere no cadastro se já vendeu)"
                       onClick={() => setLoteAberto((v) => !v)}
-                      className="rounded-full p-2.5 hover:bg-black/5 shrink-0"
-                      style={{ color: etqItens.length ? "#00a884" : "#54656f" }}
+                      className="rounded-full pl-2.5 pr-3 py-2 hover:bg-black/5 shrink-0 flex items-center gap-1"
+                      style={{
+                        color: etqItens.length ? "#00a884" : "#54656f",
+                        backgroundColor: loteAberto
+                          ? "rgba(0,168,132,0.12)"
+                          : undefined,
+                      }}
                     >
-                      <Tag size={22} />
+                      <Tag size={20} />
+                      <span className="text-[12px] font-semibold hidden sm:inline">
+                        Marcar lotes
+                      </span>
                     </button>
                   )}
-                  <div className="flex-1 bg-white rounded-3xl px-4 py-2 flex items-center">
-                    <textarea
-                      ref={areaTextoRef}
-                      value={texto}
-                      onChange={(e) => setTexto(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          if (editando) void confirmarEdicao();
-                          else if (podeEnviar) void enviar();
-                        }
-                      }}
-                      rows={1}
-                      disabled={!podeEnviar && !editando}
-                      placeholder={
-                        editando
-                          ? "Editar mensagem"
-                          : podeEnviar
-                            ? "Mensagem"
-                            : "Somente leitura"
-                      }
-                      className="w-full resize-none outline-none text-[15px] max-h-28 bg-transparent placeholder:text-[#8696a0] disabled:opacity-60"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!texto.trim() || enviando || (!podeEnviar && !editando)}
-                    onClick={() => (editando ? void confirmarEdicao() : void enviar())}
-                    className="rounded-full p-3 text-white shrink-0 disabled:opacity-40 shadow"
-                    style={{ backgroundColor: "#00a884" }}
-                    aria-label={editando ? "Salvar edição" : "Enviar"}
-                  >
-                    {editando ? <Check size={20} /> : <Send size={20} />}
-                  </button>
+                  {gravando ? (
+                    <div className="flex-1 flex items-center gap-3 bg-white rounded-3xl px-4 py-2">
+                      <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
+                      <span className="text-[14px] text-[#111b21] font-medium">
+                        Gravando… {fmtTempoAudio(segundosGrav)}
+                      </span>
+                      <span className="flex-1" />
+                      <button
+                        type="button"
+                        onClick={pararGravacao}
+                        className="rounded-full px-3.5 py-1.5 text-[13px] font-semibold text-white shrink-0"
+                        style={{ backgroundColor: "#00a884" }}
+                      >
+                        Parar e ouvir
+                      </button>
+                    </div>
+                  ) : gravacao ? (
+                    <div className="flex-1 flex items-center gap-2 bg-white rounded-3xl px-3 py-1.5">
+                      <button
+                        type="button"
+                        onClick={descartarGravacao}
+                        className="rounded-full p-2 hover:bg-black/5 shrink-0"
+                        style={{ color: "#ea0038" }}
+                        aria-label="Descartar gravação"
+                        title="Descartar e gravar de novo"
+                      >
+                        <Trash2 size={19} />
+                      </button>
+                      <audio
+                        src={gravacao.url}
+                        controls
+                        className="flex-1 h-9 min-w-0"
+                      />
+                      <button
+                        type="button"
+                        disabled={enviandoMidia}
+                        onClick={() => void enviarGravacao()}
+                        className="rounded-full p-2.5 text-white shrink-0 disabled:opacity-40 shadow"
+                        style={{ backgroundColor: "#00a884" }}
+                        aria-label="Enviar áudio"
+                      >
+                        {enviandoMidia ? (
+                          <Loader2 size={18} className="animate-spin" />
+                        ) : (
+                          <Send size={18} />
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex-1 bg-white rounded-3xl px-4 py-2 flex items-center">
+                        <textarea
+                          ref={areaTextoRef}
+                          value={texto}
+                          onChange={(e) => setTexto(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              if (editando) void confirmarEdicao();
+                              else if (podeEnviar) void enviar();
+                            }
+                          }}
+                          rows={1}
+                          disabled={!podeEnviar && !editando}
+                          placeholder={
+                            editando
+                              ? "Editar mensagem"
+                              : podeEnviar
+                                ? "Mensagem"
+                                : "Somente leitura"
+                          }
+                          className="w-full resize-none outline-none text-[15px] max-h-28 bg-transparent placeholder:text-[#8696a0] disabled:opacity-60"
+                        />
+                      </div>
+                      {texto.trim() || editando ? (
+                        <button
+                          type="button"
+                          disabled={!texto.trim() || enviando || enviandoMidia || (!podeEnviar && !editando)}
+                          onClick={() => (editando ? void confirmarEdicao() : void enviar())}
+                          className="rounded-full p-3 text-white shrink-0 disabled:opacity-40 shadow"
+                          style={{ backgroundColor: "#00a884" }}
+                          aria-label={editando ? "Salvar edição" : "Enviar"}
+                        >
+                          {editando ? <Check size={20} /> : <Send size={20} />}
+                        </button>
+                      ) : podeEnviar ? (
+                        <button
+                          type="button"
+                          onClick={() => void iniciarGravacao()}
+                          className="rounded-full p-3 text-white shrink-0 shadow"
+                          style={{ backgroundColor: "#00a884" }}
+                          aria-label="Gravar áudio"
+                          title="Gravar áudio (dá pra ouvir antes de enviar)"
+                        >
+                          <Mic size={20} />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled
+                          className="rounded-full p-3 text-white shrink-0 disabled:opacity-40 shadow"
+                          style={{ backgroundColor: "#00a884" }}
+                          aria-label="Enviar"
+                        >
+                          <Send size={20} />
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
+                {enviandoMidia && !gravacao && (
+                  <div className="px-3 pb-1.5 text-[12px] text-[#54656f] flex items-center gap-1.5 shrink-0" style={{ backgroundColor: "#f0f2f5" }}>
+                    <Loader2 size={12} className="animate-spin" /> Enviando o arquivo…
+                  </div>
+                )}
               </>
             )}
 
@@ -2659,6 +3672,122 @@ export default function WhatsappApp() {
                 dados={midiaAberta}
                 onFechar={() => setMidiaAberta(null)}
               />
+            )}
+
+            {/* encaminhar pra outro grupo */}
+            {encaminharMsg && (
+              <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/45 p-4">
+                <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-xl max-h-[80vh] flex flex-col">
+                  <div className="text-[16px] font-semibold">
+                    Encaminhar mensagem
+                  </div>
+                  <p className="text-[13px] text-[#54656f] mt-1 truncate">
+                    “{encaminharMsg.texto ||
+                      ROTULO_MIDIA[encaminharMsg.tipoMidia] ||
+                      "Mensagem"}”
+                  </p>
+                  <p className="text-[12.5px] text-[#8696a0] mt-1">
+                    Escolha o grupo de destino (o conteúdo é reenviado,
+                    igual ao CRM):
+                  </p>
+                  <div className="overflow-y-auto mt-2 -mx-1 px-1">
+                    {(lista?.grupos || [])
+                      .filter((g) => g.jid !== selJid)
+                      .map((g) => (
+                        <button
+                          key={g.jid}
+                          type="button"
+                          disabled={encaminhando}
+                          onClick={() => void encaminharPara(g.jid)}
+                          className="w-full flex items-center gap-3 px-2 py-2 rounded-lg text-left hover:bg-[#f0f2f5] disabled:opacity-50"
+                        >
+                          <Avatar nome={g.nome} fotoUrl={g.fotoUrl} size={38} grupo />
+                          <span className="flex-1 truncate text-[14px]">{g.nome}</span>
+                        </button>
+                      ))}
+                    {(lista?.grupos || []).filter((g) => g.jid !== selJid)
+                      .length === 0 && (
+                      <p className="text-[13px] text-[#8696a0] py-2">
+                        Nenhum outro grupo aceito pra encaminhar.
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="mt-3 rounded-full py-2.5 text-[13.5px] font-semibold shrink-0"
+                    style={{ backgroundColor: "#e9edef", color: "#3b4a54" }}
+                    onClick={() => setEncaminharMsg(null)}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* participantes do grupo, com foto */}
+            {participantesAberto && (
+              <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/45 p-4">
+                <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-xl max-h-[80vh] flex flex-col">
+                  <div className="flex items-center gap-2">
+                    <div className="text-[16px] font-semibold flex-1">
+                      Participantes
+                      {participantes ? ` (${participantes.length})` : ""}
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Fechar participantes"
+                      className="rounded-full p-1 hover:bg-black/5"
+                      style={{ color: "#54656f" }}
+                      onClick={() => setParticipantesAberto(false)}
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+                  {participantesErro ? (
+                    <p className="text-[13.5px] text-[#b3261e] mt-3 leading-relaxed">
+                      {participantesErro}
+                    </p>
+                  ) : !participantes ? (
+                    <p className="flex items-center gap-2 text-[13.5px] text-[#54656f] mt-3">
+                      <Loader2 size={15} className="animate-spin" /> Carregando
+                      os participantes e as fotos…
+                    </p>
+                  ) : (
+                    <div className="overflow-y-auto mt-2 -mx-1 px-1">
+                      {participantes.map((p) => (
+                        <div
+                          key={p.jid}
+                          className="flex items-center gap-3 px-2 py-2"
+                        >
+                          <Avatar
+                            nome={p.nome || p.numero}
+                            fotoUrl={p.fotoUrl}
+                            size={40}
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-[14px] font-medium truncate">
+                              {p.nome || p.numero}
+                            </div>
+                            {p.nome && (
+                              <div className="text-[12px] text-[#667781]">
+                                {p.numero}
+                              </div>
+                            )}
+                          </div>
+                          {p.admin && (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold shrink-0"
+                              style={{ backgroundColor: "#d9fdd3", color: "#075e54" }}
+                            >
+                              Admin do grupo
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
 
             {/* confirmar apagar */}

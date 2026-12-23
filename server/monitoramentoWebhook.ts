@@ -128,9 +128,13 @@ import {
   processarMensagens,
   CONFIG_PADRAO,
   VINCULO_MULTI,
+  identificarEmpreendimentoNoNomeArquivo,
+  identificarEmpreendimentoNoTexto,
+  assinaturaNomeArquivoMapa,
   type ContextoGrupoMotor,
   type MensagemEntrada,
 } from "../src/monitoramento/motor.js";
+import { inflateSync } from "zlib";
 import {
   clienteServicoSupabase,
   gravarChaveConfigCompartilhada,
@@ -383,9 +387,12 @@ interface MensagemEvolution {
     fileName?: string;
     mimeType?: string;
   };
+  /** Reação (23/12/2026): a mensagem é um reactionMessage — NÃO é
+   *  uma bolha; é o emoji ("" = removeu) aplicado à mensagem alvo. */
+  reacao?: { alvoId: string; emoji: string };
 }
 
-function extrairMensagensEvolution(body: any): MensagemEvolution[] {
+export function extrairMensagensEvolution(body: any): MensagemEvolution[] {
   const data = body?.data;
   const itens = Array.isArray(data) ? data : data ? [data] : [];
   const saida: MensagemEvolution[] = [];
@@ -416,6 +423,21 @@ function extrairMensagensEvolution(body: any): MensagemEvolution[] {
         tipoMidia: "apagada",
         citadaId: proto.key?.id || undefined,
         apagada: true,
+      });
+      continue;
+    }
+    // Reação (23/12/2026): reactionMessage aponta pra mensagem
+    // alvo (key.id) com o emoji em text ("" = reação removida).
+    // Não vira bolha nem marcação: o webhook aplica no alvo.
+    if (msg.reactionMessage && typeof msg.reactionMessage.key?.id === "string") {
+      saida.push({
+        ...base,
+        texto: String(msg.reactionMessage.text || ""),
+        tipoMidia: "reacao",
+        reacao: {
+          alvoId: msg.reactionMessage.key.id,
+          emoji: String(msg.reactionMessage.text || ""),
+        },
       });
       continue;
     }
@@ -456,8 +478,13 @@ function extrairMensagensEvolution(body: any): MensagemEvolution[] {
     } else if (msg.imageMessage) {
       texto = msg.imageMessage.caption || "";
       tipoMidia = "imagem";
+    } else if (msg.videoMessage) {
+      texto = msg.videoMessage.caption || "";
+      tipoMidia = "video";
     } else if (msg.audioMessage) {
       tipoMidia = "audio";
+    } else if (msg.stickerMessage) {
+      tipoMidia = "figurinha";
     }
     saida.push({ ...base, texto, tipoMidia, citadaId });
   }
@@ -777,9 +804,20 @@ interface DocumentoFila {
   bucket: string;
   storagePath?: string;
   arquivoSalvo: boolean;
-  status: "pendente" | "processado";
+  /** "substituido" (23/12/2026): chegou um mapa MAIS NOVO do mesmo
+   *  empreendimento — este saiu da fila de pendentes (o arquivo e o
+   *  registro ficam guardados; nada é apagado). */
+  status: "pendente" | "processado" | "substituido";
   processadoEm: string | null;
   erroDownload?: string;
+  /** Empreendimento identificado automaticamente (nome do arquivo,
+   *  conteúdo, aprendizado ou vínculo do grupo) ou manualmente na
+   *  fila. Ausente = ainda não identificado (cai na revisão). */
+  empreendimento?: string;
+  identificadoPor?: "nome" | "conteudo" | "aprendizado" | "vinculo" | "manual";
+  /** Quando virou "substituido": por qual arquivo e quando. */
+  substituidoPor?: string;
+  substituidoEm?: string;
 }
 
 function mensagemEhPdf(m: MensagemEvolution): boolean {
@@ -912,7 +950,271 @@ async function enfileirarPdf(m: MensagemEvolution): Promise<DocumentoFila> {
   }
   fila.storagePath = storagePath;
   fila.arquivoSalvo = true;
+  // Identificação automática do empreendimento (23/12/2026): com
+  // o arquivo em mãos dá pra tentar nome, aprendizado e CONTEÚDO.
+  // Falha aqui nunca derruba o enfileiramento — a fila identifica
+  // de novo na leitura (só pelo nome/vínculo) se precisar.
+  try {
+    const idt = await identificarMapaDoArquivo(m, buffer);
+    if (idt.empreendimento) {
+      fila.empreendimento = idt.empreendimento;
+      fila.identificadoPor = idt.por;
+    }
+  } catch {
+    /* identificação é complementar */
+  }
   return fila;
+}
+
+// ── Mapas automáticos (23/12/2026, desenho do Rafael) ────────
+// Todo PDF de mapa que chega em grupo monitorado é identificado
+// SOZINHO, nesta ordem: (1) assinatura APRENDIDA do nome do
+// arquivo; (2) NOME do arquivo contra os empreendimentos
+// conhecidos; (3) CONTEÚDO (texto extraído do PDF); (4) VÍNCULO
+// do grupo. Não identificou → o item fica sem empreendimento na
+// fila e a tela pergunta UMA vez; a resposta (POST
+// /monitoramento/pdfs/:id/identificar) APRENDE a assinatura do
+// nome e, pro grupo sem vínculo, o vínculo do grupo.
+// REGRA DE OURO dele: por empreendimento vale SÓ O MAPA MAIS
+// NOVO postado — pendente mais antigo do mesmo empreendimento
+// vira "substituido" e sai da fila (arquivo e registro ficam).
+const CHAVE_APRENDIZADO_MAPAS = "monitoramentoMapasAprendizado";
+
+interface AprendizadoMapas {
+  assinaturas: Record<string, string>;
+}
+let aprendizadoMapasCache: { valor: AprendizadoMapas; expira: number } | null =
+  null;
+let aprendizadoMapasMemoria: AprendizadoMapas = { assinaturas: {} };
+
+async function lerAprendizadoMapas(
+  forcar = false
+): Promise<AprendizadoMapas> {
+  const agora = Date.now();
+  if (!forcar && aprendizadoMapasCache && aprendizadoMapasCache.expira > agora) {
+    return aprendizadoMapasCache.valor;
+  }
+  let valor: AprendizadoMapas = aprendizadoMapasMemoria;
+  const cfg = await lerConfigCompartilhada();
+  const bruto: any = cfg?.[CHAVE_APRENDIZADO_MAPAS];
+  if (bruto && typeof bruto === "object") {
+    const assinaturas: Record<string, string> = {};
+    const brutas: unknown =
+      bruto.assinaturas && typeof bruto.assinaturas === "object"
+        ? bruto.assinaturas
+        : {};
+    for (const [k, v] of Object.entries(brutas as Record<string, unknown>)) {
+      if (typeof v === "string" && v) assinaturas[k] = v;
+    }
+    valor = { assinaturas };
+  }
+  aprendizadoMapasMemoria = valor;
+  aprendizadoMapasCache = { valor, expira: agora + 30_000 };
+  return valor;
+}
+
+async function aprenderAssinaturaMapa(
+  assinatura: string,
+  empreendimento: string
+): Promise<void> {
+  if (!assinatura || !empreendimento) return;
+  const atual = await lerAprendizadoMapas().catch(
+    () => aprendizadoMapasMemoria
+  );
+  const novo: AprendizadoMapas = {
+    assinaturas: { ...atual.assinaturas, [assinatura]: empreendimento },
+  };
+  aprendizadoMapasMemoria = novo;
+  aprendizadoMapasCache = { valor: novo, expira: Date.now() + 30_000 };
+  await gravarChaveConfigCompartilhada(CHAVE_APRENDIZADO_MAPAS, {
+    assinaturas: novo.assinaturas,
+    atualizadoEm: new Date().toISOString(),
+  }).catch(() => false);
+}
+
+/** Nomes candidatos pra identificar um mapa: os conhecidos da
+ *  seleção + os nomes usados nos vínculos dos grupos. */
+function nomesConhecidosMapas(selecao: SelecaoGrupos | null): string[] {
+  const nomes = new Set<string>();
+  for (const n of selecao?.empreendimentosConhecidos || []) {
+    if (n) nomes.add(n);
+  }
+  for (const v of Object.values(selecao?.vinculos || {})) {
+    if (v && v !== VINCULO_MULTI) nomes.add(v);
+  }
+  return [...nomes];
+}
+
+/** Texto legível de um PDF, best-effort e sem biblioteca: varre o
+ *  buffer cru e os fluxos FlateDecode descomprimidos atrás das
+ *  cadeias de texto "(...)" dos operadores Tj/TJ. Serve pra
+ *  identificar o empreendimento na primeira página quando o nome
+ *  do arquivo não diz nada. */
+export function extrairTextoBrutoPdf(buffer: Buffer): string {
+  const partes: string[] = [];
+  const colher = (buf: Buffer) => {
+    const s = buf.toString("latin1");
+    const re = /\((?:\\.|[^\\()]){2,}\)/g;
+    let m: RegExpExecArray | null;
+    let conta = 0;
+    while ((m = re.exec(s)) && conta < 4000) {
+      partes.push(
+        m[0].slice(1, -1).replace(/\\([()\\])/g, "$1")
+      );
+      conta++;
+    }
+  };
+  try {
+    colher(buffer);
+  } catch {
+    /* segue */
+  }
+  // Fluxos comprimidos: procura "stream\r\n"/"stream\n" e tenta
+  // descomprimir o trecho até "endstream".
+  try {
+    let pos = 0;
+    let tentativas = 0;
+    while (tentativas < 24) {
+      const ini = buffer.indexOf("stream", pos);
+      if (ini < 0) break;
+      let iniDados = ini + 6;
+      if (buffer[iniDados] === 0x0d) iniDados++;
+      if (buffer[iniDados] === 0x0a) iniDados++;
+      const fim = buffer.indexOf("endstream", iniDados);
+      if (fim < 0) break;
+      pos = fim + 9;
+      tentativas++;
+      try {
+        const des = inflateSync(buffer.subarray(iniDados, fim));
+        colher(des);
+      } catch {
+        /* fluxo não é Flate ou está partido: ignora */
+      }
+    }
+  } catch {
+    /* conteúdo é complementar */
+  }
+  return partes.join(" ");
+}
+
+async function identificarMapaDoArquivo(
+  m: MensagemEvolution,
+  buffer?: Buffer
+): Promise<{
+  empreendimento?: string;
+  por?: DocumentoFila["identificadoPor"];
+}> {
+  const nomeArquivo = m.documentoBruto?.fileName || "";
+  const aprendizado = await lerAprendizadoMapas().catch(
+    () => aprendizadoMapasMemoria
+  );
+  const assinatura = assinaturaNomeArquivoMapa(nomeArquivo);
+  if (assinatura && aprendizado.assinaturas[assinatura]) {
+    return {
+      empreendimento: aprendizado.assinaturas[assinatura],
+      por: "aprendizado",
+    };
+  }
+  const selecao = await lerSelecaoGrupos().catch(() => null);
+  const nomes = nomesConhecidosMapas(selecao);
+  if (nomeArquivo && nomes.length) {
+    const porNome = identificarEmpreendimentoNoNomeArquivo(nomeArquivo, nomes);
+    if (porNome && "nome" in porNome) {
+      return { empreendimento: porNome.nome, por: "nome" };
+    }
+  }
+  if (buffer && buffer.length && nomes.length) {
+    const texto = extrairTextoBrutoPdf(buffer);
+    if (texto) {
+      const porConteudo = identificarEmpreendimentoNoTexto(
+        texto.slice(0, 300_000),
+        nomes
+      );
+      if (porConteudo && "nome" in porConteudo) {
+        return { empreendimento: porConteudo.nome, por: "conteudo" };
+      }
+    }
+  }
+  const vinculo = selecao?.vinculos?.[m.grupoJid];
+  if (vinculo && vinculo !== VINCULO_MULTI) {
+    return { empreendimento: vinculo, por: "vinculo" };
+  }
+  return {};
+}
+
+/** REGRA "SÓ O MAPA MAIS NOVO VALE": dado o empreendimento e a
+ *  mensagem que acabou de chegar, marca como "substituido" todo
+ *  PENDENTE mais antigo do mesmo empreendimento; se já existe um
+ *  mapa MAIS NOVO (pendente ou processado), quem nasce substituído
+ *  é a própria chegada. Devolve true se a chegada ficou superada. */
+async function aplicarRegraMapaMaisNovo(opts: {
+  empreendimento: string;
+  grupoJid: string;
+  mensagemId: string;
+  recebidaEm: Date;
+  nomeArquivo: string;
+}): Promise<boolean> {
+  const supabase = clienteServicoSupabase();
+  const userId = await resolverUsuarioDonoMonitoramento();
+  if (!supabase || !userId) return false;
+  const { data } = await supabase
+    .from("mon_mensagens")
+    .select("id, grupo_jid, mensagem_id, recebida_em, documento")
+    .eq("user_id", userId)
+    .eq("tipo_midia", "documento")
+    .order("recebida_em", { ascending: false })
+    .limit(300);
+  if (!data) return false;
+  const alvo = normalizarTexto(opts.empreendimento);
+  const emAtual = opts.recebidaEm.toISOString();
+  let superado = false;
+  let nomeMaisNovo = opts.nomeArquivo;
+  for (const row of data as any[]) {
+    const doc: any = row?.documento;
+    if (!doc || typeof doc !== "object") continue;
+    if (normalizarTexto(doc.empreendimento || "") !== alvo) continue;
+    const ehAtual =
+      row.grupo_jid === opts.grupoJid && row.mensagem_id === opts.mensagemId;
+    if (ehAtual) continue;
+    if (String(row.recebida_em) > emAtual) {
+      superado = true;
+      nomeMaisNovo = doc.nomeArquivo || nomeMaisNovo;
+      continue;
+    }
+    if (doc.status === "pendente") {
+      await supabase
+        .from("mon_mensagens")
+        .update({
+          documento: {
+            ...doc,
+            status: "substituido",
+            substituidoEm: new Date().toISOString(),
+            substituidoPor: opts.nomeArquivo,
+          },
+        })
+        .eq("id", row.id);
+    }
+  }
+  if (superado) {
+    const eu = (data as any[]).find(
+      (r) =>
+        r.grupo_jid === opts.grupoJid && r.mensagem_id === opts.mensagemId
+    );
+    if (eu?.documento) {
+      await supabase
+        .from("mon_mensagens")
+        .update({
+          documento: {
+            ...eu.documento,
+            status: "substituido",
+            substituidoEm: new Date().toISOString(),
+            substituidoPor: nomeMaisNovo,
+          },
+        })
+        .eq("id", eu.id);
+    }
+  }
+  return superado;
 }
 
 // ── Trava do lote já vendido (tela de WhatsApp, 22/12/2026) ──
@@ -1333,37 +1635,205 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       }
     }
     const selecao = await lerSelecaoGrupos().catch(() => null);
-    const itens = (data || [])
-      .filter((row: any) => row?.documento && typeof row.documento === "object")
+    const aprendizado = await lerAprendizadoMapas().catch(
+      () => aprendizadoMapasMemoria
+    );
+    const nomes = nomesConhecidosMapas(selecao);
+    const linhas = (data || []).filter(
+      (row: any) => row?.documento && typeof row.documento === "object"
+    );
+    // IDENTIFICAÇÃO + REGRA DO MAIS NOVO na leitura (23/12/2026):
+    // cobre a fila que já existia antes da identificação
+    // automática. O que for identificado/substituído aqui é
+    // GRAVADO de volta — a fila fica limpa de verdade, e da
+    // próxima vez já vem pronto.
+    const gravarDocFila = async (row: any) => {
+      await supabase
+        .from("mon_mensagens")
+        .update({ documento: row.documento })
+        .eq("user_id", userId)
+        .eq("id", row.id);
+    };
+    for (const row of linhas) {
+      const doc: any = row.documento;
+      if (doc.empreendimento) continue;
+      let achou: { empreendimento: string; por: string } | null = null;
+      const assinatura = assinaturaNomeArquivoMapa(doc.nomeArquivo || "");
+      if (assinatura && aprendizado.assinaturas[assinatura]) {
+        achou = {
+          empreendimento: aprendizado.assinaturas[assinatura],
+          por: "aprendizado",
+        };
+      } else if (doc.nomeArquivo && nomes.length) {
+        const r = identificarEmpreendimentoNoNomeArquivo(doc.nomeArquivo, nomes);
+        if (r && "nome" in r) achou = { empreendimento: r.nome, por: "nome" };
+      }
+      if (!achou) {
+        const v = selecao?.vinculos?.[row.grupo_jid];
+        if (v && v !== VINCULO_MULTI) {
+          achou = { empreendimento: v, por: "vinculo" };
+        }
+      }
+      if (achou) {
+        doc.empreendimento = achou.empreendimento;
+        doc.identificadoPor = achou.por;
+        await gravarDocFila(row).catch(() => {});
+      }
+    }
+    // O mapa ATUAL de cada empreendimento = o mais novo postado
+    // (entre os que não foram substituídos). Pendente que não é o
+    // atual → substituído, gravado.
+    const atualPorEmp = new Map<string, any>();
+    for (const row of linhas) {
+      const doc: any = row.documento;
+      if (!doc.empreendimento || doc.status === "substituido") continue;
+      const chave = normalizarTexto(doc.empreendimento);
+      const atual = atualPorEmp.get(chave);
+      if (!atual || String(row.recebida_em) > String(atual.recebida_em)) {
+        atualPorEmp.set(chave, row);
+      }
+    }
+    for (const row of linhas) {
+      const doc: any = row.documento;
+      if (!doc.empreendimento || doc.status !== "pendente") continue;
+      const atual = atualPorEmp.get(normalizarTexto(doc.empreendimento));
+      if (atual && atual.id !== row.id) {
+        doc.status = "substituido";
+        doc.substituidoEm = new Date().toISOString();
+        doc.substituidoPor = atual.documento?.nomeArquivo || "";
+        await gravarDocFila(row).catch(() => {});
+      }
+    }
+    const pesoStatus = (s: string) =>
+      s === "pendente" ? 0 : s === "processado" ? 1 : 2;
+    const itens = linhas
       .map((row: any) => {
         const doc = row.documento as any;
+        const atual = doc.empreendimento
+          ? atualPorEmp.get(normalizarTexto(doc.empreendimento))
+          : undefined;
         return {
           id: row.id as string,
           grupoJid: row.grupo_jid as string,
           grupoNome: nomesGrupos.get(row.grupo_jid) || undefined,
-          empreendimento: selecao?.vinculos?.[row.grupo_jid] || undefined,
+          empreendimento:
+            doc.empreendimento ||
+            selecao?.vinculos?.[row.grupo_jid] ||
+            undefined,
+          identificadoPor: doc.identificadoPor || undefined,
           remetenteNome: row.remetente_nome || undefined,
           remetenteNumero: row.remetente_jid
             ? String(row.remetente_jid).split("@")[0]
             : undefined,
           nomeArquivo: doc.nomeArquivo || "documento.pdf",
           recebidaEm: row.recebida_em as string,
-          status: doc.status === "processado" ? "processado" : "pendente",
+          status:
+            doc.status === "processado"
+              ? "processado"
+              : doc.status === "substituido"
+                ? "substituido"
+                : "pendente",
+          atual: !!atual && atual.id === row.id,
+          substituidoPor: doc.substituidoPor || undefined,
           processadoEm: doc.processadoEm || undefined,
           arquivoSalvo: !!doc.arquivoSalvo,
           erroDownload: doc.erroDownload || undefined,
         };
       })
       .sort((a: any, b: any) => {
-        // Pendentes primeiro; dentro de cada grupo, mais novos antes.
-        if (a.status !== b.status) return a.status === "pendente" ? -1 : 1;
+        // Pendentes primeiro, substituídos por último; dentro de
+        // cada grupo, mais novos antes.
+        if (a.status !== b.status) {
+          return pesoStatus(a.status) - pesoStatus(b.status);
+        }
         return a.recebidaEm < b.recebidaEm ? 1 : -1;
       });
     return res.json({
       ok: true,
       configurada: true,
       itens,
+      empreendimentosConhecidos: nomes,
       geradoEm: new Date().toISOString(),
+    });
+  });
+
+  // ── Identificar o mapa manualmente (só admin, 23/12/2026) ──
+  // A fila pergunta UMA vez pros mapas não identificados; a
+  // resposta grava o empreendimento no item, APRENDE a assinatura
+  // do nome do arquivo e — pro grupo sem vínculo (e não-MULTI) —
+  // grava o vínculo do grupo na seleção. Depois aplica a regra
+  // do mapa mais novo pro empreendimento.
+  router.post("/monitoramento/pdfs/:id/identificar", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const empreendimento =
+      typeof req.body?.empreendimento === "string"
+        ? req.body.empreendimento.trim()
+        : "";
+    if (!empreendimento) {
+      return res.status(400).json({ error: "Escolha o empreendimento do mapa." });
+    }
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento();
+    if (!supabase || !userId) {
+      return res.status(503).json({ error: "Persistência do Monitoramento não configurada." });
+    }
+    const { data, error } = await supabase
+      .from("mon_mensagens")
+      .select("id, grupo_jid, mensagem_id, recebida_em, documento")
+      .eq("user_id", userId)
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (error || !data) {
+      return res.status(404).json({ error: "PDF não encontrado na fila." });
+    }
+    const docAtual: any = (data as any).documento || {};
+    const novoDoc = {
+      ...docAtual,
+      empreendimento,
+      identificadoPor: "manual",
+    };
+    const { error: erroUpdate } = await supabase
+      .from("mon_mensagens")
+      .update({ documento: novoDoc })
+      .eq("user_id", userId)
+      .eq("id", req.params.id);
+    if (erroUpdate) {
+      return res.status(502).json({ error: `Não foi possível gravar a identificação: ${erroUpdate.message}` });
+    }
+    // APRENDE: assinatura do nome do arquivo…
+    const assinatura = assinaturaNomeArquivoMapa(docAtual.nomeArquivo || "");
+    if (assinatura) {
+      await aprenderAssinaturaMapa(assinatura, empreendimento);
+    }
+    // …e o vínculo do grupo, se ele ainda não tem nenhum (grupo
+    // MULTI mantém o vínculo — lá cada mapa se identifica sozinho).
+    const selecao = await lerSelecaoGrupos(true).catch(() => null);
+    if (selecao?.configurada && !selecao.vinculos[(data as any).grupo_jid]) {
+      const vinculos = {
+        ...selecao.vinculos,
+        [(data as any).grupo_jid]: empreendimento,
+      };
+      await gravarChaveConfigCompartilhada(CHAVE_SELECAO_GRUPOS, {
+        jids: [...selecao.jids],
+        vinculos,
+        empreendimentosConhecidos: selecao.empreendimentosConhecidos,
+        atualizadoEm: new Date().toISOString(),
+      }).catch(() => false);
+      selecaoCache = null;
+    }
+    // Regra do mais novo pro empreendimento recém-identificado.
+    await aplicarRegraMapaMaisNovo({
+      empreendimento,
+      grupoJid: (data as any).grupo_jid,
+      mensagemId: (data as any).mensagem_id,
+      recebidaEm: new Date((data as any).recebida_em),
+      nomeArquivo: docAtual.nomeArquivo || "documento.pdf",
+    }).catch(() => false);
+    return res.json({
+      ok: true,
+      empreendimento,
+      mensagem:
+        "Mapa identificado — os próximos com o mesmo padrão de nome são reconhecidos sozinhos.",
     });
   });
 
@@ -1511,6 +1981,26 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const selecao = await lerSelecaoGrupos().catch(() => null);
 
     for (const m of mensagens) {
+      // ── REAÇÃO (23/12/2026): não é bolha nem marcação — aplica
+      // o emoji (ou a remoção) na mensagem alvo e segue. Vale pra
+      // grupo e pra cliente, fora do filtro da seleção (a mensagem
+      // alvo já passou por ele quando chegou).
+      if (m.reacao) {
+        await registrarReacao(
+          m.grupoJid,
+          m.reacao.alvoId,
+          m.deMim ? "conta" : m.remetenteJid || m.grupoJid,
+          m.remetenteNome,
+          m.reacao.emoji,
+          !!m.deMim
+        ).catch(() => {});
+        resultados.push({
+          mensagemId: m.mensagemId,
+          grupoJid: m.grupoJid,
+          reacao: { alvo: m.reacao.alvoId, emoji: m.reacao.emoji },
+        });
+        continue;
+      }
       // ── Conversa de CLIENTE (1:1): só REGISTRA (não passa pelo
       // motor, não entra na seleção de grupos). A leitura dela é
       // gated por permissão nas rotas /whatsapp/*.
@@ -1718,6 +2208,20 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               },
       });
 
+      // REGRA DO MAPA MAIS NOVO (23/12/2026): identificou o
+      // empreendimento do PDF → os pendentes mais antigos do
+      // mesmo empreendimento saem da fila como "substituido"
+      // (e, se já havia um mais novo, quem sai é a própria chegada).
+      if (documentoFila?.empreendimento && persistida) {
+        await aplicarRegraMapaMaisNovo({
+          empreendimento: documentoFila.empreendimento,
+          grupoJid: m.grupoJid,
+          mensagemId: m.mensagemId,
+          recebidaEm: m.dataHora,
+          nomeArquivo: documentoFila.nomeArquivo,
+        }).catch(() => false);
+      }
+
       resultados.push({
         mensagemId: m.mensagemId,
         grupoJid: m.grupoJid,
@@ -1876,11 +2380,92 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     citadaInfo?: { id: string; autor?: string; texto: string };
     /** Mensagem editada depois de enviada (selo "editada"). */
     editada?: boolean;
+    /** Reações na mensagem (23/12/2026): uma por pessoa; deMim =
+     *  reação da própria conta conectada. No banco mora em
+     *  resultado.reacoes ({ [remetenteJid|"conta"]: {emoji, nome,
+     *  deConta} }); em memória, no mapa reacoesPorMensagem. */
+    reacoes?: Array<{ emoji: string; nome?: string; deMim: boolean }>;
   }
 
   /** Mensagens editadas nesta sessão (registros em memória não têm
    *  onde guardar a marca; no banco ela vai em resultado.editada). */
   const editadasPorMensagem = new Map<string, boolean>();
+
+  /** Reações desta sessão: `${jid}:${alvoId}` → remetenteChave →
+   *  { emoji, nome, deConta }. remetenteChave = "conta" pra reação
+   *  da própria conta conectada; senão o JID de quem reagiu. */
+  const reacoesPorMensagem = new Map<
+    string,
+    Map<string, { emoji: string; nome?: string; deConta?: boolean }>
+  >();
+
+  /** Aplica uma reação (emoji "" remove) na memória E no banco
+   *  (resultado.reacoes da linha alvo, read-modify-write). */
+  async function registrarReacao(
+    jid: string,
+    alvoId: string,
+    remetenteChave: string,
+    remetenteNome: string | undefined,
+    emoji: string,
+    deConta: boolean
+  ): Promise<void> {
+    const chave = `${jid}:${alvoId}`;
+    let mapa = reacoesPorMensagem.get(chave);
+    if (!mapa) {
+      mapa = new Map();
+      reacoesPorMensagem.set(chave, mapa);
+    }
+    if (emoji) {
+      mapa.set(remetenteChave, {
+        emoji,
+        ...(remetenteNome ? { nome: remetenteNome } : {}),
+        ...(deConta ? { deConta: true } : {}),
+      });
+    } else {
+      mapa.delete(remetenteChave);
+    }
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento();
+    if (!supabase || !userId) return;
+    const { data } = await supabase
+      .from("mon_mensagens")
+      .select("id, resultado")
+      .eq("user_id", userId)
+      .eq("grupo_jid", jid)
+      .eq("mensagem_id", alvoId)
+      .maybeSingle();
+    if (!data) return;
+    const resultado: any = (data as any).resultado || {};
+    const reacoes: Record<string, any> = { ...(resultado.reacoes || {}) };
+    if (emoji) {
+      reacoes[remetenteChave] = {
+        emoji,
+        ...(remetenteNome ? { nome: remetenteNome } : {}),
+        ...(deConta ? { deConta: true } : {}),
+      };
+    } else {
+      delete reacoes[remetenteChave];
+    }
+    resultado.reacoes = reacoes;
+    await supabase
+      .from("mon_mensagens")
+      .update({ resultado })
+      .eq("id", (data as any).id);
+  }
+
+  /** Reações de uma mensagem a partir do mapa em memória. */
+  function reacoesDaMemoria(
+    jid: string,
+    mensagemId: string
+  ): RegistroMensagem["reacoes"] {
+    const mapa = reacoesPorMensagem.get(`${jid}:${mensagemId}`);
+    if (!mapa || mapa.size === 0) return undefined;
+    return [...mapa.values()].map((r) => ({
+      emoji: r.emoji,
+      ...(r.nome ? { nome: r.nome } : {}),
+      deMim: r.deConta === true,
+    }));
+  }
 
   /** Bloco citado das respostas enviadas pela tela, nesta sessão
    *  (no banco ele vai em resultado.citada). */
@@ -1911,7 +2496,24 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       nomeArquivo:
         typeof r.documento?.nomeArquivo === "string" && r.documento.nomeArquivo
           ? r.documento.nomeArquivo
-          : undefined,
+          : typeof r.resultado?.nomeArquivo === "string" &&
+              r.resultado.nomeArquivo
+            ? r.resultado.nomeArquivo
+            : undefined,
+      reacoes: (() => {
+        const brutas = r.resultado?.reacoes;
+        if (!brutas || typeof brutas !== "object") return undefined;
+        const lista = Object.values(brutas as Record<string, any>)
+          .filter((x) => x && typeof x.emoji === "string" && x.emoji)
+          .map((x) => ({
+            emoji: String(x.emoji),
+            ...(typeof x.nome === "string" && x.nome
+              ? { nome: String(x.nome) }
+              : {}),
+            deMim: x.deConta === true,
+          }));
+        return lista.length ? lista : undefined;
+      })(),
       citadaId:
         typeof r.resultado?.citadaId === "string"
           ? r.resultado.citadaId
@@ -1969,6 +2571,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           ...(editadasPorMensagem.get(`${jid}:${m.id}`)
             ? { editada: true }
             : {}),
+          ...(reacoesDaMemoria(jid, m.id)
+            ? { reacoes: reacoesDaMemoria(jid, m.id) }
+            : {}),
         });
       }
     }
@@ -1984,6 +2589,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           em: m.dataHora.toISOString(),
           deMim: m.deMim,
           resultadoTipo: "conversa_cliente",
+          ...(reacoesDaMemoria(jid, m.mensagemId)
+            ? { reacoes: reacoesDaMemoria(jid, m.mensagemId) }
+            : {}),
         });
       }
     }
@@ -3374,6 +3982,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         ...(r.editada ? { editada: true } : {}),
         ...(r.transcricao ? { transcricao: r.transcricao } : {}),
         ...(r.nomeArquivo ? { nomeArquivo: r.nomeArquivo } : {}),
+        ...(r.reacoes?.length ? { reacoes: r.reacoes } : {}),
       }));
       let nome = rotuloGrupoSemNome(jid);
       let participantes: number | undefined;
@@ -3706,6 +4315,924 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   });
 
   // ── Aceites e permissões da aba (só admin) ──────────────────
+  // ══════════════════════════════════════════════════════════
+  // CONVERSA COMPLETA (23/12/2026) — mecanismos copiados do CRM
+  // Rafa Arts (spec em proactivity/rodada-monitoramento-conversa-
+  // 23dez/spec-crm.md), adaptados às travas DESTA aba: toda ação
+  // de escrita passa por checarAcaoNaConversa (aceite 404,
+  // visibilidade 403, pode-responder 403) e por
+  // checarEvolutionPronta (409 sem conexão). Arquivo NÃO passa
+  // pelo corpo da API: o cliente sobe direto pro bucket privado
+  // whatsapp-midia com URL de upload assinada, e a Evolution
+  // recebe uma URL de leitura assinada (1h).
+  // ══════════════════════════════════════════════════════════
+
+  /** Resolve a mensagem citada (pra montar o quoted da Evolution
+   *  e a bolha mostrar o bloco) — o mesmo critério do envio de
+   *  texto: não achou, envia sem citar. */
+  async function resolverCitadaInfo(
+    jid: string,
+    citadaId?: string
+  ): Promise<{
+    id: string;
+    autor?: string;
+    texto: string;
+    deMim: boolean;
+    remetenteJid?: string;
+  } | null> {
+    if (!citadaId) return null;
+    const regs = await lerRegistrosDaConversa(jid, 500).catch(
+      () => [] as RegistroMensagem[]
+    );
+    const alvo = regs.find((r) => r.mensagemId === citadaId);
+    if (!alvo) return null;
+    return {
+      id: alvo.mensagemId,
+      autor: alvo.remetenteNome,
+      texto: alvo.texto,
+      deMim: alvo.deMim,
+      remetenteJid: alvo.remetenteJid,
+    };
+  }
+
+  function quotedEvolution(
+    jid: string,
+    citadaInfo: {
+      id: string;
+      texto: string;
+      deMim: boolean;
+      remetenteJid?: string;
+    } | null
+  ): Record<string, unknown> {
+    if (!citadaInfo) return {};
+    return {
+      quoted: {
+        key: {
+          remoteJid: jid,
+          fromMe: citadaInfo.deMim,
+          id: citadaInfo.id,
+          ...(!citadaInfo.deMim && citadaInfo.remetenteJid
+            ? { participant: citadaInfo.remetenteJid }
+            : {}),
+        },
+        message: { conversation: citadaInfo.texto },
+      },
+    };
+  }
+
+  /** Registra na conversa (memória + banco) uma mensagem enviada
+   *  pela tela — o mesmo rastro do envio de texto. */
+  async function registrarMensagemEnviadaNaConversa(
+    u: UsuarioResolvidoMon,
+    args: {
+      jid: string;
+      mensagemId: string;
+      tipoMidia: string;
+      texto: string;
+      nomeArquivo?: string;
+      citadaInfo?: {
+        id: string;
+        autor?: string;
+        texto: string;
+        deMim: boolean;
+        remetenteJid?: string;
+      } | null;
+    }
+  ): Promise<void> {
+    const euRow = await localUsersService.findById(u.id).catch(() => null);
+    const meuNome = euRow?.profile?.nome || u.email || "Você";
+    const grupo = estadoDoGrupo(args.jid);
+    if (!grupo.ids.has(args.mensagemId)) {
+      grupo.ids.add(args.mensagemId);
+      grupo.mensagens.push({
+        id: args.mensagemId,
+        grupoId: args.jid,
+        remetenteNome: meuNome,
+        texto: args.texto,
+        dataHora: new Date(),
+        ...(args.citadaInfo ? { citadaId: args.citadaInfo.id } : {}),
+      });
+    }
+    deMimPorMensagem.set(chaveDeMim(args.jid, args.mensagemId), true);
+    if (args.citadaInfo) {
+      citadasInfoPorMensagem.set(`${args.jid}:${args.mensagemId}`, {
+        id: args.citadaInfo.id,
+        ...(args.citadaInfo.autor ? { autor: args.citadaInfo.autor } : {}),
+        texto: args.citadaInfo.texto,
+      });
+    }
+    await persistirMensagemBruta({
+      id: `${args.jid}:${args.mensagemId}`,
+      grupoJid: args.jid,
+      mensagemId: args.mensagemId,
+      remetenteNome: meuNome,
+      texto: args.texto,
+      tipoMidia: args.tipoMidia,
+      recebidaEm: new Date(),
+      deMim: true,
+      resultado: {
+        tipo: "resposta_manual",
+        autorId: u.id,
+        ...(args.nomeArquivo ? { nomeArquivo: args.nomeArquivo } : {}),
+        ...(args.citadaInfo
+          ? {
+              citada: {
+                id: args.citadaInfo.id,
+                ...(args.citadaInfo.autor
+                  ? { autor: args.citadaInfo.autor }
+                  : {}),
+                texto: args.citadaInfo.texto,
+              },
+            }
+          : {}),
+      },
+    });
+  }
+
+  /** Envia mídia pra Evolution (sendMedia / sendWhatsAppAudio /
+   *  sendSticker, payloads do CRM) a partir de uma URL que a
+   *  Evolution consiga baixar. */
+  async function enviarMidiaEvolution(
+    jid: string,
+    opts: {
+      tipo: "imagem" | "video" | "documento" | "audio" | "figurinha";
+      url: string;
+      mimeType?: string;
+      nomeArquivo?: string;
+      legenda?: string;
+      citadaInfo?: {
+        id: string;
+        texto: string;
+        deMim: boolean;
+        remetenteJid?: string;
+      } | null;
+    }
+  ): Promise<{ ok: boolean; status: number; json: any }> {
+    const base = evolutionBase();
+    if (!base) throw new Error("evolution_nao_configurada");
+    const inst = encodeURIComponent(base.instancia);
+    const quoted = quotedEvolution(jid, opts.citadaInfo ?? null);
+    if (opts.tipo === "audio") {
+      return evolutionPost(
+        `/message/sendWhatsAppAudio/${inst}`,
+        { number: jid, audio: opts.url, encoding: true, ...quoted },
+        30000
+      );
+    }
+    if (opts.tipo === "figurinha") {
+      return evolutionPost(
+        `/message/sendSticker/${inst}`,
+        { number: jid, sticker: opts.url },
+        30000
+      );
+    }
+    const mediatype =
+      opts.tipo === "imagem"
+        ? "image"
+        : opts.tipo === "video"
+          ? "video"
+          : "document";
+    return evolutionPost(
+      `/message/sendMedia/${inst}`,
+      {
+        number: jid,
+        mediatype,
+        mimetype: opts.mimeType || "application/octet-stream",
+        caption: opts.legenda || "",
+        media: opts.url,
+        fileName: opts.nomeArquivo || "arquivo",
+        ...quoted,
+      },
+      30000
+    );
+  }
+
+  async function urlLeituraMidiaEnviada(
+    storagePath: string
+  ): Promise<string | null> {
+    const supabase = clienteServicoSupabase();
+    if (!supabase) return null;
+    const { data, error } = await supabase.storage
+      .from(BUCKET_MIDIA)
+      .createSignedUrl(storagePath, 3600);
+    if (error || !data?.signedUrl) return null;
+    return data.signedUrl;
+  }
+
+  // ── URL de upload assinada (arquivo vai direto pro Storage) ─
+  router.post("/whatsapp/midia-upload-url", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const nomeArquivo =
+      typeof req.body?.nomeArquivo === "string" && req.body.nomeArquivo
+        ? req.body.nomeArquivo
+        : "arquivo";
+    if (!jid.endsWith("@g.us")) {
+      return res.status(400).json({
+        error: "O envio é só para GRUPOS. Conversas de clientes são somente leitura nesta aba.",
+      });
+    }
+    const bloqueio = await checarAcaoNaConversa(u, jid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    const supabase = clienteServicoSupabase();
+    if (!supabase) {
+      return res.status(503).json({
+        error: "O envio de arquivos não está configurado neste servidor (persistência).",
+      });
+    }
+    const nomeLimpo =
+      nomeArquivo.replace(/[^\w.\-]+/g, "_").slice(-100) || "arquivo";
+    const storagePath = `envios/${u.id}/${Date.now()}-${nomeLimpo}`;
+    const { data, error } = await supabase.storage
+      .from(BUCKET_MIDIA)
+      .createSignedUploadUrl(storagePath);
+    if (error || !data?.signedUrl) {
+      return res.status(502).json({
+        error: `Não foi possível preparar o envio do arquivo: ${error?.message || "erro desconhecido"}`,
+      });
+    }
+    return res.json({ ok: true, uploadUrl: data.signedUrl, storagePath });
+  });
+
+  // ── Enviar mídia (foto, vídeo, documento, áudio, figurinha) ─
+  router.post("/whatsapp/enviar-midia", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const tipo = String(req.body?.tipo || "") as
+      | "imagem"
+      | "video"
+      | "documento"
+      | "audio"
+      | "figurinha";
+    const storagePath =
+      typeof req.body?.storagePath === "string" ? req.body.storagePath : "";
+    if (!jid.endsWith("@g.us")) {
+      return res.status(400).json({
+        error: "O envio é só para GRUPOS. Conversas de clientes são somente leitura nesta aba.",
+      });
+    }
+    if (!["imagem", "video", "documento", "audio", "figurinha"].includes(tipo)) {
+      return res.status(400).json({ error: "Tipo de arquivo não suportado." });
+    }
+    // Só arquivo que o PRÓPRIO usuário subiu nesta aba.
+    if (!storagePath.startsWith(`envios/${u.id}/`)) {
+      return res.status(400).json({
+        error: "Arquivo inválido — envie o arquivo de novo.",
+      });
+    }
+    const bloqueio = await checarAcaoNaConversa(u, jid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    const naoPronta = await checarEvolutionPronta();
+    if (naoPronta) return res.status(naoPronta.status).json(naoPronta.body);
+    const url = await urlLeituraMidiaEnviada(storagePath);
+    if (!url) {
+      return res.status(502).json({
+        error: "Não foi possível preparar o arquivo pra envio — tente de novo.",
+      });
+    }
+    const citadaInfo = await resolverCitadaInfo(
+      jid,
+      typeof req.body?.citadaId === "string" ? req.body.citadaId : undefined
+    );
+    let resposta: { ok: boolean; status: number; json: any };
+    try {
+      resposta = await enviarMidiaEvolution(jid, {
+        tipo,
+        url,
+        mimeType:
+          typeof req.body?.mimeType === "string" ? req.body.mimeType : undefined,
+        nomeArquivo:
+          typeof req.body?.nomeArquivo === "string"
+            ? req.body.nomeArquivo
+            : undefined,
+        legenda:
+          typeof req.body?.legenda === "string" ? req.body.legenda : "",
+        citadaInfo,
+      });
+    } catch (e: any) {
+      return res.status(502).json({
+        error: `Falha ao falar com a Evolution para enviar: ${descreverFalhaEvolution(e)}`,
+      });
+    }
+    if (!resposta.ok) {
+      return res.status(502).json({
+        error: `A Evolution recusou o envio do arquivo (HTTP ${resposta.status}) — nada foi enviado.`,
+      });
+    }
+    const mensagemId: string =
+      resposta.json?.key?.id ||
+      `env-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    await registrarMensagemEnviadaNaConversa(u, {
+      jid,
+      mensagemId,
+      tipoMidia: tipo,
+      texto: typeof req.body?.legenda === "string" ? req.body.legenda : "",
+      nomeArquivo:
+        typeof req.body?.nomeArquivo === "string"
+          ? req.body.nomeArquivo
+          : undefined,
+      citadaInfo,
+    });
+    return res.json({
+      ok: true,
+      mensagemId,
+      mensagem: "Arquivo enviado ao grupo.",
+    });
+  });
+
+  // ── Reagir a uma mensagem (👍❤️; emoji "" remove a minha) ──
+  router.post("/whatsapp/reagir", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const mensagemId =
+      typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
+    const emoji = typeof req.body?.emoji === "string" ? req.body.emoji : "";
+    if (!jid || !mensagemId) {
+      return res.status(400).json({ error: "Envie { jid, mensagemId, emoji }." });
+    }
+    if (emoji.length > 8) {
+      return res.status(400).json({ error: "Reação inválida." });
+    }
+    const bloqueio = await checarAcaoNaConversa(u, jid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    const naoPronta = await checarEvolutionPronta();
+    if (naoPronta) return res.status(naoPronta.status).json(naoPronta.body);
+    const regs = await lerRegistrosDaConversa(jid, 500).catch(
+      () => [] as RegistroMensagem[]
+    );
+    const alvo = regs.find((r) => r.mensagemId === mensagemId);
+    const base = evolutionBase()!;
+    let evolutionStatus = 0;
+    try {
+      const r = await evolutionPost(
+        `/message/sendReaction/${encodeURIComponent(base.instancia)}`,
+        {
+          key: {
+            remoteJid: jid,
+            fromMe: alvo?.deMim === true,
+            id: mensagemId,
+          },
+          reaction: emoji,
+        },
+        15000
+      );
+      evolutionStatus = r.status;
+      // Igual ao CRM: a reação fica gravada mesmo se a Evolution
+      // devolver erro — ela entra no histórico da conversa.
+      if (!r.ok) {
+        console.warn(
+          `[Monitoramento] sendReaction devolveu HTTP ${r.status} (reação gravada localmente).`
+        );
+      }
+    } catch (e: any) {
+      console.warn(
+        `[Monitoramento] sendReaction falhou (${descreverFalhaEvolution(e)}) — reação gravada localmente.`
+      );
+    }
+    const euRow = await localUsersService.findById(u.id).catch(() => null);
+    const meuNome = euRow?.profile?.nome || u.email || "Você";
+    await registrarReacao(jid, mensagemId, "conta", meuNome, emoji, true);
+    return res.json({
+      ok: true,
+      evolutionStatus,
+      mensagem: emoji ? "Reação enviada." : "Reação removida.",
+    });
+  });
+
+  // ── Encaminhar (reenvio de conteúdo, igual ao CRM: NÃO é o
+  //    selo "Encaminhada" nativo do WhatsApp) ─────────────────
+  router.post("/whatsapp/encaminhar", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const deJid = typeof req.body?.deJid === "string" ? req.body.deJid : "";
+    const paraJid =
+      typeof req.body?.paraJid === "string" ? req.body.paraJid : "";
+    const mensagemId =
+      typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
+    if (!deJid || !paraJid || !mensagemId) {
+      return res
+        .status(400)
+        .json({ error: "Envie { deJid, mensagemId, paraJid }." });
+    }
+    if (!paraJid.endsWith("@g.us")) {
+      return res.status(400).json({
+        error: "Só dá pra encaminhar pra GRUPOS nesta aba.",
+      });
+    }
+    // Origem: precisa poder VER a conversa de origem.
+    const aceites = await lerAceitesWhatsapp().catch(() => aceitesMemoria);
+    if (deJid.endsWith("@g.us") && !aceites.grupos.includes(deJid)) {
+      return res.status(404).json({ error: "A conversa de origem não está aceita nesta aba." });
+    }
+    if (!podeVerConversaAba(u, aceites, deJid)) {
+      return res.status(403).json({ error: "Você não pode ver a conversa de origem." });
+    }
+    // Destino: as mesmas travas de qualquer envio.
+    const bloqueio = await checarAcaoNaConversa(u, paraJid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    const naoPronta = await checarEvolutionPronta();
+    if (naoPronta) return res.status(naoPronta.status).json(naoPronta.body);
+    const regs = await lerRegistrosDaConversa(deJid, 500).catch(
+      () => [] as RegistroMensagem[]
+    );
+    const origem = regs.find((r) => r.mensagemId === mensagemId);
+    if (!origem) {
+      return res.status(404).json({
+        error: "Não achei a mensagem pra encaminhar (ela pode ser antiga demais).",
+      });
+    }
+    const base = evolutionBase()!;
+    const inst = encodeURIComponent(base.instancia);
+    let resposta: { ok: boolean; status: number; json: any };
+    try {
+      if (
+        origem.tipoMidia === "texto" ||
+        (!origem.tipoMidia && origem.texto)
+      ) {
+        resposta = await evolutionPost(
+          `/message/sendText/${inst}`,
+          { number: paraJid, text: origem.texto },
+          15000
+        );
+      } else {
+        const midia = await obterBytesMidia(deJid, mensagemId);
+        if (!midia) {
+          return res.status(404).json({
+            error:
+              "Não consegui obter o arquivo da mensagem original — nada foi encaminhado.",
+          });
+        }
+        const supabase = clienteServicoSupabase();
+        if (!supabase) {
+          return res.status(503).json({
+            error: "Persistência não configurada — não dá pra encaminhar arquivos.",
+          });
+        }
+        const nomeArquivo =
+          midia.nomeArquivo || `arquivo-${mensagemId}`;
+        const caminho = `envios/${u.id}/fwd-${Date.now()}-${nomeArquivo.replace(/[^\w.\-]+/g, "_").slice(-80)}`;
+        const { error: erroUp } = await supabase.storage
+          .from(BUCKET_MIDIA)
+          .upload(caminho, midia.buffer, {
+            contentType: midia.contentType,
+            upsert: true,
+          });
+        if (erroUp) {
+          return res.status(502).json({
+            error: `Falha ao preparar o arquivo pra encaminhar: ${erroUp.message}`,
+          });
+        }
+        const url = await urlLeituraMidiaEnviada(caminho);
+        if (!url) {
+          return res.status(502).json({
+            error: "Não foi possível preparar o arquivo pra encaminhar.",
+          });
+        }
+        const tipo =
+          origem.tipoMidia === "imagem"
+            ? "imagem"
+            : origem.tipoMidia === "video"
+              ? "video"
+              : origem.tipoMidia === "audio"
+                ? "audio"
+                : origem.tipoMidia === "figurinha"
+                  ? "figurinha"
+                  : "documento";
+        resposta = await enviarMidiaEvolution(paraJid, {
+          tipo,
+          url,
+          mimeType: midia.contentType,
+          nomeArquivo,
+          legenda: origem.texto || "",
+        });
+      }
+    } catch (e: any) {
+      return res.status(502).json({
+        error: `Falha ao encaminhar: ${descreverFalhaEvolution(e)}`,
+      });
+    }
+    if (!resposta.ok) {
+      return res.status(502).json({
+        error: `A Evolution recusou o encaminhamento (HTTP ${resposta.status}) — nada foi enviado.`,
+      });
+    }
+    const novoId: string =
+      resposta.json?.key?.id ||
+      `env-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    await registrarMensagemEnviadaNaConversa(u, {
+      jid: paraJid,
+      mensagemId: novoId,
+      tipoMidia: origem.tipoMidia || "texto",
+      texto: origem.texto || "",
+      nomeArquivo: origem.nomeArquivo,
+    });
+    return res.json({
+      ok: true,
+      mensagemId: novoId,
+      mensagem: "Mensagem encaminhada.",
+    });
+  });
+
+  // ── Participantes do grupo COM FOTO ─────────────────────────
+  const CHAVE_FOTOS_PARTICIPANTES =
+    "monitoramentoWhatsappFotosParticipantes";
+  type CacheFotosParticipantes = Record<
+    string,
+    { url: string | null; em: string }
+  >;
+  let fotosParticipantesMemoria: CacheFotosParticipantes = {};
+
+  async function lerFotosParticipantes(): Promise<CacheFotosParticipantes> {
+    const cfg = await lerConfigCompartilhada().catch(() => null);
+    const bruto: any = cfg?.[CHAVE_FOTOS_PARTICIPANTES];
+    if (bruto && typeof bruto === "object") {
+      const saida: CacheFotosParticipantes = {};
+      for (const [k, v] of Object.entries(bruto as Record<string, any>)) {
+        if (v && typeof v === "object") {
+          saida[k] = {
+            url: typeof v.url === "string" ? v.url : null,
+            em: typeof v.em === "string" ? v.em : "",
+          };
+        }
+      }
+      fotosParticipantesMemoria = saida;
+      return saida;
+    }
+    return fotosParticipantesMemoria;
+  }
+
+  router.get(
+    "/whatsapp/grupos/:jid/participantes",
+    async (req: any, res: any) => {
+      const u = exigirUsuario(req, res);
+      if (!u) return;
+      const jid = decodeURIComponent(String(req.params?.jid || ""));
+      if (!jid.endsWith("@g.us")) {
+        return res.status(400).json({ error: "Participantes é só de grupo." });
+      }
+      const aceites = await lerAceitesWhatsapp().catch(() => aceitesMemoria);
+      if (!aceites.grupos.includes(jid)) {
+        return res.status(404).json({ error: "Este grupo não está aceito nesta aba." });
+      }
+      if (!podeVerConversaAba(u, aceites, jid)) {
+        return res.status(403).json({
+          error: "Esta conversa não foi liberada pra você pelo administrador.",
+        });
+      }
+      const base = evolutionBase();
+      if (!base) {
+        return res.status(503).json({
+          error: "A Evolution não está configurada — não dá pra listar os participantes agora.",
+        });
+      }
+      const inst = encodeURIComponent(base.instancia);
+      let info: any = null;
+      try {
+        const r = await evolutionFetch(
+          `/group/findGroupInfos/${inst}?groupJid=${encodeURIComponent(jid)}`
+        );
+        info = r.json?.id ? r.json : r.json?.data || null;
+        if (!info) {
+          const r2 = await evolutionPost(
+            `/group/findGroupInfos/${inst}`,
+            { groupJid: jid },
+            15000
+          );
+          info = r2.json?.id ? r2.json : r2.json?.data || null;
+        }
+      } catch {
+        info = null;
+      }
+      if (!info) {
+        return res.status(502).json({
+          error:
+            "A Evolution não devolveu os dados do grupo agora (pode ser a conexão caída). Tente de novo com o WhatsApp conectado.",
+        });
+      }
+      const brutos: any[] = Array.isArray(info.participants)
+        ? info.participants
+        : [];
+      // Nome de quem já falou no grupo (das mensagens gravadas).
+      const nomesPorJid = new Map<string, string>();
+      const regs = await lerRegistrosDaConversa(jid, 500).catch(
+        () => [] as RegistroMensagem[]
+      );
+      for (const r of regs) {
+        if (r.remetenteJid && r.remetenteNome) {
+          nomesPorJid.set(r.remetenteJid, r.remetenteNome);
+        }
+      }
+      const fotos = await lerFotosParticipantes();
+      const agora = Date.now();
+      const LIMITE_FOTOS_NOVAS = 40;
+      let buscadas = 0;
+      const participantes = brutos.map((p: any) => {
+        const pid = String(p?.id || "");
+        return {
+          jid: pid,
+          numero: pid.split("@")[0] || pid,
+          nome: nomesPorJid.get(pid) || undefined,
+          admin: p?.admin === "admin" || p?.admin === "superadmin",
+          fotoUrl: fotos[pid]?.url ?? null,
+          _fotoEm: fotos[pid]?.em || "",
+        };
+      });
+      // Busca as fotos que faltam (ou venceram: 7 dias), em lotes
+      // de 8, até o teto por chamada — o resto fica pro próximo
+      // abrir (o cache guarda tudo que já foi buscado).
+      const pendentes = participantes.filter((p: any) => {
+        if (!p.jid) return false;
+        const em = p._fotoEm ? new Date(p._fotoEm).getTime() : 0;
+        return agora - em > 7 * 24 * 3600 * 1000;
+      });
+      let mudouCache = false;
+      for (let i = 0; i < pendentes.length && buscadas < LIMITE_FOTOS_NOVAS; i += 8) {
+        const lote = pendentes.slice(i, i + 8).slice(0, LIMITE_FOTOS_NOVAS - buscadas);
+        await Promise.all(
+          lote.map(async (p: any) => {
+            buscadas++;
+            let url: string | null = null;
+            try {
+              const r = await evolutionPost(
+                `/chat/fetchProfilePictureUrl/${inst}`,
+                { number: p.jid },
+                12000
+              );
+              url =
+                (typeof r.json?.profilePictureUrl === "string" &&
+                  r.json.profilePictureUrl) ||
+                (typeof r.json?.url === "string" && r.json.url) ||
+                null;
+            } catch {
+              url = null;
+            }
+            fotos[p.jid] = { url, em: new Date().toISOString() };
+            mudouCache = true;
+            const alvo = participantes.find((x: any) => x.jid === p.jid);
+            if (alvo) alvo.fotoUrl = url;
+          })
+        );
+      }
+      if (mudouCache) {
+        fotosParticipantesMemoria = fotos;
+        void gravarChaveConfigCompartilhada(CHAVE_FOTOS_PARTICIPANTES, fotos)
+          .catch(() => false);
+      }
+      return res.json({
+        ok: true,
+        jid,
+        nome: typeof info.subject === "string" ? info.subject : undefined,
+        total: participantes.length,
+        participantes: participantes.map(({ _fotoEm, ...p }: any) => p),
+      });
+    }
+  );
+
+  // ── Fixados (conversa no topo + mensagem fixada na conversa) ─
+  // Mecanismo do CRM: estado PRÓPRIO (não usa a Evolution), por
+  // usuário, na config compartilhada. Máx. 3 conversas fixadas.
+  const CHAVE_FIXADOS_WA = "monitoramentoWhatsappFixados";
+  const LIMITE_CONVERSAS_FIXADAS = 3;
+  interface FixadosUsuario {
+    conversas: string[];
+    mensagens: Record<
+      string,
+      { mensagemId: string; texto: string; autor?: string; em: string }
+    >;
+  }
+  async function lerTodosFixados(): Promise<Record<string, FixadosUsuario>> {
+    const cfg = await lerConfigCompartilhada().catch(() => null);
+    const bruto: any = cfg?.[CHAVE_FIXADOS_WA];
+    const saida: Record<string, FixadosUsuario> = {};
+    if (bruto && typeof bruto === "object") {
+      for (const [uid, v] of Object.entries(bruto as Record<string, any>)) {
+        if (!v || typeof v !== "object") continue;
+        saida[uid] = {
+          conversas: Array.isArray(v.conversas)
+            ? v.conversas.filter((x: unknown): x is string => typeof x === "string")
+            : [],
+          mensagens:
+            v.mensagens && typeof v.mensagens === "object"
+              ? v.mensagens
+              : {},
+        };
+      }
+    }
+    return saida;
+  }
+
+  router.get("/whatsapp/fixados", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const todos = await lerTodosFixados();
+    return res.json({
+      ok: true,
+      fixados: todos[u.id] || { conversas: [], mensagens: {} },
+    });
+  });
+
+  router.post("/whatsapp/fixados", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const tipo = String(req.body?.tipo || "");
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const fixar = req.body?.fixar !== false;
+    if (!jid || (tipo !== "conversa" && tipo !== "mensagem")) {
+      return res.status(400).json({ error: "Envie { tipo, jid, fixar }." });
+    }
+    // Só fixa conversa que o usuário pode VER.
+    const aceites = await lerAceitesWhatsapp().catch(() => aceitesMemoria);
+    if (jid.endsWith("@g.us") && !aceites.grupos.includes(jid)) {
+      return res.status(404).json({ error: "Esta conversa não está aceita nesta aba." });
+    }
+    if (!podeVerConversaAba(u, aceites, jid)) {
+      return res.status(403).json({ error: "Você não pode ver esta conversa." });
+    }
+    const todos = await lerTodosFixados();
+    const meus: FixadosUsuario = todos[u.id] || { conversas: [], mensagens: {} };
+    if (tipo === "conversa") {
+      if (fixar) {
+        if (!meus.conversas.includes(jid)) {
+          if (meus.conversas.length >= LIMITE_CONVERSAS_FIXADAS) {
+            return res.status(400).json({
+              error: `Você só pode fixar ${LIMITE_CONVERSAS_FIXADAS} conversas. Desafixe uma primeiro.`,
+            });
+          }
+          meus.conversas = [jid, ...meus.conversas];
+        }
+      } else {
+        meus.conversas = meus.conversas.filter((c) => c !== jid);
+      }
+    } else {
+      const mensagemId =
+        typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
+      if (fixar) {
+        if (!mensagemId) {
+          return res.status(400).json({ error: "Falta a mensagem pra fixar." });
+        }
+        meus.mensagens[jid] = {
+          mensagemId,
+          texto: String(req.body?.texto || "").slice(0, 300),
+          ...(typeof req.body?.autor === "string" && req.body.autor
+            ? { autor: String(req.body.autor) }
+            : {}),
+          em: typeof req.body?.em === "string" ? req.body.em : new Date().toISOString(),
+        };
+      } else {
+        delete meus.mensagens[jid];
+      }
+    }
+    todos[u.id] = meus;
+    const gravou = await gravarChaveConfigCompartilhada(
+      CHAVE_FIXADOS_WA,
+      todos
+    ).catch(() => false);
+    return res.json({
+      ok: true,
+      persistido: gravou,
+      fixados: meus,
+      mensagem: fixar ? "Fixado." : "Desafixado.",
+    });
+  });
+
+  // ── Figurinhas: acervo de referências (a figurinha mora na
+  //    conversa de origem; salvar guarda a REFERÊNCIA, igual ao
+  //    CRM — enviar busca os bytes e manda como sticker) ──────
+  const CHAVE_FIGURINHAS_WA = "monitoramentoFigurinhas";
+  interface FigurinhaItem {
+    id: string;
+    nome: string;
+    jid: string;
+    mensagemId: string;
+    salvaEm: string;
+  }
+  async function lerFigurinhas(): Promise<FigurinhaItem[]> {
+    const cfg = await lerConfigCompartilhada().catch(() => null);
+    const bruto: any = cfg?.[CHAVE_FIGURINHAS_WA];
+    const itens: unknown = bruto?.itens;
+    if (!Array.isArray(itens)) return [];
+    return itens.filter(
+      (x: any): x is FigurinhaItem =>
+        x && typeof x.id === "string" && typeof x.mensagemId === "string"
+    );
+  }
+
+  router.get("/whatsapp/figurinhas", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    return res.json({ ok: true, itens: await lerFigurinhas() });
+  });
+
+  router.post("/whatsapp/figurinhas/salvar", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const mensagemId =
+      typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
+    if (!jid || !mensagemId) {
+      return res.status(400).json({ error: "Envie { jid, mensagemId }." });
+    }
+    const bloqueio = await checarAcaoNaConversa(u, jid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    const regs = await lerRegistrosDaConversa(jid, 500).catch(
+      () => [] as RegistroMensagem[]
+    );
+    const alvo = regs.find((r) => r.mensagemId === mensagemId);
+    if (!alvo || alvo.tipoMidia !== "figurinha") {
+      return res.status(404).json({ error: "Não achei essa figurinha na conversa." });
+    }
+    const itens = await lerFigurinhas();
+    if (itens.some((i) => i.jid === jid && i.mensagemId === mensagemId)) {
+      return res.json({ ok: true, itens, mensagem: "Essa figurinha já está no acervo." });
+    }
+    itens.unshift({
+      id: `fig-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+      nome: alvo.remetenteNome
+        ? `Figurinha de ${alvo.remetenteNome}`
+        : "Figurinha",
+      jid,
+      mensagemId,
+      salvaEm: new Date().toISOString(),
+    });
+    await gravarChaveConfigCompartilhada(CHAVE_FIGURINHAS_WA, {
+      itens,
+      atualizadoEm: new Date().toISOString(),
+    }).catch(() => false);
+    return res.json({ ok: true, itens, mensagem: "Figurinha salva no acervo." });
+  });
+
+  router.post("/whatsapp/enviar-figurinha", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const figurinhaId =
+      typeof req.body?.figurinhaId === "string" ? req.body.figurinhaId : "";
+    if (!jid.endsWith("@g.us") || !figurinhaId) {
+      return res.status(400).json({ error: "Envie { jid, figurinhaId }." });
+    }
+    const bloqueio = await checarAcaoNaConversa(u, jid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    const naoPronta = await checarEvolutionPronta();
+    if (naoPronta) return res.status(naoPronta.status).json(naoPronta.body);
+    const itens = await lerFigurinhas();
+    const item = itens.find((i) => i.id === figurinhaId);
+    if (!item) {
+      return res.status(404).json({ error: "Figurinha não encontrada no acervo." });
+    }
+    const midia = await obterBytesMidia(item.jid, item.mensagemId);
+    if (!midia) {
+      return res.status(404).json({
+        error: "Não consegui obter a imagem da figurinha (pode ter expirado no WhatsApp).",
+      });
+    }
+    const supabase = clienteServicoSupabase();
+    if (!supabase) {
+      return res.status(503).json({ error: "Persistência não configurada." });
+    }
+    const caminho = `figurinhas/${item.id}.webp`;
+    const { error: erroUp } = await supabase.storage
+      .from(BUCKET_MIDIA)
+      .upload(caminho, midia.buffer, {
+        contentType: midia.contentType || "image/webp",
+        upsert: true,
+      });
+    if (erroUp) {
+      return res.status(502).json({
+        error: `Falha ao preparar a figurinha: ${erroUp.message}`,
+      });
+    }
+    const url = await urlLeituraMidiaEnviada(caminho);
+    if (!url) {
+      return res.status(502).json({ error: "Não foi possível preparar a figurinha." });
+    }
+    let resposta: { ok: boolean; status: number; json: any };
+    try {
+      resposta = await enviarMidiaEvolution(jid, { tipo: "figurinha", url });
+    } catch (e: any) {
+      return res.status(502).json({
+        error: `Falha ao enviar a figurinha: ${descreverFalhaEvolution(e)}`,
+      });
+    }
+    if (!resposta.ok) {
+      return res.status(502).json({
+        error: `A Evolution recusou a figurinha (HTTP ${resposta.status}) — nada foi enviado.`,
+      });
+    }
+    const mensagemId: string =
+      resposta.json?.key?.id ||
+      `env-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    await registrarMensagemEnviadaNaConversa(u, {
+      jid,
+      mensagemId,
+      tipoMidia: "figurinha",
+      texto: "",
+    });
+    return res.json({ ok: true, mensagemId, mensagem: "Figurinha enviada." });
+  });
+
   router.get("/whatsapp/permissoes", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const [aceites, responder, usuarios, selecao] = await Promise.all([
