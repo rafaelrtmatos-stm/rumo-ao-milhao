@@ -706,6 +706,83 @@ function descreverFalhaEvolution(e: any): string {
   return String(e?.cause?.message || e?.message || e || "erro de rede");
 }
 
+// ── Indicador "qual número caiu / última conexão" (23/12/2026) ──
+// Pedido do Rafael: a carta de conexão tem que dizer QUAL número
+// está pareado e QUANDO a conexão foi vista de pé pela última vez.
+// Os dois moram na config compartilhada, numa chave própria gravada
+// com o writer de merge (gravarChaveConfigCompartilhada — nunca
+// sobrescreve o objeto inteiro). O carimbo é atualizado quando o
+// connectionState responde "open" e quando chega evento de webhook
+// com a sessão aberta (mensagem nova ou connection.update). Ao
+// desconectar, NADA é apagado: o carimbo é justamente o que a tela
+// de desconectado mostra. E ele começa a contar da primeira
+// conexão vista de pé DEPOIS desta rodada — o servidor não tem
+// como saber retroativamente quando uma queda antiga aconteceu.
+const CHAVE_CONEXAO_INFO = "monitoramentoConexaoInfo";
+
+interface ConexaoInfoSalva {
+  numero?: string;
+  ultimaConexaoEm?: string;
+}
+
+let conexaoInfoCache: { valor: ConexaoInfoSalva; expira: number } | null = null;
+let ultimaGravacaoConexaoInfoEm = 0;
+
+async function lerConexaoInfoSalva(): Promise<ConexaoInfoSalva> {
+  if (conexaoInfoCache && conexaoInfoCache.expira > Date.now()) {
+    return conexaoInfoCache.valor;
+  }
+  let valor: ConexaoInfoSalva = {};
+  try {
+    const cfg = await lerConfigCompartilhada();
+    const bruto = cfg?.[CHAVE_CONEXAO_INFO];
+    if (bruto && typeof bruto === "object") {
+      valor = {
+        ...(typeof bruto.numero === "string" && bruto.numero
+          ? { numero: bruto.numero }
+          : {}),
+        ...(typeof bruto.ultimaConexaoEm === "string" && bruto.ultimaConexaoEm
+          ? { ultimaConexaoEm: bruto.ultimaConexaoEm }
+          : {}),
+      };
+    }
+  } catch {
+    /* sem persistência acessível: devolve vazio — a tela mostra
+       "sem registro", nunca uma data inventada */
+  }
+  conexaoInfoCache = { valor, expira: Date.now() + 30_000 };
+  return valor;
+}
+
+/**
+ * Registra "a conexão está de pé agora" (best-effort, com freio:
+ * no máximo 1 gravação por minuto, salvo primeiro registro ou
+ * troca de número). Nunca apaga o que já existe.
+ */
+async function registrarConexaoAberta(numero?: string): Promise<void> {
+  try {
+    const atual = await lerConexaoInfoSalva();
+    const numeroFinal = numero || atual.numero;
+    const agora = Date.now();
+    const precisaGravar =
+      !atual.ultimaConexaoEm ||
+      numeroFinal !== atual.numero ||
+      agora - ultimaGravacaoConexaoInfoEm >= 60_000;
+    if (!precisaGravar) return;
+    ultimaGravacaoConexaoInfoEm = agora;
+    const novo: ConexaoInfoSalva = {
+      ...(numeroFinal ? { numero: numeroFinal } : {}),
+      ultimaConexaoEm: new Date(agora).toISOString(),
+    };
+    const ok = await gravarChaveConfigCompartilhada(CHAVE_CONEXAO_INFO, novo);
+    if (ok) {
+      conexaoInfoCache = { valor: novo, expira: Date.now() + 30_000 };
+    }
+  } catch {
+    /* o indicador é complementar; nunca quebra o fluxo principal */
+  }
+}
+
 interface EstadoConexao {
   configurada: boolean;
   acessivel: boolean;
@@ -713,6 +790,11 @@ interface EstadoConexao {
   estado: string;
   mensagem: string;
   numero?: string;
+  /** Número pareado guardado no servidor (vale também com a
+   *  conexão caída — é o "qual número caiu" do indicador). */
+  numeroPareado?: string;
+  /** ISO da última vez que a conexão foi vista aberta. */
+  ultimaConexaoEm?: string;
   erro?: string;
 }
 
@@ -733,12 +815,25 @@ async function estadoConexaoEvolution(): Promise<EstadoConexao> {
       `/instance/connectionState/${encodeURIComponent(base.instancia)}`
     );
     if (!r.ok) {
+      // Texto honesto por tipo de erro (23/12/2026): 401 é a chave,
+      // 404 é a instância — nada de misturar os dois num texto só.
+      const salva = await lerConexaoInfoSalva();
+      const mensagem =
+        r.status === 401
+          ? "A Evolution recusou a chave da API (HTTP 401) ao consultar a instância — confira a chave nas variáveis do servidor."
+          : r.status === 404
+            ? `A Evolution não encontrou a instância "${base.instancia}" (HTTP 404) — confira o nome da instância nas variáveis do servidor.`
+            : `A Evolution respondeu HTTP ${r.status} ao consultar a instância "${base.instancia}". Tente de novo em alguns segundos.`;
       return {
         configurada: true,
         acessivel: false,
         conectado: false,
         estado: "inacessivel",
-        mensagem: `A Evolution respondeu HTTP ${r.status} ao consultar a instância "${base.instancia}" — confira a chave da API e se a instância existe.`,
+        mensagem,
+        ...(salva.numero ? { numeroPareado: salva.numero } : {}),
+        ...(salva.ultimaConexaoEm
+          ? { ultimaConexaoEm: salva.ultimaConexaoEm }
+          : {}),
       };
     }
     const state: string = r.json?.instance?.state || r.json?.state || "close";
@@ -759,6 +854,11 @@ async function estadoConexaoEvolution(): Promise<EstadoConexao> {
         /* número é complementar; o estado já foi confirmado */
       }
     }
+    // Indicador (23/12/2026): conexão de pé agora → atualiza o
+    // carimbo guardado; caída → devolve o que está guardado pra
+    // tela dizer qual número caiu e desde quando.
+    const salva = await lerConexaoInfoSalva();
+    if (conectado) await registrarConexaoAberta(numero);
     return {
       configurada: true,
       acessivel: true,
@@ -768,8 +868,19 @@ async function estadoConexaoEvolution(): Promise<EstadoConexao> {
         ? "WhatsApp do Monitoramento conectado e lendo os grupos selecionados."
         : "Evolution acessível, mas o WhatsApp ainda não está conectado — gere o QR Code para parear.",
       ...(numero ? { numero } : {}),
+      ...((numero || salva.numero)
+        ? { numeroPareado: numero || salva.numero }
+        : {}),
+      ...(conectado
+        ? { ultimaConexaoEm: new Date().toISOString() }
+        : salva.ultimaConexaoEm
+          ? { ultimaConexaoEm: salva.ultimaConexaoEm }
+          : {}),
     };
   } catch (e: any) {
+    const salva = await lerConexaoInfoSalva().catch(
+      () => ({}) as ConexaoInfoSalva
+    );
     return {
       configurada: true,
       acessivel: false,
@@ -778,6 +889,10 @@ async function estadoConexaoEvolution(): Promise<EstadoConexao> {
       mensagem:
         "O servidor do Monitoramento não respondeu no endereço configurado (EVOLUTION_API_URL). Ele precisa estar acessível a partir da internet para esta tela funcionar.",
       erro: descreverFalhaEvolution(e),
+      ...(salva.numero ? { numeroPareado: salva.numero } : {}),
+      ...(salva.ultimaConexaoEm
+        ? { ultimaConexaoEm: salva.ultimaConexaoEm }
+        : {}),
     };
   }
 }
@@ -1324,6 +1439,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const donoResolvido = await resolverUsuarioDonoMonitoramento().catch(
       () => null
     );
+    const conexaoInfo = await lerConexaoInfoSalva().catch(
+      () => ({}) as ConexaoInfoSalva
+    );
     res.json({
       ok: true,
       conectado: false,
@@ -1349,6 +1467,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       ultimoErroPersistenciaBanco: ultimoErroPersistencia,
       selecaoGruposConfigurada: selecao ? selecao.configurada : false,
       gruposSelecionados: selecao ? selecao.jids.size : 0,
+      // Indicador (23/12/2026): qual número está pareado e quando
+      // a conexão foi vista aberta pela última vez (null = ainda
+      // sem registro — o carimbo conta da 1ª conexão após a rodada).
+      numeroPareado: conexaoInfo.numero || null,
+      ultimaConexaoEm: conexaoInfo.ultimaConexaoEm || null,
       mensagensRecebidas: totalRecebidas,
       mensagensClientesRecebidas: totalClientesRecebidas,
       mensagensIgnoradasDuplicadas: totalIgnoradasDuplicadas,
@@ -1438,11 +1561,29 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         `/group/fetchAllGroups/${encodeURIComponent(base.instancia)}?getParticipants=false`
       );
       if (!r.ok) {
+        // Texto honesto por causa (23/12/2026): com a sessão do
+        // WhatsApp FECHADA, a Evolution devolve HTTP 500 nesta rota
+        // — não é chave nem instância (chave errada seria 401 e
+        // instância inexistente, 404). Antes a tela mandava
+        // conferir chave/instância e ele procurava no lugar errado.
+        let mensagem: string;
+        if (r.status === 401) {
+          mensagem =
+            "A Evolution recusou a chave da API (HTTP 401) ao listar os grupos — confira a chave nas variáveis do servidor.";
+        } else if (r.status === 404) {
+          mensagem = `A Evolution não encontrou a instância "${base.instancia}" (HTTP 404) ao listar os grupos — confira o nome da instância nas variáveis do servidor.`;
+        } else {
+          const conexao = await estadoConexaoEvolution().catch(() => null);
+          mensagem =
+            conexao && conexao.configurada && conexao.acessivel && !conexao.conectado
+              ? "WhatsApp desconectado — conecte de novo pra ver os grupos da conta"
+              : `A Evolution respondeu HTTP ${r.status} ao listar os grupos. Tente de novo em alguns segundos.`;
+        }
         return res.json({
           ok: true,
           configurada: true,
           acessivel: false,
-          mensagem: `A Evolution respondeu HTTP ${r.status} ao listar os grupos — confira a chave da API e a instância.`,
+          mensagem,
           selecaoConfigurada: selecao.configurada,
           grupos: [],
           geradoEm: new Date().toISOString(),
@@ -1967,9 +2108,24 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
 
     const evento = req.body?.event;
+    // Indicador de conexão (23/12/2026): connection.update com a
+    // sessão aberta prova que a conexão está de pé — atualiza o
+    // carimbo de "última conexão" e segue ignorado pro motor.
+    if (evento === "connection.update" || evento === "CONNECTION_UPDATE") {
+      const state =
+        req.body?.data?.state ||
+        req.body?.data?.connection?.state ||
+        req.body?.state;
+      if (state === "open") await registrarConexaoAberta();
+      return res.json({ ok: true, ignorado: "evento_nao_monitorado", evento });
+    }
     if (evento && evento !== "messages.upsert") {
       return res.json({ ok: true, ignorado: "evento_nao_monitorado", evento });
     }
+    // Mensagem chegando = sessão aberta por definição (a Evolution
+    // só entrega mensagem com o WhatsApp conectado): alimenta o
+    // mesmo carimbo do indicador (com freio de 1 gravação/minuto).
+    await registrarConexaoAberta();
 
     const mensagens = extrairMensagensEvolution(req.body);
     const resultados: any[] = [];

@@ -56,7 +56,63 @@ interface ConexaoPayload {
   estado: string;
   mensagem: string;
   numero?: string;
+  /** Indicador (23/12/2026): número pareado guardado no servidor
+   *  e a última vez que a conexão foi vista aberta — é o que a
+   *  carta mostra quando a conexão cai. */
+  numeroPareado?: string;
+  ultimaConexaoEm?: string;
   erro?: string;
+}
+
+/** "+55 93 99233-2012" a partir dos dígitos crus do ownerJid. */
+function formatarNumeroWhatsapp(digitos?: string): string {
+  const d = (digitos || "").replace(/\D/g, "");
+  if (!d) return "";
+  if (d.startsWith("55") && (d.length === 13 || d.length === 12)) {
+    const ddd = d.slice(2, 4);
+    const resto = d.slice(4);
+    const corte = resto.length === 9 ? 5 : 4;
+    return `+55 ${ddd} ${resto.slice(0, corte)}-${resto.slice(corte)}`;
+  }
+  return `+${d}`;
+}
+
+/** "22/12 às 22:12" (America/Santarem) — ou "sem registro". */
+function formatarUltimaConexao(iso?: string): string {
+  if (!iso) return "sem registro";
+  const data = new Date(iso);
+  if (Number.isNaN(data.getTime())) return "sem registro";
+  const dia = data.toLocaleDateString("pt-BR", {
+    timeZone: "America/Santarem",
+    day: "2-digit",
+    month: "2-digit",
+  });
+  const hora = data.toLocaleTimeString("pt-BR", {
+    timeZone: "America/Santarem",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `${dia} às ${hora}`;
+}
+
+/**
+ * Linha do indicador: "Desconectado · +55 93 99233-2012 · última
+ * conexão: 22/12 às 22:12". Sem carimbo guardado, diz "sem
+ * registro" — data nenhuma é inventada.
+ */
+function textoIndicadorConexao(d: ConexaoPayload): string {
+  const numero = formatarNumeroWhatsapp(d.numero || d.numeroPareado);
+  const rotulo = d.conectado
+    ? "Conectado"
+    : d.estado === "conectando"
+      ? "Conectando…"
+      : "Desconectado";
+  const partes = [rotulo];
+  if (numero) partes.push(numero);
+  if (!d.conectado) {
+    partes.push(`última conexão: ${formatarUltimaConexao(d.ultimaConexaoEm)}`);
+  }
+  return partes.join(" · ");
 }
 
 function seloDoEstado(d: ConexaoPayload | null): SeloStatusConexao | null {
@@ -188,6 +244,11 @@ export function ConexaoWhatsappLive({
           O servidor do Monitoramento não está respondendo.
         </p>
         <p className="text-xs text-red-600 font-medium leading-snug">{dados.mensagem}</p>
+        {(dados.numeroPareado || dados.ultimaConexaoEm) && (
+          <p className="text-xs text-red-700 font-bold leading-snug">
+            {textoIndicadorConexao(dados)}
+          </p>
+        )}
         {dados.erro && (
           <p className="text-[11px] text-red-500 font-semibold">Detalhe: {dados.erro}</p>
         )}
@@ -212,10 +273,12 @@ export function ConexaoWhatsappLive({
           </span>
           <Wifi size={18} /> Conectado
         </p>
-        {dados.numero && (
+        {(dados.numero || dados.numeroPareado) && (
           <p className="text-sm text-slate-700">
-            <span className="font-bold text-slate-500">Número conectado:</span>{" "}
-            <span className="font-black text-slate-800">+{dados.numero}</span>
+            <span className="font-bold text-slate-500">Conectado ·</span>{" "}
+            <span className="font-black text-slate-800">
+              {formatarNumeroWhatsapp(dados.numero || dados.numeroPareado)}
+            </span>
           </p>
         )}
         <p className="text-xs text-emerald-800/80 font-semibold leading-snug">
@@ -236,6 +299,12 @@ export function ConexaoWhatsappLive({
   // Acessível, mas desconectado: conectar por aqui.
   return (
     <div className="space-y-3">
+      <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
+        <p className="text-xs text-amber-800 font-bold leading-snug flex items-start gap-1.5">
+          <WifiOff size={14} className="shrink-0 mt-px" />
+          {textoIndicadorConexao(dados)}
+        </p>
+      </div>
       <p className="text-sm text-slate-600 leading-snug">
         O servidor do Monitoramento está no ar. Conecte o WhatsApp como{" "}
         <strong>aparelho conectado</strong> (igual ao WhatsApp Web), escaneando o QR Code com o

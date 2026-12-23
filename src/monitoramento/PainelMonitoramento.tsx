@@ -37,7 +37,11 @@ import {
 } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
 import type { EmpreendimentoAoVivoMon } from "./dados";
-import { GruposWhatsappLive, RevisaoLive } from "./ConexaoWhatsapp";
+import {
+  ConexaoWhatsappLive,
+  GruposWhatsappLive,
+  RevisaoLive,
+} from "./ConexaoWhatsapp";
 import { FilaPdfs } from "./FilaPdfs";
 import { lerGruposIntencao } from "./pipelineLocal";
 
@@ -1180,6 +1184,17 @@ export function PainelMonitoramento({
       {/* ── 2 · Ativação dos grupos + fila de PDF ───────── */}
       {isAdmin && (
         <section className="space-y-3">
+          {/* Carta de conexão NESTA tela (correção 23/12/2026): o
+              botão CONECTAR da carta de grupos rola até o id
+              "mon-conexao" — antes esse id não existia em tela
+              nenhuma do Monitoramento e o botão era morto. Aqui a
+              carta gera o QR sem sair do Painel. */}
+          <div id="mon-conexao" className="scroll-mt-4">
+            <h3 className="text-[13px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+              Conexão do WhatsApp
+            </h3>
+            <ConexaoWhatsappLive />
+          </div>
           <div>
             <h3 className="text-[13px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
               Grupos ligados ao robô dos mapas
