@@ -6562,29 +6562,74 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       }
       marcacoes.sort((a, b) => String(a.dataHora).localeCompare(String(b.dataHora)));
     }
-    // Nomes dos grupos: mon_grupos → cache da aba → rótulo pelo JID.
+    // Nomes dos grupos — ordem da rodada 23/12/2026 (acréscimo do
+    // Painel: as linhas vinham todas como "Grupo" seco porque o
+    // nome só era buscado nas marcações): cache de grupos do
+    // servidor → mon_grupos.nome → Evolution ao vivo (best-effort,
+    // só quando falta nome) → rótulo "Grupo sem nome · final
+    // XXXX". NUNCA o "Grupo" seco repetido.
+    const cacheWa = await lerCacheGruposWa().catch(() => null);
+    const fotosCache = new Map<string, string>();
     const nomes = new Map<string, string>();
+    for (const g of cacheWa?.grupos || []) {
+      if (g?.jid && g?.nome) nomes.set(g.jid, g.nome);
+      if (g?.jid && typeof g?.fotoUrl === "string" && g.fotoUrl)
+        fotosCache.set(g.jid, g.fotoUrl);
+    }
     if (supabase && dono) {
       const { data } = await supabase
         .from("mon_grupos")
         .select("grupo_jid, nome")
         .eq("user_id", dono);
       for (const g of data || []) {
-        if (g?.grupo_jid && g?.nome) nomes.set(g.grupo_jid, g.nome);
+        if (g?.grupo_jid && g?.nome && !nomes.has(g.grupo_jid))
+          nomes.set(g.grupo_jid, g.nome);
       }
     }
-    const cacheWa = await lerCacheGruposWa().catch(() => null);
-    for (const g of cacheWa?.grupos || []) {
-      if (!nomes.has(g.jid)) nomes.set(g.jid, g.nome);
+    // Grupos da seção "Empreendimentos e grupos": os
+    // SELECIONADOS da seleção salva (palavra dele: "Era para
+    // mostrar aqui os selecionados mesmo"); sem seleção salva,
+    // os aceitos da aba WhatsApp (vínculo "" = MULTI no cliente).
+    const jidsSelecao = selecao?.configurada
+      ? selecao.jids && selecao.jids.size > 0
+        ? [...selecao.jids]
+        : Object.keys(selecao.vinculos || {})
+      : [];
+    let paresSel: Array<[string, string]> = jidsSelecao.map(
+      (jid): [string, string] => [jid, selecao?.vinculos?.[jid] || ""]
+    );
+    if (paresSel.length === 0) {
+      const aceites = await lerAceitesWhatsapp().catch(() => null);
+      paresSel = (aceites?.grupos || []).map(
+        (jid: string): [string, string] => [jid, ""]
+      );
+    }
+    const faltaNome =
+      paresSel.some(([jid]) => !nomes.has(jid)) ||
+      marcacoes.some((m) => !nomes.has(m.grupoJid));
+    if (faltaNome) {
+      const infos = await infosDaInstancia().catch(
+        () => new Map<string, { nome: string }>()
+      );
+      for (const [jid, info] of infos) {
+        if (info?.nome && !nomes.has(jid)) nomes.set(jid, info.nome);
+      }
     }
     for (const m of marcacoes) {
       m.grupoNome = nomes.get(m.grupoJid) || rotuloGrupoSemNome(m.grupoJid);
     }
+    const gruposSelecionados = paresSel.map(([jid, vinculo]) => ({
+      jid,
+      vinculo,
+      nome: nomes.get(jid) || rotuloGrupoSemNome(jid),
+      ...(fotosCache.get(jid) ? { fotoUrl: fotosCache.get(jid) } : {}),
+    }));
     return res.json({
       ok: true,
       fonte,
       marcacoes,
       estado,
+      gruposSelecionados,
       selecao: {
         configurada: !!selecao?.configurada,
         vinculos: selecao?.vinculos || {},

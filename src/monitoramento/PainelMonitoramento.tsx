@@ -296,6 +296,13 @@ export function PainelMonitoramento({
     configurada: boolean;
     vinculos: Record<string, string>;
   }>({ configurada: false, vinculos: {} });
+  // Grupos SELECIONADOS com nome/foto resolvidos no servidor
+  // (cache → mon_grupos → Evolution). Correção 23/12/2026: a
+  // seção "Empreendimentos e grupos" mostrava "Grupo" seco pra
+  // todo mundo porque o nome só vinha das marcações.
+  const [gruposSel, setGruposSel] = useState<
+    Array<{ jid: string; nome: string; fotoUrl?: string; vinculo: string }>
+  >([]);
   const [eu, setEu] = useState<{ nome: string; isAdmin: boolean }>({
     nome: "",
     isAdmin: false,
@@ -333,6 +340,7 @@ export function PainelMonitoramento({
       setSelecao(
         j.selecao || { configurada: false, vinculos: {} }
       );
+      setGruposSel(Array.isArray(j.gruposSelecionados) ? j.gruposSelecionados : []);
       setEu(j.eu || { nome: "", isAdmin: false });
       setErro("");
     } catch (e: any) {
@@ -888,11 +896,32 @@ export function PainelMonitoramento({
     </button>
   );
 
+  const rotuloSemNome = (jid: string) =>
+    `Grupo sem nome · final ${jid.replace(/\D/g, "").slice(-4)}`;
+  const infoGrupoPorJid = useMemo(() => {
+    const m = new Map<string, { nome: string; fotoUrl?: string }>();
+    for (const g of gruposSel)
+      m.set(g.jid, { nome: g.nome, fotoUrl: g.fotoUrl });
+    return m;
+  }, [gruposSel]);
+  const nomeDoGrupo = (jid: string) =>
+    infoGrupoPorJid.get(jid)?.nome ||
+    marcacoes.find((m) => m.grupoJid === jid)?.grupoNome ||
+    rotuloSemNome(jid);
   const gruposDoEmpreendimento = (emp: string) =>
-    Object.entries(selecao.vinculos).filter(([, v]) => v === emp);
-  const gruposMulti = Object.entries(selecao.vinculos).filter(
-    ([, v]) => v === "__MULTI__"
-  );
+    gruposSel.length > 0
+      ? gruposSel
+          .filter((g) => g.vinculo === emp)
+          .map((g): [string, string] => [g.jid, g.vinculo])
+      : Object.entries(selecao.vinculos).filter(([, v]) => v === emp);
+  const gruposMulti =
+    gruposSel.length > 0
+      ? gruposSel
+          .filter((g) => g.vinculo === "__MULTI__" || !g.vinculo)
+          .map((g): [string, string] => [g.jid, g.vinculo])
+      : Object.entries(selecao.vinculos).filter(
+          ([, v]) => v === "__MULTI__"
+        );
   const jidsVinculados = new Set(Object.keys(selecao.vinculos));
   const gruposOrfaos = useMemo(() => {
     const vistos = new Map<string, string>();
@@ -907,7 +936,8 @@ export function PainelMonitoramento({
     chaveBloco: string,
     jid: string,
     nomeGrupo: string,
-    filtro: (m: MarcacaoPainel) => boolean
+    filtro: (m: MarcacaoPainel) => boolean,
+    fotoUrl?: string
   ) => {
     const lista = marcacoesPeriodo
       .filter((m) => m.grupoJid === jid && filtro(m))
@@ -922,10 +952,18 @@ export function PainelMonitoramento({
           onClick={() => setGrupoAberto(aberto ? null : chave)}
           className="w-full flex items-center gap-2 px-3 py-2.5 text-left hover:bg-slate-50"
         >
-          <Users size={15} className="text-emerald-700 shrink-0" />
+          {fotoUrl ? (
+            <img
+              src={fotoUrl}
+              alt=""
+              className="w-7 h-7 rounded-full object-cover shrink-0"
+            />
+          ) : (
+            <Users size={15} className="text-emerald-700 shrink-0" />
+          )}
           <span className="flex-1 min-w-0">
             <span className="block text-[13px] font-semibold text-slate-800 truncate">
-              {nomeGrupo || "Grupo"}
+              {nomeGrupo || rotuloSemNome(jid)}
             </span>
             <span className="block text-[11.5px] text-slate-500">
               {lista.length} marcaç{lista.length === 1 ? "ão" : "ões"} no
@@ -1128,12 +1166,15 @@ export function PainelMonitoramento({
                   </span>
                 )}
               </div>
-              {gruposDoEmpreendimento(emp).map(([jid]) => {
-                const nome =
-                  marcacoes.find((m) => m.grupoJid === jid)?.grupoNome ||
-                  "Grupo";
-                return blocoGrupo(emp, jid, nome, (m) => m.empreendimento === emp);
-              })}
+              {gruposDoEmpreendimento(emp).map(([jid]) =>
+                blocoGrupo(
+                  emp,
+                  jid,
+                  nomeDoGrupo(jid),
+                  (m) => m.empreendimento === emp,
+                  infoGrupoPorJid.get(jid)?.fotoUrl
+                )
+              )}
               {gruposDoEmpreendimento(emp).length === 0 && (
                 <p className="px-3.5 pb-2.5 text-[12px] text-slate-400">
                   Sem grupo vinculado — as marcações nomeando este
@@ -1154,12 +1195,15 @@ export function PainelMonitoramento({
                 nomear; sem nome ou ambígua, vai pra Revisão.
               </span>
             </div>
-            {gruposMulti.map(([jid]) => {
-              const nome =
-                marcacoes.find((m) => m.grupoJid === jid)?.grupoNome ||
-                "Grupo";
-              return blocoGrupo("MULTI", jid, nome, () => true);
-            })}
+            {gruposMulti.map(([jid]) =>
+              blocoGrupo(
+                "MULTI",
+                jid,
+                nomeDoGrupo(jid),
+                () => true,
+                infoGrupoPorJid.get(jid)?.fotoUrl
+              )
+            )}
             {isAdmin && (
               <div className="px-3.5 pb-3">
                 <RevisaoLive />
@@ -1175,7 +1219,13 @@ export function PainelMonitoramento({
               </span>
             </div>
             {gruposOrfaos.map(([jid, nome]) =>
-              blocoGrupo("ORFAO", jid, nome, () => true)
+              blocoGrupo(
+                "ORFAO",
+                jid,
+                nomeDoGrupo(jid) || nome,
+                () => true,
+                infoGrupoPorJid.get(jid)?.fotoUrl
+              )
             )}
           </div>
         )}
