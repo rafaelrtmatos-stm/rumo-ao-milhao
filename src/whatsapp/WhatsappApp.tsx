@@ -161,6 +161,9 @@ interface MensagemItem {
   transcricao?: string;
   /** Nome do arquivo de um documento (Frente 4). */
   nomeArquivo?: string;
+  /** Tipo (mimetype) do documento — é ele que diz se é PDF
+   *  quando o arquivo chegou SEM nome (23/12/2026). */
+  mimeArquivo?: string;
   /** Reações na mensagem (23/12/2026): deMim = a minha conta. */
   reacoes?: Array<{ emoji: string; nome?: string; deMim: boolean }>;
 }
@@ -928,8 +931,15 @@ function ConteudoMidia({
   onAbrirMidia?: (dados: MidiaAberta) => void;
   onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
 }) {
+  // PDF se reconhece pelo TIPO do arquivo (mimetype que o
+  // servidor guarda), não só pelo nome: documento que chega sem
+  // nome (caso real da Realiza, 23/12/2026) mostrava "Documento"
+  // genérico e o visualizador negava a prévia, igual não sendo
+  // PDF — o CRM Rafa reconhece pelo tipo, aqui passa a ser igual.
   const ehPdf =
-    msg.tipoMidia === "documento" && /\.pdf$/i.test(msg.nomeArquivo || "");
+    msg.tipoMidia === "documento" &&
+    ((msg.mimeArquivo || "").toLowerCase().includes("pdf") ||
+      /\.pdf$/i.test(msg.nomeArquivo || ""));
   const precisaUrl =
     msg.tipoMidia === "imagem" ||
     msg.tipoMidia === "video" ||

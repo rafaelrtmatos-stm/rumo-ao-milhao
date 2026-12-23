@@ -361,6 +361,34 @@ export function identificarEmpreendimentoNoNomeArquivo(
   });
 }
 
+/** TRAVA POR GRUPO (23/12/2026): restringe os candidatos da
+ *  identificação aos empreendimentos daquele grupo — os que o
+ *  sistema já conhece do grupo pelos mapas postados nele (e pela
+ *  identificação manual na fila). Caso real: no Realiza Monte
+ *  Alegre só existem Jussaramia e Chácara Cumaru, mas a palavra
+ *  "Cumaru" sozinha casava com o cadastro antigo "Cumaru", de
+ *  Santarém, porque contra o cadastro INTEIRO ela é o nome exato
+ *  dele — e "Chácara Cumaru" exigia o "Chácara" junto. Com os
+ *  candidatos restritos ao grupo, "CUMARU" vira palavra DISTINTIVA
+ *  da Chácara Cumaru (é o único nome do grupo que a contém) e a
+ *  identificação acerta. Grupo sem empreendimento conhecido
+ *  (lista vazia) → devolve os candidatos intactos (busca geral de
+ *  sempre). A grafia devolvida é a do CADASTRO (a lista principal);
+ *  se nenhum nome do grupo estiver nela (grafia aprendida à mão),
+ *  vale a lista do grupo como veio. */
+export function restringirAosDoGrupo(
+  candidatos: string[],
+  doGrupo: string[]
+): string[] {
+  const grupo = [...new Set((doGrupo || []).filter(Boolean))];
+  if (grupo.length === 0) return candidatos;
+  const alvo = new Set(grupo.map((n) => normalizarTexto(n)));
+  const filtrados = (candidatos || []).filter((n) =>
+    alvo.has(normalizarTexto(n))
+  );
+  return filtrados.length ? filtrados : grupo;
+}
+
 const TOKENS_GENERICOS_ARQUIVO = new Set([
   "MAPA",
   "LOTES",

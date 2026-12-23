@@ -5020,6 +5020,22 @@ const LotDashboard = ({
   };
 
   const handleMapTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    // ARRASTE DE BOLINHA CAPTURA O GESTO (23/12/2026): no modo
+    // edição, o toque que começa SOBRE uma bolinha é da bolinha —
+    // o mapa NÃO entra em pan. Era o defeito relatado pelo Rafael
+    // (Chácara Cumaru, Q1 L38): ele arrastava a bolinha e quem se
+    // mexia era o mapa/base, porque o gesto vazava pro pan da
+    // viewport (o stopPropagation da bolinha nem sempre segura o
+    // handler de toque do contêiner). Com a guarda AQUI, no início
+    // do pan, o gesto que nasce numa bolinha nunca vira pan — a
+    // bolinha segue o dedo pelo listener global de pointer/touch.
+    if (
+      isEditingMap &&
+      e.touches.length === 1 &&
+      (e.target as HTMLElement)?.closest?.("[data-ponto-id]")
+    ) {
+      return;
+    }
     setMapActive(true);
     if (e.touches.length >= 2) {
       e.preventDefault();
@@ -5056,6 +5072,16 @@ const LotDashboard = ({
 
   const handleMapTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     if (!mapActive) return;
+    // Idem ao TouchStart: gesto que nasceu numa bolinha (o target
+    // do toque é a bolinha do começo ao fim) nunca pana o mapa —
+    // quem move é o arraste da bolinha (listener global).
+    if (
+      isEditingMap &&
+      e.touches.length === 1 &&
+      (e.target as HTMLElement)?.closest?.("[data-ponto-id]")
+    ) {
+      return;
+    }
 
     // Se o usuário colocou um 2º dedo durante um movimento de pan, faz a transição transparente para pinch
     if (e.touches.length >= 2 && mapTouchRef.current.mode !== "pinch") {
@@ -8736,7 +8762,16 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                     onPointerDown={(ev) => {
                       ev.stopPropagation();
                       setMapActive(true);
-                      if (isEditingMap) handleBallMouseDown(ev, ponto, venda);
+                      if (isEditingMap) {
+                        // Captura o gesto pra bolinha: os próximos
+                        // pointermove/up miram nela até soltar, e o
+                        // listener global move a bolinha — o fundo
+                        // não recebe o arraste (23/12/2026).
+                        try {
+                          (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+                        } catch {}
+                        handleBallMouseDown(ev, ponto, venda);
+                      }
                     }}
                     onTouchStart={(ev) => {
                       ev.stopPropagation();

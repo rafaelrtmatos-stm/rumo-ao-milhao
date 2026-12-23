@@ -130,6 +130,7 @@ import {
   VINCULO_MULTI,
   identificarEmpreendimentoNoNomeArquivo,
   identificarEmpreendimentoNoTexto,
+  restringirAosDoGrupo,
   assinaturaNomeArquivoMapa,
   type ContextoGrupoMotor,
   type MensagemEntrada,
@@ -390,6 +391,14 @@ interface MensagemEvolution {
   /** Reação (23/12/2026): a mensagem é um reactionMessage — NÃO é
    *  uma bolha; é o emoji ("" = removeu) aplicado à mensagem alvo. */
   reacao?: { alvoId: string; emoji: string };
+  /** Edição de mensagem (23/12/2026): protocolMessage do tipo
+   *  MESSAGE_EDIT — aponta pra mensagem ORIGINAL (alvoId) com o
+   *  texto NOVO. Não é uma bolha nova: o webhook atualiza o texto
+   *  da original e roda a extração de novo (antes a edição caía
+   *  como mensagem "outro" sem texto e a original nunca era
+   *  reprocessada — a marcação do Max Igor de 23/12 08:24, que só
+   *  ganhou o "Cumaru" na edição, ficou na Revisão pra sempre). */
+  edicao?: { alvoId: string; novoTexto: string };
 }
 
 export function extrairMensagensEvolution(body: any): MensagemEvolution[] {
@@ -425,6 +434,31 @@ export function extrairMensagensEvolution(body: any): MensagemEvolution[] {
         apagada: true,
       });
       continue;
+    }
+    // Mensagem EDITADA: protocolMessage do tipo MESSAGE_EDIT
+    // (enum 14 no Baileys; a Evolution entrega a string ou o
+    // número conforme a versão). O conteúdo novo vem em
+    // editedMessage (conversation ou extendedTextMessage) e o
+    // alvo em protocolMessage.key.id — o ID da mensagem ORIGINAL,
+    // não o deste evento (que tem ID próprio e NÃO vira bolha).
+    if (proto && (proto.type === "MESSAGE_EDIT" || proto.type === 14)) {
+      const editadaMsg: any = proto.editedMessage || {};
+      let novoTexto = "";
+      if (typeof editadaMsg.conversation === "string") {
+        novoTexto = editadaMsg.conversation;
+      } else if (typeof editadaMsg.extendedTextMessage?.text === "string") {
+        novoTexto = editadaMsg.extendedTextMessage.text;
+      }
+      const alvoId = typeof proto.key?.id === "string" ? proto.key.id : "";
+      if (alvoId && novoTexto) {
+        saida.push({
+          ...base,
+          texto: novoTexto,
+          tipoMidia: "texto",
+          edicao: { alvoId, novoTexto },
+        });
+        continue;
+      }
     }
     // Reação (23/12/2026): reactionMessage aponta pra mensagem
     // alvo (key.id) com o emoji em text ("" = reação removida).
@@ -636,7 +670,8 @@ export function podeVerConversaAba(
 function contextoDoGrupo(
   selecao: SelecaoGrupos | null,
   jid: string,
-  nomesMesclados?: string[]
+  nomesMesclados?: string[],
+  nomesDoGrupo?: string[]
 ): ContextoGrupoMotor {
   const vinculo = selecao?.vinculos?.[jid];
   if (vinculo === VINCULO_MULTI) {
@@ -653,6 +688,15 @@ function contextoDoGrupo(
           Object.values(selecao.vinculos).filter((v) => v && v !== VINCULO_MULTI)
         ),
       ];
+    }
+    // TRAVA POR GRUPO (23/12/2026): com empreendimentos conhecidos
+    // DESTE grupo (aprendidos dos mapas postados nele), a
+    // identificação procura SÓ entre eles — "Cumaru" no Realiza
+    // Monte Alegre é a Chácara Cumaru, nunca o "Cumaru" de
+    // Santarém. Grupo ainda sem nenhum conhecido cai na lista
+    // geral de sempre.
+    if (nomesDoGrupo && nomesDoGrupo.length) {
+      conhecidos = restringirAosDoGrupo(conhecidos, nomesDoGrupo);
     }
     return { modo: "multi", empreendimentosConhecidos: conhecidos };
   }
@@ -1071,6 +1115,8 @@ async function enfileirarPdf(m: MensagemEvolution): Promise<DocumentoFila> {
     if (idt.empreendimento) {
       fila.empreendimento = idt.empreendimento;
       fila.identificadoPor = idt.por;
+      // O grupo aprende mais um empreendimento (trava por grupo).
+      registrarEmpreendimentoDoGrupo(m.grupoJid, idt.empreendimento);
     }
   } catch {
     /* identificação é complementar */
@@ -1213,6 +1259,61 @@ async function nomesConhecidosMapas(
   return [...nomes];
 }
 
+/** Empreendimentos conhecidos DE UM GRUPO (23/12/2026): os que já
+ *  foram identificados nos MAPAS postados naquele grupo (coluna
+ *  documento das mensagens de documento — identificação por nome,
+ *  conteúdo, aprendizado, vínculo ou manual na fila). É o vínculo
+ *  grupo→empreendimentos que o sistema aprende sozinho dos mapas,
+ *  sem cadastro manual: no Realiza Monte Alegre, por exemplo, são
+ *  Jussaramia e Chácara Cumaru. Alimenta a TRAVA POR GRUPO da
+ *  identificação (restringirAosDoGrupo). Cache de 30s por grupo,
+ *  mesmo padrão das outras leituras; sem banco, vale a memória da
+ *  sessão (que só ganha itens quando um mapa é identificado com a
+ *  persistência ligada — registrarEmpreendimentoDoGrupo). */
+const empGrupoCache = new Map<string, { valor: string[]; expira: number }>();
+const empGrupoMemoria = new Map<string, string[]>();
+
+function registrarEmpreendimentoDoGrupo(jid: string, empreendimento: string) {
+  if (!jid || !empreendimento) return;
+  const atual = empGrupoMemoria.get(jid) || [];
+  if (!atual.includes(empreendimento)) {
+    empGrupoMemoria.set(jid, [...atual, empreendimento]);
+    empGrupoCache.delete(jid);
+  }
+}
+
+async function empreendimentosDoGrupo(jid: string): Promise<string[]> {
+  const agora = Date.now();
+  const cache = empGrupoCache.get(jid);
+  if (cache && cache.expira > agora) return cache.valor;
+  let valor = empGrupoMemoria.get(jid) || [];
+  const supabase = clienteServicoSupabase();
+  const userId = await resolverUsuarioDonoMonitoramento();
+  if (supabase && userId) {
+    try {
+      const { data } = await supabase
+        .from("mon_mensagens")
+        .select("documento")
+        .eq("user_id", userId)
+        .eq("grupo_jid", jid)
+        .eq("tipo_midia", "documento")
+        .order("recebida_em", { ascending: false })
+        .limit(300);
+      const set = new Set<string>(valor);
+      for (const r of (data as any[]) || []) {
+        const emp = r?.documento?.empreendimento;
+        if (typeof emp === "string" && emp) set.add(emp);
+      }
+      valor = [...set];
+    } catch {
+      /* banco indisponível: fica a memória */
+    }
+  }
+  empGrupoMemoria.set(jid, valor);
+  empGrupoCache.set(jid, { valor, expira: agora + 30_000 });
+  return valor;
+}
+
 /** Texto legível de um PDF, best-effort e sem biblioteca: varre o
  *  buffer cru e os fluxos FlateDecode descomprimidos atrás das
  *  cadeias de texto "(...)" dos operadores Tj/TJ. Serve pra
@@ -1284,7 +1385,32 @@ async function identificarMapaDoArquivo(
     };
   }
   const selecao = await lerSelecaoGrupos().catch(() => null);
-  const nomes = await nomesConhecidosMapas(selecao);
+  const todosNomes = await nomesConhecidosMapas(selecao);
+  // TRAVA POR GRUPO (23/12/2026) em DOIS TEMPOS, pros mapas:
+  // (1) procura entre os empreendimentos DESTE grupo (aprendidos
+  // dos mapas dele) — é o que faz "cumaru_mapa.pdf" no Realiza
+  // Monte Alegre cair na Chácara Cumaru e não no "Cumaru" de
+  // Santarém; casamento único no grupo decide na hora, e ambíguo
+  // no grupo NÃO se resolve fora dele (nunca chutar). (2) Nada no
+  // grupo → a busca geral de sempre (é assim que o PRIMEIRO mapa
+  // de um empreendimento novo entra no grupo e o grupo aprende).
+  const doGrupo = await empreendimentosDoGrupo(m.grupoJid).catch(
+    () => [] as string[]
+  );
+  const restritos = doGrupo.length
+    ? restringirAosDoGrupo(todosNomes, doGrupo)
+    : null;
+  if (nomeArquivo && restritos?.length) {
+    const noGrupo = identificarEmpreendimentoNoNomeArquivo(
+      nomeArquivo,
+      restritos
+    );
+    if (noGrupo && "nome" in noGrupo) {
+      return { empreendimento: noGrupo.nome, por: "nome" };
+    }
+    if (noGrupo && "ambiguo" in noGrupo) return {};
+  }
+  const nomes = todosNomes;
   if (nomeArquivo && nomes.length) {
     const porNome = identificarEmpreendimentoNoNomeArquivo(nomeArquivo, nomes);
     if (porNome && "nome" in porNome) {
@@ -1294,8 +1420,19 @@ async function identificarMapaDoArquivo(
   if (buffer && buffer.length && nomes.length) {
     const texto = extrairTextoBrutoPdf(buffer);
     if (texto) {
+      const textoCortado = texto.slice(0, 300_000);
+      if (restritos?.length) {
+        const noGrupo = identificarEmpreendimentoNoTexto(
+          textoCortado,
+          restritos
+        );
+        if (noGrupo && "nome" in noGrupo) {
+          return { empreendimento: noGrupo.nome, por: "conteudo" };
+        }
+        if (noGrupo && "ambiguo" in noGrupo) return {};
+      }
       const porConteudo = identificarEmpreendimentoNoTexto(
-        texto.slice(0, 300_000),
+        textoCortado,
         nomes
       );
       if (porConteudo && "nome" in porConteudo) {
@@ -1944,8 +2081,38 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           por: "aprendizado",
         };
       } else if (doc.nomeArquivo && nomes.length) {
-        const r = identificarEmpreendimentoNoNomeArquivo(doc.nomeArquivo, nomes);
-        if (r && "nome" in r) achou = { empreendimento: r.nome, por: "nome" };
+        // TRAVA POR GRUPO (23/12/2026) em DOIS TEMPOS, igual à
+        // identificação da chegada: (1) os empreendimentos DESTE
+        // grupo primeiro — casamento único decide ("cumaru_mapa"
+        // no Realiza = Chácara Cumaru), ambíguo no grupo não se
+        // resolve fora dele; (2) nada no grupo → a busca geral de
+        // sempre (mapa de empreendimento novo no grupo continua
+        // se identificando e o grupo aprende).
+        const doGrupoFila = await empreendimentosDoGrupo(row.grupo_jid).catch(
+          () => [] as string[]
+        );
+        const restritosFila = doGrupoFila.length
+          ? restringirAosDoGrupo(nomes, doGrupoFila)
+          : null;
+        let ambiguoNoGrupo = false;
+        if (restritosFila?.length) {
+          const noGrupo = identificarEmpreendimentoNoNomeArquivo(
+            doc.nomeArquivo,
+            restritosFila
+          );
+          if (noGrupo && "nome" in noGrupo) {
+            achou = { empreendimento: noGrupo.nome, por: "nome" };
+          } else if (noGrupo && "ambiguo" in noGrupo) {
+            ambiguoNoGrupo = true;
+          }
+        }
+        if (!achou && !ambiguoNoGrupo) {
+          const r = identificarEmpreendimentoNoNomeArquivo(
+            doc.nomeArquivo,
+            nomes
+          );
+          if (r && "nome" in r) achou = { empreendimento: r.nome, por: "nome" };
+        }
       }
       if (!achou) {
         const v = selecao?.vinculos?.[row.grupo_jid];
@@ -1956,6 +2123,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       if (achou) {
         doc.empreendimento = achou.empreendimento;
         doc.identificadoPor = achou.por;
+        registrarEmpreendimentoDoGrupo(row.grupo_jid, achou.empreendimento);
         await gravarDocFila(row).catch(() => {});
       }
     }
@@ -2084,6 +2252,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     if (assinatura) {
       await aprenderAssinaturaMapa(assinatura, empreendimento);
     }
+    // …e o grupo ganha o empreendimento no conjunto conhecido
+    // (trava por grupo — vale também pra grupo MULTI, onde o
+    // vínculo único não é gravado).
+    registrarEmpreendimentoDoGrupo((data as any).grupo_jid, empreendimento);
     // …e o vínculo do grupo, se ele ainda não tem nenhum (grupo
     // MULTI mantém o vínculo — lá cada mapa se identifica sozinho).
     const selecao = await lerSelecaoGrupos(true).catch(() => null);
@@ -2258,7 +2430,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const proc = processarMensagens(
         grupo.mensagens,
         CONFIG_PADRAO,
-        contextoDoGrupo(selecao, jid, nomesCtx)
+        contextoDoGrupo(selecao, jid, nomesCtx, await empreendimentosDoGrupo(jid))
       );
       for (const item of proc.revisao) {
         const chave = `${jid}:${item.mensagemId}`;
@@ -2344,6 +2516,21 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         });
         continue;
       }
+      // ── EDIÇÃO DE MENSAGEM (23/12/2026): também não é bolha —
+      // o evento tem ID próprio, mas quem muda é a mensagem
+      // ORIGINAL: texto novo nela e extração rodada de novo. O
+      // evento em si NÃO entra no histórico nem vira registro.
+      if (m.edicao) {
+        const aplicada = await reprocessarMensagemEditada(m).catch(
+          () => false
+        );
+        resultados.push({
+          mensagemId: m.mensagemId,
+          grupoJid: m.grupoJid,
+          edicao: { alvo: m.edicao.alvoId, aplicada },
+        });
+        continue;
+      }
       // ── Conversa de CLIENTE (1:1): só REGISTRA (não passa pelo
       // motor, não entra na seleção de grupos). A leitura dela é
       // gated por permissão nas rotas /whatsapp/*.
@@ -2392,7 +2579,18 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           tipoMidia: m.tipoMidia,
           recebidaEm: m.dataHora,
           deMim: !!m.deMim,
-          resultado: { tipo: "conversa_cliente" },
+          resultado: {
+            tipo: "conversa_cliente",
+            // Documento de cliente não passa pela fila: nome/tipo
+            // do arquivo vão no resultado pra bolha reconhecer PDF
+            // pelo TIPO (Frente 1, 23/12/2026).
+            ...(m.tipoMidia === "documento" && m.documentoBruto?.fileName
+              ? { nomeArquivo: m.documentoBruto.fileName }
+              : {}),
+            ...(m.tipoMidia === "documento" && m.documentoBruto?.mimeType
+              ? { mimeType: m.documentoBruto.mimeType }
+              : {}),
+          },
         });
         resultados.push({
           mensagemId: m.mensagemId,
@@ -2453,6 +2651,14 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             resultado: {
               tipo: "conversa_grupo",
               ...(m.citadaId ? { citadaId: m.citadaId } : {}),
+              // Idem cliente: documento de grupo só-da-aba guarda
+              // nome/tipo no resultado (Frente 1, 23/12/2026).
+              ...(m.tipoMidia === "documento" && m.documentoBruto?.fileName
+                ? { nomeArquivo: m.documentoBruto.fileName }
+                : {}),
+              ...(m.tipoMidia === "documento" && m.documentoBruto?.mimeType
+                ? { mimeType: m.documentoBruto.mimeType }
+                : {}),
             },
           });
           resultados.push({
@@ -2505,7 +2711,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const processamento = processarMensagens(
         grupo.mensagens,
         CONFIG_PADRAO,
-        contextoDoGrupo(selecao, m.grupoJid, await nomesConhecidosMapas(selecao))
+        contextoDoGrupo(
+          selecao,
+          m.grupoJid,
+          await nomesConhecidosMapas(selecao),
+          await empreendimentosDoGrupo(m.grupoJid)
+        )
       );
       const marcacao = processamento.marcacoes.find(
         (x) => x.mensagemId === m.mensagemId
@@ -2734,6 +2945,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     transcricao?: string;
     /** Nome do arquivo de um documento (coluna documento da fila). */
     nomeArquivo?: string;
+    /** Tipo (mimetype) do documento (coluna documento da fila) —
+     *  é o que diz se um documento É PDF mesmo sem nome de arquivo
+     *  (Frente 1, 23/12/2026: a bolha da conversa reconhecia PDF só
+     *  pelo nome e documento sem nome caía no "sem visualização"). */
+    mimeArquivo?: string;
     /** Mensagem que ESTA cita (stanzaId do WhatsApp), quando há. */
     citadaId?: string;
     /** Citação gravada nas respostas enviadas pela tela. */
@@ -2860,6 +3076,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               r.resultado.nomeArquivo
             ? r.resultado.nomeArquivo
             : undefined,
+      mimeArquivo:
+        typeof r.documento?.mimeType === "string" && r.documento.mimeType
+          ? r.documento.mimeType
+          : typeof r.resultado?.mimeType === "string" && r.resultado.mimeType
+            ? r.resultado.mimeType
+            : undefined,
       reacoes: (() => {
         const brutas = r.resultado?.reacoes;
         if (!brutas || typeof brutas !== "object") return undefined;
@@ -2901,7 +3123,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const { data, error } = await supabase
       .from("mon_mensagens")
       .select(
-        "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado"
+        "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado, documento"
       )
       .eq("user_id", userId)
       .order("recebida_em", { ascending: false })
@@ -2969,7 +3191,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const { data, error } = await supabase
         .from("mon_mensagens")
         .select(
-          "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado"
+          "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado, documento"
         )
         .eq("user_id", userId)
         .eq("grupo_jid", jid)
@@ -3688,6 +3910,177 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
   }
 
+  /** MENSAGEM EDITADA NO WHATSAPP (23/12/2026): aplica o texto
+   *  novo na mensagem ORIGINAL e, nos grupos monitorados, roda a
+   *  extração de novo — o resultado gravado é substituído pelo do
+   *  texto novo (marcação antiga some, nova entra, Revisão é
+   *  reavaliada). Conservador: alvo inexistente, alvo com etiqueta
+   *  estruturada da aba ou texto igual ao atual → nada muda além
+   *  do selo "editada" quando o alvo existe. Devolve true quando o
+   *  alvo foi encontrado (e o texto aplicado). */
+  async function reprocessarMensagemEditada(
+    m: MensagemEvolution
+  ): Promise<boolean> {
+    if (!m.edicao) return false;
+    const { alvoId, novoTexto } = m.edicao;
+    const jid = m.grupoJid;
+
+    // Conversa de CLIENTE (1:1): sem motor — só o texto e o selo.
+    if (m.ehCliente) {
+      const conv = clientesEstado.get(jid);
+      const alvo = conv?.mensagens.find((x) => x.mensagemId === alvoId);
+      if (alvo) alvo.texto = novoTexto;
+      editadasPorMensagem.set(`${jid}:${alvoId}`, true);
+      await atualizarRegistroMensagem(jid, alvoId, {
+        texto: novoTexto,
+        resultadoPatch: { editada: true },
+      });
+      return !!alvo;
+    }
+
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+    const monitorado = !selecao?.configurada || selecao.jids.has(jid);
+
+    // Grupo só da ABA (fora da seleção do Monitor): sem motor —
+    // texto novo + selo, igual ao cliente.
+    if (!monitorado) {
+      const grupo = estadoDoGrupo(jid);
+      const alvo = grupo.mensagens.find((x) => x.id === alvoId);
+      if (alvo) alvo.texto = novoTexto;
+      editadasPorMensagem.set(`${jid}:${alvoId}`, true);
+      await atualizarRegistroMensagem(jid, alvoId, {
+        texto: novoTexto,
+        resultadoPatch: { editada: true },
+      });
+      return !!alvo;
+    }
+
+    // Grupo MONITORADO: atualiza o texto no histórico e re-roda o
+    // motor. Histórico da memória quando o alvo está nela (é o
+    // estado vivo da sessão); senão, reconstrói do banco.
+    const grupo = estadoDoGrupo(jid);
+    let historico: MensagemEntrada[] = grupo.mensagens;
+    const alvoMem = grupo.mensagens.find((x) => x.id === alvoId);
+    if (alvoMem) {
+      if (alvoMem.texto === novoTexto) {
+        // Edição sem mudança de texto: nada a refazer no motor —
+        // só o selo "editada" entra no registro.
+        editadasPorMensagem.set(`${jid}:${alvoId}`, true);
+        await atualizarRegistroMensagem(jid, alvoId, {
+          resultadoPatch: { editada: true },
+        });
+        return true;
+      }
+      alvoMem.texto = novoTexto;
+    } else {
+      const registros = await lerRegistrosDaConversa(jid, 500).catch(
+        () => [] as RegistroMensagem[]
+      );
+      if (!registros.some((r) => r.mensagemId === alvoId)) return false;
+      historico = registros.map((r) => ({
+        id: r.mensagemId,
+        grupoId: jid,
+        remetenteNome: r.remetenteNome,
+        remetenteJid: r.remetenteJid,
+        texto: r.mensagemId === alvoId ? novoTexto : r.texto,
+        dataHora: new Date(r.em),
+        citadaId: r.citadaId,
+        apagada: r.tipoMidia === "apagada",
+      }));
+    }
+    editadasPorMensagem.set(`${jid}:${alvoId}`, true);
+
+    const processamento = processarMensagens(
+      historico,
+      CONFIG_PADRAO,
+      contextoDoGrupo(
+        selecao,
+        jid,
+        await nomesConhecidosMapas(selecao),
+        await empreendimentosDoGrupo(jid)
+      )
+    );
+    const marcacao = processamento.marcacoes.find(
+      (x) => x.mensagemId === alvoId
+    );
+    const itemRevisao = processamento.revisao.find(
+      (x) => x.mensagemId === alvoId
+    );
+
+    // Grava: texto novo + resultado NOVO no lugar do velho,
+    // preservando o que não é do processamento (deMim, citação,
+    // reações, transcrição, nome/tipo de arquivo).
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento();
+    if (supabase && userId) {
+      try {
+        const { data } = await supabase
+          .from("mon_mensagens")
+          .select("id, resultado")
+          .eq("user_id", userId)
+          .eq("grupo_jid", jid)
+          .eq("mensagem_id", alvoId)
+          .limit(1);
+        const row = (data || [])[0] as any;
+        if (row) {
+          const antigo: Record<string, any> = (row.resultado as any) || {};
+          if (antigo.etiqueta) {
+            // Marcação estruturada da etiqueta da aba: a edição de
+            // texto não desfaz etiqueta — só atualiza texto e selo.
+            await supabase
+              .from("mon_mensagens")
+              .update({
+                texto_original: novoTexto,
+                resultado: { ...antigo, editada: true },
+              })
+              .eq("id", row.id);
+            return true;
+          }
+          const preservado: Record<string, unknown> = {};
+          for (const k of [
+            "deMim",
+            "citadaId",
+            "citada",
+            "reacoes",
+            "transcricao",
+            "nomeArquivo",
+            "mimeType",
+          ]) {
+            if (antigo[k] !== undefined) preservado[k] = antigo[k];
+          }
+          const novoResultado: Record<string, unknown> = marcacao
+            ? {
+                tipo: marcacao.tipo,
+                confianca: marcacao.confianca,
+                chave: marcacao.chave,
+                ...(marcacao.empreendimento
+                  ? { empreendimento: marcacao.empreendimento }
+                  : {}),
+              }
+            : itemRevisao
+              ? {
+                  tipo: "revisao",
+                  motivo: itemRevisao.motivo,
+                  ...(itemRevisao.candidatos
+                    ? { candidatos: itemRevisao.candidatos }
+                    : {}),
+                }
+              : { tipo: "sem_marcacao" };
+          await supabase
+            .from("mon_mensagens")
+            .update({
+              texto_original: novoTexto,
+              resultado: { ...novoResultado, ...preservado, editada: true },
+            })
+            .eq("id", row.id);
+        }
+      } catch {
+        /* best-effort: a memória já reflete nesta sessão */
+      }
+    }
+    return true;
+  }
+
   router.post("/monitoramento/whatsapp/permissoes", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const selecao = await lerSelecaoGrupos().catch(() => null);
@@ -3761,7 +4154,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const contexto = contextoDoGrupo(
         selecao,
         grupoJid,
-        await nomesConhecidosMapas(selecao)
+        await nomesConhecidosMapas(selecao),
+        await empreendimentosDoGrupo(grupoJid)
       );
       const interp = interpretarColagem(analise.mensagens, contexto);
 
@@ -4346,6 +4740,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         ...(r.editada ? { editada: true } : {}),
         ...(r.transcricao ? { transcricao: r.transcricao } : {}),
         ...(r.nomeArquivo ? { nomeArquivo: r.nomeArquivo } : {}),
+        ...(r.mimeArquivo ? { mimeArquivo: r.mimeArquivo } : {}),
         ...(r.reacoes?.length ? { reacoes: r.reacoes } : {}),
       }));
       let nome = rotuloGrupoSemNome(jid);
@@ -6537,7 +6932,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         const proc = processarMensagens(
           grupo.mensagens,
           CONFIG_PADRAO,
-          contextoDoGrupo(selecao, jid, await nomesConhecidosMapas(selecao))
+          contextoDoGrupo(
+            selecao,
+            jid,
+            await nomesConhecidosMapas(selecao),
+            await empreendimentosDoGrupo(jid)
+          )
         );
         for (const m of proc.marcacoes) {
           const dh = m.dataHora instanceof Date ? m.dataHora : new Date(m.dataHora as any);
