@@ -1802,16 +1802,55 @@ export default function WhatsappApp() {
   // altura é posta inline (100dvh onde há suporte; 100vh onde
   // não há). Fora desse estado o efeito NÃO toca na altura: o
   // style do React (calc no desktop/lista) manda.
+  //
+  // ÁREA VISÍVEL REAL (correção 23/12/2026 — mecanismo copiado
+  // do CRM Rafa Arts, src/lib/telaVisivel.ts): no iPhone, o
+  // quadro fixo em top:0/100dvh acompanha a JANELA DE LAYOUT,
+  // mas a parte VISÍVEL da tela pode estar DESLOCADA pra baixo
+  // (barra do Safari/teclado) — o cabeçalho da conversa ficava
+  // colado no topo, embaixo do relógio, com o título cortado,
+  // mesmo com o padding de safe-area no cabeçalho (o env()
+  // mede a área segura da janela de layout, não o deslocamento
+  // da visível). Com visualViewport, o quadro passa a ocupar
+  // EXATAMENTE o que se vê: top = vv.offsetTop e height =
+  // vv.height, reagindo a resize/scroll da viewport (teclado
+  // abrindo inclui). Sem visualViewport, fica o comportamento
+  // de antes (100dvh/100vh).
   useEffect(() => {
     if (!conversaAbertaMobile) return;
     const el = quadroRef.current;
     if (!el) return;
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (vv) {
+      let quadro = 0;
+      const aplicar = () => {
+        quadro = 0;
+        el.style.top = `${Math.max(0, Math.round(vv.offsetTop))}px`;
+        el.style.height = `${Math.round(vv.height)}px`;
+      };
+      const agendar = () => {
+        if (!quadro) quadro = requestAnimationFrame(aplicar);
+      };
+      aplicar();
+      vv.addEventListener("resize", agendar);
+      vv.addEventListener("scroll", agendar);
+      return () => {
+        vv.removeEventListener("resize", agendar);
+        vv.removeEventListener("scroll", agendar);
+        if (quadro) cancelAnimationFrame(quadro);
+        el.style.top = "";
+        el.style.height = "";
+      };
+    }
     const suportaDvh =
       typeof window !== "undefined" &&
       typeof window.CSS !== "undefined" &&
       typeof window.CSS.supports === "function" &&
       window.CSS.supports("height: 100dvh");
     el.style.height = suportaDvh ? "100dvh" : "100vh";
+    return () => {
+      el.style.height = "";
+    };
   }, [conversaAbertaMobile, selJid]);
 
   const eu = lista?.eu || null;
@@ -2902,8 +2941,20 @@ export default function WhatsappApp() {
             ) : (
               <>
                 <div
-                  className="flex items-center gap-2.5 px-3 sm:px-4 py-2 shrink-0 z-10 max-md:pt-[max(0.5rem,env(safe-area-inset-top))]"
-                  style={{ backgroundColor: "#f0f2f5" }}
+                  className="flex items-center gap-2.5 px-3 sm:px-4 pb-2 shrink-0 z-10"
+                  style={{
+                    backgroundColor: "#f0f2f5",
+                    // Safe-area do topo DIRETO no estilo (correção
+                    // 23/12/2026): a classe max-md:pt-[max(...)]
+                    // anterior dependia da ordem da cascata contra
+                    // o py-2 e o título seguia invadindo a barra
+                    // de status no iPhone; inline não tem disputa.
+                    // No computador env() é 0 e vale o respiro de
+                    // 0.5rem de sempre. Junto do ajuste da área
+                    // visível (visualViewport) no quadro, o
+                    // cabeçalho nunca fica sob o relógio/entalhe.
+                    paddingTop: "max(0.5rem, env(safe-area-inset-top, 0px))",
+                  }}
                 >
                   <button
                     type="button"

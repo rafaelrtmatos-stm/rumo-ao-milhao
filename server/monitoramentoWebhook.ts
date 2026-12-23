@@ -635,11 +635,18 @@ export function podeVerConversaAba(
  *  grupos). Nome comum → modo único com aquele empreendimento. */
 function contextoDoGrupo(
   selecao: SelecaoGrupos | null,
-  jid: string
+  jid: string,
+  nomesMesclados?: string[]
 ): ContextoGrupoMotor {
   const vinculo = selecao?.vinculos?.[jid];
   if (vinculo === VINCULO_MULTI) {
-    let conhecidos = selecao?.empreendimentosConhecidos || [];
+    // Lista mesclada (cadastro + seleção, via nomesConhecidosMapas)
+    // quando quem chama passou; sem ela, o comportamento antigo
+    // (conhecidos da seleção; na falta, os vínculos).
+    let conhecidos =
+      nomesMesclados && nomesMesclados.length
+        ? nomesMesclados
+        : selecao?.empreendimentosConhecidos || [];
     if (conhecidos.length === 0 && selecao) {
       conhecidos = [
         ...new Set(
@@ -1137,10 +1144,66 @@ async function aprenderAssinaturaMapa(
   }).catch(() => false);
 }
 
-/** Nomes candidatos pra identificar um mapa: os conhecidos da
- *  seleção + os nomes usados nos vínculos dos grupos. */
-function nomesConhecidosMapas(selecao: SelecaoGrupos | null): string[] {
+// ── Nomes do CADASTRO de empreendimentos (correção 23/12/2026) ──
+// A lista de nomes conhecidos pra identificar mapas vinha SÓ da
+// seleção de grupos salva (empreendimentosConhecidos + vínculos)
+// — que estava NULL no banco (a tela de seleção dependia da
+// Evolution no ar e ele nunca conseguiu salvar). Lista vazia ⇒
+// NENHUM mapa se identificava pelo nome/conteúdo e a caixinha
+// "Escolha o empreendimento…" da fila abria sem nenhuma opção.
+// A fonte principal passa a ser o CADASTRO (tabela
+// empreendimentos, nome em data.nome — o cadastro-mãe), mesclada
+// com o que a seleção acrescentar. Cache de 30s + memória, no
+// mesmo padrão das outras leituras deste arquivo (seleção,
+// aprendizado, aceites): nada de uma query por item da fila.
+let nomesCadastroCache: { valor: string[]; expira: number } | null = null;
+let nomesCadastroMemoria: string[] = [];
+
+async function lerNomesEmpreendimentosCadastro(
+  forcar = false
+): Promise<string[]> {
+  const agora = Date.now();
+  if (!forcar && nomesCadastroCache && nomesCadastroCache.expira > agora) {
+    return nomesCadastroCache.valor;
+  }
+  let valor = nomesCadastroMemoria;
+  const supabase = clienteServicoSupabase();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("empreendimentos")
+        .select("data");
+      if (!error && Array.isArray(data)) {
+        const nomes = new Set<string>();
+        for (const linha of data as Array<{ data: any }>) {
+          const nome =
+            typeof linha?.data?.nome === "string" ? linha.data.nome.trim() : "";
+          if (nome) nomes.add(nome);
+        }
+        if (nomes.size > 0) valor = [...nomes];
+      }
+    } catch {
+      /* cadastro indisponível: fica a memória/seleção */
+    }
+  }
+  nomesCadastroMemoria = valor;
+  nomesCadastroCache = { valor, expira: agora + 30_000 };
+  return valor;
+}
+
+/** Nomes candidatos pra identificar um mapa/empreendimento:
+ *  os do CADASTRO (fonte principal) + os conhecidos da seleção
+ *  + os nomes usados nos vínculos dos grupos. */
+async function nomesConhecidosMapas(
+  selecao: SelecaoGrupos | null
+): Promise<string[]> {
   const nomes = new Set<string>();
+  const doCadastro = await lerNomesEmpreendimentosCadastro().catch(
+    () => nomesCadastroMemoria
+  );
+  for (const n of doCadastro) {
+    if (n) nomes.add(n);
+  }
   for (const n of selecao?.empreendimentosConhecidos || []) {
     if (n) nomes.add(n);
   }
@@ -1221,7 +1284,7 @@ async function identificarMapaDoArquivo(
     };
   }
   const selecao = await lerSelecaoGrupos().catch(() => null);
-  const nomes = nomesConhecidosMapas(selecao);
+  const nomes = await nomesConhecidosMapas(selecao);
   if (nomeArquivo && nomes.length) {
     const porNome = identificarEmpreendimentoNoNomeArquivo(nomeArquivo, nomes);
     if (porNome && "nome" in porNome) {
@@ -1854,7 +1917,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const aprendizado = await lerAprendizadoMapas().catch(
       () => aprendizadoMapasMemoria
     );
-    const nomes = nomesConhecidosMapas(selecao);
+    const nomes = await nomesConhecidosMapas(selecao);
     const linhas = (data || []).filter(
       (row: any) => row?.documento && typeof row.documento === "object"
     );
@@ -2187,6 +2250,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   router.get("/monitoramento/revisao", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const selecao = await lerSelecaoGrupos().catch(() => null);
+    const nomesCtx = await nomesConhecidosMapas(selecao);
     const itens: any[] = [];
     const vistos = new Set<string>();
     for (const [jid, grupo] of gruposEstado.entries()) {
@@ -2194,7 +2258,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const proc = processarMensagens(
         grupo.mensagens,
         CONFIG_PADRAO,
-        contextoDoGrupo(selecao, jid)
+        contextoDoGrupo(selecao, jid, nomesCtx)
       );
       for (const item of proc.revisao) {
         const chave = `${jid}:${item.mensagemId}`;
@@ -2441,7 +2505,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const processamento = processarMensagens(
         grupo.mensagens,
         CONFIG_PADRAO,
-        contextoDoGrupo(selecao, m.grupoJid)
+        contextoDoGrupo(selecao, m.grupoJid, await nomesConhecidosMapas(selecao))
       );
       const marcacao = processamento.marcacoes.find(
         (x) => x.mensagemId === m.mensagemId
@@ -3694,7 +3758,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           linhasOrfas: analise.linhasOrfas.slice(0, 5),
         });
       }
-      const contexto = contextoDoGrupo(selecao, grupoJid);
+      const contexto = contextoDoGrupo(
+        selecao,
+        grupoJid,
+        await nomesConhecidosMapas(selecao)
+      );
       const interp = interpretarColagem(analise.mensagens, contexto);
 
       const grupo = estadoDoGrupo(grupoJid);
@@ -6469,7 +6537,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         const proc = processarMensagens(
           grupo.mensagens,
           CONFIG_PADRAO,
-          contextoDoGrupo(selecao, jid)
+          contextoDoGrupo(selecao, jid, await nomesConhecidosMapas(selecao))
         );
         for (const m of proc.marcacoes) {
           const dh = m.dataHora instanceof Date ? m.dataHora : new Date(m.dataHora as any);

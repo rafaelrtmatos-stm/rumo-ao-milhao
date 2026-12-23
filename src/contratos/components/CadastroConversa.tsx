@@ -247,6 +247,57 @@ export function mesclarDados(
   return out;
 }
 
+// ── ENDEREÇO SOLTO (correção 23/12/2026) ────────────────────
+// Rua escrita de forma solta numa mensagem só: com a palavra
+// "Endereço" antes ("Endereço joana darc 354"), com tipo de
+// logradouro — inclusive abreviado ("Tv Joana Darc", "Av.
+// Central") — com ou sem número. O número, quando vem no fim
+// (ou depois da vírgula), é o Nº; sem número, coleta o endereço
+// e o nº segue faltando. Endereço completo com bairro na mesma
+// linha ("Rua X, 123, Bairro") NÃO entra aqui: quem lê é a
+// regra da linha completa (mEnd), mais abaixo.
+const RE_TIPO_LOGRADOURO =
+  /^(?:avenida|av\.?|rua|travessa|trav\.?|tv\.?|alameda|al\.?|rodovia|rod\.?|estrada|beco|pra[çc]a|largo|via)\s+.+$/i;
+
+export function extrairEnderecoSolto(
+  texto: string
+): { endereco: string; numero?: string } | null {
+  let t = (texto || '').trim();
+  if (!t || /\n/.test(t)) return null;
+  const rotulo = t.match(/^endere[cç]o\s*:?\s*(.+)$/i);
+  if (rotulo) {
+    t = rotulo[1].trim();
+  } else if (!RE_TIPO_LOGRADOURO.test(t)) {
+    return null;
+  }
+  if (!/[A-Za-zÀ-Ú]/.test(t)) return null;
+  const partes = t.split(',').map((p) => p.trim()).filter(Boolean);
+  // "Nome, 123, Bairro" (3+ segmentos) = linha completa com
+  // bairro — fora daqui.
+  if (partes.length > 2) return null;
+  if (partes.length === 2 && !/^\d{1,6}$|^s\/n$/i.test(partes[1])) return null;
+  const corpo = partes.join(', ');
+  const mNum = corpo.match(/^(.+?)\s*,?\s*(\d{1,6}|s\/n)$/i);
+  if (mNum) {
+    const nome = mNum[1].replace(/[,\s]+$/, '').trim();
+    if (!nome || !/[A-Za-zÀ-Ú]/.test(nome)) return null;
+    return { endereco: nome, numero: mNum[2] };
+  }
+  return { endereco: corpo };
+}
+
+// "Cara de endereço" pra NÃO virar empreendimento (correção
+// 23/12/2026): tipo de logradouro/rótulo (extrairEnderecoSolto)
+// OU nome + número de 2+ dígitos no fim ("Joana darc 536").
+// Número de UM dígito no fim é cara de ETAPA de empreendimento
+// ("Mararu Ville 2", "Céu Azul 2", "Pomar 3") — NÃO é endereço.
+export function pareceEnderecoSolto(texto: string): boolean {
+  const t = (texto || '').trim();
+  if (!t || /\n/.test(t)) return false;
+  if (extrairEnderecoSolto(t)) return true;
+  return /^[A-Za-zÀ-Ú][A-Za-zÀ-Ú ]+?\s+\d{2,6}$/.test(t);
+}
+
 // Interpretação do texto livre curto — as MESMAS regras
 // nomeadas do antigo Cadastro por Conversa (interpretarTexto
 // Chat), adaptadas: em vez de responder ao "campo atual", o
@@ -284,8 +335,11 @@ export function interpretarMensagemLivre(
     // (o valor vem ANTES da palavra) — FRENTE 5, 22/12/2026.
     [/(?:R\$\s*)?([\d.,]+)\s*(?:reais\s+)?de\s+entrada\b/i, 'ENTRADA'],
     // Telefone nomeado na frase: "telefone 939-921-2108" (o
-    // formato 3-3-4 incluso) — FRENTE 5, 22/12/2026.
-    [/\b(?:telefone|contato|celular|fone)\s*(?:é|eh|:)?\s*(\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|\d{3}[-\s]\d{3}[-\s]\d{4}|9?\d{4}[-\s]?\d{4})/i, 'CONTATO'],
+    // formato 3-3-4 incluso) — FRENTE 5, 22/12/2026. Com o
+    // código do país na frente ("telefone +5593992112108") a
+    // alternativa internacional vem PRIMEIRO (correção
+    // 23/12/2026 — colar o número do WhatsApp perdia o contato).
+    [/\b(?:telefone|contato|celular|fone)\s*(?:é|eh|:)?\s*(\+?55\s?\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|\d{3}[-\s]\d{3}[-\s]\d{4}|9?\d{4}[-\s]?\d{4})/i, 'CONTATO'],
     [/\bvencimento\s*(?:é|eh|:)?\s*(?:dia\s*)?(\d{1,2})\b/i, 'DATA DE VENCIMENTO'],
     [/\b(?:nascimento|anivers[aá]rio)\s*(?:é|eh|:)?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})/i, 'DATA DE ANIVERSARIO'],
     [/\bbairro\b\s*(?:é|eh|:)?\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú0-9 ]{1,40})/i, 'BAIRRO'],
@@ -326,6 +380,19 @@ export function interpretarMensagemLivre(
       !/^(quadra|lote|empreendimento|telefone|contato|celular|fone|entrada|vencimento|parcelas?|cep|cpf|rg|nome)\b/i.test(seg)
     ) {
       sintetico.push(`BAIRRO: ${seg}`);
+    }
+  }
+  // ENDEREÇO SOLTO (correção 23/12/2026): sem vírgula e sem a
+  // palavra "número", o mEndNum não lia — "Endereço joana darc
+  // 354" e "Tv Joana Darc" caíam no vazio (ou viravam
+  // empreendimento no fragmento contextual). Rua solta com
+  // rótulo ou tipo de logradouro é endereço; o número do fim
+  // é o Nº.
+  if (!mEndNum) {
+    const solto = extrairEnderecoSolto(t);
+    if (solto) {
+      sintetico.push(`ENDERECO: ${solto.endereco}`);
+      if (solto.numero) sintetico.push(`NUMERO: ${solto.numero}`);
     }
   }
   // "100 parcelas de 300" (e "100 parcelas" sozinho).
@@ -394,6 +461,16 @@ export function interpretarMensagemLivre(
       Object.assign(out, parseFicha(`DATA DE VENCIMENTO: ${t}`));
     } else if (/^\(?\d{2}\)?\s?\d{4,5}-?\d{4}$/.test(t) && falta('contato')) {
       out.telefone1 = t;
+    } else if (
+      /^\+?55\s?\(?\d{2}\)?\s?9?\d{4}-?\d{4}$/.test(t) &&
+      falta('contato')
+    ) {
+      // Telefone com código do país colado do WhatsApp
+      // ("+5593992112108", com ou sem "+" e espaços): é
+      // contato — antes não casava com nenhum padrão e a
+      // conversa dizia que não tinha identificado nada
+      // (correção 23/12/2026).
+      out.telefone1 = t;
     } else if (ehDinheiro && faltaDinheiro.length === 1) {
       out[faltaDinheiro[0]] = valorNumerico;
     } else if (ehDinheiro && faltaDinheiro.length >= 2) {
@@ -410,12 +487,97 @@ export function interpretarMensagemLivre(
       out[faltaDinheiro[0]] = valorNumerico;
     } else if (ehInteiro && faltaDinheiro.length >= 2) {
       out.__ambiguo = { valor: valorNumerico, valorTexto: t, campos: [...faltaDinheiro] };
+    } else if (pareceEnderecoSolto(t)) {
+      // CARA DE ENDEREÇO NÃO VIRA EMPREENDIMENTO (correção
+      // 23/12/2026): na pergunta do empreendimento ele escreveu
+      // "Joana darc 536" e o sistema aceitou como
+      // empreendimento ("vai como você escreveu"). Endereço
+      // faltando → coleta como endereço (e o empreendimento
+      // segue na lista do que falta: a pergunta se repete).
+      // Endereço já coletado → NÃO atribui nada: o caminho do
+      // "não cadastrado" não engole entrada com cara de rua.
+      if (falta('endereco')) {
+        const solto = extrairEnderecoSolto(t);
+        if (solto) {
+          out.endereco = solto.endereco;
+          if (solto.numero) out.numero = solto.numero;
+        } else {
+          const m = t.match(/^(.+?)\s+(\d{2,6})$/);
+          if (m) {
+            out.endereco = m[1].trim();
+            out.numero = m[2];
+          }
+        }
+      }
     } else if (falta('empreendimento') && t.length <= 60 && !/\d{4,}/.test(t)) {
       // Só o nome do empreendimento, do jeito que ele escreve.
       out.empreendimento = t;
     }
   }
   return out;
+}
+
+// Rótulos do que UMA mensagem trouxe, pra resposta "Recebi ✓
+// ...". REGRA (correção 23/12/2026): a frase "Não consegui
+// identificar dados de cadastro nessa mensagem" só pode sair
+// quando NADA foi coletado daquela mensagem — ele colou o
+// telefone com código do país, o contato FOI coletado (saiu
+// da lista do que falta) e a resposta abriu com o "não
+// consegui identificar", se contradizendo. Por isso esta
+// lista cobre TODO campo que o parsed pode trazer (inclusive
+// os que NÃO estão na lista do que falta, como telefone2):
+// coletou qualquer um, a resposta confirma o que recebeu.
+const ORDEM_ROTULOS_RECEBIDOS: { chaves: string[]; rotulo: string }[] = [
+  { chaves: ['nome'], rotulo: 'nome' },
+  { chaves: ['rg'], rotulo: 'RG' },
+  { chaves: ['cpf'], rotulo: 'CPF' },
+  { chaves: ['estadoCivil'], rotulo: 'estado civil' },
+  { chaves: ['nascimento'], rotulo: 'data de aniversário' },
+  { chaves: ['endereco'], rotulo: 'endereço' },
+  { chaves: ['numero'], rotulo: 'nº' },
+  { chaves: ['bairro'], rotulo: 'bairro' },
+  { chaves: ['cep'], rotulo: 'CEP' },
+  { chaves: ['telefone1', 'telefone2', 'telefone', 'contato'], rotulo: 'contato' },
+  { chaves: ['quadra'], rotulo: 'quadra' },
+  { chaves: ['lote'], rotulo: 'lote' },
+  { chaves: ['empreendimento'], rotulo: 'empreendimento' },
+  { chaves: ['valorTotal'], rotulo: 'valor total' },
+  { chaves: ['entrada'], rotulo: 'entrada' },
+  { chaves: ['numeroParcelas', 'avista', 'valorParcela'], rotulo: 'plano (nº de parcelas)' },
+  { chaves: ['dataVencimento', 'diaVencimento'], rotulo: 'data de vencimento' },
+  { chaves: ['genero'], rotulo: 'gênero' },
+];
+
+export function rotulosRecebidos(
+  novoParsed: Record<string, any>,
+  matchEmpreendimento?: { nome: string } | null
+): string[] {
+  const tem = (k: string) =>
+    novoParsed[k] !== undefined &&
+    novoParsed[k] !== null &&
+    String(novoParsed[k]).trim() !== '' &&
+    novoParsed[k] !== false;
+  const rotulos: string[] = [];
+  for (const item of ORDEM_ROTULOS_RECEBIDOS) {
+    if (item.rotulo === 'empreendimento') {
+      if (tem('empreendimento')) {
+        rotulos.push(
+          matchEmpreendimento
+            ? `empreendimento (${matchEmpreendimento.nome})`
+            : 'empreendimento'
+        );
+      }
+      continue;
+    }
+    if (item.rotulo === 'plano (nº de parcelas)') {
+      if (Number(novoParsed.numeroParcelas) > 0 || novoParsed.avista || tem('valorParcela')) {
+        rotulos.push(item.rotulo);
+      }
+      continue;
+    }
+    if (item.chaves.some(tem)) rotulos.push(item.rotulo);
+  }
+  return rotulos;
 }
 
 // Bloco do cadastro no PADRÃO DE TEXTO do Rafael: CAIXA ALTA,
@@ -1287,32 +1449,12 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     empEnriquecerCep(dadosFinais);
     const faltam = calcularFaltantes(dadosFinais, status, contatoDispensado);
 
-    // Rótulos do que ESTA mensagem trouxe (pro "Recebi ✓ ...").
-    const recebidos: string[] = [];
-    for (const campo of CAMPOS_FALTA) {
-      const chaveReal =
-        campo.chave === 'contato'
-          ? 'telefone1'
-          : campo.chave === 'plano'
-            ? 'numeroParcelas'
-            : campo.chave === 'vencimento'
-              ? 'dataVencimento'
-              : campo.chave;
-      const veio =
-        campo.chave === 'vencimento'
-          ? novoParsed.dataVencimento !== undefined || novoParsed.diaVencimento !== undefined
-          : campo.chave === 'plano'
-            ? Number(novoParsed.numeroParcelas) > 0 || !!novoParsed.avista
-            : novoParsed[chaveReal] !== undefined &&
-              novoParsed[chaveReal] !== null &&
-              String(novoParsed[chaveReal]).trim() !== '';
-      if (!veio) continue;
-      if (campo.chave === 'empreendimento') {
-        recebidos.push(match ? `empreendimento (${match.nome})` : 'empreendimento');
-      } else {
-        recebidos.push(campo.rotuloRecebido || campo.rotulo);
-      }
-    }
+    // Rótulos do que ESTA mensagem trouxe (pro "Recebi ✓ ..."):
+    // TODOS os campos coletados, não só os da lista do que
+    // falta — é o que garante a regra da correção 23/12/2026
+    // (a frase "Não consegui identificar" só sai quando esta
+    // lista vem vazia, isto é, nada foi coletado).
+    const recebidos = rotulosRecebidos(novoParsed, match);
 
     const novas: MsgConversa[] = [];
     if (faltam.length === 0) {

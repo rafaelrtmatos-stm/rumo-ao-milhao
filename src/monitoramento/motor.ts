@@ -269,7 +269,8 @@ export type IdentificacaoEmpreendimento =
  */
 export function identificarEmpreendimentoNoTexto(
   texto: string,
-  empreendimentos: string[]
+  empreendimentos: string[],
+  opcoes?: { distintivaExata?: boolean }
 ): IdentificacaoEmpreendimento {
   const nomes = [...new Set((empreendimentos || []).filter(Boolean))];
   if (nomes.length === 0) return null;
@@ -291,7 +292,23 @@ export function identificarEmpreendimentoNoTexto(
   for (const info of infos) {
     if (info.sig.length === 0) continue;
     const todas = info.sig.every(presentes);
-    const distintiva = info.sig.some((p) => contagem.get(p) === 1 && presentes(p));
+    // distintivaExata (nome de ARQUIVO): a palavra distintiva
+    // precisa estar escrita IGUAL — com a tolerância de 1 erro,
+    // "BELA" (de Bela Vista) casava com "BELO", a distintiva de
+    // "Porto Belo", e o arquivo da Bela Vista ficava ambíguo.
+    // No caminho de TODAS as palavras a tolerância continua
+    // (é ela que casa "sao_bras" com "São Braz").
+    // DÍGITO SOZINHO NÃO É DISTINTIVA (correção 23/12/2026):
+    // o "1" de "mararu_1_etapa" casava com o "1" de "Céu Azul 1"
+    // (único nome com esse dígito) e o mapa do Mararu virava
+    // Céu Azul 1. Número de etapa só vale junto do nome inteiro
+    // (caminho de TODAS as palavras: "ceu_azul_1" segue casando).
+    const distintiva = info.sig.some(
+      (p) =>
+        !/^\d+$/.test(p) &&
+        contagem.get(p) === 1 &&
+        (opcoes?.distintivaExata ? palavrasTexto.includes(p) : presentes(p))
+    );
     if (todas || distintiva) casados.push(info);
   }
   if (casados.length === 0) return null;
@@ -312,9 +329,18 @@ export function identificarEmpreendimentoNoTexto(
  *  Os mapas chegam nos grupos como PDF com o empreendimento no
  *  nome ("bela_vista_do_mararu_mapa_lotes_22-12-2026_16h41.pdf").
  *  Limpa o nome (extensão fora, separadores viram espaço) e roda
- *  a MESMA identificação das mensagens MULTI: os tokens extras
- *  (MAPA, LOTES, datas) não atrapalham — o casamento é pelas
- *  palavras significativas do nome do empreendimento. */
+ *  a MESMA identificação das mensagens MULTI: o casamento é
+ *  pelas palavras significativas do nome do empreendimento.
+ *
+ *  CORREÇÃO 23/12/2026 (cadastro completo): com a lista vinda do
+ *  CADASTRO inteiro, os tokens genéricos do nome do arquivo
+ *  passaram a atrapalhar — "LOTES" (que vem em TODO mapa) casa
+ *  por tolerância de 1 erro com "LOTUS" e fazia "Flor de Lótus"
+ *  casar com todos os arquivos, deixando tudo ambíguo. Os
+ *  tokens genéricos (os mesmos da assinatura de aprendizado,
+ *  MENOS NOVO/NOVA — que são palavra de nome de verdade:
+ *  "Nova Canaã", "Campo Novo") saem do texto ANTES de
+ *  identificar. */
 export function identificarEmpreendimentoNoNomeArquivo(
   nomeArquivo: string,
   empreendimentos: string[]
@@ -322,7 +348,17 @@ export function identificarEmpreendimentoNoNomeArquivo(
   const limpo = (nomeArquivo || "")
     .replace(/\.pdf$/i, "")
     .replace(/[_\-.]+/g, " ");
-  return identificarEmpreendimentoNoTexto(limpo, empreendimentos);
+  const semGenericos = normalizarTexto(limpo)
+    .split(" ")
+    .filter(
+      (t) =>
+        t &&
+        (!TOKENS_GENERICOS_ARQUIVO.has(t) || t === "NOVO" || t === "NOVA")
+    )
+    .join(" ");
+  return identificarEmpreendimentoNoTexto(semGenericos, empreendimentos, {
+    distintivaExata: true,
+  });
 }
 
 const TOKENS_GENERICOS_ARQUIVO = new Set([

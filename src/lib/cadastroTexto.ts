@@ -30,7 +30,10 @@ export function parseFicha(text: string): Record<string, any> {
   // 9XXXX-XXXX sem DDD) em qualquer ponto do bloco colado:
   // o 1º válido vira o contato principal e o 2º, o secundário
   // (sem sobrescrever o que um rótulo explícito já deu).
-  const RE_FONE_COM_DDD = /^\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}$/;
+  // Com código do país opcional na frente (correção
+  // 23/12/2026): "+5593992112108" colado do WhatsApp é telefone
+  // solto também — sem isso a linha não era reconhecida.
+  const RE_FONE_COM_DDD = /^(?:\+?55\s?)?\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}$/;
   const RE_FONE_334 = /^\d{3}[-\s]\d{3}[-\s]\d{4}$/;
   const RE_FONE_SEM_DDD = /^9\d{4}[-\s]?\d{4}$/;
   // Fixo/celular antigo SEM DDD e SEM o 9: 8 dígitos COM separador
@@ -61,8 +64,11 @@ export function parseFicha(text: string): Record<string, any> {
   // (3-3-4, com traço ou espaço) não casava com nenhum padrão —
   // o telefone se perdia na frase corrida. A alternativa nova
   // vem PRIMEIRO (casamento mais longo vence na alternância).
+  // A alternativa com código do país vem PRIMEIRO (correção
+  // 23/12/2026): sem ela, "+5593992112108" casava um PEDAÇO do
+  // número (DDD trocado) e o contato saía errado.
   const RE_FONES_NO_TEXTO =
-    /\d{3}[-\s]\d{3}[-\s]\d{4}|\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|9\d{4}[-\s]?\d{4}|\d{4}[-\s]\d{4}/g;
+    /\+?55\s?\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|\d{3}[-\s]\d{3}[-\s]\d{4}|\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|9\d{4}[-\s]?\d{4}|\d{4}[-\s]\d{4}/g;
   const extrairTelefones = (texto: string): string[] =>
     (String(texto || "").match(RE_FONES_NO_TEXTO) || []).map((p) => p.trim());
 
