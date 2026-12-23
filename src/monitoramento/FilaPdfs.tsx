@@ -309,10 +309,12 @@ export function FilaPdfs() {
             )}
           </div>
           {!item.arquivoSalvo && (
-            <p className="text-[11px] text-red-600 font-bold leading-snug flex items-start gap-1.5">
+            <p className="text-[11px] text-amber-700 font-bold leading-snug flex items-start gap-1.5">
               <AlertTriangle size={13} className="shrink-0 mt-px" />
-              O arquivo não pôde ser baixado quando a mensagem chegou
-              {item.erroDownload ? `: ${item.erroDownload}` : "."}
+              O conteúdo deste arquivo ainda não foi guardado no sistema — ele
+              chega quando o WhatsApp reconectar. Tocar em Ver PDF tenta buscar
+              de novo agora.
+              {item.erroDownload ? ` (na chegada: ${item.erroDownload})` : ""}
             </p>
           )}
           {/* Pergunta ÚNICA pros mapas não identificados: a resposta
@@ -358,7 +360,7 @@ export function FilaPdfs() {
             <button
               type="button"
               onClick={() => abrirPdf(item)}
-              disabled={!item.arquivoSalvo || abrindoId === item.id}
+              disabled={abrindoId === item.id}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-primary-main text-primary-contrast text-[11px] font-black uppercase tracking-wide active:scale-[0.98] transition-all disabled:bg-slate-100 disabled:text-slate-400 disabled:active:scale-100"
             >
               <FileText size={13} />

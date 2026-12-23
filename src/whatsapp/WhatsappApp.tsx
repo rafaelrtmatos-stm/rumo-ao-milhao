@@ -38,6 +38,7 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  Clock,
   Download,
   Eye,
   FileText,
@@ -600,10 +601,12 @@ function PreviaPdf({
         {img ? (
           <img src={img} alt={nome} className="w-full h-auto" decoding="async" />
         ) : (
-          <div className="h-[130px] w-full flex flex-col items-center justify-center gap-1.5 text-[#8696a0]">
-            {falhou ? <FileText size={28} /> : <Loader2 size={20} className="animate-spin" />}
-            <span className="text-[10.5px] font-medium">
-              {falhou ? "Sem prévia" : "Carregando prévia…"}
+          <div className="h-[130px] w-full flex flex-col items-center justify-center gap-1.5 px-3 text-center text-[#8696a0]">
+            {falhou ? <Clock size={26} /> : <Loader2 size={20} className="animate-spin" />}
+            <span className="text-[10.5px] font-medium leading-snug">
+              {falhou
+                ? "Aguardando conexão — a prévia chega quando o WhatsApp reconectar"
+                : "Carregando prévia…"}
             </span>
           </div>
         )}
@@ -626,6 +629,11 @@ function PreviaPdf({
 
 // Visualizador de arquivo DENTRO do sistema (o PDF abre aqui, sem
 // precisar baixar — o botão de baixar fica no cabeçalho dele).
+// PDF: antes de montar o iframe, confere se os bytes EXISTEM
+// (pedido de 1 byte por Range). Sem essa conferência, arquivo sem
+// cópia guardada e com o WhatsApp desconectado abria um iframe em
+// branco (a resposta de erro em JSON não renderiza) — agora a
+// tela mostra a mensagem honesta do servidor.
 function VisualizadorMidia({
   dados,
   onFechar,
@@ -634,6 +642,36 @@ function VisualizadorMidia({
   onFechar: () => void;
 }) {
   const baixarUrl = `${dados.url}${dados.url.includes("?") ? "&" : "?"}baixar=1`;
+  const [pdfEstado, setPdfEstado] = useState<"verificando" | "ok" | "erro">(
+    "verificando"
+  );
+  const [pdfErro, setPdfErro] = useState("");
+  useEffect(() => {
+    if (dados.tipo !== "pdf") return;
+    let vivo = true;
+    setPdfEstado("verificando");
+    setPdfErro("");
+    fetch(dados.url, { headers: { Range: "bytes=0-0" } })
+      .then(async (r) => {
+        if (!vivo) return;
+        if (r.ok) {
+          setPdfEstado("ok");
+          return;
+        }
+        const j = await r.json().catch(() => null);
+        setPdfErro(j?.error || `O servidor respondeu HTTP ${r.status}.`);
+        setPdfEstado("erro");
+      })
+      .catch(() => {
+        if (vivo) {
+          setPdfErro("Não foi possível falar com o servidor agora.");
+          setPdfEstado("erro");
+        }
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [dados.tipo, dados.url]);
   return (
     <div className="fixed inset-0 z-[90] flex flex-col" style={{ backgroundColor: "rgba(11,20,26,0.94)" }}>
       <div
@@ -664,11 +702,23 @@ function VisualizadorMidia({
       </div>
       <div className="flex-1 min-h-0 flex items-center justify-center p-2 sm:p-4">
         {dados.tipo === "pdf" ? (
-          <iframe
-            src={dados.url}
-            title={dados.nome}
-            className="w-full h-full rounded bg-white"
-          />
+          pdfEstado === "ok" ? (
+            <iframe
+              src={dados.url}
+              title={dados.nome}
+              className="w-full h-full rounded bg-white"
+            />
+          ) : pdfEstado === "verificando" ? (
+            <div className="text-center" style={{ color: "#e9edef" }}>
+              <Loader2 size={30} className="mx-auto mb-3 animate-spin" />
+              <p className="text-[14px]">Abrindo o PDF…</p>
+            </div>
+          ) : (
+            <div className="text-center max-w-sm px-4" style={{ color: "#e9edef" }}>
+              <Clock size={40} className="mx-auto mb-3 opacity-80" />
+              <p className="text-[14.5px] font-medium leading-snug">{pdfErro}</p>
+            </div>
+          )
         ) : dados.tipo === "imagem" ? (
           <img
             src={dados.url}

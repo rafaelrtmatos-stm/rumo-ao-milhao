@@ -628,9 +628,6 @@ export function podeVerConversaAba(
   return (aceites.visibilidade[u.id] || []).includes(jid);
 }
 
-/** Sugestão inicial de seleção pelo NOME do grupo (antes da 1ª
- *  seleção salva): os dois grupos do Paes de Carvalho já vêm
- *  marcados; os demais (BASE GEO, GRUPO EXCLUSIVO...) desmarcados. */
 /** Contexto do motor pra um grupo (22/12/2026): vínculo
  *  "__MULTI__" (VINCULO_MULTI) → modo multi: o empreendimento é
  *  identificado NA MENSAGEM, contra a lista de nomes conhecidos da
@@ -653,13 +650,6 @@ function contextoDoGrupo(
     return { modo: "multi", empreendimentosConhecidos: conhecidos };
   }
   return { modo: "unico", empreendimento: vinculo || undefined };
-}
-
-function sugestaoSelecaoPorNome(nome: string): { selecionado: boolean; empreendimento: string } {
-  const n = (nome || "").toUpperCase();
-  if (n.includes("REALIZA ALENQUER")) return { selecionado: true, empreendimento: "PAES DE CARVALHO" };
-  if (n.includes("AGENDA") && n.includes("CADASTRO")) return { selecionado: true, empreendimento: "PAES DE CARVALHO" };
-  return { selecionado: false, empreendimento: "" };
 }
 
 // ── Cliente da Evolution API (conexão + grupos) ─────────────
@@ -1539,6 +1529,64 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   });
 
   // ── Grupos da conta + seleção (só admin) ──────────────────
+  /** Lista de grupos OFFLINE (23/12/2026): quando a busca ao vivo
+   *  na Evolution falha (sessão caída devolve 500), a tela de
+   *  seleção NÃO pode ficar sem caixinhas — sem lista, ele não
+   *  consegue salvar seleção nenhuma. A lista sai do cache de
+   *  grupos do servidor (o mesmo da aba WhatsApp, chave
+   *  monitoramentoWhatsappGruposCache), complementada pelos
+   *  grupos que o Monitoramento já conhece (mon_grupos) e pelos
+   *  grupos da seleção salva que não estejam em nenhuma das duas
+   *  fontes (pra seleção salva nunca "sumir" da tela). Devolve os
+   *  grupos no mesmo formato bruto da Evolution (id/subject/size)
+   *  pra o mapeamento da rota ser um só. */
+  async function gruposDoCacheOffline(
+    selecao: SelecaoGrupos
+  ): Promise<{ grupos: any[]; sincronizadoEm?: string } | null> {
+    const mapa = new Map<string, { nome: string; participantes?: number }>();
+    let sincronizadoEm: string | undefined;
+    const cache = await lerCacheGruposWa().catch(() => null);
+    if (cache) {
+      sincronizadoEm = cache.atualizadoEm;
+      for (const g of cache.grupos) {
+        mapa.set(g.jid, {
+          nome: g.nome,
+          ...(typeof g.participantes === "number"
+            ? { participantes: g.participantes }
+            : {}),
+        });
+      }
+    }
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (supabase && dono) {
+      const { data } = await supabase
+        .from("mon_grupos")
+        .select("grupo_jid, nome")
+        .eq("user_id", dono);
+      for (const g of data || []) {
+        const jid = typeof g?.grupo_jid === "string" ? g.grupo_jid : "";
+        if (jid && jid.endsWith("@g.us") && !mapa.has(jid)) {
+          mapa.set(jid, {
+            nome: typeof g?.nome === "string" ? g.nome : "",
+          });
+        }
+      }
+    }
+    for (const jid of selecao.jids) {
+      if (!mapa.has(jid)) mapa.set(jid, { nome: "" });
+    }
+    if (!mapa.size) return null;
+    return {
+      grupos: [...mapa.entries()].map(([id, v]) => ({
+        id,
+        subject: v.nome,
+        ...(typeof v.participantes === "number" ? { size: v.participantes } : {}),
+      })),
+      ...(sincronizadoEm ? { sincronizadoEm } : {}),
+    };
+  }
+
   router.get("/monitoramento/grupos", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const base = evolutionBase();
@@ -1555,49 +1603,71 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       });
     }
     const selecao = await lerSelecaoGrupos();
-    let gruposBrutos: any[] = [];
+    let gruposBrutos: any[] | null = null;
+    let statusFalhaAoVivo: number | null = null;
+    let erroRedeAoVivo: any = null;
     try {
       const r = await evolutionFetch(
         `/group/fetchAllGroups/${encodeURIComponent(base.instancia)}?getParticipants=false`
       );
-      if (!r.ok) {
-        // Texto honesto por causa (23/12/2026): com a sessão do
-        // WhatsApp FECHADA, a Evolution devolve HTTP 500 nesta rota
-        // — não é chave nem instância (chave errada seria 401 e
-        // instância inexistente, 404). Antes a tela mandava
-        // conferir chave/instância e ele procurava no lugar errado.
-        let mensagem: string;
-        if (r.status === 401) {
-          mensagem =
-            "A Evolution recusou a chave da API (HTTP 401) ao listar os grupos — confira a chave nas variáveis do servidor.";
-        } else if (r.status === 404) {
-          mensagem = `A Evolution não encontrou a instância "${base.instancia}" (HTTP 404) ao listar os grupos — confira o nome da instância nas variáveis do servidor.`;
-        } else {
-          const conexao = await estadoConexaoEvolution().catch(() => null);
-          mensagem =
-            conexao && conexao.configurada && conexao.acessivel && !conexao.conectado
-              ? "WhatsApp desconectado — conecte de novo pra ver os grupos da conta"
-              : `A Evolution respondeu HTTP ${r.status} ao listar os grupos. Tente de novo em alguns segundos.`;
-        }
+      if (r.ok) {
+        gruposBrutos = Array.isArray(r.json) ? r.json : r.json?.groups || [];
+      } else {
+        statusFalhaAoVivo = r.status;
+      }
+    } catch (e: any) {
+      erroRedeAoVivo = e;
+    }
+    // FALLBACK OFFLINE (23/12/2026): a busca ao vivo falhou → a
+    // lista vem do cache do servidor, com a seleção salva aplicada
+    // por cima. Marcar e salvar funcionam desconectado; a tela
+    // avisa que é a lista da última sincronização (fonte/sincronizadoEm).
+    let fonte: "ao_vivo" | "cache" = "ao_vivo";
+    let sincronizadoEm: string | undefined;
+    if (!gruposBrutos) {
+      const offline = await gruposDoCacheOffline(selecao).catch(() => null);
+      if (offline && offline.grupos.length) {
+        gruposBrutos = offline.grupos;
+        fonte = "cache";
+        sincronizadoEm = offline.sincronizadoEm;
+      }
+    }
+    if (!gruposBrutos) {
+      // Sem lista ao vivo E sem cache: os textos honestos por causa
+      // (23/12/2026). Com a sessão do WhatsApp FECHADA, a Evolution
+      // devolve HTTP 500 nesta rota — não é chave nem instância
+      // (chave errada seria 401 e instância inexistente, 404).
+      if (erroRedeAoVivo) {
         return res.json({
           ok: true,
           configurada: true,
           acessivel: false,
-          mensagem,
+          mensagem:
+            "O servidor do Monitoramento não respondeu no endereço configurado (EVOLUTION_API_URL) ao listar os grupos.",
+          erro: descreverFalhaEvolution(erroRedeAoVivo),
           selecaoConfigurada: selecao.configurada,
           grupos: [],
           geradoEm: new Date().toISOString(),
         });
       }
-      gruposBrutos = Array.isArray(r.json) ? r.json : r.json?.groups || [];
-    } catch (e: any) {
+      let mensagem: string;
+      if (statusFalhaAoVivo === 401) {
+        mensagem =
+          "A Evolution recusou a chave da API (HTTP 401) ao listar os grupos — confira a chave nas variáveis do servidor.";
+      } else if (statusFalhaAoVivo === 404) {
+        mensagem = `A Evolution não encontrou a instância "${base.instancia}" (HTTP 404) ao listar os grupos — confira o nome da instância nas variáveis do servidor.`;
+      } else {
+        const conexao = await estadoConexaoEvolution().catch(() => null);
+        mensagem =
+          conexao && conexao.configurada && conexao.acessivel && !conexao.conectado
+            ? "WhatsApp desconectado — conecte de novo pra ver os grupos da conta"
+            : `A Evolution respondeu HTTP ${statusFalhaAoVivo} ao listar os grupos. Tente de novo em alguns segundos.`;
+      }
       return res.json({
         ok: true,
         configurada: true,
         acessivel: false,
-        mensagem:
-          "O servidor do Monitoramento não respondeu no endereço configurado (EVOLUTION_API_URL) ao listar os grupos.",
-        erro: descreverFalhaEvolution(e),
+        mensagem,
         selecaoConfigurada: selecao.configurada,
         grupos: [],
         geradoEm: new Date().toISOString(),
@@ -1610,8 +1680,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         // "Grupo sem nome" + os dígitos finais do JID pra ele
         // identificar (ajuste 22/12/2026 — nada de etiqueta crua).
         const nome: string = g.subject || "";
-        const salvo = selecao.configurada ? selecao.jids.has(g.id) : undefined;
-        const sugestao = sugestaoSelecaoPorNome(nome);
+        // SEM pré-marcação automática (23/12/2026): a sugestão por
+        // nome da época do Paes (REALIZA ALENQUER / AGENDA &
+        // CADASTROS marcados sozinhos) foi REMOVIDA — sem seleção
+        // salva, nada vem marcado e nenhum empreendimento vem
+        // preenchido. Marcado = só o que ELE salvou.
         return {
           jid: g.id,
           nome,
@@ -1621,10 +1694,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               : Array.isArray(g.participants)
                 ? g.participants.length
                 : undefined,
-          selecionado: salvo !== undefined ? salvo : sugestao.selecionado,
+          selecionado: selecao.configurada ? selecao.jids.has(g.id) : false,
           empreendimento: selecao.configurada
             ? selecao.vinculos[g.id] || ""
-            : sugestao.empreendimento,
+            : "",
         };
       })
       .sort((a: any, b: any) => {
@@ -1637,8 +1710,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       ok: true,
       configurada: true,
       acessivel: true,
+      fonte,
+      ...(sincronizadoEm ? { sincronizadoEm } : {}),
       selecaoConfigurada: selecao.configurada,
-      selecaoSugerida: !selecao.configurada,
+      selecaoSugerida: false,
       grupos,
       geradoEm: new Date().toISOString(),
     });
@@ -1987,7 +2062,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
     const { data, error } = await supabase
       .from("mon_mensagens")
-      .select("id, documento")
+      .select("id, grupo_jid, mensagem_id, documento")
       .eq("user_id", userId)
       .eq("id", req.params.id)
       .maybeSingle();
@@ -1996,11 +2071,59 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
     const doc: any = (data as any).documento || {};
     if (!doc.arquivoSalvo || !doc.storagePath) {
-      return res.status(404).json({
-        error:
-          "O arquivo deste PDF não foi baixado quando a mensagem chegou" +
-          (doc.erroDownload ? `: ${doc.erroDownload}` : "."),
-      });
+      // RECUPERAÇÃO TARDIA (23/12/2026): o arquivo não foi guardado
+      // quando a mensagem chegou (a sessão tinha caído bem na
+      // hora, por exemplo). Abrir a prévia tenta buscar os bytes
+      // AGORA — da cópia de mídia ou da Evolution — e, conseguindo,
+      // GUARDA a cópia na fila pra não depender da conexão da
+      // próxima vez. Sem cópia e sem conexão, a resposta é a
+      // mensagem honesta (nada de tela em branco).
+      const grupoJid = String((data as any).grupo_jid || "");
+      const mensagemId = String((data as any).mensagem_id || "");
+      const midia =
+        grupoJid && mensagemId
+          ? await obterBytesMidia(grupoJid, mensagemId).catch(() => null)
+          : null;
+      if (!midia) {
+        return res.status(404).json({
+          error:
+            "O conteúdo deste arquivo ainda não foi guardado no sistema — ele chega quando o WhatsApp reconectar" +
+            (doc.erroDownload ? ` (na chegada: ${doc.erroDownload})` : "."),
+        });
+      }
+      const bucketRec =
+        doc.bucket || process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO;
+      const nomeLimpo =
+        String(doc.nomeArquivo || "documento.pdf").replace(/[^\w.\-]+/g, "_").slice(-120) ||
+        "documento.pdf";
+      const storagePathRec = `${grupoJid.replace(/[^0-9A-Za-z]+/g, "_")}/${mensagemId}/${nomeLimpo}`;
+      const { error: erroUploadRec } = await supabase.storage
+        .from(bucketRec)
+        .upload(storagePathRec, midia.buffer, {
+          contentType: doc.mimeType || midia.contentType || "application/pdf",
+          upsert: true,
+        });
+      if (erroUploadRec) {
+        return res.status(502).json({
+          error: `Achei o arquivo, mas não consegui guardá-lo no sistema: ${erroUploadRec.message}`,
+        });
+      }
+      const { erroDownload: _ignorado, ...docSemErro } = doc;
+      await supabase
+        .from("mon_mensagens")
+        .update({
+          documento: {
+            ...docSemErro,
+            bucket: bucketRec,
+            storagePath: storagePathRec,
+            arquivoSalvo: true,
+          },
+        })
+        .eq("user_id", userId)
+        .eq("id", req.params.id);
+      doc.bucket = bucketRec;
+      doc.storagePath = storagePathRec;
+      doc.arquivoSalvo = true;
     }
     const bucket = doc.bucket || process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO;
     const { data: assinada, error: erroUrl } = await supabase.storage
@@ -2189,6 +2312,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           conv.mensagens.splice(0, conv.mensagens.length - 5000);
         }
         deMimPorMensagem.set(chaveDeMim(m.grupoJid, m.mensagemId), !!m.deMim);
+        // Documento de cliente: guarda os bytes NA CHEGADA — a
+        // conversa 1:1 não passa pela fila de PDFs, e sem a cópia
+        // a prévia dependeria da Evolution estar de pé.
+        if (m.tipoMidia === "documento") {
+          await guardarBytesDocumentoChegada(m).catch(() => false);
+        }
         const persistida = await persistirMensagemBruta({
           id: `${m.grupoJid}:${m.mensagemId}`,
           grupoJid: m.grupoJid,
@@ -2241,6 +2370,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           });
           if (grupo.mensagens.length > 5000) {
             grupo.mensagens.splice(0, grupo.mensagens.length - 5000);
+          }
+          // Documento de grupo aceito só na aba: guarda os bytes
+          // NA CHEGADA (este fluxo não passa pela fila de PDFs).
+          if (m.tipoMidia === "documento") {
+            await guardarBytesDocumentoChegada(m).catch(() => false);
           }
           const persistida = await persistirMensagemBruta({
             id: `${m.grupoJid}:${m.mensagemId}`,
@@ -2319,6 +2453,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // seleção) é baixado da Evolution e guardado no Storage; os
       // metadados da fila acompanham a persistência da mensagem.
       const documentoFila = mensagemEhPdf(m) ? await enfileirarPdf(m) : undefined;
+      // Documento que NÃO é PDF de mapa (não entra na fila): os
+      // bytes vão pro cache de mídia na chegada, pra prévia e
+      // download não dependerem da conexão depois.
+      if (m.tipoMidia === "documento" && !documentoFila) {
+        await guardarBytesDocumentoChegada(m).catch(() => false);
+      }
 
       const persistida = await persistirMensagemBruta({
         id: `${m.grupoJid}:${m.mensagemId}`,
@@ -6598,6 +6738,62 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return `${jid.replace(/[^0-9A-Za-z]+/g, "_")}/${mensagemId.replace(/[^0-9A-Za-z_-]+/g, "_")}`;
   }
 
+  /** Guarda os bytes de um DOCUMENTO recém-chegado, NA HORA, no
+   *  cache privado de mídia (bucket whatsapp-midia, no caminho
+   *  que obterBytesMidia lê). É pros fluxos que NÃO passam pela
+   *  fila de PDFs do Monitoramento — conversa de cliente (1:1) e
+   *  grupo aceito só na aba WhatsApp: antes, esses documentos só
+   *  existiam "sob demanda" na Evolution, e com a sessão caída a
+   *  miniatura e o visualizador abriam em branco. Best-effort,
+   *  nunca lança: falhou, a mensagem segue registrada e a leitura
+   *  cai na mensagem honesta de "chega quando reconectar". */
+  async function guardarBytesDocumentoChegada(
+    m: MensagemEvolution
+  ): Promise<boolean> {
+    if (m.tipoMidia !== "documento" || !m.documentoBruto) return false;
+    const supabase = clienteServicoSupabase();
+    const base = evolutionBase();
+    if (!supabase || !base) return false;
+    try {
+      const bruto = m.documentoBruto;
+      const r = await evolutionPost(
+        `/chat/getBase64FromMediaMessage/${encodeURIComponent(base.instancia)}`,
+        { message: { key: bruto.key, message: bruto.message } },
+        EVOLUTION_TIMEOUT_PDF_MS
+      );
+      let b64: string | undefined =
+        typeof r.json?.base64 === "string"
+          ? r.json.base64
+          : typeof r.json?.data === "string"
+            ? r.json.data
+            : undefined;
+      if (!r.ok || !b64) return false;
+      let contentType: string =
+        typeof r.json?.mimetype === "string" && r.json.mimetype
+          ? r.json.mimetype
+          : bruto.mimeType || "application/octet-stream";
+      const prefixo = /^data:([^;,]+)[^,]*;base64,/i.exec(b64);
+      if (prefixo) {
+        contentType = contentType || prefixo[1];
+        b64 = b64.slice(prefixo[0].length);
+      }
+      const buffer = Buffer.from(
+        b64.replace(/^data:[^;]+;base64,/, ""),
+        "base64"
+      );
+      if (buffer.length === 0) return false;
+      const { error } = await supabase.storage
+        .from(BUCKET_MIDIA)
+        .upload(caminhoCacheMidia(m.grupoJid, m.mensagemId), buffer, {
+          contentType,
+          upsert: true,
+        });
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
   /** Resolve os bytes da mídia: (1) arquivo já guardado na fila de
    *  PDFs do Monitoramento; (2) cache no bucket privado; (3) baixa
    *  da Evolution pelo ID (receita do CRM) e guarda no cache. */
@@ -6732,6 +6928,18 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
     const midia = await obterBytesMidia(dados.jid, dados.mensagemId).catch(() => null);
     if (!midia) {
+      // Mensagem honesta por causa (23/12/2026): sem cópia guardada
+      // e com o WhatsApp desconectado, o conteúdo NÃO tem como
+      // chegar agora — a tela mostra este texto em vez de abrir em
+      // branco. Conectado e mesmo assim sem bytes: aí sim pode ter
+      // expirado no WhatsApp.
+      const conexao = await estadoConexaoEvolution().catch(() => null);
+      if (!conexao || !conexao.conectado) {
+        return res.status(404).json({
+          error:
+            "O conteúdo deste arquivo ainda não foi guardado no sistema — ele chega quando o WhatsApp reconectar.",
+        });
+      }
       return res.status(404).json({
         error: "Mídia não encontrada (pode ter expirado no WhatsApp).",
       });

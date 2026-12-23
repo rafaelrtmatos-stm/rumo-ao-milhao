@@ -410,19 +410,20 @@ function nomeExibicaoGrupo(g: GrupoReal): string {
 
 export function GruposWhatsappLive({
   opcoesEmpreendimento,
-  intencoes,
 }: {
   opcoesEmpreendimento: string[];
-  // Intenções salvas (pré-cadastro de grupos, fora da tela desde o
-  // acréscimo 3 de 22/12/2026): quando a lista real carrega e NÃO há
-  // seleção salva no servidor, elas são aplicadas sobre a lista pelo
-  // NOME do grupo (monitorar + empreendimento) — nada se perde.
+  // As antigas "intenções" NÃO pré-marcam mais nada (23/12/2026):
+  // nem elas nem a sugestão por nome do servidor marcam grupo
+  // sozinhas — a lista abre com a seleção que ELE salvou, e só.
   intencoes?: { nome: string; empreendimento: string; monitorar: boolean }[];
 }) {
   const [estado, setEstado] = useState<"carregando" | "ok" | "indisponivel">("carregando");
   const [mensagem, setMensagem] = useState("");
   const [grupos, setGrupos] = useState<GrupoReal[]>([]);
-  const [selecaoSugerida, setSelecaoSugerida] = useState(false);
+  // Lista vinda do CACHE do servidor (WhatsApp desconectado): a
+  // tela mostra as caixinhas e o Salvar do mesmo jeito, com o
+  // aviso discreto da última sincronização.
+  const [fonteCache, setFonteCache] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [retornoSalvar, setRetornoSalvar] = useState("");
   // Busca por nome no topo da lista (ele participa de muitos grupos).
@@ -442,23 +443,14 @@ export function GruposWhatsappLive({
         setEstado("indisponivel");
         return;
       }
-      let lista: GrupoReal[] = Array.isArray(j.grupos) ? j.grupos : [];
-      // Sem seleção salva no servidor: as intenções salvas do Rafael
-      // pré-marcam a lista real pelo nome (casamento nome → JID).
-      if (j.selecaoSugerida && intencoes && intencoes.length > 0) {
-        const norm = (s: string) => s.trim().toUpperCase().replace(/\s+/g, " ");
-        lista = lista.map((g) => {
-          const intencao = intencoes.find((i) => norm(i.nome) === norm(g.nome || ""));
-          if (!intencao) return g;
-          return {
-            ...g,
-            selecionado: intencao.monitorar,
-            empreendimento: intencao.empreendimento || g.empreendimento,
-          };
-        });
-      }
-      setGrupos(lista);
-      setSelecaoSugerida(!!j.selecaoSugerida);
+      setGrupos(Array.isArray(j.grupos) ? j.grupos : []);
+      setFonteCache(
+        j?.fonte === "cache"
+          ? typeof j?.sincronizadoEm === "string" && j.sincronizadoEm
+            ? j.sincronizadoEm
+            : ""
+          : null
+      );
       setEstado("ok");
     } catch {
       setMensagem(
@@ -466,7 +458,7 @@ export function GruposWhatsappLive({
       );
       setEstado("indisponivel");
     }
-  }, [intencoes]);
+  }, []);
 
   useEffect(() => {
     carregar();
@@ -500,7 +492,6 @@ export function GruposWhatsappLive({
       const j = await r.json().catch(() => null);
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
       setRetornoSalvar(j?.mensagem || "Seleção salva.");
-      setSelecaoSugerida(false);
     } catch (e: any) {
       setRetornoSalvar(`Não foi possível salvar agora (${e?.message || "sem conexão"}). Tente de novo.`);
     }
@@ -536,11 +527,6 @@ export function GruposWhatsappLive({
         >
           <QrCode size={16} /> Conectar o WhatsApp
         </button>
-        <p className="text-xs text-slate-500 font-medium leading-snug">
-          Quando a lista carregar, <strong>REALIZA ALENQUER</strong> e{" "}
-          <strong>Agenda &amp; Cadastros</strong> já vêm marcados pro{" "}
-          <strong>Paes de Carvalho</strong>.
-        </p>
       </div>
     );
   }
@@ -568,14 +554,23 @@ export function GruposWhatsappLive({
       <div className="rounded-xl bg-emerald-50/60 border border-emerald-200 p-3 space-y-1">
         <p className="text-xs text-emerald-800 font-bold leading-snug flex items-start gap-1.5">
           <CheckCircle2 size={14} className="shrink-0 mt-px" />
-          Depois de conectar, marque os grupos que o Monitoramento deve acompanhar e vincule
-          cada um ao empreendimento. A lista vem da conta conectada.
+          Marque os grupos que o Monitoramento deve acompanhar e vincule
+          cada um ao empreendimento. Nada vem marcado sozinho: a lista abre
+          com a seleção que você salvou.
         </p>
-        {selecaoSugerida && (
+        {fonteCache !== null && (
           <p className="text-xs text-emerald-700 font-medium leading-snug">
-            Sugestão inicial pelo nome: Realiza Alenquer e Agenda &amp; Cadastros marcados (Paes
-            de Carvalho). Confira e toque em Salvar — só depois de salvar é que o filtro passa a
-            valer.
+            WhatsApp desconectado agora — esta é a lista da última sincronização
+            {fonteCache
+              ? ` (${new Date(fonteCache).toLocaleString("pt-BR", {
+                  timeZone: "America/Santarem",
+                  day: "2-digit",
+                  month: "2-digit",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })})`
+              : ""}
+            . Pode marcar e salvar normalmente: a seleção vale do mesmo jeito.
           </p>
         )}
       </div>
