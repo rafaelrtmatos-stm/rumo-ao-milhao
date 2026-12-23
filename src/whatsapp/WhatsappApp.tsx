@@ -569,7 +569,10 @@ function SecaoImportarHistorico() {
         da conexão e do que o sistema não gravou) pros grupos
         aceitos e pras conversas de clientes. É só leitura: nada
         vira marcação nem ranking. Pode rodar de novo quando
-        quiser — o que já está aqui não duplica.
+        quiser — o que já está aqui não duplica. E nem precisa
+        deste botão no dia a dia: abrindo uma conversa na aba, o
+        sistema puxa o passado dela sozinho, um pedaço por vez.
+        Este botão é o "trazer tudo agora".
       </p>
       <button
         type="button"
@@ -813,6 +816,37 @@ export default function WhatsappApp() {
     return () => clearInterval(t);
   }, [carregarLista, carregarConversa]);
 
+  // ── Histórico automático progressivo (22/12/2026) ──────────
+  // Ao abrir uma conversa, pede ao servidor — em segundo plano,
+  // sem travar a tela — o próximo pedaço das conversas antigas
+  // (primeiro os últimos 7 dias, depois blocos de 30 dias pra
+  // trás). O servidor guarda até onde cada conversa já foi
+  // (cursor por conversa), então CADA abertura traz o pedaço
+  // seguinte, sem repetir nem pular — e quando o passado acaba,
+  // o servidor responde na hora, sem chamar a Evolution.
+  const [histAutoAviso, setHistAutoAviso] = useState("");
+  const puxarHistoricoAuto = useCallback(
+    async (jid: string) => {
+      try {
+        const r = await authFetch("/api/whatsapp/importar-historico-auto", {
+          method: "POST",
+          body: JSON.stringify({ jid }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && Number(j?.importadas) > 0 && selJidRef.current === jid) {
+          setHistAutoAviso(
+            `Trouxe ${Number(j.importadas)} mensagens antigas desta conversa. Abra de novo depois pra continuar puxando o passado.`
+          );
+          void carregarConversa(jid, { silencioso: true });
+          void carregarLista(true);
+        }
+      } catch {
+        /* automático é complementar: falhou, segue a conversa */
+      }
+    },
+    [carregarConversa, carregarLista]
+  );
+
   const abrirConversa = (jid: string) => {
     setSelJid(jid);
     setConversa(null);
@@ -823,7 +857,9 @@ export default function WhatsappApp() {
     setLoteAberto(false);
     setErroEnvio("");
     setMenuMsgId(null);
+    setHistAutoAviso("");
     void carregarConversa(jid);
+    void puxarHistoricoAuto(jid);
   };
 
   const conversasOrdenadas = useMemo(() => {
@@ -1284,6 +1320,16 @@ export default function WhatsappApp() {
                   {carregandoConversa && !conversa && (
                     <div className="text-center text-[13px] text-[#667781] py-6">
                       Carregando a conversa…
+                    </div>
+                  )}
+                  {histAutoAviso && (
+                    <div className="flex justify-center mt-2">
+                      <span
+                        className="rounded-lg px-3 py-1.5 text-[12.5px] shadow-sm"
+                        style={{ backgroundColor: "#d9fdd3", color: "#075e54" }}
+                      >
+                        {histAutoAviso}
+                      </span>
                     </div>
                   )}
                   {conversa && conversa.mensagens.length === 0 && (

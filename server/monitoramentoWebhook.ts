@@ -3970,6 +3970,16 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         }
       }
       const r = await importarUmChat(jid);
+      // Manual completo (não restou página na Evolution) = o
+      // histórico automático progressivo não precisa mais puxar
+      // nada deste chat.
+      if (!r.restaram) {
+        await salvarHistAutoJid(jid, {
+          ate: new Date(0).toISOString(),
+          concluido: true,
+          atualizadoEm: new Date().toISOString(),
+        }).catch(() => {});
+      }
       return res.json({ ok: true, jid, ...r });
     } catch (e: any) {
       return res.status(502).json({
@@ -3978,6 +3988,312 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       });
     }
   });
+
+  // ── Histórico AUTOMÁTICO e PROGRESSIVO (acréscimo do Rafael,
+  //    22/12/2026 22:42: "enquanto eu vou usando o sistema, ele
+  //    vai puxando as conversas antigas; primeiro puxa da semana,
+  //    aí depois vai puxando mais pra trás") ─────────────────────
+  // Ao abrir uma conversa na aba, o front chama esta rota em
+  // segundo plano (sem travar a tela): se ainda houver passado
+  // não importado daquele chat, ela traz SOZINHA o próximo
+  // pedaço, do mais recente pro mais antigo — 1ª janela: últimos
+  // 7 dias; seguintes: blocos de 30 dias pra trás, sempre com
+  // teto de páginas por abertura pra não martelar a Evolution.
+  // O cursor (até onde cada chat já foi coberto) fica salvo no
+  // SERVIDOR (config compartilhada), então não repete nem pula
+  // entre aparelhos e aberturas — e a fronteira só anda pra
+  // timestamps REALMENTE vistos na varredura. Mesmo dedupe por
+  // id determinístico e mesma regra do manual: histórico de
+  // leitura (origem 'importado'), NUNCA vira marcação/ranking.
+  // O botão manual (acima) continua como "trazer tudo agora" e,
+  // ao concluir um chat, marca o cursor dele como concluído.
+  const CHAVE_HIST_AUTO = "monitoramentoWhatsappHistAuto";
+  const AUTO_JANELA_INICIAL_DIAS = 7;
+  const AUTO_JANELA_DIAS = 30;
+  // A busca na Evolution sempre começa da página 1 (mais recentes)
+  // e pagina até passar da janela — o teto é a válvula de
+  // segurança por abertura (mesmo teto do manual: 15 × 100 =
+  // 1.500 registros). Chat com mais que isso alcança o fundo pelo
+  // botão manual em voltas sucessivas.
+  const AUTO_MAX_PAGINAS = 15;
+  interface HistAutoEstado {
+    /** Próxima janela termina aqui (ISO). */
+    ate: string;
+    concluido: boolean;
+    atualizadoEm: string;
+  }
+  let histAutoCache: {
+    valor: Record<string, HistAutoEstado>;
+    expira: number;
+  } | null = null;
+  const histAutoEmAndamento = new Set<string>();
+
+  async function lerHistAuto(): Promise<Record<string, HistAutoEstado>> {
+    const agora = Date.now();
+    if (histAutoCache && histAutoCache.expira > agora) {
+      return histAutoCache.valor;
+    }
+    let valor: Record<string, HistAutoEstado> = {};
+    const cfg = await lerConfigCompartilhada().catch(() => null);
+    const bruto: any = cfg?.[CHAVE_HIST_AUTO];
+    if (bruto && typeof bruto === "object") {
+      for (const [jid, est] of Object.entries(bruto as any)) {
+        const e: any = est as any;
+        if (e && typeof e.ate === "string" && !Number.isNaN(Date.parse(e.ate))) {
+          valor[jid] = {
+            ate: e.ate,
+            concluido: e.concluido === true,
+            atualizadoEm: String(e.atualizadoEm || ""),
+          };
+        }
+      }
+    }
+    histAutoCache = { valor, expira: agora + 15_000 };
+    return valor;
+  }
+
+  async function salvarHistAutoJid(
+    jid: string,
+    estado: HistAutoEstado
+  ): Promise<void> {
+    const mapa = { ...(await lerHistAuto()), [jid]: estado };
+    histAutoCache = { valor: mapa, expira: Date.now() + 15_000 };
+    await gravarChaveConfigCompartilhada(CHAVE_HIST_AUTO, mapa);
+  }
+
+  /** Importa as mensagens de UM chat dentro da janela [de, ate).
+   *  Devolve também a evidência de cobertura: `viuMaisAntiga`
+   *  (existe registro mais antigo que a janela = ainda há
+   *  passado), `esgotou` (a varredura chegou ao fim dos
+   *  registros da Evolution) e `maisAntigaVista` (menor
+   *  timestamp varrido — a fronteira segura pro cursor). */
+  async function importarJanelaDoChat(
+    jid: string,
+    de: Date,
+    ate: Date
+  ): Promise<{
+    importadas: number;
+    jaExistiam: number;
+    encontradas: number;
+    viuMaisAntiga: boolean;
+    esgotou: boolean;
+    maisAntigaVista: number | null;
+  }> {
+    const base = evolutionBase();
+    if (!base) throw new Error("evolution_nao_configurada");
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento();
+    if (!supabase || !dono) throw new Error("persistencia_indisponivel");
+    const { data: jaGravadas } = await supabase
+      .from("mon_mensagens")
+      .select("mensagem_id")
+      .eq("user_id", dono)
+      .eq("grupo_jid", jid)
+      .limit(20000);
+    const existentes = new Set<string>(
+      (jaGravadas || []).map((r: any) => String(r.mensagem_id))
+    );
+    const ehCliente = jid.endsWith("@s.whatsapp.net");
+    const deMs = de.getTime();
+    const ateMs = ate.getTime();
+    let importadas = 0;
+    let jaExistiam = 0;
+    let encontradas = 0;
+    let viuMaisAntiga = false;
+    let esgotou = false;
+    let maisAntigaVista: number | null = null;
+    const vistosNestaVolta = new Set<string>();
+    for (let pagina = 1; pagina <= AUTO_MAX_PAGINAS; pagina++) {
+      const r = await evolutionPost(
+        `/chat/findMessages/${encodeURIComponent(base.instancia)}`,
+        {
+          where: { key: { remoteJid: jid } },
+          page: pagina,
+          limit: IMPORT_TAMANHO_PAGINA,
+        },
+        25000
+      );
+      if (!r.ok) {
+        if (pagina === 1) throw new Error(`evolution_http_${r.status}`);
+        break;
+      }
+      const records: any[] =
+        r.json?.messages?.records || (Array.isArray(r.json) ? r.json : []);
+      if (!records.length) {
+        esgotou = true;
+        break;
+      }
+      const extraidas = extrairMensagensEvolution({ data: records });
+      for (const m of extraidas) {
+        const ts = m.dataHora.getTime();
+        if (maisAntigaVista === null || ts < maisAntigaVista) {
+          maisAntigaVista = ts;
+        }
+        if (ts < deMs) {
+          viuMaisAntiga = true;
+          continue;
+        }
+        if (ts >= ateMs) continue;
+        if (vistosNestaVolta.has(m.mensagemId)) continue;
+        vistosNestaVolta.add(m.mensagemId);
+        encontradas++;
+        if (existentes.has(m.mensagemId)) {
+          jaExistiam++;
+          continue;
+        }
+        const ok = await persistirMensagemBruta({
+          id: `${jid}:${m.mensagemId}`,
+          grupoJid: jid,
+          mensagemId: m.mensagemId,
+          remetenteJid: m.remetenteJid,
+          remetenteNome: m.remetenteNome,
+          texto: m.texto,
+          tipoMidia: m.tipoMidia,
+          recebidaEm: m.dataHora,
+          deMim: !!m.deMim,
+          resultado: {
+            tipo: ehCliente ? "conversa_cliente" : "conversa_grupo",
+            origem: "importado",
+            ...(m.citadaId ? { citadaId: m.citadaId } : {}),
+          },
+        });
+        if (ok) {
+          importadas++;
+          existentes.add(m.mensagemId);
+        }
+      }
+      const totalPaginas = Number(r.json?.messages?.pages) || 0;
+      if (totalPaginas && pagina >= totalPaginas) {
+        esgotou = true;
+        break;
+      }
+      if (!totalPaginas && records.length < IMPORT_TAMANHO_PAGINA) {
+        esgotou = true;
+        break;
+      }
+    }
+    return {
+      importadas,
+      jaExistiam,
+      encontradas,
+      viuMaisAntiga,
+      esgotou,
+      maisAntigaVista,
+    };
+  }
+
+  router.post(
+    "/whatsapp/importar-historico-auto",
+    async (req: any, res: any) => {
+      const u = exigirUsuario(req, res);
+      if (!u) return;
+      const jid = String(req.body?.jid || "");
+      if (!jid.endsWith("@g.us") && !jid.endsWith("@s.whatsapp.net")) {
+        return res.status(400).json({ error: "Conversa inválida." });
+      }
+      const base = evolutionBase();
+      if (!base) {
+        return res.status(503).json({
+          error:
+            "A Evolution do Monitoramento não está configurada no servidor — nada foi importado.",
+        });
+      }
+      // Mesmas travas da leitura da conversa: grupo não aceito
+      // nem existe pra aba (404) e sem visibilidade é 403.
+      const aceites = await lerAceitesWhatsapp().catch(() => aceitesMemoria);
+      if (jid.endsWith("@g.us") && !aceites.grupos.includes(jid)) {
+        return res.status(404).json({
+          error:
+            "Este grupo não está aceito na aba WhatsApp. Quem aceita é o administrador, em Configurações → Usuários.",
+        });
+      }
+      if (!podeVerConversaAba(u, aceites, jid)) {
+        return res.status(403).json({
+          error:
+            "Esta conversa não foi liberada pra você pelo administrador.",
+        });
+      }
+      const dono = await resolverUsuarioDonoMonitoramento();
+      if (!clienteServicoSupabase() || !dono) {
+        return res.status(503).json({
+          error:
+            "A gravação no banco (tabelas do Monitoramento) está indisponível neste servidor — nada foi importado. Avise o suporte.",
+        });
+      }
+      if (histAutoEmAndamento.has(jid)) {
+        return res.json({
+          ok: true,
+          jid,
+          importadas: 0,
+          emAndamento: true,
+          concluido: false,
+        });
+      }
+      const mapa = await lerHistAuto();
+      const estado = mapa[jid];
+      if (estado?.concluido) {
+        return res.json({ ok: true, jid, importadas: 0, concluido: true });
+      }
+      histAutoEmAndamento.add(jid);
+      try {
+        const agora = new Date();
+        const ate = estado?.ate ? new Date(estado.ate) : agora;
+        const dias = estado ? AUTO_JANELA_DIAS : AUTO_JANELA_INICIAL_DIAS;
+        const de = new Date(ate.getTime() - dias * 86_400_000);
+        const r = await importarJanelaDoChat(jid, de, ate);
+        // Próxima fronteira (o cursor é a borda de cima da
+        // próxima janela; as janelas descem coladas, sem buraco):
+        // - janela COBERTA (viu registro mais antigo que ela):
+        //   desce pra borda de baixo — a próxima janela começa
+        //   onde esta terminou. Se a varredura também esgotou e
+        //   NÃO há nada mais antigo, concluiu.
+        // - esgotou sem nada mais antigo: concluiu.
+        // - teto de páginas no meio da janela: desce só até o
+        //   registro mais antigo REALMENTE visto (nunca pra
+        //   frente, nunca além da janela) — a próxima janela
+        //   cobre o pedaço que faltou, com dedupe.
+        // - nada visto: não avança (tenta de novo depois).
+        let proximoAte: Date;
+        let concluido = false;
+        if (r.viuMaisAntiga) {
+          proximoAte = de;
+        } else if (r.esgotou) {
+          concluido = true;
+          proximoAte = de;
+        } else if (
+          r.maisAntigaVista !== null &&
+          r.maisAntigaVista >= de.getTime() &&
+          r.maisAntigaVista < ate.getTime()
+        ) {
+          proximoAte = new Date(r.maisAntigaVista);
+        } else {
+          proximoAte = ate;
+        }
+        await salvarHistAutoJid(jid, {
+          ate: proximoAte.toISOString(),
+          concluido,
+          atualizadoEm: new Date().toISOString(),
+        }).catch(() => {});
+        return res.json({
+          ok: true,
+          jid,
+          importadas: r.importadas,
+          jaExistiam: r.jaExistiam,
+          janelaDe: de.toISOString(),
+          janelaAte: ate.toISOString(),
+          concluido,
+          restaram: !concluido,
+        });
+      } catch (e: any) {
+        return res.status(502).json({
+          error: "Falha ao puxar o histórico desta conversa na Evolution.",
+          detalhe: descreverFalhaEvolution(e),
+        });
+      } finally {
+        histAutoEmAndamento.delete(jid);
+      }
+    }
+  );
 
   router.post("/whatsapp/conexao/desconectar", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
