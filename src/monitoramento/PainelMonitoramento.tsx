@@ -35,17 +35,24 @@
 // ── DUAS ABAS (23/12/2026, pedido dele: "não estou entendendo
 // o painel") ──
 // A tela do ADMIN separa INFORMAÇÃO de CONFIGURAÇÃO:
-//   · Aba "Painel": linha compacta do Agente, Alertas pra
-//     decidir, Resumo, Ranking (Classificação), Marcações
-//     (Empreendimentos e grupos), Reservas, Duplicidades,
-//     Vendidos/liberados e Histórico de atualizações — nenhum
-//     controle de configuração aqui.
+//   · Aba "Painel": Alertas pra decidir, Resumo, Ranking
+//     (Classificação), Marcações (Empreendimentos e grupos),
+//     Reservas, Duplicidades, Vendidos/liberados e Histórico de
+//     atualizações — nenhum controle de configuração aqui.
 //   · Aba "Configuração": Conexão do WhatsApp, Grupos ligados
 //     ao robô, Status completo + Pacote de ligação do Agente e
 //     Alerta do corretor e prazos (incl. o prazo da reserva — o
 //     relógio único que motor e Agente leem do estado daqui).
 // O usuário comum não vê a barra de abas nem a Configuração:
 // pra ele é sempre a aba Painel, como já era.
+//
+// ── MICRO-CORREÇÃO (23/12/2026, ele ao ver as duas abas no ar:
+// "a situação do agente fica na configuração, num canto — é uma
+// informação que eu nunca vou usar") ──
+// A LINHA COMPACTA de status do Agente SAIU da aba Painel e foi
+// pra aba Configuração, discreta, logo abaixo do gerenciamento
+// do Agente (AgenteConfiguracao). Na Painel, do Agente ficam só
+// os Alertas pra decidir.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1321,12 +1328,9 @@ export function PainelMonitoramento({
 
 {naPrincipal && (
         <>
-      {/* ── Agente: linha compacta de status + Alertas pra decidir ── */}
-      <LinhaStatusAgente
-        isAdmin={isAdmin}
-        grupoLeituraAtual={marcacaoMaisRecente?.grupoNome}
-        ultimaAtualizacao={marcacaoMaisRecente?.dataHora}
-      />
+      {/* ── Agente: Alertas pra decidir (a linha de status do
+          agente saiu daqui pra Configuração — micro-correção
+          23/12/2026) ── */}
       <BlocoAgente
         isAdmin={isAdmin}
         alertasBase={alertasAgente}
@@ -2034,6 +2038,19 @@ export function PainelMonitoramento({
         grupoLeituraAtual={marcacaoMaisRecente?.grupoNome}
         ultimaAtualizacao={marcacaoMaisRecente?.dataHora}
       />
+
+      {/* ── Situação do agente, discreta num canto desta aba
+          (micro-correção 23/12/2026: saiu da aba Painel — "é uma
+          informação que eu nunca vou usar"). A mesma linha
+          compacta de sempre, sem destaque, abaixo do
+          gerenciamento do Agente. ── */}
+      <div className="opacity-80">
+        <LinhaStatusAgente
+          isAdmin={isAdmin}
+          grupoLeituraAtual={marcacaoMaisRecente?.grupoNome}
+          ultimaAtualizacao={marcacaoMaisRecente?.dataHora}
+        />
+      </div>
 
       {/* ── 7 · Alerta do corretor + prazos (admin) ─────── */}
       {isAdmin && (

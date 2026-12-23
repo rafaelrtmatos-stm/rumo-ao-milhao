@@ -27,11 +27,14 @@
 // tela (ao gerar) e nunca mais; o servidor guarda só o hash.
 //
 // RODADA DAS DUAS ABAS (23/12/2026): o Painel separou INFORMAÇÃO
-// de CONFIGURAÇÃO. Na aba principal ficam só a LINHA COMPACTA de
-// status do agente (LinhaStatusAgente) e os ALERTAS PRA DECIDIR
-// (BlocoAgente). O Status completo (mini navegador + grupos
-// monitorados) e o Pacote de ligação viraram GERENCIAMENTO e
-// moram na aba Configuração (AgenteConfiguracao, neste arquivo).
+// de CONFIGURAÇÃO. Na aba principal ficam só os ALERTAS PRA
+// DECIDIR (BlocoAgente). O Status completo (mini navegador +
+// grupos monitorados) e o Pacote de ligação viraram
+// GERENCIAMENTO e moram na aba Configuração (AgenteConfiguracao,
+// neste arquivo) — e a LINHA COMPACTA de status
+// (LinhaStatusAgente) também foi pra lá, discreta num canto,
+// na micro-correção do mesmo dia ("a situação do agente fica na
+// configuração, num canto").
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -148,10 +151,13 @@ function useConexaoAgente(isAdmin: boolean): ConexaoAgente | null {
   return conexao;
 }
 
-// ── Linha COMPACTA de status do agente (topo da aba principal) ─────────────
-// Uma linha só: ligado/desligado + último evento. O detalhamento
-// (mini navegador, grupos, pacote) é gerenciamento — aba
-// Configuração (AgenteConfiguracao).
+// ── Linha COMPACTA de status do agente (canto da aba Configuração) ────────
+// Uma linha só, visualmente quieta: ligado/desligado + último
+// evento. Mora na aba Configuração, abaixo do gerenciamento do
+// Agente (micro-correção 23/12/2026 — saiu da aba principal:
+// "é uma informação que eu nunca vou usar"). O detalhamento
+// (mini navegador, grupos, pacote) é o AgenteConfiguracao,
+// nesta mesma aba.
 export function LinhaStatusAgente({
   isAdmin,
   grupoLeituraAtual,
@@ -164,18 +170,18 @@ export function LinhaStatusAgente({
   const conexao = useConexaoAgente(isAdmin);
   const conectado = conexao?.conectado === true;
   return (
-    <section className="bg-white rounded-xl border border-slate-200 shadow-sm px-3.5 py-2.5 flex items-center gap-2.5">
+    <section className="bg-slate-50 rounded-lg border border-slate-100 px-3 py-2 flex items-center gap-2">
       <span
-        className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+        className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
           isAdmin && conexao != null && !conectado
             ? "bg-amber-100 text-amber-700"
-            : "bg-emerald-600 text-white"
+            : "bg-emerald-600/80 text-white"
         }`}
       >
-        <Bot size={17} />
+        <Bot size={13} />
       </span>
       <div className="flex-1 min-w-0">
-        <p className="text-[13px] font-bold text-slate-900 leading-tight truncate">
+        <p className="text-[12px] font-semibold text-slate-600 leading-tight truncate">
           Agente dos mapas
           <span className="font-semibold text-slate-500">
             {" · "}
@@ -542,7 +548,9 @@ export function BlocoAgente({
 // ── CONFIGURAÇÃO DO AGENTE (aba Configuração, SÓ ADMIN) ────────────────────
 // O Status COMPLETO do agente (mini navegador + grupos que ele
 // monitora) e o PACOTE DE LIGAÇÃO: gerenciamento, fora da aba
-// principal. Na principal fica só a LinhaStatusAgente (compacta).
+// principal. Na principal, do Agente, ficam só os Alertas pra
+// decidir — até a LinhaStatusAgente (compacta) mora aqui, num
+// canto abaixo deste bloco (micro-correção 23/12/2026).
 
 export function AgenteConfiguracao({
   gruposMonitorados,

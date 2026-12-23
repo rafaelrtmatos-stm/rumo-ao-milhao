@@ -3,12 +3,15 @@
 //
 // Sem infra de DOM neste projeto, estes testes travam a
 // ORGANIZAÇÃO da tela lendo a estrutura dos componentes:
-//   · a aba principal (Painel) tem, nesta ordem: linha compacta
-//     do Agente → Alertas pra decidir → Ranking → Marcações →
-//     Reservas → Histórico — e NENHUM controle de configuração;
+//   · a aba principal (Painel) tem, nesta ordem: Alertas pra
+//     decidir → Ranking → Marcações → Reservas → Histórico —
+//     e NENHUM controle de configuração (nem a linha de status
+//     do Agente: micro-correção 23/12/2026, ela foi pra
+//     Configuração, discreta num canto);
 //   · a aba Configuração (só admin) concentra: Conexão, Grupos,
-//     Status+Pacote do Agente e Alerta do corretor e prazos
-//     (incl. o campo do prazo da reserva);
+//     Status+Pacote do Agente, a linha compacta de status do
+//     Agente e Alerta do corretor e prazos (incl. o campo do
+//     prazo da reserva);
 //   · o usuário comum nunca alcança a Configuração
 //     (naConfig exige isAdmin; a barra de abas é só-admin).
 import { readFileSync } from "fs";
@@ -60,7 +63,6 @@ ok(
 const principal = entre(painel, "{naPrincipal && (", "{naConfig && (");
 ok(principal.length > 0, "2. bloco da aba principal existe");
 const ordem = [
-  "<LinhaStatusAgente",
   "<BlocoAgente",
   "Classificação — vendas confirmadas",
   "Empreendimentos e grupos",
@@ -82,7 +84,7 @@ for (const m of ordem) {
 }
 ok(
   ordemOk,
-  "2. ordem na principal: Agente compacto → Alertas → Ranking → Marcações → Reservas → Duplicidades → Vendidos → Histórico"
+  "2. ordem na principal: Alertas → Ranking → Marcações → Reservas → Duplicidades → Vendidos → Histórico"
 );
 
 // ── 3) Aba principal: NENHUM controle de configuração ─────────
@@ -90,6 +92,7 @@ for (const proibido of [
   "ConexaoWhatsappLive",
   "GruposWhatsappLive",
   "AgenteConfiguracao",
+  "<LinhaStatusAgente",
   "Pacote de ligação",
   "Prazo da reserva:",
   'id="mon-conexao"',
@@ -108,6 +111,7 @@ for (const esperado of [
   "GruposWhatsappLive",
   "Grupos ligados ao robô",
   "<AgenteConfiguracao",
+  "<LinhaStatusAgente",
   "Alerta do corretor e prazos",
   "Prazo da reserva:",
   "prazoReservaHoras",
@@ -118,7 +122,7 @@ for (const esperado of [
 // ── 5) BlocoAgente.tsx: quem mora em cada aba ─────────────────
 ok(
   bloco.includes("export function LinhaStatusAgente"),
-  "5. LinhaStatusAgente (compacta) existe"
+  "5. LinhaStatusAgente (compacta) existe — e mora na Configuração (itens 3 e 4)"
 );
 ok(
   bloco.includes("export function AgenteConfiguracao"),
