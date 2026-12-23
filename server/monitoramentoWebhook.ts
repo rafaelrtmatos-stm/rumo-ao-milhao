@@ -674,7 +674,8 @@ function contextoDoGrupo(
   selecao: SelecaoGrupos | null,
   jid: string,
   nomesMesclados?: string[],
-  nomesDoGrupo?: string[]
+  nomesDoGrupo?: string[],
+  lotesPorEmpreendimento?: LotesPorEmpreendimento
 ): ContextoGrupoMotor {
   const vinculo = selecao?.vinculos?.[jid];
   if (vinculo === VINCULO_MULTI) {
@@ -701,9 +702,19 @@ function contextoDoGrupo(
     if (nomesDoGrupo && nomesDoGrupo.length) {
       conhecidos = restringirAosDoGrupo(conhecidos, nomesDoGrupo);
     }
-    return { modo: "multi", empreendimentosConhecidos: conhecidos };
+    return {
+      modo: "multi",
+      empreendimentosConhecidos: conhecidos,
+      ...(lotesPorEmpreendimento
+        ? { lotesPorEmpreendimento }
+        : {}),
+    };
   }
-  return { modo: "unico", empreendimento: vinculo || undefined };
+  return {
+    modo: "unico",
+    empreendimento: vinculo || undefined,
+    ...(lotesPorEmpreendimento ? { lotesPorEmpreendimento } : {}),
+  };
 }
 
 // ── Cliente da Evolution API (conexão + grupos) ─────────────
@@ -1237,6 +1248,74 @@ async function lerNomesEmpreendimentosCadastro(
   }
   nomesCadastroMemoria = valor;
   nomesCadastroCache = { valor, expira: agora + 30_000 };
+  return valor;
+}
+
+/** Lotes do CADASTRO por empreendimento (23/12/2026): a matéria da
+ *  DEDUÇÃO de quadra do motor — nome → pontos {quadra, lote} vindos
+ *  de mapaPontos + das chaves de lotesInfo. Mesmo padrão de cache
+ *  (30s + memória) da leitura de nomes acima: nada de uma query por
+ *  mensagem. Sem banco, vale a memória (vazia = dedução não dispara
+ *  e a marcação sem quadra cai na Revisão, nunca no chute). */
+export type LotesPorEmpreendimento = Record<
+  string,
+  Array<{ quadra: string; lote: string }>
+>;
+let lotesCadastroCache: { valor: LotesPorEmpreendimento; expira: number } | null =
+  null;
+let lotesCadastroMemoria: LotesPorEmpreendimento = {};
+
+async function lerLotesPorEmpreendimentoCadastro(
+  forcar = false
+): Promise<LotesPorEmpreendimento> {
+  const agora = Date.now();
+  if (!forcar && lotesCadastroCache && lotesCadastroCache.expira > agora) {
+    return lotesCadastroCache.valor;
+  }
+  let valor = lotesCadastroMemoria;
+  const supabase = clienteServicoSupabase();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("empreendimentos")
+        .select("data");
+      if (!error && Array.isArray(data)) {
+        const mapa: LotesPorEmpreendimento = {};
+        for (const linha of data as Array<{ data: any }>) {
+          const d = linha?.data;
+          const nome = typeof d?.nome === "string" ? d.nome.trim() : "";
+          if (!nome || !d) continue;
+          const vistos = new Set<string>();
+          const pontos: Array<{ quadra: string; lote: string }> = [];
+          const empurrar = (quadra: unknown, lote: unknown) => {
+            const q = String(quadra ?? "").trim();
+            const l = String(lote ?? "").trim();
+            if (!q || !l) return;
+            const chave = `${q}|${l}`;
+            if (vistos.has(chave)) return;
+            vistos.add(chave);
+            pontos.push({ quadra: q, lote: l });
+          };
+          if (Array.isArray(d.mapaPontos)) {
+            for (const p of d.mapaPontos) empurrar(p?.quadra, p?.lote);
+          }
+          if (d.lotesInfo && typeof d.lotesInfo === "object") {
+            for (const chave of Object.keys(d.lotesInfo)) {
+              const corte = chave.indexOf("-");
+              if (corte <= 0) continue;
+              empurrar(chave.slice(0, corte), chave.slice(corte + 1));
+            }
+          }
+          if (pontos.length) mapa[nome] = pontos;
+        }
+        if (Object.keys(mapa).length) valor = mapa;
+      }
+    } catch {
+      /* cadastro indisponível: fica a memória */
+    }
+  }
+  lotesCadastroMemoria = valor;
+  lotesCadastroCache = { valor, expira: agora + 30_000 };
   return valor;
 }
 
@@ -2433,7 +2512,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const proc = processarMensagens(
         grupo.mensagens,
         CONFIG_PADRAO,
-        contextoDoGrupo(selecao, jid, nomesCtx, await empreendimentosDoGrupo(jid))
+        contextoDoGrupo(selecao, jid, nomesCtx, await empreendimentosDoGrupo(jid), await lerLotesPorEmpreendimentoCadastro().catch(() => lotesCadastroMemoria))
       );
       for (const item of proc.revisao) {
         const chave = `${jid}:${item.mensagemId}`;
@@ -2792,7 +2871,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           selecao,
           m.grupoJid,
           await nomesConhecidosMapas(selecao),
-          await empreendimentosDoGrupo(m.grupoJid)
+          await empreendimentosDoGrupo(m.grupoJid),
+          await lerLotesPorEmpreendimentoCadastro().catch(
+            () => lotesCadastroMemoria
+          )
         )
       );
       const marcacao = processamento.marcacoes.find(
@@ -2832,6 +2914,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               chave: marcacao.chave,
               ...(marcacao.empreendimento
                 ? { empreendimento: marcacao.empreendimento }
+                : {}),
+              // Reserva de quadra DEDUZIDA do cadastro (23/12/2026):
+              // a flag viaja no resultado pra ficar visível no Painel
+              // como reserva aguardando confirmação — nunca venda.
+              ...(marcacao.quadraDeduzida
+                ? { origem: "quadra_deduzida" }
                 : {}),
               ...(m.citadaId ? { citadaId: m.citadaId } : {}),
             }
@@ -4074,7 +4162,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         selecao,
         jid,
         await nomesConhecidosMapas(selecao),
-        await empreendimentosDoGrupo(jid)
+        await empreendimentosDoGrupo(jid),
+        await lerLotesPorEmpreendimentoCadastro().catch(
+          () => lotesCadastroMemoria
+        )
       )
     );
     const marcacao = processamento.marcacoes.find(
@@ -4132,6 +4223,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                 chave: marcacao.chave,
                 ...(marcacao.empreendimento
                   ? { empreendimento: marcacao.empreendimento }
+                  : {}),
+                ...(marcacao.quadraDeduzida
+                  ? { origem: "quadra_deduzida" }
                   : {}),
               }
             : itemRevisao
@@ -4359,7 +4453,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         selecao,
         grupoJid,
         await nomesConhecidosMapas(selecao),
-        await empreendimentosDoGrupo(grupoJid)
+        await empreendimentosDoGrupo(grupoJid),
+        await lerLotesPorEmpreendimentoCadastro().catch(
+          () => lotesCadastroMemoria
+        )
       );
       const interp = interpretarColagem(analise.mensagens, contexto);
 
@@ -4398,6 +4495,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                 ? { incompleta: true }
                 : {}),
               origem: "colagem",
+              ...(marc.quadraDeduzida ? { quadraDeduzida: true } : {}),
               autorColagemId: u.id,
             }
           : dupMsgs.has(msg.id)
@@ -4504,7 +4602,16 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     vistos: Record<string, string>
   ) {
     const minhas = registros.filter((r) => r.jid === jid);
-    const ultima = minhas[minhas.length - 1];
+    // ÚLTIMA MENSAGEM DE VERDADE (correção 23/12/2026): os registros
+    // chegam em ordem DECRESCENTE de recebida_em (lerRegistrosRecentes)
+    // ou da memória — pegar pelo MAIOR `em`, sem depender da ordem da
+    // fonte. Antes valia o último do array filtrado (o mais ANTIGO da
+    // janela) e a lista mostrava prévia velha — ex.: "Bom dia" de
+    // 17/11 no Realiza Monte Alegre com o grupo ativo hoje.
+    let ultima: RegistroMensagem | undefined;
+    for (const r of minhas) {
+      if (!ultima || r.em >= ultima.em) ultima = r;
+    }
     const visto = vistos[jid] || "";
     let naoLidas = 0;
     for (const r of minhas) {
@@ -4787,6 +4894,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                   tipoMidia: ultima.tipoMidia,
                   em: ultima.em,
                   deMim: ultima.deMim,
+                  // Autor da última mensagem: a prévia do grupo
+                  // mostra "Max: ..." igual ao WhatsApp (23/12/2026).
+                  ...(ultima.remetenteNome
+                    ? { autor: ultima.remetenteNome }
+                    : {}),
                 }
               : undefined,
             em: ultima?.em,
@@ -4889,7 +5001,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         nome: euRow?.profile?.nome || u.email,
         isAdmin: u.isAdmin,
       },
-      conexao,
+      // Usuário comum NÃO recebe o número conectado (23/12/2026):
+      // a conexão é assunto do admin — a tela dele nem mostra a
+      // pílula de status, e o payload não vaza o número.
+      conexao: u.isAdmin ? conexao : { ...conexao, numero: null },
       grupos,
       clientes,
       pendentesAceite,
@@ -7140,7 +7255,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             selecao,
             jid,
             await nomesConhecidosMapas(selecao),
-            await empreendimentosDoGrupo(jid)
+            await empreendimentosDoGrupo(jid),
+            await lerLotesPorEmpreendimentoCadastro().catch(
+              () => lotesCadastroMemoria
+            )
           )
         );
         for (const m of proc.marcacoes) {
@@ -7160,7 +7278,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             lote: m.lote,
             empreendimento: m.empreendimento || "",
             confianca: m.confianca,
-            origem: "grupo",
+            origem: m.quadraDeduzida ? "quadra_deduzida" : "grupo",
           });
         }
       }

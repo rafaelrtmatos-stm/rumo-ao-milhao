@@ -127,6 +127,12 @@ export interface Marcacao {
    *  MULTI é o nome identificado NA MENSAGEM. Sem ele, a marcação não
    *  sabe em qual mapa conferir. */
   empreendimento?: string;
+  /** Quadra DEDUZIDA do cadastro (23/12/2026): a mensagem citou os
+   *  lotes SEM a quadra, o empreendimento era certo e todos os lotes
+   *  só existem numa quadra dele — a marcação nasce RESERVA
+   *  (tipo "marcacao", amarela) aguardando o mapa oficial firmar,
+   *  NUNCA venda. Sem este campo, a quadra veio escrita na mensagem. */
+  quadraDeduzida?: boolean;
   /** Mensagem original, guardada como evidência. */
   textoOriginal: string;
   dataHora: Date;
@@ -196,8 +202,12 @@ export interface ItemRevisao {
   remetenteNome?: string;
   textoOriginal: string;
   dataHora: Date;
-  motivo: "sem_empreendimento_identificado" | "empreendimento_ambiguo";
-  /** No motivo ambíguo: os empreendimentos que casaram com o texto. */
+  motivo:
+    | "sem_empreendimento_identificado"
+    | "empreendimento_ambiguo"
+    | "quadra_ambigua";
+  /** No motivo ambíguo: os empreendimentos que casaram com o texto.
+   *  Na quadra ambígua: as quadras candidatas ("Quadra 1", ...). */
   candidatos?: string[];
 }
 
@@ -209,6 +219,15 @@ export interface ContextoGrupoMotor {
   empreendimento?: string;
   /** Modo multi: nomes conhecidos pra identificar na mensagem. */
   empreendimentosConhecidos?: string[];
+  /** Lotes do CADASTRO por empreendimento (23/12/2026): nome do
+   *  empreendimento → pontos {quadra, lote} (mapaPontos + lotesInfo).
+   *  Alimenta a DEDUÇÃO de quadra: marcação que cita os lotes SEM a
+   *  quadra só vira reserva se todos os lotes existirem numa quadra
+   *  só daquele empreendimento; em mais de uma → Revisão. */
+  lotesPorEmpreendimento?: Record<
+    string,
+    Array<{ quadra: string; lote: string }>
+  >;
 }
 
 /** Distância de edição (Levenshtein) — tolerância a erro de digitação
@@ -540,6 +559,111 @@ export function extrairLotes(
   return saida;
 }
 
+/**
+ * Lotes citados SEM quadra (23/12/2026): "LOTE 60, 59, 58, 57",
+ * "LOTE 09 E 10", "LOTES 4/5", "LOTE 23". Só é chamada quando
+ * extrairLotes NÃO achou nenhum padrão com quadra — quem tem quadra
+ * segue o caminho de sempre. Devolve os números na ordem do texto,
+ * sem repetir. É a matéria-prima da dedução de quadra: sozinha, ela
+ * NÃO marca nada (sem empreendimento certo + quadra única no
+ * cadastro, a mensagem vai pra Revisão ou segue sem marcação).
+ */
+export function extrairLotesSemQuadra(texto: string): string[] {
+  const t = normalizarTexto(texto);
+  const m = t.match(
+    /\bLOTES?\s+(\d{1,3}(?:\s*[,/]\s*\d{1,3})*(?:\s*,?\s+E\s+\d{1,3})?)/
+  );
+  if (!m) return [];
+  const vistos = new Set<string>();
+  const saida: string[] = [];
+  for (const parte of m[1].split(/\s*[,/]\s*|\s+E\s+/)) {
+    const n = parte.trim();
+    if (!n || vistos.has(n)) continue;
+    vistos.add(n);
+    saida.push(n);
+    if (saida.length >= 20) break;
+  }
+  return saida;
+}
+
+/** Parte comparável de quadra/lote: número sem zero à esquerda;
+ *  texto (quadra em letra) em maiúsculas. Mesmo critério de
+ *  chaveLote, separado por parte. */
+function parteComparavel(v: string | number): string {
+  const s = String(v ?? "").trim();
+  return /^\d+$/.test(s) ? String(parseInt(s, 10)) : s.toUpperCase();
+}
+
+export type DeducaoQuadra =
+  | { quadra: string }
+  | { ambiguas: string[] }
+  | null;
+
+/**
+ * DEDUÇÃO DE QUADRA (23/12/2026): dados os lotes citados sem quadra
+ * e os pontos do cadastro de UM empreendimento, decide:
+ *  - todos os lotes existem em UMA ÚNICA quadra → { quadra } (a
+ *    grafia devolvida é a do cadastro);
+ *  - os lotes se espalham por mais de uma quadra, ou algum lote não
+ *    consta no cadastro → { ambiguas } com as quadras candidatas
+ *    (a mensagem vai pra Revisão — NUNCA chutar);
+ *  - sem pontos do cadastro → null (nada a deduzir).
+ */
+export function deduzirQuadraUnica(
+  lotes: string[],
+  pontos: Array<{ quadra: string; lote: string }> | undefined
+): DeducaoQuadra {
+  if (!pontos || pontos.length === 0 || lotes.length === 0) return null;
+  // quadra comparável → grafia original do cadastro
+  const grafia = new Map<string, string>();
+  const quadrasPorLote = new Map<string, Set<string>>();
+  for (const p of pontos) {
+    const qc = parteComparavel(p.quadra);
+    if (!grafia.has(qc)) grafia.set(qc, String(p.quadra));
+    const lc = parteComparavel(p.lote);
+    const set = quadrasPorLote.get(lc) ?? new Set<string>();
+    set.add(qc);
+    quadrasPorLote.set(lc, set);
+  }
+  let intersecao: Set<string> | null = null;
+  const candidatas = new Set<string>();
+  for (const lote of lotes) {
+    const qs = quadrasPorLote.get(parteComparavel(lote));
+    if (!qs) return { ambiguas: [] };
+    for (const q of qs) candidatas.add(q);
+    intersecao =
+      intersecao === null
+        ? new Set(qs)
+        : new Set([...intersecao].filter((q) => qs.has(q)));
+    if (intersecao.size === 0) break;
+  }
+  if (intersecao && intersecao.size === 1) {
+    const [unica] = [...intersecao];
+    return { quadra: grafia.get(unica) ?? unica };
+  }
+  return {
+    ambiguas: [...candidatas]
+      .map((q) => grafia.get(q) ?? q)
+      .sort((a, b) => a.localeCompare(b, "pt-BR", { numeric: true })),
+  };
+}
+
+/** Pontos do cadastro de um empreendimento no contexto do motor
+ *  (a chave do mapa é o nome do cadastro; a busca tolera grafia). */
+function pontosDoEmpreendimento(
+  contexto: ContextoGrupoMotor | undefined,
+  empreendimento: string | undefined
+): Array<{ quadra: string; lote: string }> | undefined {
+  const mapa = contexto?.lotesPorEmpreendimento;
+  if (!mapa || !empreendimento) return undefined;
+  if (mapa[empreendimento]) return mapa[empreendimento];
+  const alvo = normalizarTexto(empreendimento);
+  for (const [nome, pontos] of Object.entries(mapa)) {
+    if (normalizarTexto(nome) === alvo) return pontos;
+  }
+  return undefined;
+}
+
 // ── Extração do cliente ─────────────────────────────────────────────────────
 
 const CLIENTE_BLOQUEADOS = new Set([
@@ -605,6 +729,9 @@ export interface Classificacao {
   lote: string | null;
   /** Todos os lotes citados na mensagem (pode ser mais de um). */
   lotes: { quadra: string; lote: string }[];
+  /** Lotes citados SEM quadra (23/12/2026): matéria-prima da
+   *  dedução — só preenchido quando `lotes` veio vazio. */
+  lotesSemQuadra: string[];
   clienteNome: string | null;
   motivo: string;
 }
@@ -613,13 +740,20 @@ export function classificarMensagem(texto: string): Classificacao {
   const t = normalizarTexto(texto);
   const lotes = extrairLotes(texto);
   const ql = lotes[0] ?? null;
+  const lotesSemQuadra =
+    lotes.length === 0 ? extrairLotesSemQuadra(texto) : [];
   const cliente = extrairCliente(texto);
   const base = {
     quadra: ql?.quadra ?? null,
     lote: ql?.lote ?? null,
     lotes,
+    lotesSemQuadra,
     clienteNome: cliente,
   };
+
+  const temVerboVenda =
+    /VENDID|VENDA FECHADA|FECHOU|COMPROU|CADASTRO (ENVIADO|FEITO|PRONTO)/.test(t);
+  const temVerboMarcacao = /RESERV|MARCAD|MARQUEI|SEGURA|BLOQUEI/.test(t);
 
   if (!ql) {
     // Correção pode vir sem lote novo (ex.: só troca o nome do cliente).
@@ -631,6 +765,40 @@ export function classificarMensagem(texto: string): Classificacao {
         motivo: "Correção sem lote novo citado — vale para a marcação vigente do corretor.",
       };
     }
+    // Lotes citados SEM quadra (23/12/2026): a classificação segue
+    // as MESMAS regras de verbo/cliente do caminho com quadra — o
+    // que muda é o destino no processamento: sem quadra escrita, a
+    // marcação só nasce como RESERVA se a quadra for deduzida do
+    // cadastro (única possível); senão, Revisão.
+    if (lotesSemQuadra.length > 0) {
+      if (/CANCELAD|CANCELEI|CANCELA\b|DESISTI|DESISTEN/.test(t)) {
+        return { ...base, tipo: "cancelamento", confianca: "alta", motivo: "Palavra de cancelamento/desistência (sem quadra citada)." };
+      }
+      if (/LIBERAD|LIBEREI|LIBERA\b|DISPONIVEL NOVAMENTE|VOLTOU PARA (O MAPA|VENDA)/.test(t)) {
+        return { ...base, tipo: "liberacao", confianca: "alta", motivo: "Palavra de liberação (sem quadra citada)." };
+      }
+      const pareceConsultaSq =
+        /DISPONIVEL\s*\?|TEM (O |A )?(LOTE|QUADRA|ALGUM)|ALGUEM TEM|CONSULT|DISPONIBILIDADE|AINDA TEM|SOBROU ALGUM/.test(t) ||
+        (t.includes("?") && /DISPONIVEL|TEM\b|LIVRE/.test(t));
+      if (pareceConsultaSq && !temVerboVenda && !temVerboMarcacao) {
+        return { ...base, tipo: "consulta", confianca: "alta", motivo: "Pergunta de disponibilidade — consulta não é reserva nem venda." };
+      }
+      if (temVerboVenda) {
+        return { ...base, tipo: "venda", confianca: cliente ? "alta" : "media", motivo: "Verbo de venda/cadastro na mensagem, sem quadra citada — quadra a deduzir do cadastro." };
+      }
+      if (temVerboMarcacao) {
+        return { ...base, tipo: "marcacao", confianca: cliente ? "alta" : "media", motivo: "Verbo de reserva/marcação na mensagem, sem quadra citada — quadra a deduzir do cadastro." };
+      }
+      if (cliente) {
+        return { ...base, tipo: "marcacao", confianca: "media", motivo: "Lotes e cliente citados, sem quadra nem verbo — marcação a confirmar, quadra a deduzir." };
+      }
+      return {
+        ...base,
+        tipo: "incompleta",
+        confianca: "baixa",
+        motivo: "Só os lotes, sem quadra, verbo nem cliente — informação incompleta, vai para conferência.",
+      };
+    }
     return {
       ...base,
       tipo: "outra",
@@ -638,10 +806,6 @@ export function classificarMensagem(texto: string): Classificacao {
       motivo: "Sem quadra/lote identificável na mensagem.",
     };
   }
-
-  const temVerboVenda =
-    /VENDID|VENDA FECHADA|FECHOU|COMPROU|CADASTRO (ENVIADO|FEITO|PRONTO)/.test(t);
-  const temVerboMarcacao = /RESERV|MARCAD|MARQUEI|SEGURA|BLOQUEI/.test(t);
 
   if (/CANCELAD|CANCELEI|CANCELA\b|DESISTI|DESISTEN/.test(t)) {
     return { ...base, tipo: "cancelamento", confianca: "alta", motivo: "Palavra de cancelamento/desistência." };
@@ -804,7 +968,16 @@ export function processarMensagens(
       if (minha && c.clienteNome) minha.clienteNome = c.clienteNome;
       continue;
     }
-    if (c.lotes.length === 0) continue;
+    // Marcação SEM QUADRA (23/12/2026): venda/marcação com lotes
+    // citados mas nenhuma quadra — candidata à DEDUÇÃO (abaixo,
+    // depois de resolver o empreendimento). Sem contexto de grupo
+    // monitorado, vale o comportamento de sempre (nada a deduzir).
+    const candidataDeducao =
+      !!contexto &&
+      c.lotes.length === 0 &&
+      c.lotesSemQuadra.length > 0 &&
+      (c.tipo === "venda" || c.tipo === "marcacao");
+    if (c.lotes.length === 0 && !candidataDeducao) continue;
 
     // ── GRUPO MULTI (22/12/2026): a mensagem só é processada se
     // IDENTIFICAR o empreendimento (nome/abreviação reconhecível no
@@ -836,6 +1009,64 @@ export function processarMensagens(
         continue;
       }
       empreendimentoResolvido = ident.nome;
+    }
+
+    if (candidataDeducao) {
+      // DEDUÇÃO DE QUADRA (23/12/2026): o empreendimento é certo,
+      // mas a mensagem não trouxe a quadra. Consulta o CADASTRO
+      // dele: se TODOS os lotes citados só existem numa quadra,
+      // nasce RESERVA (amarela, tipo "marcacao") naquela quadra —
+      // nunca venda — aguardando o mapa oficial firmar o status
+      // pelo cruzamento de sempre (cruzarComMapa). Se os lotes
+      // existem em mais de uma quadra (ou não constam), NADA é
+      // marcado: Revisão com motivo quadra_ambigua.
+      const ded = deduzirQuadraUnica(
+        c.lotesSemQuadra,
+        pontosDoEmpreendimento(contexto, empreendimentoResolvido)
+      );
+      if (ded && "quadra" in ded) {
+        c.lotesSemQuadra.forEach((lote, idx) => {
+          const chaveItem = chaveLote(ded.quadra, lote);
+          marcacoes.push({
+            id: idx === 0 ? msg.id : `${msg.id}:${chaveItem}`,
+            mensagemId: msg.id,
+            grupoId: msg.grupoId,
+            corretorNome,
+            corretorJid: msg.remetenteJid,
+            clienteNome: c.clienteNome,
+            quadra: ded.quadra,
+            lote,
+            chave: chaveItem,
+            tipo: "marcacao",
+            confianca: c.confianca,
+            empreendimento: empreendimentoResolvido,
+            quadraDeduzida: true,
+            textoOriginal: msg.texto,
+            dataHora,
+            estado: "aguardando_confirmacao",
+            expiraEm: calcularExpiracao(dataHora, config),
+            confirmadaEm: null,
+            temCadastro: false,
+          });
+        });
+        idsQueViraramMarcacao.add(msg.id);
+        if (c.confianca === "baixa") {
+          baixaConfianca.push({ mensagem: msg, classificacao: c });
+        }
+      } else {
+        revisao.push({
+          mensagemId: msg.id,
+          grupoId: msg.grupoId,
+          remetenteNome: msg.remetenteNome,
+          textoOriginal: msg.texto,
+          dataHora,
+          motivo: "quadra_ambigua",
+          ...(ded && "ambiguas" in ded && ded.ambiguas.length
+            ? { candidatos: ded.ambiguas.map((q) => `Quadra ${q}`) }
+            : {}),
+        });
+      }
+      continue;
     }
 
     if (c.tipo === "cancelamento" || c.tipo === "liberacao") {

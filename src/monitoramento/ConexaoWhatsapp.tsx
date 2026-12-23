@@ -730,6 +730,7 @@ interface ItemRevisaoLive {
   motivo:
     | "sem_empreendimento_identificado"
     | "empreendimento_ambiguo"
+    | "quadra_ambigua"
     | "mensagem_apagada";
   candidatos?: string[];
 }
@@ -796,9 +797,11 @@ export function RevisaoLive() {
               <ClipboardList size={13} />
               {item.motivo === "empreendimento_ambiguo"
                 ? "Empreendimento ambíguo"
-                : item.motivo === "mensagem_apagada"
-                  ? "Marcação desfeita — mensagem apagada"
-                  : "Sem empreendimento identificado"}
+                : item.motivo === "quadra_ambigua"
+                  ? "Quadra ambígua — lote em mais de uma quadra"
+                  : item.motivo === "mensagem_apagada"
+                    ? "Marcação desfeita — mensagem apagada"
+                    : "Sem empreendimento identificado"}
             </p>
             <span className="text-[11px] font-bold text-slate-400 shrink-0">
               {new Date(item.dataHora).toLocaleString("pt-BR", {

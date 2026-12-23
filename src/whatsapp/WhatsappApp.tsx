@@ -106,6 +106,11 @@ import {
   zoomDoBotao,
   zoomDoToqueDuplo,
 } from "./pdfZoom";
+import { rotuloListaWhatsapp } from "./rotuloLista";
+import {
+  alvoDaAbertura,
+  contarAposPosicao,
+} from "./posicaoLeitura";
 
 // FRENTE 3 (rodada recibo 22/12/2026): "é celular" pela MESMA
 // fronteira das classes max-md/md do Tailwind (768px) — o
@@ -142,6 +147,9 @@ interface UltimaMsg {
   tipoMidia: string;
   em: string;
   deMim: boolean;
+  /** Quem mandou a última mensagem (grupo): a prévia mostra
+   *  "Max: ..." igual ao WhatsApp (23/12/2026). */
+  autor?: string;
 }
 interface ConversaItem {
   tipo: "grupo" | "cliente";
@@ -369,24 +377,14 @@ function horaCurta(iso: string): string {
   if (isNaN(d.getTime())) return "";
   return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 }
+// Rótulo do canto da conversa na lista (23/12/2026): a regra é a
+// do WhatsApp — HOJE mostra a hora da última mensagem, ONTEM vira
+// "Ontem" e passou disso é a DATA (DD/MM/AAAA), no fuso
+// America/Santarem. A função pura mora em rotuloLista.ts (testada);
+// antes esta versão local mostrava o dia da semana por até 7 dias
+// e o ano com 2 dígitos, contra o pedido do Rafael.
 function rotuloLista(iso?: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return "";
-  const hoje = new Date();
-  if (mesmoDia(d, hoje)) return horaCurta(iso);
-  const ontem = new Date(hoje);
-  ontem.setDate(hoje.getDate() - 1);
-  if (mesmoDia(d, ontem)) return "Ontem";
-  const diffDias = (hoje.getTime() - d.getTime()) / 86400000;
-  if (diffDias < 7) {
-    return d.toLocaleDateString("pt-BR", { weekday: "short" }).replace(".", "");
-  }
-  return d.toLocaleDateString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "2-digit",
-  });
+  return rotuloListaWhatsapp(iso);
 }
 function rotuloDia(iso: string): string {
   const d = new Date(iso);
@@ -409,15 +407,21 @@ const ROTULO_MIDIA: Record<string, string> = {
   figurinha: "Figurinha",
   apagada: "Mensagem apagada",
 };
-function previaTexto(u?: UltimaMsg): string {
+function previaTexto(u?: UltimaMsg, ehGrupo = false): string {
   if (!u) return "Sem mensagens ainda";
-  if (u.tipoMidia === "apagada") return "Mensagem apagada";
+  // Grupo: prefixo com o PRIMEIRO NOME de quem mandou, igual ao
+  // WhatsApp ("Max: Lote 60, 59, ...") — 23/12/2026.
+  const prefixo =
+    ehGrupo && u.autor && !u.deMim
+      ? `${u.autor.trim().split(/\s+/)[0]}: `
+      : "";
+  if (u.tipoMidia === "apagada") return `${prefixo}Mensagem apagada`;
   if (u.tipoMidia && u.tipoMidia !== "texto" && ROTULO_MIDIA[u.tipoMidia]) {
     return u.texto
-      ? `${ROTULO_MIDIA[u.tipoMidia]} · ${u.texto}`
-      : ROTULO_MIDIA[u.tipoMidia];
+      ? `${prefixo}${ROTULO_MIDIA[u.tipoMidia]} · ${u.texto}`
+      : `${prefixo}${ROTULO_MIDIA[u.tipoMidia]}`;
   }
-  return u.texto || "";
+  return `${prefixo}${u.texto || ""}`;
 }
 function IconeMidia({ tipo, size = 14 }: { tipo: string; size?: number }) {
   if (tipo === "imagem") return <ImageIcon size={size} />;
@@ -2260,6 +2264,19 @@ export default function WhatsappApp() {
   const vistosRef = useRef<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const selJidRef = useRef<string | null>(null);
+  // ABRIR ONDE PAROU (23/12/2026): setinha pra baixo da conversa
+  // (visível quando há mensagens abaixo da posição de leitura,
+  // com o contador delas) + controle da abertura por conversa.
+  const [setaAbaixo, setSetaAbaixo] = useState<{ visivel: boolean; count: number }>({
+    visivel: false,
+    count: 0,
+  });
+  const aberturaRef = useRef<{ jid: string; aplicada: boolean }>({
+    jid: "",
+    aplicada: true,
+  });
+  const posicaoAberturaRef = useRef<string | undefined>(undefined);
+  const conversaRef = useRef<ConversaResp | null>(null);
   const areaTextoRef = useRef<HTMLTextAreaElement | null>(null);
   // FRENTE 3 (rodada recibo 22/12/2026): no celular, com uma
   // conversa aberta, o quadro vai pro <body> (createPortal) e a
@@ -2358,6 +2375,10 @@ export default function WhatsappApp() {
   }, [conversaAbertaMobile, selJid]);
 
   const eu = lista?.eu || null;
+  // Trava por papel da aba (23/12/2026): sem o `eu` carregado,
+  // vale a vista do usuário comum (fechada) — nada de conexão,
+  // status ou cartão piscando pra quem não é admin.
+  const souAdmin = eu?.isAdmin === true;
 
   useEffect(() => {
     vistosRef.current = vistos;
@@ -2365,6 +2386,25 @@ export default function WhatsappApp() {
   useEffect(() => {
     selJidRef.current = selJid;
   }, [selJid]);
+  useEffect(() => {
+    conversaRef.current = conversa;
+  }, [conversa]);
+
+  // USUÁRIO COMUM (23/12/2026): enquanto um NÃO-admin está nesta
+  // aba, o botão flutuante "+" do aplicativo (o FAB de Nova Venda
+  // do rodapé) some da tela dele — a vista dele é só Conversas e a
+  // lista, igual ao WhatsApp. Mesmo mecanismo da tela de mapa em
+  // tela cheia (body.app-mapa-fs-ativo): classe no <body> + CSS.
+  // Admin não entra aqui: pra ele fica tudo como está.
+  const euId = eu?.id;
+  const euAdmin = eu?.isAdmin === true;
+  useEffect(() => {
+    if (!euId || euAdmin || typeof document === "undefined") return;
+    document.body.classList.add("wa-usuario-comum");
+    return () => {
+      document.body.classList.remove("wa-usuario-comum");
+    };
+  }, [euId, euAdmin]);
   useEffect(() => {
     if (!eu?.id) return;
     try {
@@ -2449,6 +2489,100 @@ export default function WhatsappApp() {
     });
   }, []);
 
+  // ── ABRIR ONDE PAROU + SETINHA (23/12/2026) ──────────────────
+  // A posição de leitura é a marca de "vistos" (última mensagem
+  // vista, por usuário+conversa, no localStorage). Quem mantém a
+  // marca é a ROLAGEM: a última mensagem visível na tela vira a
+  // posição salva — ao sair e voltar, a conversa abre nela.
+  const aoRolarConversa = useCallback(() => {
+    const cont = scrollRef.current;
+    const conv = conversaRef.current;
+    const jid = selJidRef.current;
+    if (!cont || !conv || !jid || conv.jid !== jid) return;
+    const msgs = conv.mensagens || [];
+    if (msgs.length === 0) return;
+    const bolhas = cont.querySelectorAll("[data-mid]");
+    if (bolhas.length !== msgs.length) return;
+    const base = cont.getBoundingClientRect().bottom;
+    let idxVisivel = -1;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const topo = (bolhas[i] as HTMLElement).getBoundingClientRect().top;
+      if (topo < base - 4) {
+        idxVisivel = i;
+        break;
+      }
+    }
+    if (idxVisivel < 0) return;
+    marcarVisto(jid, msgs[idxVisivel].em);
+    const abaixo = msgs.length - 1 - idxVisivel;
+    const distFim = cont.scrollHeight - cont.scrollTop - cont.clientHeight;
+    setSetaAbaixo({ visivel: distFim > 120 && abaixo > 0, count: abaixo });
+  }, [marcarVisto]);
+
+  const irParaUltima = useCallback(() => {
+    const conv = conversaRef.current;
+    const jid = selJidRef.current;
+    rolarProFim();
+    if (conv && jid && conv.jid === jid && (conv.mensagens || []).length > 0) {
+      marcarVisto(jid, conv.mensagens[conv.mensagens.length - 1].em);
+    }
+    setSetaAbaixo({ visivel: false, count: 0 });
+  }, [marcarVisto, rolarProFim]);
+
+  // Abertura na posição salva: roda UMA vez por abertura (cache ou
+  // rede, quem pintar primeiro), depois que as bolhas existem.
+  // Deep link com mensagem em destaque tem prioridade (o efeito do
+  // destaque rola pro alvo em seguida).
+  useEffect(() => {
+    if (!conversa || !selJid || conversa.jid !== selJid) return;
+    const ab = aberturaRef.current;
+    if (ab.jid !== selJid) return;
+    if (ab.aplicada) {
+      // Atualização silenciosa com a conversa já aberta: só
+      // refresca a setinha (mensagem nova abaixo da posição).
+      const t = setTimeout(() => aoRolarConversa(), 80);
+      return () => clearTimeout(t);
+    }
+    if (destaqueMsgId) {
+      ab.aplicada = true;
+      return;
+    }
+    ab.aplicada = true;
+    const msgs = conversa.mensagens || [];
+    if (msgs.length === 0) return;
+    const posicao = posicaoAberturaRef.current;
+    const alvo = alvoDaAbertura(msgs, posicao);
+    const t = setTimeout(() => {
+      if (selJidRef.current !== selJid) return;
+      const cont = scrollRef.current;
+      if (alvo < 0) {
+        // Sem posição ou já viu tudo: abre no fim, como sempre.
+        rolarProFim();
+        marcarVisto(selJid, msgs[msgs.length - 1].em);
+        setSetaAbaixo({ visivel: false, count: 0 });
+        return;
+      }
+      const bolha = cont?.querySelector(
+        `[data-mid="${CSS.escape(msgs[alvo].id)}"]`
+      ) as HTMLElement | null;
+      if (cont && bolha) {
+        // A última vista encosta na base da área visível — o que
+        // ele não leu fica logo abaixo, atrás da setinha.
+        const delta =
+          bolha.getBoundingClientRect().bottom -
+          cont.getBoundingClientRect().bottom;
+        cont.scrollTop = Math.max(0, cont.scrollTop + delta - 2);
+      } else {
+        rolarProFim();
+      }
+      setSetaAbaixo({
+        visivel: true,
+        count: contarAposPosicao(msgs, posicao),
+      });
+    }, 60);
+    return () => clearTimeout(t);
+  }, [conversa, selJid, destaqueMsgId, aoRolarConversa, marcarVisto, rolarProFim]);
+
   const carregarConversa = useCallback(
     async (jid: string, opts?: { silencioso?: boolean }) => {
       if (!opts?.silencioso) setCarregandoConversa(true);
@@ -2467,8 +2601,12 @@ export default function WhatsappApp() {
         // persistente — metadados aqui, bytes das mídias pelo
         // useMidiaUrl quando cada bolha é exibida.
         void gravarConversaPreload(usuarioIdDoToken(), j as ConversaResp);
-        const msgs = (j as ConversaResp).mensagens || [];
-        if (msgs.length > 0) marcarVisto(jid, msgs[msgs.length - 1].em);
+        // LIDA É PELA VISIBILIDADE (23/12/2026): carregar a conversa
+        // NÃO marca mais tudo como visto — quem marca é a rolagem
+        // (aoRolarConversa) e a abertura na posição salva. Sem
+        // isso, o "abrir onde parou" era impossível: bastava a
+        // atualização silenciosa de 30s pra posição de leitura
+        // pular pra última mensagem sem o usuário ter lido.
         if (!opts?.silencioso) {
           rolarProFim();
         } else if (distFim < 140) {
@@ -2546,13 +2684,20 @@ export default function WhatsappApp() {
     setMenuMsgId(null);
     setHistAutoAviso("");
     setDestaqueMsgId(null);
+    // ABRIR ONDE PAROU (23/12/2026): a posição salva é capturada
+    // ANTES de qualquer marca nova — é nela que o efeito de
+    // abertura para a rolagem (ou no fim, se não houver posição
+    // ou estiver tudo lido). A rolagem em si é do efeito, que
+    // roda quando a conversa pinta (cache, preload ou rede).
+    aberturaRef.current = { jid, aplicada: false };
+    posicaoAberturaRef.current = vistosRef.current[jid];
+    setSetaAbaixo({ visivel: false, count: 0 });
     // Frente 6: conversa em cache abre NA HORA (sem spinner) e a
     // rede só atualiza por cima, em silêncio.
     const emCache = lerCacheConvs()[jid]?.conversa;
     if (emCache) {
       setConversa(emCache);
       setCarregandoConversa(false);
-      rolarProFim();
       void carregarConversa(jid, { silencioso: true });
     } else {
       setConversa(null);
@@ -2570,7 +2715,6 @@ export default function WhatsappApp() {
               atual && atual.jid === jid ? atual : c
             );
             setCarregandoConversa(false);
-            rolarProFim();
           })
           .catch(() => {});
       }
@@ -3270,31 +3414,36 @@ export default function WhatsappApp() {
               selJid ? "hidden md:flex" : "flex"
             } w-full md:w-[380px] md:min-w-[310px] flex-col bg-white md:border-r border-[#e9edef]`}
           >
-            <div
-              className="flex items-center gap-3 px-4 py-2.5 shrink-0"
-              style={{ backgroundColor: "#f0f2f5" }}
-            >
-              <Avatar nome={eu?.nome || "Você"} size={40} />
-              <div className="flex-1 min-w-0">
-                <div className="text-[14.5px] font-medium truncate">
-                  {eu?.nome || "WhatsApp"}
-                </div>
-                <div className="text-[12px] text-[#667781]">
-                  {eu?.isAdmin
-                    ? "Administrador — grupos e liberações em Configurações → Usuários"
-                    : "Só aparece o que o administrador liberou pra você"}
-                </div>
-              </div>
-              <button
-                type="button"
-                title="Atualizar"
-                onClick={() => void carregarLista()}
-                className="rounded-full p-2 hover:bg-black/5"
-                style={{ color: "#54656f" }}
+            {/* Cartão do usuário: SÓ do admin (23/12/2026). Na
+                vista do usuário comum o cartão inteiro sai — nada
+                de "Só aparece o que o administrador liberou pra
+                você": é título "Conversas" e a lista direto,
+                igual ao WhatsApp. */}
+            {souAdmin && (
+              <div
+                className="flex items-center gap-3 px-4 py-2.5 shrink-0"
+                style={{ backgroundColor: "#f0f2f5" }}
               >
-                <RefreshCw size={19} />
-              </button>
-            </div>
+                <Avatar nome={eu?.nome || "Você"} size={40} />
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14.5px] font-medium truncate">
+                    {eu?.nome || "WhatsApp"}
+                  </div>
+                  <div className="text-[12px] text-[#667781]">
+                    Administrador — grupos e liberações em Configurações → Usuários
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  title="Atualizar"
+                  onClick={() => void carregarLista()}
+                  className="rounded-full p-2 hover:bg-black/5"
+                  style={{ color: "#54656f" }}
+                >
+                  <RefreshCw size={19} />
+                </button>
+              </div>
+            )}
 
             {lista && !conectado && (
               <button
@@ -3441,7 +3590,7 @@ export default function WhatsappApp() {
                             </span>
                           )}
                         <span className="flex-1 truncate text-[13.5px] text-[#667781]">
-                          {previaTexto(c.ultima)}
+                          {previaTexto(c.ultima, c.tipo === "grupo")}
                         </span>
                         {c.naoLidas > 0 && (
                           <span
@@ -3606,10 +3755,12 @@ export default function WhatsappApp() {
                   </div>
                 )}
 
+                <div className="relative flex-1 min-h-0 flex flex-col">
                 <div
                   ref={scrollRef}
                   className="flex-1 overflow-y-auto px-3 sm:px-8 lg:px-14 py-2 [overscroll-behavior:contain]"
                   onClick={() => menuMsgId && setMenuMsgId(null)}
+                  onScroll={aoRolarConversa}
                 >
                   {carregandoConversa && !conversa && (
                     <div className="text-center text-[13px] text-[#667781] py-6">
@@ -3697,6 +3848,32 @@ export default function WhatsappApp() {
                     );
                   })}
                   <div className="h-2" />
+                </div>
+
+                {/* SETINHA PRA BAIXO (23/12/2026): aparece quando
+                    há mensagens abaixo da posição de leitura, com
+                    o contador — toque pula pra última, igual ao
+                    WhatsApp. */}
+                {setaAbaixo.visivel && (
+                  <button
+                    type="button"
+                    onClick={irParaUltima}
+                    aria-label="Ir para a última mensagem"
+                    title="Ir para a última mensagem"
+                    className="absolute bottom-4 right-4 sm:right-6 z-20 w-10 h-10 rounded-full bg-white shadow-lg border border-black/10 flex items-center justify-center active:scale-95 transition-transform"
+                    style={{ color: "#54656f" }}
+                  >
+                    <ChevronDown size={22} />
+                    {setaAbaixo.count > 0 && (
+                      <span
+                        className="absolute -top-1.5 -left-1.5 rounded-full min-w-[19px] h-[19px] px-1 flex items-center justify-center text-[11px] font-bold text-white"
+                        style={{ backgroundColor: "#25d366" }}
+                      >
+                        {setaAbaixo.count > 99 ? "99+" : setaAbaixo.count}
+                      </span>
+                    )}
+                  </button>
+                )}
                 </div>
 
                 {conversa && conversa.tipo === "cliente" && (
@@ -4482,59 +4659,65 @@ export default function WhatsappApp() {
       style={{ fontFamily: "'Segoe UI','Helvetica Neue',Arial,sans-serif" }}
       className="text-[#111b21]"
     >
-      {/* barra da aba */}
+      {/* barra da aba — usuário comum (23/12/2026): SÓ o título
+          "Conversas", como no WhatsApp dele. Conexão, QR e a
+          pílula de status são do ADMIN: nem o botão nem o painel
+          existem na vista de quem não é admin. */}
       <div className="flex items-center gap-2 mb-3 flex-wrap">
         {botaoVista("conversas", "Conversas")}
-        {botaoVista(
-          "conexao",
-          <span className="inline-flex items-center gap-1.5">
-            <QrCode size={14} /> Conexão
-          </span>
-        )}
-        <span
-          className="ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
-          style={{
-            backgroundColor: lista
-              ? conectado
-                ? "#e7f6f0"
-                : "#fef3c7"
-              : erroLista
-                ? "#fdecec"
-                : "#fef3c7",
-            color: lista
-              ? conectado
-                ? "#075e54"
-                : "#92400e"
-              : erroLista
-                ? "#b42318"
-                : "#92400e",
-          }}
-        >
+        {souAdmin &&
+          botaoVista(
+            "conexao",
+            <span className="inline-flex items-center gap-1.5">
+              <QrCode size={14} /> Conexão
+            </span>
+          )}
+        {souAdmin && (
           <span
-            className="w-2 h-2 rounded-full"
+            className="ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
             style={{
               backgroundColor: lista
                 ? conectado
-                  ? "#25d366"
-                  : "#f59e0b"
+                  ? "#e7f6f0"
+                  : "#fef3c7"
                 : erroLista
-                  ? "#ea0038"
-                  : "#f59e0b",
+                  ? "#fdecec"
+                  : "#fef3c7",
+              color: lista
+                ? conectado
+                  ? "#075e54"
+                  : "#92400e"
+                : erroLista
+                  ? "#b42318"
+                  : "#92400e",
             }}
-          />
-          {lista
-            ? conectado
-              ? `Conectado${lista.conexao.numero ? ` · ${lista.conexao.numero}` : ""}`
-              : "Não conectado"
-            : erroLista
-              ? "Erro ao verificar"
-              : "Verificando…"}
-        </span>
+          >
+            <span
+              className="w-2 h-2 rounded-full"
+              style={{
+                backgroundColor: lista
+                  ? conectado
+                    ? "#25d366"
+                    : "#f59e0b"
+                  : erroLista
+                    ? "#ea0038"
+                    : "#f59e0b",
+              }}
+            />
+            {lista
+              ? conectado
+                ? `Conectado${lista.conexao.numero ? ` · ${lista.conexao.numero}` : ""}`
+                : "Não conectado"
+              : erroLista
+                ? "Erro ao verificar"
+                : "Verificando…"}
+          </span>
+        )}
       </div>
 
-      {vista === "conexao" && <PainelConexao isAdmin={!!eu?.isAdmin} />}
+      {vista === "conexao" && souAdmin && <PainelConexao isAdmin />}
 
-      {vista === "conversas" &&
+      {(vista === "conversas" || !souAdmin) &&
         (ehMobile && selJid
           ? createPortal(quadroConversas, document.body)
           : quadroConversas)}

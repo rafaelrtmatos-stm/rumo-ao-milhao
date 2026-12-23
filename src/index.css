@@ -296,6 +296,15 @@ body.app-mapa-fs-ativo .app-bottom-nav,
 body.app-mapa-fs-ativo .app-fab {
   visibility: hidden !important;
 }
+
+/* Aba WhatsApp aberta por USUÁRIO COMUM (23/12/2026): a vista
+   dele é só "Conversas" + a lista, igual ao WhatsApp — o botão
+   flutuante "+" (FAB de Nova Venda) não aparece sobre a aba.
+   A classe mora no <body> só enquanto o não-admin está na aba
+   (WhatsappApp adiciona/remove); admin não é afetado. */
+body.wa-usuario-comum .app-fab {
+  visibility: hidden !important;
+}
 .app-bottom-nav,
 .app-fab {
   z-index: 50;

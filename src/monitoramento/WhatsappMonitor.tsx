@@ -1004,13 +1004,19 @@ function ModoColar({
                 key={r.mensagemId}
                 className="self-start bg-[#fff8e1] border border-[#f2c94c] rounded-lg shadow-sm px-2.5 py-1.5 max-w-[88%] text-[13.5px] leading-snug"
               >
-                <span className="font-bold text-[#b54708]">⚠ Sem empreendimento:</span>
+                <span className="font-bold text-[#b54708]">
+                  {r.motivo === "quadra_ambigua"
+                    ? "⚠ Quadra ambígua:"
+                    : "⚠ Sem empreendimento:"}
+                </span>
                 <span className="block">
                   “{r.remetenteNome || "Participante"}: {r.textoOriginal}”
                 </span>
                 {r.motivo === "empreendimento_ambiguo"
                   ? "O nome combina com mais de um empreendimento"
-                  : "A mensagem tem lote, mas não diz o empreendimento"}{" "}
+                  : r.motivo === "quadra_ambigua"
+                    ? "A mensagem não diz a quadra e os lotes existem em mais de uma quadra do empreendimento"
+                    : "A mensagem tem lote, mas não diz o empreendimento"}{" "}
                 — <strong>nada foi marcado</strong>; ela vai pra área de Revisão.
               </div>
             ))}
