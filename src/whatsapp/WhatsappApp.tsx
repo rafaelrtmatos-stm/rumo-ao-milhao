@@ -57,7 +57,6 @@ import {
   Play,
   Plus,
   QrCode,
-  RefreshCw,
   Reply,
   Search,
   Send,
@@ -2194,7 +2193,29 @@ function FigurinhaThumb({
 }
 
 export default function WhatsappApp() {
-  const [vista, setVista] = useState<"conversas" | "conexao">("conversas");
+  // Vistas do topo (revisão 24/12/2026 — print riscado do Rafael):
+  // as pílulas são "Conversas | Grupos"; "Grupos" é a vista
+  // dedicada que mostra SÓ os grupos (a lista filtrada da rodada
+  // anterior subiu pra cá — nada de seletor dentro da lista).
+  // A Conexão SAIU da aba: a tela de pareamento (QR, status,
+  // desconectar, importar histórico) mora nas Configurações
+  // (Configurações → Integrações → "Conexão do WhatsApp"), que
+  // grava a chave local "whatsappAbrirConexao" e navega pra cá;
+  // ao montar com a chave presente, a aba abre direto na vista
+  // "conexao" — ela segue existindo aqui dentro, só sem pílula.
+  // Nenhum caminho de pareamento se perde: Configurações e a
+  // faixa "WhatsApp não conectado" da lista levam pra ela.
+  const [vista, setVista] = useState<"conversas" | "grupos" | "conexao">(
+    () => {
+      try {
+        if (localStorage.getItem("whatsappAbrirConexao") === "1") {
+          localStorage.removeItem("whatsappAbrirConexao");
+          return "conexao";
+        }
+      } catch {}
+      return "conversas";
+    }
+  );
   // Frente 6: a lista JÁ NASCE do cache local (abertura
   // instantânea, igual ao CRM); a rede atualiza em segundo plano.
   const [lista, setLista] = useState<ListaResp | null>(() => lerCacheLista());
@@ -2892,6 +2913,18 @@ export default function WhatsappApp() {
     return todas.filter((c) => c.nome.toLowerCase().includes(termo));
   }, [lista, busca, fixados]);
 
+  // Vista do topo Conversas × Grupos: filtra a lista JÁ ordenada
+  // e buscada — "conversas" só clientes 1:1, "grupos" só grupos.
+  // O selItem continua saindo da lista completa — a conversa
+  // aberta não some do cabeçalho ao trocar de vista.
+  const conversasVisiveis = useMemo(
+    () =>
+      conversasOrdenadas.filter((c) =>
+        vista === "grupos" ? c.tipo === "grupo" : c.tipo === "cliente"
+      ),
+    [conversasOrdenadas, vista]
+  );
+
   const porId = useMemo(() => {
     const mapa = new Map<string, MensagemItem>();
     for (const m of conversa?.mensagens || []) mapa.set(m.id, m);
@@ -3377,7 +3410,6 @@ export default function WhatsappApp() {
   };
 
   const conectado = lista?.conexao.conectado === true;
-  const totalPendentes = lista?.pendentesAceite.length || 0;
 
   const botaoVista = (v: typeof vista, rotulo: React.ReactNode) => (
     <button
@@ -3392,6 +3424,51 @@ export default function WhatsappApp() {
     >
       {rotulo}
     </button>
+  );
+
+  // Pílula de status da conexão (só admin): morava na barra do
+  // topo da aba; na revisão de 24/12/2026 ela ACOMPANHA a tela de
+  // Conexão (renderizada junto do PainelConexao, abaixo).
+  const pilulaStatus = souAdmin && (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
+      style={{
+        backgroundColor: lista
+          ? conectado
+            ? "#e7f6f0"
+            : "#fef3c7"
+          : erroLista
+            ? "#fdecec"
+            : "#fef3c7",
+        color: lista
+          ? conectado
+            ? "#075e54"
+            : "#92400e"
+          : erroLista
+            ? "#b42318"
+            : "#92400e",
+      }}
+    >
+      <span
+        className="w-2 h-2 rounded-full"
+        style={{
+          backgroundColor: lista
+            ? conectado
+              ? "#25d366"
+              : "#f59e0b"
+            : erroLista
+              ? "#ea0038"
+              : "#f59e0b",
+        }}
+      />
+      {lista
+        ? conectado
+          ? `Conectado${lista.conexao.numero ? ` · ${lista.conexao.numero}` : ""}`
+          : "Não conectado"
+        : erroLista
+          ? "Erro ao verificar"
+          : "Verificando…"}
+    </span>
   );
 
   // FRENTE 3 (rodada recibo 22/12/2026): o quadro lista+conversa
@@ -3414,36 +3491,10 @@ export default function WhatsappApp() {
               selJid ? "hidden md:flex" : "flex"
             } w-full md:w-[380px] md:min-w-[310px] flex-col bg-white md:border-r border-[#e9edef]`}
           >
-            {/* Cartão do usuário: SÓ do admin (23/12/2026). Na
-                vista do usuário comum o cartão inteiro sai — nada
-                de "Só aparece o que o administrador liberou pra
-                você": é título "Conversas" e a lista direto,
-                igual ao WhatsApp. */}
-            {souAdmin && (
-              <div
-                className="flex items-center gap-3 px-4 py-2.5 shrink-0"
-                style={{ backgroundColor: "#f0f2f5" }}
-              >
-                <Avatar nome={eu?.nome || "Você"} size={40} />
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14.5px] font-medium truncate">
-                    {eu?.nome || "WhatsApp"}
-                  </div>
-                  <div className="text-[12px] text-[#667781]">
-                    Administrador — grupos e liberações em Configurações → Usuários
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  title="Atualizar"
-                  onClick={() => void carregarLista()}
-                  className="rounded-full p-2 hover:bg-black/5"
-                  style={{ color: "#54656f" }}
-                >
-                  <RefreshCw size={19} />
-                </button>
-              </div>
-            )}
+            {/* Revisão 24/12/2026 (print riscado do Rafael): o
+                cartão do administrador SAIU da lista — a lista abre
+                direto na busca + conversas, limpa. Grupos e
+                liberações seguem em Configurações → Usuários. */}
 
             {lista && !conectado && (
               <button
@@ -3457,16 +3508,9 @@ export default function WhatsappApp() {
                 {eu?.isAdmin ? " Toque pra conectar." : ""}
               </button>
             )}
-            {eu?.isAdmin && totalPendentes > 0 && (
-              <div
-                className="text-left px-4 py-2.5 text-[12.8px] font-medium shrink-0"
-                style={{ backgroundColor: "#e7f6f0", color: "#075e54" }}
-              >
-                {totalPendentes}{" "}
-                {totalPendentes === 1 ? "grupo esperando" : "grupos esperando"}{" "}
-                aceite — libere em Configurações → Usuários
-              </div>
-            )}
+            {/* A faixa "N grupos esperando aceite" também saiu
+                (revisão 24/12/2026): aceitar/liberar grupo é ação
+                de Configurações → Usuários, não da lista. */}
 
             <div className="px-3 py-2 shrink-0 bg-white">
               <div
@@ -3487,6 +3531,10 @@ export default function WhatsappApp() {
                 )}
               </div>
             </div>
+
+            {/* Sem seletor dentro da lista: Conversas × Grupos
+                agora são as pílulas do TOPO da aba (revisão
+                24/12/2026). */}
 
             <div className="flex-1 overflow-y-auto">
               {erroLista && (
@@ -3512,7 +3560,26 @@ export default function WhatsappApp() {
                   </p>
                 </div>
               )}
-              {conversasOrdenadas.map((c) => {
+              {lista &&
+                conversasOrdenadas.length > 0 &&
+                conversasVisiveis.length === 0 && (
+                  <div className="px-5 py-8 text-center">
+                    <Users size={34} className="mx-auto mb-2" color="#8696a0" />
+                    <p className="text-[14px] text-[#3b4a54] font-medium">
+                      {vista === "grupos"
+                        ? "Nenhum grupo por aqui"
+                        : "Nenhuma conversa por aqui"}
+                    </p>
+                    <p className="text-[12.8px] text-[#667781] mt-1 leading-relaxed">
+                      {busca
+                        ? "Nada nesta vista combina com a busca."
+                        : vista === "grupos"
+                          ? "Os grupos aceitos pelo administrador aparecem aqui."
+                          : "As conversas com clientes aparecem aqui."}
+                    </p>
+                  </div>
+                )}
+              {conversasVisiveis.map((c) => {
                 const ativa = c.jid === selJid;
                 return (
                   <button
@@ -4659,65 +4726,29 @@ export default function WhatsappApp() {
       style={{ fontFamily: "'Segoe UI','Helvetica Neue',Arial,sans-serif" }}
       className="text-[#111b21]"
     >
-      {/* barra da aba — usuário comum (23/12/2026): SÓ o título
-          "Conversas", como no WhatsApp dele. Conexão, QR e a
-          pílula de status são do ADMIN: nem o botão nem o painel
-          existem na vista de quem não é admin. */}
+      {/* barra da aba (revisão 24/12/2026 — print riscado do
+          Rafael): SÓ as pílulas "Conversas | Grupos", pra todos.
+          A pílula "Conexão" e a pílula de status SAÍRAM daqui: a
+          tela de Conexão mora nas Configurações (Integrações) e a
+          pílula de status acompanha aquela tela (abaixo). */}
       <div className="flex items-center gap-2 mb-3 flex-wrap">
         {botaoVista("conversas", "Conversas")}
-        {souAdmin &&
-          botaoVista(
-            "conexao",
-            <span className="inline-flex items-center gap-1.5">
-              <QrCode size={14} /> Conexão
-            </span>
-          )}
-        {souAdmin && (
-          <span
-            className="ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
-            style={{
-              backgroundColor: lista
-                ? conectado
-                  ? "#e7f6f0"
-                  : "#fef3c7"
-                : erroLista
-                  ? "#fdecec"
-                  : "#fef3c7",
-              color: lista
-                ? conectado
-                  ? "#075e54"
-                  : "#92400e"
-                : erroLista
-                  ? "#b42318"
-                  : "#92400e",
-            }}
-          >
-            <span
-              className="w-2 h-2 rounded-full"
-              style={{
-                backgroundColor: lista
-                  ? conectado
-                    ? "#25d366"
-                    : "#f59e0b"
-                  : erroLista
-                    ? "#ea0038"
-                    : "#f59e0b",
-              }}
-            />
-            {lista
-              ? conectado
-                ? `Conectado${lista.conexao.numero ? ` · ${lista.conexao.numero}` : ""}`
-                : "Não conectado"
-              : erroLista
-                ? "Erro ao verificar"
-                : "Verificando…"}
-          </span>
-        )}
+        {botaoVista("grupos", "Grupos")}
       </div>
 
-      {vista === "conexao" && souAdmin && <PainelConexao isAdmin />}
+      {vista === "conexao" && souAdmin && (
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-1.5 text-[15px] font-semibold">
+              <QrCode size={16} /> Conexão do WhatsApp
+            </span>
+            <span className="ml-auto">{pilulaStatus}</span>
+          </div>
+          <PainelConexao isAdmin />
+        </div>
+      )}
 
-      {(vista === "conversas" || !souAdmin) &&
+      {(vista !== "conexao" || !souAdmin) &&
         (ehMobile && selJid
           ? createPortal(quadroConversas, document.body)
           : quadroConversas)}

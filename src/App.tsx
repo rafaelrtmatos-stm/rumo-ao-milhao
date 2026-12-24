@@ -30530,6 +30530,7 @@ const ConfigSection = ({
   userEmail,
   canSeeUsuarios,
   initialTab,
+  onAbrirConexaoWhatsapp,
 }: {
   config: AppConfig;
   onSave: (c: AppConfig) => void;
@@ -30548,6 +30549,11 @@ const ConfigSection = ({
   // Rafael em 21/12/2026 — nada de destino separado no menu).
   canSeeUsuarios?: boolean;
   initialTab?: "geral" | "usuarios" | "integracoes";
+  // Entrada da tela de Conexão do WhatsApp (revisão 24/12/2026):
+  // a Conexão saiu da aba WhatsApp e mora aqui, em Integrações —
+  // o botão grava a chave local e navega pra aba, que abre direto
+  // na vista de pareamento.
+  onAbrirConexaoWhatsapp?: () => void;
 }) => {
   const [abaConfig, setAbaConfig] = useState<"geral" | "usuarios" | "integracoes">(
     initialTab === "usuarios" && canSeeUsuarios
@@ -30805,8 +30811,37 @@ const ConfigSection = ({
       {abaConfig === "usuarios" && canSeeUsuarios ? (
         <UsuariosSection isAdmin={isAdmin} userId={userId} userEmail={userEmail} />
       ) : abaConfig === "integracoes" && isAdmin ? (
-        <div className="card-premium">
-          <ConsumoVercelCard />
+        <div className="space-y-8">
+          <div className="card-premium">
+            <ConsumoVercelCard />
+          </div>
+          {/* CONEXÃO DO WHATSAPP (revisão 24/12/2026): a tela de
+              pareamento (QR, status, desconectar) saiu da aba
+              WhatsApp e mora aqui — o botão leva pra aba já aberta
+              na vista de Conexão. */}
+          <div className="card-premium space-y-4">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+              <div className="w-8 h-8 rounded-xl bg-emerald-50 flex items-center justify-center">
+                <MessageCircle size={16} className="text-emerald-600" />
+              </div>
+              <div>
+                <h4 className="font-black text-slate-800 text-sm">Conexão do WhatsApp</h4>
+                <p className="text-[10px] text-slate-400">QR de pareamento, status da conexão e desconectar o número</p>
+              </div>
+            </div>
+            <p className="text-sm text-slate-500 leading-relaxed">
+              A conexão do número que alimenta a aba WhatsApp e o
+              Monitoramento é cuidada numa tela própria. Abra pra
+              escanear o QR, ver se está conectado ou desconectar.
+            </p>
+            <button
+              type="button"
+              onClick={() => onAbrirConexaoWhatsapp?.()}
+              className="w-full bg-slate-900 hover:bg-slate-800 active:scale-[0.99] transition-all rounded-2xl p-4 text-white text-sm font-bold text-center"
+            >
+              Abrir a Conexão do WhatsApp
+            </button>
+          </div>
         </div>
       ) : (
       <>
@@ -34893,6 +34928,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             userEmail={userEmail}
             canSeeUsuarios={!!isAdmin || userPermissions?.["usuarios"] !== false}
             initialTab={section === "usuarios" ? "usuarios" : "geral"}
+            onAbrirConexaoWhatsapp={() => {
+              try { localStorage.setItem("whatsappAbrirConexao", "1"); } catch {}
+              setSection("whatsapp");
+              try { localStorage.setItem("lastSection", "whatsapp"); } catch {}
+            }}
           />
         );
       case "historico":

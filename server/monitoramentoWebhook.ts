@@ -5134,6 +5134,20 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       : "Cliente";
   };
 
+  // Nome da conversa 1:1 = nome do CONTATO (a outra ponta), nunca
+  // o do dono da conta: o remetenteNome só vale vindo de mensagem
+  // DELE (!deMim). Mensagem minha carrega o MEU pushName — era ele
+  // que vazava pro título da conversa quando a última mensagem com
+  // nome era do Rafael (print 24/12/2026: nome "Rafael Tavares
+  // Corretor" com a foto da cliente). Mesmo critério que as rotas
+  // do Monitor já usavam. Sem nenhuma mensagem dele com nome, cai
+  // pro rótulo pelo final do número.
+  const nomeDoContato = (registros: RegistroMensagem[], jid: string) =>
+    [...registros]
+      .reverse()
+      .find((r) => r.jid === jid && !r.deMim && r.remetenteNome)
+      ?.remetenteNome || nomeClienteSemNome(jid);
+
   const rotuloGrupoSemNome = (jid: string) => {
     const digitos = jid.replace(/\D/g, "");
     return `Grupo sem nome · final ${digitos.slice(-4)}`;
@@ -5499,13 +5513,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             jid,
             vistos
           );
-          const ultComNome = [...registros]
-            .reverse()
-            .find((r) => r.jid === jid && r.remetenteNome);
           return {
             tipo: "cliente" as const,
             jid,
-            nome: ultComNome?.remetenteNome || nomeClienteSemNome(jid),
+            nome: nomeDoContato(registros, jid),
             ...(cacheWa || conexao.conectado
               ? { fotoUrl: await fotoDoCliente(jid) }
               : {}),
@@ -5668,10 +5679,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           }
         }
       } else {
-        const ultComNome = [...registros]
-          .reverse()
-          .find((r) => r.remetenteNome);
-        nome = ultComNome?.remetenteNome || nomeClienteSemNome(jid);
+        nome = nomeDoContato(registros, jid);
         if (cacheMsg && jid in cacheMsg.fotosClientes) {
           fotoUrl = cacheMsg.fotosClientes[jid];
           fotoResolvida = true;
@@ -6928,12 +6936,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           .filter((r) => r.jid.endsWith("@s.whatsapp.net"))
           .map((r) => String(r.jid))
       ),
-    ].map((jid) => {
-      const ultComNome = [...registros]
-        .reverse()
-        .find((r) => r.jid === jid && r.remetenteNome);
-      return { jid, nome: ultComNome?.remetenteNome || nomeClienteSemNome(jid) };
-    });
+    ].map((jid) => ({ jid, nome: nomeDoContato(registros, jid) }));
     return res.json({
       ok: true,
       usuarios: (usuarios as any[]).map((x) => ({
