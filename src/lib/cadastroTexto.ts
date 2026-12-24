@@ -181,7 +181,10 @@ export function parseFicha(text: string): Record<string, any> {
     // o "O" de "NUMERO" por "o" ANTES de comparar, então a
     // chave "NUMERO" nunca casava (só "Nº" funcionava) e o nº
     // da casa se perdia. Compara a chave crua primeiro.
-    else if (["NUMERO", "NUM"].includes(key) || ["No", "Nº"].includes(key.replace(/[ºo]/i, "o"))) { result.numero = val; }
+    // 24/12/2026: o bloco GERADO usa "N°" (sinal de grau) e os
+    // textos dele vêm com "Nº" (ordinal) — os dois viram "No"
+    // na comparação, pra ida-e-volta funcionar nos dois.
+    else if (["NUMERO", "NUM"].includes(key) || key.replace(/[º°]/g, "o") === "No") { result.numero = val; }
     else if (key === "BAIRRO") { result.bairro = val; }
     else if (key === "CEP") { result.cep = val; }
     else if (["CONTATO", "TELEFONE", "FONE", "TEL", "CONTATO PRINCIPAL"].includes(key)) {
@@ -217,7 +220,21 @@ export function parseFicha(text: string): Record<string, any> {
       // o sistema identifica o plano por este valor.
       result.valorParcela = cleanCurrency(val);
     }
-    else if (key === "ENTRADA") { result.entrada = cleanCurrency(val); }
+    else if (key === "ENTRADA") {
+      result.entrada = cleanCurrency(val);
+      // Linha ÚNICA do bloco GERADO (padrão canônico 24/12/2026):
+      // "ENTRADA: R$ 500,00 + 100x DE R$ 300,00" — entrada e
+      // parcelas na mesma linha; a ida-e-volta extrai o plano
+      // daqui também. Texto antigo colado por ele (ENTRADA
+      // sozinha + QUANTIDADE DE PARCELAS separada) segue lido
+      // como sempre — esta extração só AGREGA quando o padrão
+      // "Nx de R$ Y" aparece na linha da entrada.
+      const mPlano = val.match(/(\d+)\s*[xX]\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)/i);
+      if (mPlano) {
+        result.numeroParcelas = parseInt(mPlano[1], 10);
+        result.valorParcela = cleanCurrency(mPlano[2]);
+      }
+    }
     else if (["PARCELAS", "QUANTIDADE DE PARCELAS"].includes(key)) {
       // CORREÇÃO 22/12/2026: o padrão "Nx de V" exige o separador
       // ("x" ou " de ") — sem ele, "180" sozinho casava como 18x de

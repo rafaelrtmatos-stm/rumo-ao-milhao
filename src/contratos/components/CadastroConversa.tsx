@@ -257,6 +257,18 @@ const fmtValor = (v: number) =>
     maximumFractionDigits: 2,
   }).format(v || 0);
 
+// Valor em reais do BLOCO GERADO (padrão definido pelo Rafael
+// em 24/12/2026): "R$ 500,00" / "R$ 30.500,00" — sempre com
+// R$, milhar e 2 casas. O Intl usa espaço inquebrável (U+00A0)
+// depois do R$; o bloco dele usa espaço comum, então normaliza.
+const fmtBRL = (v: number) =>
+  new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  })
+    .format(v || 0)
+    .replace(/\u00A0/g, ' ');
+
 const fmtDataBR = (v: any): string => {
   const s = String(v || '').trim();
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -699,8 +711,16 @@ export function rotulosRecebidos(
   return rotulos;
 }
 
-// Bloco do cadastro no PADRÃO DE TEXTO do Rafael: CAIXA ALTA,
-// ordem exata da ficha, sem linhas em branco.
+// Bloco do cadastro no PADRÃO CANÔNICO definido pelo Rafael
+// em 24/12/2026 (fixture do Ezequias — referência completa em
+// ~/workspace/proactivity/padrao-cadastro-gerado-24dez.md):
+// CAIXA ALTA, linha em branco após o título e antes do
+// VENDEDOR, rótulo DATA DE NASCIMENTO, vencimento em DD/MM e
+// a linha ÚNICA "ENTRADA: R$ X + Nx DE R$ Y" (entrada e
+// parcelas juntas, ANTES do valor total). PROIBIDO neste
+// bloco: detalhamento por lote ("LOTE 9 (QUADRA 36): ..."),
+// linha "ENTRADA TOTAL" e linha separada de QUANTIDADE DE
+// PARCELAS — foi o erro que ele apontou no exemplo errado.
 export function montarBlocoCadastro(
   d: Record<string, any>,
   nomeEmpreendimentoFinal: string,
@@ -708,18 +728,45 @@ export function montarBlocoCadastro(
 ): string {
   const up = (v: any) => String(v ?? '').toUpperCase();
   const contato = [d.telefone1, d.telefone2].filter(Boolean).join(' / ');
-  const venc = d.dataVencimento
-    ? String(new Date(`${d.dataVencimento}T12:00:00`).getDate())
-    : String(d.diaVencimento || '');
+  // Vencimento em DD/MM a partir da data cheia; sem a data,
+  // sai só o dia (o mês nunca é inventado).
+  let venc = '';
+  if (d.dataVencimento) {
+    const dt = new Date(`${d.dataVencimento}T12:00:00`);
+    if (!Number.isNaN(dt.getTime())) {
+      venc = `${String(dt.getDate()).padStart(2, '0')}/${String(
+        dt.getMonth() + 1
+      ).padStart(2, '0')}`;
+    }
+  }
+  if (!venc && d.diaVencimento) {
+    venc = String(d.diaVencimento).replace(/\D/g, '').padStart(2, '0');
+  }
+  // Linha única de entrada + parcelas, com os valores da
+  // venda (multi-lote entra já combinado em d). Sem o valor
+  // da parcela nos dados, deriva do total − entrada ÷ nº de
+  // parcelas — é a conta da própria venda, não chute.
+  const nParcelas = Number(d.numeroParcelas) || 0;
+  let valorParcela = Number(d.valorParcela) || 0;
+  if (!d.avista && nParcelas > 0 && !(valorParcela > 0)) {
+    const total = Number(d.valorTotal) || 0;
+    const entrada = Number(d.entrada) || 0;
+    if (total > entrada) valorParcela = round2((total - entrada) / nParcelas);
+  }
+  const linhaEntrada =
+    !d.avista && nParcelas > 0 && valorParcela > 0
+      ? `ENTRADA: ${fmtBRL(Number(d.entrada) || 0)} + ${nParcelas}x DE ${fmtBRL(valorParcela)}`
+      : `ENTRADA: ${fmtBRL(Number(d.entrada) || 0)}`;
   return [
     'CADASTRO DO COMPRADOR',
+    '',
     `NOME: ${up(d.nome)}`,
     `RG: ${d.rg || ''}`,
     `CPF: ${d.cpf || ''}`,
+    `DATA DE NASCIMENTO: ${fmtDataBR(d.nascimento)}`,
     `ESTADO CIVIL: ${up(d.estadoCivil)}`,
-    `DATA DE ANIVERSÁRIO: ${fmtDataBR(d.nascimento)}`,
     `ENDEREÇO: ${up(d.endereco)}`,
-    `Nº: ${d.numero || ''}`,
+    `N°: ${d.numero || ''}`,
     `BAIRRO: ${up(d.bairro)}`,
     `CEP: ${d.cep || ''}`,
     // Sem nenhum telefone (ele enviou mesmo assim), a linha
@@ -731,12 +778,10 @@ export function montarBlocoCadastro(
     `LOTE: ${[d.lote, ...((d.lotesExtras as any[]) || [])].filter(Boolean).join(', ')}`,
     `QUADRA: ${d.quadra || ''}`,
     `EMPREENDIMENTO: ${up(nomeEmpreendimentoFinal)}`,
-    `VALOR TOTAL: ${fmtValor(Number(d.valorTotal) || 0)}`,
-    `ENTRADA: ${fmtValor(Number(d.entrada) || 0)}`,
-    d.avista
-      ? 'QUANTIDADE DE PARCELAS: À VISTA'
-      : `QUANTIDADE DE PARCELAS: ${d.numeroParcelas || ''}`,
+    linhaEntrada,
+    `VALOR TOTAL: ${fmtBRL(Number(d.valorTotal) || 0)}`,
     `DATA DE VENCIMENTO: ${venc}`,
+    '',
     `VENDEDOR: ${up(limparCargoDoNome(vendedorNome))}`,
   ].join('\n');
 }
