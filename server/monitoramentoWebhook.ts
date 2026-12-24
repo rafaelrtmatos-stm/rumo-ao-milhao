@@ -128,6 +128,7 @@ import {
   processarMensagens,
   CONFIG_PADRAO,
   VINCULO_MULTI,
+  expandirItensDaMarcacao,
   identificarEmpreendimentoNoNomeArquivo,
   identificarEmpreendimentoNoTexto,
   restringirAosDoGrupo,
@@ -156,6 +157,13 @@ import {
   type AcaoAgente,
 } from "./agenteMotor.js";
 import { ultimoMapaPorEmpreendimento } from "./mapasVigentes.js";
+import {
+  derivarRegistrosMonitoramento,
+  gravarDerivacaoMonitoramento,
+  sincronizarMensagemNasTabelas,
+  type LinhaMensagemMon,
+  type MarcacaoDoLoteMon,
+} from "./monitoramentoPersistencia.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -1549,10 +1557,10 @@ async function aplicarRegraMapaMaisNovo(opts: {
   mensagemId: string;
   recebidaEm: Date;
   nomeArquivo: string;
-}): Promise<boolean> {
+}): Promise<{ superado: boolean; atualizados: string[] }> {
   const supabase = clienteServicoSupabase();
   const userId = await resolverUsuarioDonoMonitoramento();
-  if (!supabase || !userId) return false;
+  if (!supabase || !userId) return { superado: false, atualizados: [] };
   const { data } = await supabase
     .from("mon_mensagens")
     .select("id, grupo_jid, mensagem_id, recebida_em, documento")
@@ -1560,10 +1568,11 @@ async function aplicarRegraMapaMaisNovo(opts: {
     .eq("tipo_midia", "documento")
     .order("recebida_em", { ascending: false })
     .limit(300);
-  if (!data) return false;
+  if (!data) return { superado: false, atualizados: [] };
   const alvo = normalizarTexto(opts.empreendimento);
   const emAtual = opts.recebidaEm.toISOString();
   let superado = false;
+  const atualizados: string[] = [];
   let nomeMaisNovo = opts.nomeArquivo;
   for (const row of data as any[]) {
     const doc: any = row?.documento;
@@ -1589,6 +1598,7 @@ async function aplicarRegraMapaMaisNovo(opts: {
           },
         })
         .eq("id", row.id);
+      atualizados.push(row.id);
     }
   }
   if (superado) {
@@ -1608,9 +1618,10 @@ async function aplicarRegraMapaMaisNovo(opts: {
           },
         })
         .eq("id", eu.id);
+      atualizados.push(eu.id);
     }
   }
-  return superado;
+  return { superado, atualizados };
 }
 
 // ── Trava do lote já vendido (tela de WhatsApp, 22/12/2026) ──
@@ -1873,6 +1884,89 @@ export async function registrarDecisoesAgenteAoVivo(
       e?.message || e
     );
     return [];
+  }
+}
+
+// ── Persistência nas tabelas mon_* (rodada 23/12/2026) ─────
+// A classificação NÃO vive mais só no `resultado` de
+// mon_mensagens: ao classificar, o pipeline deriva e grava
+// mon_marcacoes / mon_alertas / mon_mapas_versoes /
+// mon_historico pela ponte única de
+// server/monitoramentoPersistencia.ts (ids determinísticos —
+// replay do webhook não duplica). Fire-and-forget com catch,
+// igual ao gancho do Agente: falha aqui NUNCA quebra o webhook;
+// o erro vai pro diagnóstico de persistência.
+async function persistirDerivacaoDaMensagem(params: {
+  linha: LinhaMensagemMon;
+  marcacoesDoLote?: MarcacaoDoLoteMon[];
+  statusLoteCadastro?: string | null;
+  prazoReservaHoras?: number;
+}): Promise<void> {
+  try {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return;
+    const derivacao = derivarRegistrosMonitoramento(params.linha, userId, {
+      marcacoesDoLote: params.marcacoesDoLote,
+      statusLoteCadastro: params.statusLoteCadastro ?? null,
+      prazoReservaHoras: params.prazoReservaHoras,
+      origemHistorico: "motor",
+    });
+    if (
+      !derivacao.marcacoes.length &&
+      !derivacao.alertas.length &&
+      !derivacao.mapas.length
+    ) {
+      return;
+    }
+    const r = await gravarDerivacaoMonitoramento(supabase, derivacao);
+    for (const e of r.erros) registrarFalhaPersistencia("mon_tabelas", e);
+  } catch (e) {
+    registrarFalhaPersistencia("mon_tabelas", e);
+  }
+}
+
+/** Status do lote no cadastro-mãe pra uma marcação (alimenta o
+ *  alerta de divergência da derivação — o mesmo caminho que o
+ *  gancho do Agente usa). Best-effort: sem cadastro, decide sem. */
+async function statusLoteCadastroDaMarcacao(marcacao: {
+  empreendimento?: string;
+  quadra: string;
+  lote: string;
+}): Promise<string | null> {
+  if (!marcacao.empreendimento) return null;
+  try {
+    const supabase = clienteServicoSupabase();
+    if (!supabase) return null;
+    const { data } = await supabase.from("empreendimentos").select("data");
+    if (!Array.isArray(data)) return null;
+    const av = avaliarLoteNoCadastro(
+      data as Array<{ data: any }>,
+      marcacao.empreendimento,
+      marcacao.quadra,
+      marcacao.lote
+    );
+    return av.encontrado && av.status ? av.status : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Sincroniza as tabelas a partir da linha gravada (apagada,
+ *  editada, status do PDF): relê o `resultado` atual e deriva. */
+async function sincronizarMensagemMon(linhaId: string): Promise<void> {
+  try {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return;
+    const r = await sincronizarMensagemNasTabelas(supabase, userId, linhaId, {
+      origemHistorico: "motor",
+    }).catch(() => null);
+    if (r) {
+      for (const e of r.erros) registrarFalhaPersistencia("mon_tabelas", e);
+    }
+  } catch (e) {
+    registrarFalhaPersistencia("mon_tabelas", e);
   }
 }
 
@@ -2550,13 +2644,22 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       selecaoCache = null;
     }
     // Regra do mais novo pro empreendimento recém-identificado.
-    await aplicarRegraMapaMaisNovo({
+    const regraIdent = await aplicarRegraMapaMaisNovo({
       empreendimento,
       grupoJid: (data as any).grupo_jid,
       mensagemId: (data as any).mensagem_id,
       recebidaEm: new Date((data as any).recebida_em),
       nomeArquivo: docAtual.nomeArquivo || "documento.pdf",
-    }).catch(() => false);
+    }).catch(() => null);
+    // Tabelas mon_* (23/12/2026): a versão ganha o
+    // empreendimento recém-identificado em mon_mapas_versoes, e
+    // as versões que a regra substituiu acompanham o status.
+    void sincronizarMensagemMon(req.params.id);
+    for (const idAfetado of regraIdent?.atualizados || []) {
+      if (idAfetado !== req.params.id) {
+        void sincronizarMensagemMon(idAfetado);
+      }
+    }
     return res.json({
       ok: true,
       empreendimento,
@@ -2680,6 +2783,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     if (erroUpdate) {
       return res.status(502).json({ error: `Não foi possível atualizar a fila: ${erroUpdate.message}` });
     }
+    // Tabelas mon_* (23/12/2026): a versão do mapa acompanha o
+    // status novo (leitura/processadoEm) em mon_mapas_versoes.
+    void sincronizarMensagemMon(req.params.id);
     return res.json({
       ok: true,
       status: novoDoc.status,
@@ -2855,6 +2961,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         const aplicada = await reprocessarMensagemEditada(m).catch(
           () => false
         );
+        // Tabelas mon_* (23/12/2026): a mensagem ORIGINAL foi
+        // reclassificada — sincroniza a marcação dela (nova
+        // classificação grava; a antiga, se não vale mais, vira
+        // "corrigida" sem sumir).
+        void sincronizarMensagemMon(`${m.grupoJid}:${m.edicao.alvoId}`);
         resultados.push({
           mensagemId: m.mensagemId,
           grupoJid: m.grupoJid,
@@ -2894,6 +3005,14 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             apagadaQueEraMarcacao: tipo === "marcacao" || tipo === "venda",
           });
         })().catch(() => {});
+        // Tabelas mon_* (23/12/2026): o alvo teve o resultado
+        // reescrito por processarMensagemApagada (marcação
+        // desfeita → revisão) — sincroniza: a marcação vira
+        // "cancelada" e o alerta de revisão abre, sem apagar a
+        // linha de histórico.
+        if (m.citadaId) {
+          void sincronizarMensagemMon(`${m.grupoJid}:${m.citadaId}`);
+        }
         resultados.push({
           mensagemId: m.mensagemId,
           grupoJid: m.grupoJid,
@@ -3162,14 +3281,16 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // empreendimento do PDF → os pendentes mais antigos do
       // mesmo empreendimento saem da fila como "substituido"
       // (e, se já havia um mais novo, quem sai é a própria chegada).
+      let mapasAfetados: string[] = [];
       if (documentoFila?.empreendimento && persistida) {
-        await aplicarRegraMapaMaisNovo({
+        const regra = await aplicarRegraMapaMaisNovo({
           empreendimento: documentoFila.empreendimento,
           grupoJid: m.grupoJid,
           mensagemId: m.mensagemId,
           recebidaEm: m.dataHora,
           nomeArquivo: documentoFila.nomeArquivo,
-        }).catch(() => false);
+        }).catch(() => null);
+        mapasAfetados = regra?.atualizados || [];
       }
 
       // GANCHO DO AGENTE AO VIVO (Fase 2, 23/12/2026): a camada
@@ -3221,6 +3342,93 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             }
           : null,
       }).catch(() => {});
+
+      // PERSISTÊNCIA NAS TABELAS mon_* (rodada 23/12/2026): a
+      // classificação desta mensagem é derivada e gravada em
+      // mon_marcacoes / mon_alertas / mon_mapas_versoes /
+      // mon_historico — não vive mais só no `resultado`. Só com
+      // a mensagem bruta persistida (a linha-mãe das FKs). O
+      // cliente da marcação entra SÓ na derivação (o `resultado`
+      // gravado segue o formato de sempre); o status do lote no
+      // cadastro alimenta o alerta de divergência.
+      if (persistida) {
+        void (async () => {
+          const status = marcacao
+            ? await statusLoteCadastroDaMarcacao(marcacao)
+            : null;
+          await persistirDerivacaoDaMensagem({
+            linha: {
+              id: `${m.grupoJid}:${m.mensagemId}`,
+              grupo_jid: m.grupoJid,
+              mensagem_id: m.mensagemId,
+              remetente_jid: m.remetenteJid,
+              remetente_nome: m.remetenteNome,
+              texto_original: m.texto,
+              tipo_midia: m.tipoMidia,
+              recebida_em: m.dataHora.toISOString(),
+              resultado: marcacao
+                ? {
+                    tipo: marcacao.tipo,
+                    confianca: marcacao.confianca,
+                    chave: marcacao.chave,
+                    ...(marcacao.empreendimento
+                      ? { empreendimento: marcacao.empreendimento }
+                      : {}),
+                    ...(marcacao.clienteNome
+                      ? { clienteNome: marcacao.clienteNome }
+                      : {}),
+                    ...(marcacao.quadraDeduzida
+                      ? { origem: "quadra_deduzida" }
+                      : {}),
+                  }
+                : itemRevisao
+                  ? {
+                      tipo: "revisao",
+                      motivo: itemRevisao.motivo,
+                      ...(itemRevisao.candidatos
+                        ? { candidatos: itemRevisao.candidatos }
+                        : {}),
+                    }
+                  : {
+                      tipo: m.apagada
+                        ? "apagada"
+                        : m.tipoMidia === "documento"
+                          ? "documento_mapa"
+                          : "sem_marcacao",
+                    },
+              ...(documentoFila
+                ? {
+                    documento:
+                      documentoFila as unknown as Record<string, unknown>,
+                  }
+                : {}),
+            },
+            marcacoesDoLote: marcacao
+              ? processamento.marcacoes
+                  .filter(
+                    (x) =>
+                      x.chave === marcacao.chave &&
+                      (x.empreendimento || "") ===
+                        (marcacao.empreendimento || "")
+                  )
+                  .map((x) => ({
+                    mensagemId: x.mensagemId,
+                    clienteNome: x.clienteNome,
+                    corretorNome: x.corretorNome,
+                  }))
+              : undefined,
+            statusLoteCadastro: status,
+            prazoReservaHoras: prazoAgente,
+          });
+        })().catch(() => {});
+      }
+
+      // Versões que a regra do mapa mais novo substituiu nesta
+      // chegada (incl. a própria, se chegou já superada)
+      // acompanham o status em mon_mapas_versoes.
+      for (const idAfetado of mapasAfetados) {
+        void sincronizarMensagemMon(idAfetado);
+      }
 
       resultados.push({
         mensagemId: m.mensagemId,
@@ -7471,29 +7679,52 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         const vinculo = vinculoDe(r.grupo_jid);
         if (resultado.tipo === "venda" || resultado.tipo === "marcacao") {
           const chave = typeof resultado.chave === "string" ? resultado.chave : "";
-          const corte = chave.indexOf("-");
-          marcacoes.push({
-            id: r.id,
-            grupoJid: r.grupo_jid,
-            mensagemId: r.mensagem_id,
-            corretorNome: r.remetente_nome || "—",
-            ...(r.remetente_jid ? { corretorJid: r.remetente_jid } : {}),
-            texto: r.texto_original || "",
-            dataHora: r.recebida_em,
-            tipo: resultado.tipo,
-            chave,
-            quadra: corte > 0 ? chave.slice(0, corte) : "",
-            lote: corte > 0 ? chave.slice(corte + 1) : "",
-            empreendimento:
-              typeof resultado.empreendimento === "string" && resultado.empreendimento
-                ? resultado.empreendimento
-                : vinculo && vinculo !== VINCULO_MULTI
-                  ? vinculo
-                  : "",
-            confianca:
-              typeof resultado.confianca === "string" ? resultado.confianca : "media",
-            origem: typeof resultado.origem === "string" ? resultado.origem : "grupo",
-          });
+          // EXPANSÃO POR LOTE (reconciliação 23/12/2026): o
+          // resultado guarda só o PRIMEIRO lote da mensagem, mas
+          // a mensagem pode marcar vários ("Lote 56, 55, 54,
+          // 53"). O payload ganha UMA marcação por lote (a
+          // primeira com o id da mensagem; as demais com
+          // "id:chave", a convenção do motor) — é por lote que o
+          // Painel conta classificação, grupos, listas e
+          // reservas; contar por mensagem escondia lote e gente.
+          const itens = expandirItensDaMarcacao(
+            r.texto_original || "",
+            chave
+          );
+          const itensFinais =
+            itens.length > 0
+              ? itens
+              : [
+                  {
+                    quadra: chave.indexOf("-") > 0 ? chave.slice(0, chave.indexOf("-")) : "",
+                    lote: chave.indexOf("-") > 0 ? chave.slice(chave.indexOf("-") + 1) : "",
+                    chave,
+                  },
+                ];
+          for (const [idxItem, item] of itensFinais.entries()) {
+            marcacoes.push({
+              id: idxItem === 0 ? r.id : `${r.id}:${item.chave}`,
+              grupoJid: r.grupo_jid,
+              mensagemId: r.mensagem_id,
+              corretorNome: r.remetente_nome || "—",
+              ...(r.remetente_jid ? { corretorJid: r.remetente_jid } : {}),
+              texto: r.texto_original || "",
+              dataHora: r.recebida_em,
+              tipo: resultado.tipo,
+              chave: item.chave,
+              quadra: item.quadra,
+              lote: item.lote,
+              empreendimento:
+                typeof resultado.empreendimento === "string" && resultado.empreendimento
+                  ? resultado.empreendimento
+                  : vinculo && vinculo !== VINCULO_MULTI
+                    ? vinculo
+                    : "",
+              confianca:
+                typeof resultado.confianca === "string" ? resultado.confianca : "media",
+              origem: typeof resultado.origem === "string" ? resultado.origem : "grupo",
+            });
+          }
         }
         // Marcação estruturada da etiqueta nova (origem "etiqueta").
         const etq = resultado.etiqueta;
@@ -7641,10 +7872,43 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         mapasVigentes = ultimoMapaPorEmpreendimento(data as any);
       }
     }
+    // Alertas gravados (rodada 23/12/2026): os PENDENTES de
+    // mon_alertas — a classificação agora ESCREVE nas tabelas, e
+    // a seção de alertas do Painel lê daqui (revisão e
+    // duplicidade/divergência registradas pelo motor), em vez de
+    // depender só do que a sessão em memória enxerga. Sem banco,
+    // lista vazia (o comportamento antigo segue pelas derivações
+    // em memória do cliente).
+    let alertasBanco: any[] = [];
+    if (supabase && dono) {
+      const { data } = await supabase
+        .from("mon_alertas")
+        .select(
+          "id, tipo, empreendimento_id, quadra, lote, chave, resumo, evidencias, estado, created_at"
+        )
+        .eq("user_id", dono)
+        .eq("estado", "pendente")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (Array.isArray(data)) {
+        alertasBanco = (data as any[]).map((a) => ({
+          id: a.id,
+          tipo: a.tipo,
+          empreendimento: a.empreendimento_id || "",
+          quadra: a.quadra || "",
+          lote: a.lote || "",
+          chave: a.chave || "",
+          resumo: a.resumo || "",
+          evidencias: a.evidencias || {},
+          criadoEm: a.created_at,
+        }));
+      }
+    }
     return res.json({
       ok: true,
       fonte,
       marcacoes,
+      alertas: alertasBanco,
       estado,
       gruposSelecionados,
       ultimoMapaPorEmpreendimento: mapasVigentes,

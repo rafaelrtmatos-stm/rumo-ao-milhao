@@ -412,10 +412,10 @@ export function GruposWhatsappLive({
   opcoesEmpreendimento,
 }: {
   opcoesEmpreendimento: string[];
-  // As antigas "intenções" NÃO pré-marcam mais nada (23/12/2026):
-  // nem elas nem a sugestão por nome do servidor marcam grupo
-  // sozinhas — a lista abre com a seleção que ELE salvou, e só.
-  intencoes?: { nome: string; empreendimento: string; monitorar: boolean }[];
+  // As antigas "intenções" locais NÃO pré-marcam mais nada
+  // (23/12/2026) e a prop saiu na rodada de consolidação: este
+  // componente é o ÚNICO editor da seleção de grupos — a lista
+  // abre com a seleção que ELE salvou, e só.
 }) {
   const [estado, setEstado] = useState<"carregando" | "ok" | "indisponivel">("carregando");
   const [mensagem, setMensagem] = useState("");

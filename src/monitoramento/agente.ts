@@ -406,7 +406,11 @@ export function montarHistoricoAtualizacoes(
     } else if (!it.arquivoSalvo) {
       partes.push("arquivo aguardando conexão");
     } else {
-      partes.push("aguardando leitura");
+      // O sistema identifica o mapa e guarda os bytes, mas a
+      // LEITURA das bolinhas é a etapa do agente — o rótulo diz
+      // isso, em vez de um "aguardando" seco (reconciliação
+      // 23/12/2026).
+      partes.push("aguardando a leitura das bolinhas pelo agente");
     }
     return {
       id: it.id,

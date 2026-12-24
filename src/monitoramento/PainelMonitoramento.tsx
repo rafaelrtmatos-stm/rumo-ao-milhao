@@ -76,7 +76,7 @@ import {
   GruposWhatsappLive,
   RevisaoLive,
 } from "./ConexaoWhatsapp";
-import { lerGruposIntencao } from "./pipelineLocal";
+import { montarListasPorEmpreendimento } from "./listasPorEmpreendimento";
 import {
   AgenteConfiguracao,
   BlocoAgente,
@@ -96,6 +96,21 @@ import {
   ROTULO_EM_NEGOCIACAO_RESERVA,
   type EstadoReservaCiclo,
 } from "./reservas";
+
+/** Alerta GRAVADO em mon_alertas, devolvido por GET
+ *  /monitoramento/painel (rodada 23/12/2026: a classificação
+ *  escreve nas tabelas — a Revisão do Painel lê daqui). */
+export interface AlertaBancoPainel {
+  id: string;
+  tipo: string;
+  empreendimento: string;
+  quadra: string;
+  lote: string;
+  chave: string;
+  resumo: string;
+  evidencias: Record<string, any>;
+  criadoEm: string;
+}
 
 export interface MarcacaoPainel {
   id: string;
@@ -343,6 +358,11 @@ export function PainelMonitoramento({
   onAbrirWhatsapp?: () => void;
 }) {
   const [marcacoes, setMarcacoes] = useState<MarcacaoPainel[]>([]);
+  // Alertas gravados em mon_alertas (GET /painel → alertas):
+  // hoje o Painel consome os de REVISÃO — duplicidade e
+  // divergência seguem computadas no cliente, onde mora o
+  // estado de decisão delas (estado.duplicidades).
+  const [alertasBanco, setAlertasBanco] = useState<AlertaBancoPainel[]>([]);
   const [estado, setEstado] = useState<EstadoPainel>(ESTADO_VAZIO);
   const [selecao, setSelecao] = useState<{
     configurada: boolean;
@@ -401,6 +421,7 @@ export function PainelMonitoramento({
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j?.ok) throw new Error(j?.error || `HTTP ${r.status}`);
       setMarcacoes(Array.isArray(j.marcacoes) ? j.marcacoes : []);
+      setAlertasBanco(Array.isArray(j.alertas) ? j.alertas : []);
       setEstado({ ...ESTADO_VAZIO, ...(j.estado || {}) });
       setSelecao(
         j.selecao || { configurada: false, vinculos: {} }
@@ -459,13 +480,41 @@ export function PainelMonitoramento({
     [empreendimentosAoVivo]
   );
 
-  const statusDe = useCallback(
-    (m: { empreendimento: string; quadra: string; lote }): StatusLote => {
-      const porChave = mapaStatus.get(normTexto(m.empreendimento));
-      if (!porChave) return "sem-mapa";
-      return porChave.get(chaveLote(m.quadra, m.lote))?.status || "sem-mapa";
+  // Resolução do mapa de UM lote (reconciliação 23/12/2026): a
+  // marcação nomeia o empreendimento pela fala do grupo ("PAES
+  // DE CARVALHO"), mas o recorte atual do cadastro pode ter o
+  // nome estendido ("PAES DE CARVALHO 2ª ETAPA") — e os lotes de
+  // hoje só existem NELE (na 1ª etapa, encerrada, eles nem
+  // constam). Se a chave não está no mapa do nome exato, procura
+  // num mapa "filho" (o nome dele começa com o nome da marcação)
+  // que contenha a chave. Sem isso, TODO cruzamento com o
+  // cadastro (confirmação, aguardando, ciclo da reserva,
+  // divergência) lia o mapa errado e devolvia "sem-mapa" pra
+  // lote que tem status de verdade.
+  const infoDoLote = useCallback(
+    (emp: string, quadra: string, lote: string) => {
+      const chave = chaveLote(quadra, lote);
+      const base = normTexto(emp);
+      const direto = mapaStatus.get(base)?.get(chave);
+      if (direto) return direto;
+      for (const [nome, mapa] of mapaStatus) {
+        if (nome !== base && nome.startsWith(`${base} `)) {
+          const info = mapa.get(chave);
+          if (info) return info;
+        }
+      }
+      return undefined;
     },
     [mapaStatus]
+  );
+
+  const statusDe = useCallback(
+    (m: { empreendimento: string; quadra: string; lote }): StatusLote => {
+      return (
+        infoDoLote(m.empreendimento, m.quadra, m.lote)?.status || "sem-mapa"
+      );
+    },
+    [infoDoLote]
   );
 
   const limites = useMemo(
@@ -559,9 +608,11 @@ export function PainelMonitoramento({
       }
       // Segundo tipo: o lote JÁ estava vendido no mapa oficial
       // (data da venda no cadastro anterior à marcação).
-      const info = mapaStatus
-        .get(normTexto(primeira.empreendimento))
-        ?.get(chaveLote(primeira.quadra, primeira.lote));
+      const info = infoDoLote(
+        primeira.empreendimento,
+        primeira.quadra,
+        primeira.lote
+      );
       if (
         info?.status === "vendido" &&
         info.dataVenda &&
@@ -581,7 +632,7 @@ export function PainelMonitoramento({
     return saida.sort((a, b) =>
       (b.lados[0]?.dataHora || "").localeCompare(a.lados[0]?.dataHora || "")
     );
-  }, [marcacoes, mapaStatus]);
+  }, [marcacoes, infoDoLote]);
 
   const dupEstado = (d: Duplicidade) =>
     estado.duplicidades[d.id]?.status || "pendente";
@@ -600,6 +651,10 @@ export function PainelMonitoramento({
     expiraEm: number;
     origem: "grupo" | "manual";
     manualId?: string;
+    /** Tipo da marcação de origem (grupo): "venda" ou "marcacao".
+     *  As duas entram AMARELAS e correm no mesmo relógio — é o
+     *  estado "aguardando_confirmacao" de mon_marcacoes. */
+    tipoOrigem?: "venda" | "marcacao";
   }
   /** ReservaAtiva + o estado do ciclo de vida (regra 23/12/2026). */
   interface ReservaCiclo extends ReservaAtiva {
@@ -628,8 +683,14 @@ export function PainelMonitoramento({
         porChave.set(k, r);
       }
     };
+    // TODA marcação do grupo entra no ciclo (reconciliação
+    // 23/12/2026): a de VENDA também nasce amarela e fica
+    // "aguardando confirmação" até o mapa de dia posterior
+    // confirmar — é o estado aguardando_confirmacao de
+    // mon_marcacoes. Antes só o tipo "marcacao" entrava e a
+    // seção mostrava UMA reserva, escondendo as vendas de hoje
+    // que estão correndo no relógio.
     for (const m of marcacoes) {
-      if (m.tipo !== "marcacao") continue;
       const criada = new Date(m.dataHora).getTime();
       empurrar({
         chave: `${normTexto(m.empreendimento)}|${chaveLote(m.quadra, m.lote)}`,
@@ -640,6 +701,7 @@ export function PainelMonitoramento({
         criadaEm: m.dataHora,
         expiraEm: criada + estado.config.prazoReservaHoras * 3600000,
         origem: "grupo",
+        tipoOrigem: m.tipo,
       });
     }
     for (const r of estado.reservas) {
@@ -664,16 +726,20 @@ export function PainelMonitoramento({
     // mapa novo) continuam segurando o lote.
     return [...porChave.values()].map((r) => {
       const criadaMs = new Date(r.criadaEm).getTime();
-      const status = mapaStatus
-        .get(normTexto(r.empreendimento))
-        ?.get(chaveLote(r.quadra, r.lote))?.status;
-      const vendaDepois = marcacoes.some(
-        (m) =>
-          m.tipo === "venda" &&
-          normTexto(m.empreendimento) === normTexto(r.empreendimento) &&
-          chaveLote(m.quadra, m.lote) === chaveLote(r.quadra, r.lote) &&
-          new Date(m.dataHora).getTime() >= criadaMs
-      );
+      const status = infoDoLote(r.empreendimento, r.quadra, r.lote)?.status;
+      // "Venda depois" só confirma quem era RESERVA (tipo
+      // marcacao): a marcação de venda não se autoconfirma — ela
+      // confirma pelo mapa, no caminho de cima.
+      const vendaDepois =
+        r.tipoOrigem === "venda"
+          ? false
+          : marcacoes.some(
+              (m) =>
+                m.tipo === "venda" &&
+                normTexto(m.empreendimento) === normTexto(r.empreendimento) &&
+                chaveLote(m.quadra, m.lote) === chaveLote(r.quadra, r.lote) &&
+                new Date(m.dataHora).getTime() >= criadaMs
+            );
       const mapaIso = mapasVigentes[normTexto(r.empreendimento)];
       const mapaMs = mapaIso ? new Date(mapaIso).getTime() : NaN;
       const estadoCiclo = classificarReservaCiclo({
@@ -692,7 +758,7 @@ export function PainelMonitoramento({
       });
       return { ...r, estadoCiclo };
     });
-  }, [marcacoes, estado.reservas, estado.liberados, estado.config.prazoReservaHoras, mapaStatus, mapasVigentes, agora]);
+  }, [marcacoes, estado.reservas, estado.liberados, estado.config.prazoReservaHoras, infoDoLote, mapasVigentes, agora]);
 
   // Só as correndo (ativa · em negociação · vencida a confirmar),
   // na ordem de vencimento — é a lista que os alertas, a checagem
@@ -744,6 +810,30 @@ export function PainelMonitoramento({
       .slice(0, 20);
     return ordenarPorColocacao([...correndo, ...encerradas]);
   }, [reservasCiclo]);
+
+  // ── Listas por empreendimento (rodada 23/12/2026): vendidos
+  // e reservados LOTE A LOTE (quadra/lote, corretor, hora), pra
+  // seção Empreendimentos — não é total por grupo.
+  const listasPorEmp = useMemo(() => {
+    const mapa = new Map<
+      string,
+      ReturnType<typeof montarListasPorEmpreendimento>[number]
+    >();
+    for (const l of montarListasPorEmpreendimento(
+      marcacoesPeriodo,
+      reservasCiclo
+    )) {
+      mapa.set(l.empreendimento, l);
+    }
+    return mapa;
+  }, [marcacoesPeriodo, reservasCiclo]);
+
+  // Revisão gravada (mon_alertas): as mensagens que o motor
+  // separou e que aguardam a classificação do Rafael.
+  const revisaoBanco = useMemo(
+    () => alertasBanco.filter((a) => a.tipo === "revisao"),
+    [alertasBanco]
+  );
 
   // ── AGENTE (Fase 1, 23/12/2026): dados dos 3 blocos enxutos ──
   // Grupos monitorados = SÓ a seleção liberada (regra 1 do
@@ -1213,6 +1303,13 @@ export function PainelMonitoramento({
   const liberadosPeriodo = estado.liberados
     .filter((l) => noPeriodo(l.quando))
     .sort((a, b) => b.quando.localeCompare(a.quando));
+  // Marcações de venda do período AINDA aguardando o mapa: é o
+  // que explica um "nada confirmado" verdadeiro pela regra (o
+  // mapa do mesmo dia não confirma) — a seção diz isso em vez de
+  // um zero seco (reconciliação 23/12/2026).
+  const aguardandoPeriodo = marcacoesPeriodo.filter(
+    (m) => m.tipo === "venda" && !confirmada(m)
+  ).length;
 
   // DUAS ABAS: a principal mostra INFORMAÇÃO; a Configuração
   // (só admin) mostra AJUSTES. Usuário comum: sempre a principal.
@@ -1361,10 +1458,10 @@ export function PainelMonitoramento({
           },
           {
             rotulo: "Alertas abertos",
-            valor: dupsPendentes.length,
+            valor: dupsPendentes.length + revisaoBanco.length,
             ir: "duplicidades",
             icone: <AlertTriangle size={15} />,
-            alerta: dupsPendentes.length > 0,
+            alerta: dupsPendentes.length + revisaoBanco.length > 0,
           },
         ].map((c) => (
           <button
@@ -1531,6 +1628,57 @@ export function PainelMonitoramento({
                   </span>
                 )}
               </div>
+              {(() => {
+                const listas = listasPorEmp.get(emp);
+                if (
+                  !listas ||
+                  (listas.vendidos.length === 0 &&
+                    listas.reservados.length === 0)
+                ) {
+                  return null;
+                }
+                const coluna = (
+                  titulo: string,
+                  linhas: typeof listas.vendidos,
+                  vazio: string
+                ) => (
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                      {titulo} ({linhas.length})
+                    </p>
+                    {linhas.length === 0 ? (
+                      <p className="text-[12px] text-slate-400">{vazio}</p>
+                    ) : (
+                      linhas.map((l) => (
+                        <p
+                          key={l.id}
+                          className="text-[12.5px] text-slate-600 truncate"
+                          title={`Quadra ${l.quadra} · Lote ${l.lote} · ${l.corretorNome} · ${fmtHora(l.dataHora)}`}
+                        >
+                          <strong className="text-slate-800">
+                            Q{l.quadra} · L{l.lote}
+                          </strong>{" "}
+                          · {l.corretorNome} · {fmtHora(l.dataHora)}
+                        </p>
+                      ))
+                    )}
+                  </div>
+                );
+                return (
+                  <div className="px-3.5 pb-2 grid gap-2 sm:grid-cols-2">
+                    {coluna(
+                      "Vendidos marcados no grupo",
+                      listas.vendidos,
+                      "Nenhuma venda marcada no período."
+                    )}
+                    {coluna(
+                      "Reservados correndo",
+                      listas.reservados,
+                      "Nenhuma reserva correndo."
+                    )}
+                  </div>
+                );
+              })()}
               {gruposDoEmpreendimento(emp).map(([jid]) =>
                 blocoGrupo(
                   emp,
@@ -1638,7 +1786,6 @@ export function PainelMonitoramento({
             const correndo = reservaCorrendo(r.estadoCiclo);
             const marcacaoOrigem = marcacoes.find(
               (m) =>
-                m.tipo === "marcacao" &&
                 normTexto(m.empreendimento) === normTexto(r.empreendimento) &&
                 chaveLote(m.quadra, m.lote) === chaveLote(r.quadra, r.lote)
             );
@@ -1681,10 +1828,14 @@ export function PainelMonitoramento({
                       marcacaoOrigem.mensagemId
                     )
                   }
-                  className="w-full flex items-center gap-2 px-3.5 py-2.5 text-left hover:bg-slate-50"
+                  className="w-full flex flex-col items-stretch gap-1.5 px-3.5 py-2.5 text-left hover:bg-slate-50 sm:flex-row sm:items-center sm:gap-2"
                 >
-                  <span className="flex-1 min-w-0">
-                    <span className="block text-[13px] font-semibold text-slate-800 truncate">
+                  {/* Celular: texto em largura cheia e o chip
+                      embaixo (correção 23/12/2026 — o chip longo
+                      "em negociação" espremia o texto numa coluna
+                      estreita e quebrava a linha no meio). */}
+                  <span className="min-w-0 sm:flex-1">
+                    <span className="block text-[13px] font-semibold text-slate-800 sm:truncate">
                       {r.corretorNome} · {r.empreendimento}
                     </span>
                     <span className="block text-[12px] text-slate-500">
@@ -1694,12 +1845,14 @@ export function PainelMonitoramento({
                       {r.origem === "manual" ? " · pelo painel" : ""}
                     </span>
                   </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${chip.classe}`}
-                  >
-                    {chip.texto}
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${chip.classe}`}
+                    >
+                      {chip.texto}
+                    </span>
+                    <ChevronRight size={15} className="text-slate-300 shrink-0" />
                   </span>
-                  <ChevronRight size={15} className="text-slate-300 shrink-0" />
                 </button>
                 {isAdmin && correndo && (
                   <div className="flex flex-wrap gap-1.5 px-3.5 pb-2.5">
@@ -1837,11 +1990,12 @@ export function PainelMonitoramento({
         <h3 className="px-3.5 pt-3 pb-2 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
           <AlertTriangle size={14} /> Duplicidades entre corretores
         </h3>
-        {duplicidades.length === 0 ? (
+        {duplicidades.length === 0 && revisaoBanco.length === 0 ? (
           <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
-            Nenhuma duplicidade encontrada nas marcações.
+            Nenhuma duplicidade encontrada nas marcações e nada
+            aguardando revisão.
           </p>
-        ) : (
+        ) : duplicidades.length === 0 ? null : (
           <>
             {duplicidades
               .filter((d) => dupEstado(d) === "pendente" || dupEstado(d) === "aguardando")
@@ -1947,6 +2101,48 @@ export function PainelMonitoramento({
             )}
           </>
         )}
+        {/* ── Revisão gravada (mon_alertas, rodada 23/12/2026):
+            as mensagens que o motor separou e ficaram gravadas
+            aguardando a classificação do Rafael — a lista vem do
+            banco (GET /painel → alertas), não só da memória da
+            sessão. A classificação em si segue na área de
+            Revisão dos grupos MULTI. ── */}
+        {revisaoBanco.length > 0 && (
+          <div className="border-t border-slate-100">
+            <p className="px-3.5 pt-2.5 pb-1 text-[11.5px] font-bold uppercase tracking-wide text-slate-400">
+              Revisão — aguardando classificação ({revisaoBanco.length})
+            </p>
+            {revisaoBanco.map((a) => (
+              <div
+                key={a.id}
+                className="flex items-start gap-2 px-3.5 py-2 border-t border-slate-100 first:border-t-0"
+              >
+                <span className="text-[11px] font-semibold text-slate-400 w-14 shrink-0 pt-0.5">
+                  {fmtHora(a.criadoEm)}
+                </span>
+                <span className="flex-1 min-w-0">
+                  <span className="block text-[12.5px] font-semibold text-slate-800">
+                    {a.empreendimento
+                      ? `${a.empreendimento}${a.quadra ? ` · Q${a.quadra} L${a.lote}` : ""}`
+                      : "Empreendimento não identificado"}
+                  </span>
+                  <span className="block text-[12px] text-slate-500">
+                    {a.resumo}
+                  </span>
+                  {typeof a.evidencias?.texto === "string" &&
+                    a.evidencias.texto && (
+                      <span className="block text-[12px] text-slate-400 italic truncate">
+                        “{a.evidencias.texto}”
+                      </span>
+                    )}
+                </span>
+                <span className="rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap">
+                  revisão
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* ── 6 · Vendidos e lotes que liberaram ──────────── */}
@@ -1962,7 +2158,9 @@ export function PainelMonitoramento({
         </h3>
         {vendidosPeriodo.length === 0 && liberadosPeriodo.length === 0 ? (
           <p className="px-3.5 pb-3.5 text-[12.5px] text-slate-400">
-            Nada confirmado nem liberado neste período.
+            {aguardandoPeriodo > 0
+              ? `Nada confirmado nem liberado neste período — e está certo: ${aguardandoPeriodo} venda(s) marcada(s) seguem aguardando o mapa de amanhã. Pela regra, o mapa do mesmo dia não confirma venda; a confirmação entra quando chegar o mapa atualizado de um dia posterior.`
+              : "Nada confirmado nem liberado neste período."}
           </p>
         ) : (
           <>
@@ -2019,9 +2217,19 @@ export function PainelMonitoramento({
             <h3 className="text-[13px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
               Grupos ligados ao robô dos mapas
             </h3>
+            {/* CONFIGURAÇÃO DE GRUPOS EM UM LUGAR SÓ (rodada
+                23/12/2026): este é o ÚNICO editor de grupos da
+                página — a seleção salva aqui (config
+                compartilhada, chave monitoramentoGruposSelecionados)
+                é a mesma que o webhook lê, que o bloco do Agente
+                lista (somente leitura) e que a seção
+                Empreendimentos reflete. As antigas "intenções"
+                locais (localStorage) saíram daqui: não editavam
+                mais nada. As PERMISSÕES da aba WhatsApp (quais
+                conversas cada usuário vê) são OUTRA tela e OUTRA
+                chave — não se misturam com esta seleção. */}
             <GruposWhatsappLive
               opcoesEmpreendimento={opcoesEmpreendimento}
-              intencoes={lerGruposIntencao()}
             />
           </div>
           {/* A Fila de PDFs SAIU daqui como seção (Fase 1 do

@@ -616,6 +616,59 @@ export function extrairLotesSemQuadra(texto: string): string[] {
   return saida;
 }
 
+/**
+ * EXPANSÃO DOS LOTES DE UMA MENSAGEM JÁ CLASSIFICADA (reconciliação
+ * 23/12/2026): o `resultado` gravado em mon_mensagens guarda só a
+ * chave do PRIMEIRO lote ("2-56"), mas a mensagem pode marcar
+ * vários ("Lote 56, 55, 54, 53 / Quadra 02"). Quem lê o resultado
+ * (GET /painel, derivação pras mon_*) precisa dos lotes TODOS —
+ * senão a página conta mensagens onde o Rafael conta lotes.
+ *
+ * Reconstrói os itens a partir do texto com os MESMOS extratores
+ * da classificação (extrairLotes; sem quadra no texto, os lotes de
+ * extrairLotesSemQuadra entram na quadra da chave principal — é o
+ * caso da quadra deduzida). TRAVA DE FÉ: o primeiro item extraído
+ * TEM que ser a chave principal gravada; se o extrator divergir
+ * dela, devolve só a principal — a classificação gravada é a
+ * verdade, a expansão nunca inventa lote que ela não marcou.
+ * Sem repetição de chave dentro da mesma mensagem.
+ */
+export function expandirItensDaMarcacao(
+  texto: string,
+  chavePrincipal: string
+): Array<{ quadra: string; lote: string; chave: string }> {
+  const corte = (chavePrincipal || "").indexOf("-");
+  if (corte <= 0) return [];
+  const quadraPrincipal = chavePrincipal.slice(0, corte).trim();
+  const lotePrincipal = chavePrincipal.slice(corte + 1).trim();
+  if (!quadraPrincipal || !lotePrincipal) return [];
+  const principal = {
+    quadra: quadraPrincipal,
+    lote: lotePrincipal,
+    chave: chaveLote(quadraPrincipal, lotePrincipal),
+  };
+  let brutos = extrairLotes(texto || "");
+  if (brutos.length === 0) {
+    brutos = extrairLotesSemQuadra(texto || "").map((l) => ({
+      quadra: quadraPrincipal,
+      lote: l,
+    }));
+  }
+  const itens: Array<{ quadra: string; lote: string; chave: string }> = [];
+  const vistos = new Set<string>();
+  for (const b of brutos) {
+    const chave = chaveLote(b.quadra, b.lote);
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    const [q, l] = chave.split("-");
+    itens.push({ quadra: q, lote: l, chave });
+  }
+  if (itens.length === 0 || itens[0].chave !== principal.chave) {
+    return [principal];
+  }
+  return itens;
+}
+
 /** Parte comparável de quadra/lote: número sem zero à esquerda;
  *  texto (quadra em letra) em maiúsculas. Mesmo critério de
  *  chaveLote, separado por parte. */
