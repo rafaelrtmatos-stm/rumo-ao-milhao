@@ -213,32 +213,17 @@ function montarMapaStatus(
       string,
       { status: StatusLote; dataVenda?: string }
     >();
-    const info = (emp.lotesInfo || {}) as Record<string, any>;
-    for (const [chave, v] of Object.entries(info)) {
-      // A chave crua do cadastro é "QUADRA-LOTE" (tracinho) —
-      // mesmo formato que dados.ts e o servidor usam.
-      const corte = String(chave).indexOf("-");
-      if (corte <= 0) continue;
-      const status = String(v?.status || "").toLowerCase();
-      porChave.set(
-        chaveLote(String(chave).slice(0, corte), String(chave).slice(corte + 1)),
-        {
-        status:
-          status === "vendido"
-            ? "vendido"
-            : status === "reservado"
-              ? "reservado"
-              : "disponivel",
-        ...(v?.dataVenda ? { dataVenda: String(v.dataVenda) } : {}),
-        }
-      );
-    }
+    // mapaPontos (bolinhas) é a única autoridade de situação do lote
+    // (decisão do Rafael, 23/12/2026): os pontos entram primeiro, com
+    // status e dataVenda do próprio ponto quando houver. O lotesInfo
+    // guarda só campos extras: preenche chaves sem ponto e pode
+    // completar a dataVenda que o ponto não tiver — nunca sobrescreve
+    // o status do ponto.
     const pontos = Array.isArray(emp.mapaPontos)
       ? emp.mapaPontos
       : [];
     for (const p of pontos as any[]) {
       const chave = chaveLote(String(p?.quadra ?? ""), String(p?.lote ?? ""));
-      if (porChave.has(chave)) continue;
       const status = String(p?.status || "").toLowerCase();
       porChave.set(chave, {
         status:
@@ -247,6 +232,36 @@ function montarMapaStatus(
             : status === "reservado"
               ? "reservado"
               : "disponivel",
+        ...(p?.dataVenda ? { dataVenda: String(p.dataVenda) } : {}),
+      });
+    }
+    const info = (emp.lotesInfo || {}) as Record<string, any>;
+    for (const [chave, v] of Object.entries(info)) {
+      // A chave crua do cadastro é "QUADRA-LOTE" (tracinho) —
+      // mesmo formato que dados.ts e o servidor usam.
+      const corte = String(chave).indexOf("-");
+      if (corte <= 0) continue;
+      const chaveNorm = chaveLote(
+        String(chave).slice(0, corte),
+        String(chave).slice(corte + 1)
+      );
+      const existente = porChave.get(chaveNorm);
+      if (existente) {
+        // Só completa a dataVenda (campo extra) se o ponto não tiver.
+        if (!existente.dataVenda && v?.dataVenda) {
+          existente.dataVenda = String(v.dataVenda);
+        }
+        continue;
+      }
+      const status = String(v?.status || "").toLowerCase();
+      porChave.set(chaveNorm, {
+        status:
+          status === "vendido"
+            ? "vendido"
+            : status === "reservado"
+              ? "reservado"
+              : "disponivel",
+        ...(v?.dataVenda ? { dataVenda: String(v.dataVenda) } : {}),
       });
     }
     saida.set(normTexto(emp.nome), porChave);

@@ -791,6 +791,14 @@ function formatLotScriptFromEmpreendimento(dev: Empreendimento, vendas: Venda[] 
     byQuadra.set(q, arr);
   };
 
+  // mapaPontos (bolinhas) é a única autoridade de situação do lote
+  // (decisão do Rafael, 23/12/2026): como o addItem ignora duplicados
+  // (o primeiro vence), os pontos entram PRIMEIRO — o status da
+  // bolinha vence; os demais blocos só preenchem lotes sem bolinha.
+  ((dev as any).mapaPontos || []).forEach((ponto: any) => {
+    addItem(ponto.quadra, ponto.lote, ponto.status);
+  });
+
   getQuadraList(dev).forEach((quadra) => {
     getLotesDeQuadra(dev.lotesPorQuadra?.[quadra]).forEach((lote) => {
       const key = getLotInfoKey(quadra, lote);
@@ -801,10 +809,6 @@ function formatLotScriptFromEmpreendimento(dev: Empreendimento, vendas: Venda[] 
   Object.entries(dev.lotesInfo || {}).forEach(([key, info]) => {
     const split = splitLotKeyLabel(key);
     addItem(split.quadra, split.lote, (info as any)?.status);
-  });
-
-  ((dev as any).mapaPontos || []).forEach((ponto: any) => {
-    addItem(ponto.quadra, ponto.lote, ponto.status);
   });
 
   return Array.from(byQuadra.entries())
@@ -871,7 +875,22 @@ function getLotStatusForSale(
       v.status !== "rascunho"
   );
 
-  if (hasActiveSale || info?.status === "vendido") return { exists: hasConfiguredLot(dev, q, l), status: "vendido" };
+  if (hasActiveSale) return { exists: hasConfiguredLot(dev, q, l), status: "vendido" };
+  // mapaPontos (bolinhas) é a única autoridade de situação do lote
+  // (decisão do Rafael, 23/12/2026): existindo bolinha pro quadra/lote,
+  // o status é o dela; o lotesInfo só vale quando não há bolinha.
+  const ponto = ((dev as any).mapaPontos || []).find(
+    (p: any) =>
+      normalizeLotKeyPart(p?.quadra) === normalizeLotKeyPart(q) &&
+      normalizeLotKeyPart(p?.lote) === normalizeLotKeyPart(l)
+  );
+  if (ponto) {
+    if (ponto.status === "vendido") return { exists: hasConfiguredLot(dev, q, l), status: "vendido" };
+    if (ponto.status === "reservado") return { exists: hasConfiguredLot(dev, q, l), status: "reservado" };
+    if (ponto.status === "indisponivel") return { exists: hasConfiguredLot(dev, q, l), status: "indisponivel" };
+    return { exists: hasConfiguredLot(dev, q, l), status: "disponivel" };
+  }
+  if (info?.status === "vendido") return { exists: hasConfiguredLot(dev, q, l), status: "vendido" };
   if (info?.status === "reservado") return { exists: hasConfiguredLot(dev, q, l), status: "reservado" };
   if (info?.status === "indisponivel") return { exists: hasConfiguredLot(dev, q, l), status: "indisponivel" };
   return { exists: hasConfiguredLot(dev, q, l), status: "disponivel" };

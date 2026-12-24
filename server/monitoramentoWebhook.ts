@@ -164,6 +164,11 @@ import {
   type LinhaMensagemMon,
   type MarcacaoDoLoteMon,
 } from "./monitoramentoPersistencia.js";
+import {
+  aplicarDescidaDaMensagem,
+  desfazerDescidaDaMensagem,
+} from "./monitoramentoDescida.js";
+import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -1672,16 +1677,18 @@ export function avaliarLoteNoCadastro(
         break;
       }
     }
-    // 2) mapaPontos: o ponto carrega status e, quando vendido pelo
-    //    sistema, clienteNome/dataVenda.
+    // 2) mapaPontos: a BOLINHA é a autoridade da situação (uma
+    //    lista só — decisão do Rafael, 23/12/2026 22:58); o
+    //    lotesInfo entra só como fallback de status quando não há
+    //    bolinha, e segue fonte dos campos extras (cliente/data).
     const ponto = Array.isArray(d.mapaPontos)
       ? d.mapaPontos.find(
           (p: any) => chaveLoteComparavel(p?.quadra, p?.lote) === chaveAlvo
         )
       : null;
     const status =
-      (typeof info?.status === "string" && info.status) ||
       (typeof ponto?.status === "string" && ponto.status) ||
+      (typeof info?.status === "string" && info.status) ||
       "";
     if (!status && !info && !ponto) continue;
     return {
@@ -1952,8 +1959,66 @@ async function statusLoteCadastroDaMarcacao(marcacao: {
   }
 }
 
+/** Descida automática (rodada do mecanismo, 23/12/2026): a
+ *  marcação derivada desce pra bolinha do cadastro-mãe
+ *  (disponivel → reservado; conflito vira alerta, nunca
+ *  sobrescreve). Nunca lança — erro vai pro diagnóstico. */
+async function aplicarDescidaMon(linhaId: string): Promise<void> {
+  try {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return;
+    const r = await aplicarDescidaDaMensagem(supabase, userId, linhaId);
+    for (const e of r.erros) registrarFalhaPersistencia("descida", e);
+  } catch (e) {
+    registrarFalhaPersistencia("descida", e);
+  }
+}
+
+/** Desfaz a descida das marcações órfãs da mensagem (apagada ou
+ *  reclassificada): a bolinha volta a disponivel quando nenhuma
+ *  outra marcação ativa segura o lote. Nunca lança. */
+async function desfazerDescidaMon(linhaId: string): Promise<void> {
+  try {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return;
+    const r = await desfazerDescidaDaMensagem(supabase, userId, linhaId);
+    for (const e of r.erros) registrarFalhaPersistencia("descida", e);
+  } catch (e) {
+    registrarFalhaPersistencia("descida", e);
+  }
+}
+
+/** Leitura de mapa no servidor (rodada do mecanismo): baixa o
+ *  PDF da versão pendente, lê as bolinhas e reconcilia as
+ *  marcações pelo ciclo de vida da reserva. Nunca lança; a
+ *  falha fica registrada na própria versão (erroLeitura). */
+async function processarMapaMon(
+  linhaId: string,
+  prazoReservaHoras?: number
+): Promise<void> {
+  try {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return;
+    const r = await processarMapaVersaoServidor(supabase, userId, linhaId, {
+      prazoReservaHoras,
+    });
+    if (!r.ok && r.motivo) {
+      registrarFalhaPersistencia("leitura_mapa", r.motivo);
+    }
+  } catch (e) {
+    registrarFalhaPersistencia("leitura_mapa", e);
+  }
+}
+
 /** Sincroniza as tabelas a partir da linha gravada (apagada,
- *  editada, status do PDF): relê o `resultado` atual e deriva. */
+ *  editada, status do PDF): relê o `resultado` atual e deriva.
+ *  Depois da sincronização, o mecanismo acompanha o estado
+ *  final: marcação órfã (apagada/editada) tem a descida desfeita;
+ *  marcação viva (re)aplica a descida; documento de mapa entra
+ *  na leitura do servidor. */
 async function sincronizarMensagemMon(linhaId: string): Promise<void> {
   try {
     const supabase = clienteServicoSupabase();
@@ -1964,6 +2029,25 @@ async function sincronizarMensagemMon(linhaId: string): Promise<void> {
     }).catch(() => null);
     if (r) {
       for (const e of r.erros) registrarFalhaPersistencia("mon_tabelas", e);
+    }
+    // MECANISMO (23/12/2026): com as tabelas no estado final, a
+    // bolinha acompanha — desfaz o que ficou órfão e aplica o
+    // que está vivo.
+    await desfazerDescidaMon(linhaId);
+    const { data: linhaAtual } = await supabase
+      .from("mon_mensagens")
+      .select("resultado")
+      .eq("user_id", userId)
+      .eq("id", linhaId)
+      .maybeSingle();
+    const tipoResultado = (linhaAtual?.resultado as any)?.tipo;
+    if (tipoResultado === "venda" || tipoResultado === "marcacao") {
+      await aplicarDescidaMon(linhaId);
+    } else if (tipoResultado === "documento_mapa") {
+      // Sem prazo injetado aqui: o leitor usa o expira_em que a
+      // derivação já gravou em cada reserva (relógio único); o
+      // fallback de 24h só cobre linha sem expira_em.
+      void processarMapaMon(linhaId);
     }
   } catch (e) {
     registrarFalhaPersistencia("mon_tabelas", e);
@@ -3420,6 +3504,24 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             statusLoteCadastro: status,
             prazoReservaHoras: prazoAgente,
           });
+          // MECANISMO (23/12/2026): com a derivação gravada, a
+          // marcação DESCE pra bolinha do cadastro (descida
+          // automática) e o mapa novo é LIDO no servidor e
+          // reconcilia as marcações. Mesma IIFE de persistência:
+          // a ordem (derivar → descer/ler) é a garantia.
+          if (marcacao) {
+            await aplicarDescidaMon(`${m.grupoJid}:${m.mensagemId}`);
+          }
+          if (
+            documentoFila?.empreendimento &&
+            documentoFila.arquivoSalvo &&
+            !mapasAfetados.includes(`${m.grupoJid}:${m.mensagemId}`)
+          ) {
+            await processarMapaMon(
+              `${m.grupoJid}:${m.mensagemId}`,
+              prazoAgente
+            );
+          }
         })().catch(() => {});
       }
 

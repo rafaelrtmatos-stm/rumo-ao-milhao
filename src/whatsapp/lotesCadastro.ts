@@ -7,9 +7,12 @@
 //
 // A fonte é a MESMA do resto do app: GET /api/empreendimentos
 // (mapaPontos + lotesInfo). O status segue a regra da aba
-// Empreendimentos/Monitoramento: lotesInfo["quadra-lote"].status
-// manda quando existe; senão vale o status do ponto em
-// mapaPontos; senão "disponivel".
+// Empreendimentos/Monitoramento: o status do ponto em mapaPontos
+// manda quando existe (mapaPontos é a única autoridade de situação
+// do lote — decisão do Rafael, 23/12/2026); o status de
+// lotesInfo["quadra-lote"] só entra quando o ponto não tem status;
+// senão "disponivel". Só quando NÃO há mapaPontos nenhum é que a
+// grade é montada a partir do lotesInfo (aí não existe bolinha).
 // ============================================================
 
 import { authFetch } from "../lib/authFetch";
@@ -81,8 +84,8 @@ export function montarMapaLotes(reg: any): MapaLotesEmpreendimento | null {
     const lote = parteComparavel(p?.lote);
     if (!quadra || !lote) continue;
     const st =
-      statusPorChave.get(`${quadra}|${lote}`) ??
-      (p as any)?.status ??
+      (p as any)?.status ||
+      statusPorChave.get(`${quadra}|${lote}`) ||
       "disponivel";
     if (!porQuadraBruto.has(quadra)) porQuadraBruto.set(quadra, new Map());
     porQuadraBruto.get(quadra)!.set(lote, statusDoCadastro(st));

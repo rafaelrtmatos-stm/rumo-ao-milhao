@@ -469,6 +469,11 @@ export function derivarRegistrosMonitoramento(
       "mimeType",
       "arquivoSalvo",
       "erroDownload",
+      // Leitura de mapas no servidor (rodada do mecanismo,
+      // 23/12/2026): o resumo e o erro da leitura viajam no
+      // documento pra sobreviverem à re-derivação.
+      "leituraServidor",
+      "erroLeitura",
     ]) {
       if (doc[k] !== undefined && doc[k] !== null) leitura[k] = doc[k];
     }

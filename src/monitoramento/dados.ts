@@ -126,10 +126,12 @@ function chaveLoteNormalizada(quadra: unknown, lote: unknown): string {
  *   MAPAS_MON, para mapaSel/legenda/imagem continuarem os mesmos.
  * - Registros duplicados do mesmo empreendimento são unidos; no mesmo
  *   quadra+lote, o último registro vence.
- * - Status 1:1 do cadastro: lotesInfo["quadra-lote"].status quando existe
- *   (é a fonte que o Empreendimentos usa para a situação do lote, com
- *   histórico), senão o status do próprio ponto em mapaPontos, senão
- *   "disponivel". NENHUM status é convertido: reservado segue reservado.
+ * - Status 1:1 do cadastro: o status do próprio ponto em mapaPontos
+ *   manda quando existe (mapaPontos é a única autoridade de situação do
+ *   lote — decisão do Rafael, 23/12/2026); o status de
+ *   lotesInfo["quadra-lote"] só entra quando o ponto não tem status, e
+ *   senão "disponivel". NENHUM status é convertido: reservado segue
+ *   reservado.
  */
 export function construirBolinhasDoCadastro(
   devs: EmpreendimentoAoVivoMon[] | undefined | null
@@ -176,7 +178,7 @@ export function construirBolinhasDoCadastro(
       const info = infoPorChave.get(chaveLoteNormalizada(quadra, lote));
       const statusInfo = typeof info?.status === "string" ? info.status.trim() : "";
       const statusPonto = typeof p?.status === "string" ? String(p.status).trim() : "";
-      const status = statusInfo || statusPonto || "disponivel";
+      const status = statusPonto || statusInfo || "disponivel";
       mapa.set(chaveLoteNormalizada(quadra, lote), [quadra, lote, status, x, y]);
     }
   }
