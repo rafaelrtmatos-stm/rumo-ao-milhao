@@ -3,10 +3,11 @@
 //
 // Sem infra de DOM neste projeto, estes testes travam a
 // ORGANIZAÇÃO da tela lendo a estrutura dos componentes:
-//   · a aba principal (Painel) tem, nesta ordem: Alertas pra
-//     decidir → Ranking → Marcações → Reservas → Histórico —
-//     e NENHUM controle de configuração (nem a linha de status
-//     do Agente: micro-correção 23/12/2026, ela foi pra
+//   · a aba principal (Painel) tem, nesta ordem (reorganização
+//     24/12/2026): Alertas pra decidir → barrinha de alertas →
+//     Marcações de lotes → Ranking geral → Mapas — e NENHUM
+//     controle de configuração (nem a linha de status do
+//     Agente: micro-correção 23/12/2026, ela foi pra
 //     Configuração, discreta num canto);
 //   · a aba Configuração (só admin) concentra: Conexão, Grupos,
 //     Status+Pacote do Agente, a linha compacta de status do
@@ -60,16 +61,19 @@ ok(
 );
 
 // ── 2) Aba principal: ordem das seções de informação ──────────
+// REORGANIZAÇÃO 24/12/2026 (substitui a ordem antiga de seções
+// abertas): Alertas pra decidir (BlocoAgente) → barrinha
+// "Duplicidades e revisão" → bloco "Marcações de lotes" → bloco
+// "Ranking geral" → bloco "Mapas". Nada de pastas de grupos nem
+// de históricos picados na principal.
 const principal = entre(painel, "{naPrincipal && (", "{naConfig && (");
 ok(principal.length > 0, "2. bloco da aba principal existe");
 const ordem = [
   "<BlocoAgente",
-  "Classificação — vendas confirmadas",
-  "Empreendimentos e grupos",
-  "> Reservas",
-  "Duplicidades entre corretores",
-  "Vendidos confirmados e lotes",
-  "<HistoricoAtualizacoes />",
+  '"Duplicidades e revisão"',
+  '"Marcações de lotes"',
+  '"Ranking geral"',
+  '"Mapas"',
 ];
 let pos = -1;
 let ordemOk = true;
@@ -84,7 +88,12 @@ for (const m of ordem) {
 }
 ok(
   ordemOk,
-  "2. ordem na principal: Alertas → Ranking → Marcações → Reservas → Duplicidades → Vendidos → Histórico"
+  "2. ordem na principal: Alertas → Duplicidades e revisão → Marcações → Ranking → Mapas"
+);
+ok(
+  !principal.includes("Grupos de vários empreendimentos") &&
+    !principal.includes("<HistoricoAtualizacoes"),
+  "2. pastas de grupos e histórico solto FORA da principal"
 );
 
 // ── 3) Aba principal: NENHUM controle de configuração ─────────

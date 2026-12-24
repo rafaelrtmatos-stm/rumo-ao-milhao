@@ -39,14 +39,21 @@ ok(webhook.includes('from("mon_alertas")'), "1. GET /painel lê os alertas grava
 ok(webhook.includes("alertas: alertasBanco"), "1. GET /painel devolve os alertas na resposta");
 
 // ── 2) O Painel mostra o que a rodada pediu ───────────────────
-ok(painel.includes("Vendidos marcados no grupo"), "2. lista de vendidos por empreendimento");
-ok(painel.includes("Reservados correndo"), "2. lista de reservados por empreendimento");
-ok(painel.includes("montarListasPorEmpreendimento"), "2. listas montadas pela função pura testada");
+// ATUALIZADO na reorganização do Painel (24/12/2026): as listas
+// por empreendimento ("Vendidos marcados no grupo" / "Reservados
+// correndo", montadas por montarListasPorEmpreendimento) SAÍRAM
+// da aba Painel — viraram a lista ÚNICA de marcações lote a lote
+// com estado do ciclo e reloginho por item. A função pura segue
+// viva e testada em listasPorEmpreendimento.ts (outro teste).
+ok(painel.includes("Marcações de lotes"), "2. bloco único de marcações lote a lote");
+ok(painel.includes("estadoDaMarcacao"), "2. cada marcação mostra o estado do ciclo");
+ok(painel.includes("chipRelogioReserva"), "2. reserva correndo mostra o reloginho na lista única");
+ok(!painel.includes("montarListasPorEmpreendimento"), "2. colunas por empreendimento fora do Painel (função pura segue no módulo)");
 ok(painel.includes("Revisão — aguardando classificação"), "2. seção de Revisão a partir dos alertas gravados");
 ok(painel.includes("revisaoBanco"), "2. revisão vem de mon_alertas (alertas do GET /painel)");
 ok(
   painel.includes("dupsPendentes.length + revisaoBanco.length"),
-  "2. cartão Alertas abertos soma duplicidades + revisão"
+  "2. barrinha de alertas soma duplicidades + revisão"
 );
 
 // ── 3) Configuração de grupos em UM lugar só (nesta página) ───

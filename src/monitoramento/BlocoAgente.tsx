@@ -76,7 +76,7 @@ interface LeituraPdfs {
   itens: ItemPdfAgente[];
 }
 
-function usePdfsDoMonitoramento(habilitado: boolean): LeituraPdfs {
+export function usePdfsDoMonitoramento(habilitado: boolean): LeituraPdfs {
   const [leitura, setLeitura] = useState<LeituraPdfs>({
     estado: "carregando",
     mensagem: "",
