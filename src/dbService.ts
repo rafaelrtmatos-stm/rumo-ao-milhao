@@ -10,7 +10,7 @@ import { Empreendimento, Cliente, Venda, AppConfig } from './types';
 import { authFetch } from './lib/authFetch';
 import { preservarImagensLocais } from './lib/camposPesados';
 import { db } from './offlineDb';
-import { enqueue, processSyncQueue } from './syncService';
+import { enqueue, processSyncQueue, pullFromServer } from './syncService';
 
 export function setCurrentUser(_id: string) {}
 
@@ -204,34 +204,18 @@ async function getEmpreendimentos(): Promise<Empreendimento[]> {
   return localItems;
 }
 
-// Atualização em segundo plano: busca a lista nova na API, persiste no
-// cache local e avisa os assinantes. Falha em silêncio — a tela já abriu
-// com o cache e nada pode travar por causa desta atualização.
+// Atualização em segundo plano: Corte 3 do egress (23/12/2026) — NÃO
+// baixa mais a lista inteira. Quem atualiza o cache local é o pull
+// delta do syncService (checagem leve de versões + baixa só do que
+// mudou; com fallback pra baixa completa). Aqui só relê o cache
+// atualizado e avisa os assinantes. Falha em silêncio — a tela já
+// abriu com o cache e nada pode travar por causa desta atualização.
 async function atualizarEmpreendimentosEmSegundoPlano(localItems: Empreendimento[]): Promise<void> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    const res = await authFetch('/api/empreendimentos', {
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
-    if (!res.ok) return;
-    const items: Empreendimento[] = await res.json();
-    if (Array.isArray(items) && items.length > 0) {
-      // Lista leve: mantém as imagens que o aparelho já baixou sob demanda
-      const itemsMesclados = preservarImagensLocais(items, localItems);
-      (async () => {
-        try {
-          const now = Date.now();
-          const bulkItems = itemsMesclados.map(item => ({
-            id: item.id,
-            data: item,
-            syncStatus: 'synced' as const,
-            updatedAt: now,
-          }));
-          await db.empreendimentos.bulkPut(bulkItems);
-        } catch {}
-      })();
-      notificarDevs(itemsMesclados.map(r => injectCoordenadas(r)));
+    await pullFromServer();
+    const records = await db.empreendimentos.filter(r => r.syncStatus !== 'deleted').toArray();
+    if (records.length > 0) {
+      notificarDevs(records.map(r => injectCoordenadas(r.data)));
     } else if (localItems.length > 0) {
       // Servidor vazio: mesmo resgate do caminho principal.
       saveEmpreendimentos(localItems).catch(() => {});
@@ -453,30 +437,14 @@ async function getClientes(): Promise<Cliente[]> {
   return localClientes;
 }
 
-// Atualização em segundo plano de clientes (ver getEmpreendimentos).
+// Atualização em segundo plano de clientes (ver getEmpreendimentos —
+// Corte 3: pull delta do syncService + relê o cache local).
 async function atualizarClientesEmSegundoPlano(localClientes: Cliente[]): Promise<void> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    const res = await authFetch('/api/clientes', {
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
-    if (!res.ok) return;
-    const items: Cliente[] = await res.json();
-    if (Array.isArray(items) && items.length > 0) {
-      (async () => {
-        try {
-          const now = Date.now();
-          const bulkItems = items.map(item => ({
-            id: item.id,
-            data: item,
-            syncStatus: 'synced' as const,
-            updatedAt: now,
-          }));
-          await db.clientes.bulkPut(bulkItems);
-        } catch {}
-      })();
-      notificarClientes(items);
+    await pullFromServer();
+    const records = await db.clientes.filter(r => r.syncStatus !== 'deleted').toArray();
+    if (records.length > 0) {
+      notificarClientes(records.map(r => r.data));
     } else if (localClientes.length > 0) {
       saveClientes(localClientes).catch(() => {});
     }
@@ -577,24 +545,14 @@ async function getVendas(): Promise<Venda[]> {
   return localVendas;
 }
 
-// Atualização em segundo plano de vendas (ver getEmpreendimentos).
+// Atualização em segundo plano de vendas (ver getEmpreendimentos —
+// Corte 3: pull delta do syncService + relê o cache local).
 async function atualizarVendasEmSegundoPlano(localVendas: Venda[]): Promise<void> {
   try {
-    const items = await apiGet<Venda[]>('/api/vendas');
-    if (Array.isArray(items) && items.length > 0) {
-      (async () => {
-        try {
-          const now = Date.now();
-          const bulkItems = items.map(item => ({
-            id: item.id,
-            data: item,
-            syncStatus: 'synced' as const,
-            updatedAt: now,
-          }));
-          await db.vendas.bulkPut(bulkItems);
-        } catch {}
-      })();
-      notificarVendas(items);
+    await pullFromServer();
+    const records = await db.vendas.filter(r => r.syncStatus !== 'deleted').toArray();
+    if (records.length > 0) {
+      notificarVendas(records.map(r => r.data));
     } else if (localVendas.length > 0) {
       saveVendas(localVendas).catch(() => {});
     }

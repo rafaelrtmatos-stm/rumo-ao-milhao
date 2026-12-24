@@ -60,7 +60,11 @@ export function camposImagemDoEmpreendimento(
 }
 
 /** Item de cliente pronto pra LISTA: sem `fotos` (o app não lê esse campo
- *  em nenhuma tela; ele segue no banco e no GET individual). */
+ *  em nenhuma tela; ele segue no banco e no GET individual).
+ *  Desde o Corte 2 (23/12/2026) o campo guarda REFERÊNCIAS pro bucket
+ *  privado `documentos` ("storage:documentos/...") em vez de base64 —
+ *  ver server/fotosCliente.ts. A lista continua sem o campo: documento
+ *  só se abre pelo GET individual autenticado, com URL assinada. */
 export function clienteParaLista<T extends Record<string, any>>(item: T): T {
   if (!item || typeof item !== "object") return item;
   if (!("fotos" in item)) return item;

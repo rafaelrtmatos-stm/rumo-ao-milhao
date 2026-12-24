@@ -6,6 +6,14 @@ import { db } from './offlineDb';
 import { Empreendimento, Cliente, Venda, AppConfig } from './types';
 import { authFetch } from './lib/authFetch';
 import { preservarImagensLocais } from './lib/camposPesados';
+import {
+  lerImpressoes,
+  gravarImpressoes,
+  diferencaColecao,
+  IDADE_MAX_IMPRESSOES_MS,
+  type ImpressoesSync,
+  type MapaVersoes,
+} from './lib/syncDelta';
 
 // ── Fila de sync ─────────────────────────────────────────────────────────────
 
@@ -133,8 +141,206 @@ async function markSynced(entity: string, id: string) {
 }
 
 // ── Pull do servidor → IndexedDB (com authFetch) ─────────────────────────────
+//
+// Corte 3 do egress (23/12/2026): o pull NÃO baixa mais as coleções
+// inteiras. Primeiro ele pede as IMPRESSÕES (GET /api/sync/versoes —
+// id + md5 de cada registro, poucos KB) e baixa, via ?ids=, só os
+// registros novos/alterados; removidos somem do aparelho. Se a
+// checagem falhar por qualquer motivo, cai pra baixa completa de
+// sempre (pullFromServerCompleto) — dado velho além de segundos, não.
+// E uma vez por dia, mesmo com as impressões batendo, força a baixa
+// completa (proteção contra divergência silenciosa).
 
-export async function pullFromServer(): Promise<void> {
+let pullEmAndamento: Promise<void> | null = null;
+
+export function pullFromServer(): Promise<void> {
+  if (pullEmAndamento) return pullEmAndamento;
+  pullEmAndamento = pullFromServerInterno().finally(() => {
+    pullEmAndamento = null;
+  });
+  return pullEmAndamento;
+}
+
+async function pullFromServerInterno(): Promise<void> {
+  if (!navigator.onLine) return;
+  const fp = lerImpressoes();
+  const expirado = fp.em > 0 && Date.now() - fp.em > IDADE_MAX_IMPRESSOES_MS;
+  if (!expirado && (await pullDelta(fp))) return;
+  await pullFromServerCompleto();
+  await semearImpressoes();
+}
+
+/** Depois de uma baixa completa, guarda as impressões atuais do
+ *  servidor — as próximas aberturas voltam a ser delta. */
+async function semearImpressoes(): Promise<void> {
+  try {
+    const res = await authFetch('/api/sync/versoes');
+    if (!res.ok) return;
+    const corpo = await res.json().catch(() => null);
+    if (!corpo?.versoes) return;
+    gravarImpressoes({
+      empreendimentos: corpo.versoes.empreendimentos?.itens || {},
+      clientes: corpo.versoes.clientes?.itens || {},
+      vendas: corpo.versoes.vendas?.itens || {},
+      configHash: corpo.configHash ?? null,
+      em: Date.now(),
+    });
+  } catch {}
+}
+
+interface ColecaoDelta {
+  chave: 'empreendimentos' | 'clientes' | 'vendas';
+  endpoint: string;
+  mesclarComLocal?: (novo: any, localData: any) => any;
+}
+
+const COLECOES_DELTA: ColecaoDelta[] = [
+  {
+    chave: 'empreendimentos',
+    endpoint: '/api/empreendimentos',
+    // Lista leve não traz a imagem do mapa: mantém a que o aparelho
+    // já baixou sob demanda (mesma regra do pull completo).
+    mesclarComLocal: (novo: any, localData: any) =>
+      preservarImagensLocais([novo], [localData])[0],
+  },
+  { chave: 'clientes', endpoint: '/api/clientes' },
+  { chave: 'vendas', endpoint: '/api/vendas' },
+];
+
+/** Baixa em lotes os registros pedidos via ?ids=. Null = falha. */
+async function baixarPorIds(endpoint: string, ids: string[]): Promise<any[] | null> {
+  const itens: any[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const lote = ids.slice(i, i + 100);
+    const qs = lote.map((id) => encodeURIComponent(id)).join(',');
+    const res = await authFetch(`${endpoint}?ids=${qs}`);
+    if (res.status === 401) return null;
+    if (!res.ok) return null;
+    const parte = await res.json().catch(() => null);
+    if (!Array.isArray(parte)) return null;
+    itens.push(...parte);
+  }
+  return itens;
+}
+
+/**
+ * Aplica o delta de UMA coleção. Devolve false se algo falhar no meio
+ * (quem chamou cai pra baixa completa). Registros com edição local
+ * pendente NUNCA são tocados — e a impressão deles não avança, pra
+ * diferença ser tentada de novo no próximo pull.
+ */
+async function aplicarDeltaColecao(
+  col: ColecaoDelta,
+  tabela: any,
+  local: MapaVersoes,
+  remoto: MapaVersoes,
+  novas: ImpressoesSync,
+): Promise<boolean> {
+  const qtosLocais = await tabela.count();
+  // Proteção: servidor devolvendo coleção VAZIA com aparelho cheio é
+  // anomalia (servidor reiniciado/sem banco) — não apaga nada local.
+  if (Object.keys(remoto).length === 0 && qtosLocais > 0) return true;
+
+  const dif = diferencaColecao(local, remoto);
+  const mapa = { ...local };
+
+  if (dif.baixar.length > 0) {
+    const itens = await baixarPorIds(col.endpoint, dif.baixar);
+    if (!itens) return false;
+    const now = Date.now();
+    await db.transaction('rw', tabela, async () => {
+      for (const item of itens) {
+        const registro = await tabela.get(item.id);
+        if (registro && registro.syncStatus === 'pending') continue; // não avança a impressão
+        const data =
+          registro && col.mesclarComLocal
+            ? col.mesclarComLocal(item, registro.data)
+            : item;
+        await tabela.put({ id: item.id, data, syncStatus: 'synced', updatedAt: now });
+        mapa[item.id] = remoto[item.id];
+      }
+    });
+  }
+
+  if (dif.remover.length > 0) {
+    await db.transaction('rw', tabela, async () => {
+      for (const id of dif.remover) {
+        const registro = await tabela.get(id);
+        if (registro && registro.syncStatus !== 'synced') continue;
+        await tabela.delete(id);
+        delete mapa[id];
+      }
+    });
+  }
+
+  novas[col.chave] = mapa;
+  return true;
+}
+
+/** Pull delta completo. False = falhou, usar a baixa completa. */
+async function pullDelta(fp: ImpressoesSync): Promise<boolean> {
+  let res: Response;
+  try {
+    res = await authFetch('/api/sync/versoes');
+  } catch {
+    return false;
+  }
+  if (res.status === 401) {
+    console.warn('[sync] 401 nas versões — token expirado');
+    return true; // tratado: não cai pra baixa completa (daria 401 igual)
+  }
+  if (!res.ok) return false;
+  const corpo = await res.json().catch(() => null);
+  if (!corpo?.versoes) return false;
+
+  const novas: ImpressoesSync = {
+    empreendimentos: { ...fp.empreendimentos },
+    clientes: { ...fp.clientes },
+    vendas: { ...fp.vendas },
+    configHash: fp.configHash,
+    em: fp.em,
+  };
+
+  const tabelas: Record<string, any> = {
+    empreendimentos: db.empreendimentos,
+    clientes: db.clientes,
+    vendas: db.vendas,
+  };
+  for (const col of COLECOES_DELTA) {
+    const remotoItens: MapaVersoes = corpo.versoes[col.chave]?.itens || {};
+    const ok = await aplicarDeltaColecao(
+      col,
+      tabelas[col.chave],
+      fp[col.chave],
+      remotoItens,
+      novas,
+    );
+    if (!ok) return false;
+  }
+
+  // Config: objeto único e pequeno — só baixa se o hash mudou.
+  const configHashRemoto: string | null = corpo.configHash ?? null;
+  if (configHashRemoto !== fp.configHash) {
+    try {
+      const cfgRes = await authFetch('/api/config');
+      if (cfgRes.ok) {
+        const config: AppConfig = await cfgRes.json();
+        await db.config.put({ id: 'main', data: config, syncStatus: 'synced', updatedAt: Date.now() });
+        novas.configHash = configHashRemoto;
+      }
+    } catch {
+      // config segue a local neste ciclo; o hash não avança
+    }
+  }
+
+  novas.em = Date.now();
+  gravarImpressoes(novas);
+  return true;
+}
+
+/** Baixa completa (comportamento anterior ao Corte 3) — fallback da
+ *  checagem delta e renovação diária das impressões. */
+export async function pullFromServerCompleto(): Promise<void> {
   if (!navigator.onLine) return;
 
   try {

@@ -2,7 +2,7 @@ import express from "express";
 import session from "express-session";
 import connectPgSimple from "connect-pg-simple";
 import pg from "pg";
-import { eq, and, ne } from "drizzle-orm";
+import { eq, and, ne, inArray, sql } from "drizzle-orm";
 import type { RequestHandler } from "express";
 import jwt from "jsonwebtoken";
 import { join } from "path";
@@ -29,6 +29,36 @@ import {
   empreendimentoParaLista,
   preservarCamposPesados,
 } from "../server/listasLeves.js";
+import { converterCamposImagemParaStorage } from "../server/mapaImagemServidor.js";
+import {
+  assinarFotosCliente,
+  mesclarFotosCliente,
+  temFotoStorage,
+} from "../server/fotosCliente.js";
+import { montarMapaVersoes } from "../server/syncVersoes.js";
+import { supabase } from "../server/supabase.js";
+
+/** Cliente de Storage do Supabase (service role no servidor) adaptado
+ *  pras interfaces mínimas dos cortes de egress. Null quando o Supabase
+ *  não está configurado — quem usa cai no comportamento anterior. */
+function storageDoBucket(bucket: string) {
+  if (!supabase) return null;
+  const st = supabase.storage.from(bucket);
+  return {
+    upload: (path: string, buffer: Buffer, opts: any) => st.upload(path, buffer as any, opts),
+    getPublicUrl: (path: string) => st.getPublicUrl(path),
+    createSignedUrl: (path: string, exp: number) => st.createSignedUrl(path, exp),
+  };
+}
+
+/** ?ids=a,b,c das rotas de lista (Corte 3): baixa só os registros
+ *  pedidos. Sem o parâmetro, devolve null = lista completa (padrão). */
+function idsDaQuery(req: any): string[] | null {
+  const raw = req?.query?.ids;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const ids = raw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 500);
+  return ids.length > 0 ? ids : null;
+}
 
 const app = express();
 app.use(express.json({ limit: "50mb" }));
@@ -889,10 +919,13 @@ app.post("/api/admin/migrate-to-shared", isAuthenticated, isAdminUser, async (_r
 // Dados compartilhados entre todos os usuários da empresa (sem filtro por userId)
 const SHARED_USER = "shared";
 
-app.get("/api/empreendimentos", isAuthenticated, async (_req: any, res) => {
+app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const rows = await db.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
+    const ids = idsDaQuery(req);
+    const rows = ids
+      ? await db.select().from(empreendimentos).where(and(eq(empreendimentos.userId, SHARED_USER), inArray(empreendimentos.id, ids)))
+      : await db.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
     // LISTA LEVE (21/12/2026): sem as imagens de mapa em base64 — elas só
     // são usadas quando aquele mapa abre (GET /:id/mapa, sob demanda).
     res.json(rows.map((r: any) => empreendimentoParaLista(r.data)));
@@ -941,10 +974,13 @@ app.post("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
 });
 
 // --- Clientes ---
-app.get("/api/clientes", isAuthenticated, async (_req: any, res) => {
+app.get("/api/clientes", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const rows = await db.select().from(clientes).where(eq(clientes.userId, SHARED_USER));
+    const ids = idsDaQuery(req);
+    const rows = ids
+      ? await db.select().from(clientes).where(and(eq(clientes.userId, SHARED_USER), inArray(clientes.id, ids)))
+      : await db.select().from(clientes).where(eq(clientes.userId, SHARED_USER));
     // LISTA LEVE (21/12/2026): sem o campo `fotos` (o app não o lê em
     // nenhuma tela; segue no banco e no GET /api/clientes/:id).
     res.json(rows.map((r: any) => clienteParaLista(r.data)));
@@ -967,7 +1003,15 @@ app.post("/api/clientes", isAuthenticated, async (req: any, res) => {
     for (const item of items) {
       // Idem empreendimentos: item de lista leve não traz `fotos` — o
       // salvamento em lote não pode apagar as fotos guardadas.
-      const dataFinal = preservarCamposPesados(item, existingData.get(item.id), CAMPOS_PESADOS_CLIENTE);
+      let dataFinal = preservarCamposPesados(item, existingData.get(item.id), CAMPOS_PESADOS_CLIENTE);
+      // Corte 2: se o banco guarda REFERÊNCIA de Storage e o item traz
+      // base64 (aparelho com cache velho), a referência vence — o
+      // documento não volta embutido pro JSON.
+      const fotosMescladas = mesclarFotosCliente(
+        (dataFinal as any).fotos,
+        (existingData.get(item.id) as any)?.fotos,
+      );
+      if (fotosMescladas) dataFinal = { ...dataFinal, fotos: fotosMescladas };
       await db.insert(clientes).values({ id: item.id, userId: SHARED_USER, data: dataFinal }).onConflictDoUpdate({ target: clientes.id, set: { data: dataFinal } });
     }
     res.json({ ok: true });
@@ -977,10 +1021,13 @@ app.post("/api/clientes", isAuthenticated, async (req: any, res) => {
 });
 
 // --- Vendas ---
-app.get("/api/vendas", isAuthenticated, async (_req: any, res) => {
+app.get("/api/vendas", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const rows = await db.select().from(vendas).where(eq(vendas.userId, SHARED_USER));
+    const ids = idsDaQuery(req);
+    const rows = ids
+      ? await db.select().from(vendas).where(and(eq(vendas.userId, SHARED_USER), inArray(vendas.id, ids)))
+      : await db.select().from(vendas).where(eq(vendas.userId, SHARED_USER));
     res.json(rows.map((r: any) => r.data));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch vendas" });
@@ -1039,7 +1086,15 @@ app.get("/api/clientes/:id", isAuthenticated, async (req: any, res) => {
     const [row] = await db.select().from(clientes)
       .where(and(eq(clientes.id, req.params.id), eq(clientes.userId, SHARED_USER)));
     if (!row) return res.status(404).json({ error: "Cliente não encontrado" });
-    res.json(row.data);
+    // Corte 2: documentos guardados como referência de Storage PRIVADO
+    // viram URL assinada de 1h — só aqui, numa rota autenticada. A
+    // referência crua nunca sai como URL pública.
+    let data: any = row.data;
+    if (data?.fotos && temFotoStorage(data.fotos)) {
+      const assinadas = await assinarFotosCliente(data.fotos, (bucket) => storageDoBucket(bucket));
+      if (assinadas) data = { ...data, fotos: assinadas };
+    }
+    res.json(data);
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch cliente" });
   }
@@ -1048,8 +1103,14 @@ app.get("/api/clientes/:id", isAuthenticated, async (req: any, res) => {
 app.put("/api/clientes/:id", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const item = req.body;
+    let item = req.body;
     if (!item || !req.params.id) return res.status(400).json({ error: "Dados inválidos." });
+    // Corte 2: idem POST em lote — referência de Storage vence base64
+    // de cache velho, e salvamento sem `fotos` não apaga documento.
+    const [existing] = await db.select().from(clientes)
+      .where(and(eq(clientes.id, req.params.id), eq(clientes.userId, SHARED_USER)));
+    const fotosMescladas = mesclarFotosCliente(item.fotos, (existing?.data as any)?.fotos);
+    if (fotosMescladas) item = { ...item, fotos: fotosMescladas };
     await db.insert(clientes).values({ id: req.params.id, userId: SHARED_USER, data: item })
       .onConflictDoUpdate({ target: clientes.id, set: { data: item } });
     res.json({ ok: true });
@@ -1182,15 +1243,30 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       .from(empreendimentos)
       .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
+    // CORTE 1 DO EGRESS: imagem/PDF que chega em base64 (fallback do
+    // aparelho quando o upload direto falha) é convertido pro Storage
+    // AQUI — o JSON guarda só a URL, nunca mais o base64. Se a
+    // conversão falhar, os campos seguem como vieram (não perder mapa).
+    const conv = await converterCamposImagemParaStorage(
+      storageDoBucket("mapas"),
+      req.params.id,
+      { mapaImagemBase64, mapaImagemUrl, mapaPdfOriginalBase64, mapaPdfUrl },
+    );
+    const imgBase64Final = conv.campos.mapaImagemBase64;
+    const imgUrlFinal = conv.campos.mapaImagemUrl;
+    const pdfBase64Final = conv.campos.mapaPdfOriginalBase64;
+    const pdfUrlFinal = conv.campos.mapaPdfUrl;
+    const converteuImg = conv.convertidos.includes("mapaImagemBase64");
+    const converteuPdf = conv.convertidos.includes("mapaPdfOriginalBase64");
     // CORTE NÃO-DESTRUTIVO: aplica só os campos enviados e NUNCA apaga os campos
     // do PDF por causa de um recorte. mapaOriginalBackup guarda o estado pré-corte
     // (imagem original + pontos originais) para reeditar/restaurar.
     const updatedData = {
       ...(existing.data as any),
-      ...(mapaImagemBase64 !== undefined ? { mapaImagemBase64: mapaImagemBase64 ?? null } : {}),
-      ...(mapaImagemUrl !== undefined ? { mapaImagemUrl } : {}),
-      ...(mapaPdfUrl !== undefined ? { mapaPdfUrl } : {}),
-      ...(mapaPdfOriginalBase64 !== undefined ? { mapaPdfOriginalBase64 } : {}),
+      ...(mapaImagemBase64 !== undefined ? { mapaImagemBase64: imgBase64Final ?? null } : {}),
+      ...((mapaImagemUrl !== undefined || converteuImg) ? { mapaImagemUrl: imgUrlFinal } : {}),
+      ...((mapaPdfUrl !== undefined || converteuPdf) ? { mapaPdfUrl: pdfUrlFinal } : {}),
+      ...(mapaPdfOriginalBase64 !== undefined ? { mapaPdfOriginalBase64: pdfBase64Final } : {}),
       ...(mapaPdfOriginalName !== undefined ? { mapaPdfOriginalName } : {}),
       ...(mapaPdfPagina !== undefined ? { mapaPdfPagina } : {}),
       ...(mapaRecortado !== undefined ? { mapaRecortado } : {}),
@@ -1206,6 +1282,41 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to update mapa imagem" });
+  }
+});
+
+// --- Corte 3 do egress: versões leves pra sincronização delta ---
+// Devolve SÓ id + md5 do JSON de cada registro (calculado pelo
+// Postgres; o dado pesado não sai do banco). O cliente compara com as
+// impressões guardadas e baixa, via ?ids= nas listas, só o que mudou.
+// Sem esta rota, cada abertura baixava as três coleções inteiras.
+app.get("/api/sync/versoes", isAuthenticated, async (_req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const hashDaTabela = (tabela: any) =>
+      db
+        .select({ id: tabela.id, hash: sql<string>`md5(${tabela.data}::text)` })
+        .from(tabela)
+        .where(eq(tabela.userId, SHARED_USER));
+    const [emp, cli, ven, cfg] = await Promise.all([
+      hashDaTabela(empreendimentos),
+      hashDaTabela(clientes),
+      hashDaTabela(vendas),
+      db
+        .select({ hash: sql<string>`md5(${appConfig.data}::text)` })
+        .from(appConfig)
+        .where(eq(appConfig.userId, SHARED_USER)),
+    ]);
+    res.json({
+      versoes: {
+        empreendimentos: montarMapaVersoes(emp as any),
+        clientes: montarMapaVersoes(cli as any),
+        vendas: montarMapaVersoes(ven as any),
+      },
+      configHash: (cfg as any)?.[0]?.hash ?? null,
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Failed to fetch sync versions" });
   }
 });
 
