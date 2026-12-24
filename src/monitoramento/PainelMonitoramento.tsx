@@ -53,6 +53,20 @@
 // pra aba Configuração, discreta, logo abaixo do gerenciamento
 // do Agente (AgenteConfiguracao). Na Painel, do Agente ficam só
 // os Alertas pra decidir.
+//
+// ── RODADA VISUAL DAS RESERVAS (24/12/2026, desenho dele: "esse
+// monte de texto explicando só deve aparecer se a gente apertar
+// no íconezinho de interrogação pra ensinar; e esse contador
+// seja um relógio, melhor, menos espaço") ──
+// Na seção Reservas: (1) o parágrafo explicativo das regras do
+// relógio SAIU da vista — virou ajuda sob o ícone "?" ao lado
+// do título, aberta só no toque (texto idêntico, sem reescrever
+// regra nenhuma); (2) o tempo de cada reserva virou um CHIP DE
+// RELÓGIO compacto (ícone + contagem regressiva curta do
+// fmtDuracao, ex.: "23h12", "2d 4h", "vencida há 3h"), que se
+// atualiza com o tique de 30s do `agora` — a linha principal do
+// item ficou só com quadra/lote; marcado/vence seguem no title
+// do chip (detalhe no passar o dedo/mouse).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -63,6 +77,7 @@ import {
   Clock,
   ExternalLink,
   Flag,
+  HelpCircle,
   MapPin,
   MessageCircle,
   Settings2,
@@ -415,6 +430,9 @@ export function PainelMonitoramento({
   const [agora, setAgora] = useState(Date.now());
   const [grupoAberto, setGrupoAberto] = useState<string | null>(null);
   const [corretorAberto, setCorretorAberto] = useState<string | null>(null);
+  // Ajuda da seção Reservas (24/12/2026): a explicação das
+  // regras do relógio fica FECHADA e só abre no toque do "?".
+  const [ajudaReservas, setAjudaReservas] = useState(false);
   const [abaClassif, setAbaClassif] = useState("GERAL");
   const [novaReserva, setNovaReserva] = useState({
     empreendimento: "",
@@ -1768,16 +1786,28 @@ export function PainelMonitoramento({
       >
         <h3 className="px-3.5 pt-3 pb-1 text-[13px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
           <Clock size={14} /> Reservas
+          <button
+            type="button"
+            onClick={() => setAjudaReservas((v) => !v)}
+            aria-expanded={ajudaReservas}
+            aria-label="Como funcionam as reservas"
+            title="Como funcionam as reservas"
+            className="ml-0.5 inline-flex items-center justify-center rounded-full p-0.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+          >
+            <HelpCircle size={14} />
+          </button>
         </h3>
-        <p className="px-3.5 pb-2 text-[11.5px] text-slate-400">
-          O relógio corre da marcação no grupo; o prazo é a duração
-          configurada ({estado.config.prazoReservaHoras}h — o admin ajusta
-          na aba Configuração). Chegando um mapa atualizado: lote
-          vendido num mapa de dia posterior confirma; sem o lote e com o
-          prazo vencido, a reserva é liberada; sem o lote e dentro do
-          prazo, fica “? em negociação”. Sem mapa novo, a vencida fica a
-          confirmar — não libera sozinha.
-        </p>
+        {ajudaReservas && (
+          <p className="px-3.5 pb-2 text-[11.5px] text-slate-400">
+            O relógio corre da marcação no grupo; o prazo é a duração
+            configurada ({estado.config.prazoReservaHoras}h — o admin ajusta
+            na aba Configuração). Chegando um mapa atualizado: lote
+            vendido num mapa de dia posterior confirma; sem o lote e com o
+            prazo vencido, a reserva é liberada; sem o lote e dentro do
+            prazo, fica “? em negociação”. Sem mapa novo, a vencida fica a
+            confirmar — não libera sozinha.
+          </p>
+        )}
         {contagemReservas.length > 0 && (
           <div className="px-3.5 pb-2 flex flex-wrap gap-1.5">
             {contagemReservas.map((c) => (
@@ -1812,15 +1842,12 @@ export function PainelMonitoramento({
                   }
                 : r.estadoCiclo === "ativa"
                   ? {
-                      texto:
-                        falta <= 3600000
-                          ? `ativa · faltam ${fmtDuracao(falta)}`
-                          : "ativa",
+                      texto: "ativa",
                       classe: "bg-emerald-100 text-emerald-800",
                     }
                   : r.estadoCiclo === "vencida"
                     ? {
-                        texto: `vencida há ${fmtDuracao(-falta)} — a confirmar`,
+                        texto: "vencida — a confirmar",
                         classe: "bg-red-100 text-red-700",
                       }
                     : r.estadoCiclo === "liberada"
@@ -1829,6 +1856,23 @@ export function PainelMonitoramento({
                           texto: "confirmada no mapa",
                           classe: "bg-emerald-100 text-emerald-800",
                         };
+            // Reloginho compacto (24/12/2026): contagem regressiva
+            // curta no lugar das linhas "marcado … · vence …". Só
+            // pra reserva CORRENDO (ativa/em negociação/vencida);
+            // o `agora` tica a cada 30s, então a contagem se
+            // atualiza sozinha sem recarregar. Marcado/vence
+            // completos ficam no title do chip (detalhe).
+            const relogio = correndo
+              ? falta > 0
+                ? {
+                    texto: fmtDuracao(falta),
+                    classe: "bg-slate-100 text-slate-600",
+                  }
+                : {
+                    texto: `vencida há ${fmtDuracao(-falta)}`,
+                    classe: "bg-red-50 text-red-600",
+                  }
+              : null;
             return (
               <div
                 key={`${r.chave}|${r.criadaEm}`}
@@ -1854,13 +1898,20 @@ export function PainelMonitoramento({
                       {r.corretorNome} · {r.empreendimento}
                     </span>
                     <span className="block text-[12px] text-slate-500">
-                      Quadra {r.quadra} · Lote {r.lote} · marcado{" "}
-                      {fmtHora(r.criadaEm)} · vence{" "}
-                      {fmtHora(new Date(r.expiraEm).toISOString())}
+                      Quadra {r.quadra} · Lote {r.lote}
                       {r.origem === "manual" ? " · pelo painel" : ""}
                     </span>
                   </span>
                   <span className="flex items-center gap-2">
+                    {relogio && (
+                      <span
+                        title={`Marcado ${fmtHora(r.criadaEm)} · vence ${fmtHora(new Date(r.expiraEm).toISOString())}`}
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap tabular-nums ${relogio.classe}`}
+                      >
+                        <Clock size={11} className="shrink-0" />
+                        {relogio.texto}
+                      </span>
+                    )}
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${chip.classe}`}
                     >
