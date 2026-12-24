@@ -22056,10 +22056,11 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           MEMÓRIA (ajuste 22/12): o componente fica MONTADO
           enquanto o formulário vive (isOpen só mostra/esconde)
           — fechar a conversa pela seta e reabrir mantém
-          mensagens e dados coletados. O estado só zera quando
-          o formulário sai de cena (desmonta junto) ou quando
-          ele conclui pelo "Preencher o formulário" (o próprio
-          componente se limpa ao entregar). */}
+          mensagens e dados coletados. RASCUNHO (24/12/2026):
+          a conversa também persiste no aparelho
+          (rascunhoId "venda") — fechar o APP e voltar encontra
+          tudo como estava; só some ao concluir pelo
+          "Preencher o formulário" ou no "Limpar conversa". */}
       <CadastroConversa
         isOpen={showColarVenda}
         onClose={() => setShowColarVenda(false)}
@@ -22067,6 +22068,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         modo={modoContratoAtivo ? "contrato" : "venda"}
         vendedorNome={limparCargoDoNome(vendedorLogado)}
         onPreencher={preencherFormularioDaConversa}
+        rascunhoId="venda"
       />
 
       {/* Modal: Cadastro por Conversa (substitui o antigo "Colar Ficha") */}
@@ -25973,7 +25975,8 @@ const ReciboModalPadrao = ({
       {/* RECIBO POR CONVERSA: fica MONTADA enquanto o modal
           vive (isOpen só mostra/esconde) — fechar pela seta e
           reabrir mantém mensagens e dados coletados, igual à
-          conversa da Nova Venda/Contrato. */}
+          conversa da Nova Venda/Contrato. Rascunho próprio
+          persistente (24/12/2026, rascunhoId "recibo"). */}
       <CadastroConversa
         isOpen={conversaReciboAberta}
         onClose={() => setConversaReciboAberta(false)}
@@ -25981,6 +25984,7 @@ const ReciboModalPadrao = ({
         modo="recibo"
         vendedorNome={validadoPorNome}
         onPreencher={aplicarConversaRecibo}
+        rascunhoId="recibo"
       />
     </>
   );
@@ -35293,7 +35297,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       {/* RECIBO POR CONVERSA do avulso: montada no nível do
           App (memória da conversa ao fechar/reabrir, igual às
           outras); concluir OU voltar devolve ao formulário do
-          avulso — concluir já com os campos preenchidos. */}
+          avulso — concluir já com os campos preenchidos.
+          Rascunho próprio persistente (24/12/2026,
+          rascunhoId "recibo-avulso", separado do recibo dos
+          Contratos pra uma conversa não vazar pra outra). */}
       <CadastroConversa
         isOpen={reciboAvulsoConversaAberta}
         onClose={() => { setReciboAvulsoConversaAberta(false); setShowReciboAvulso(true); }}
@@ -35301,6 +35308,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         modo="recibo"
         vendedorNome={limparCargoDoNome(userProfile?.nome || '')}
         onPreencher={aplicarConversaReciboAvulso}
+        rascunhoId="recibo-avulso"
       />
 
       {/* Modal "Gerar Recibo" padrão — abre direto a partir de

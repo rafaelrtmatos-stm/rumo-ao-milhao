@@ -15,6 +15,72 @@
 
 import { separarRgOrgao } from './masks';
 
+// Expande o texto do campo LOTE pros lotes individuais, na
+// ordem citada. Formatos aceitos (padrão do Rafael, 24/12/2026):
+// "10" · "10 e 11" · "10, 11" · "10,11,12" · "10 a 12" (faixa,
+// expande um a um) — além dos separadores antigos "5/8/12" e
+// "5;8;12". A faixa só expande com as duas pontas numéricas em
+// ordem crescente e até 200 lotes; fora disso (invertida ou
+// grande demais) entram só as pontas, como dois lotes citados —
+// nada é inventado. Lote citado duas vezes entra uma vez só.
+export function expandirLotesDoTexto(val: string): string[] {
+  const texto = String(val || "").trim();
+  if (!texto) return [];
+  const lotes: string[] = [];
+  const push = (l: string) => {
+    const t = l.trim();
+    if (t && !lotes.includes(t)) lotes.push(t);
+  };
+  for (const seg of texto.split(/[,\/;]/)) {
+    const s = seg.trim();
+    if (!s) continue;
+    const faixa = s.match(/^(\d+)\s+(?:a|até|ate)\s+(\d+)$/i);
+    if (faixa) {
+      const ini = parseInt(faixa[1], 10);
+      const fim = parseInt(faixa[2], 10);
+      if (fim > ini && fim - ini <= 200) {
+        for (let n = ini; n <= fim; n++) push(String(n));
+      } else if (fim === ini) {
+        push(String(ini));
+      } else {
+        push(faixa[1]);
+        push(faixa[2]);
+      }
+      continue;
+    }
+    for (const parte of s.split(/\s+e\s+/i)) push(parte);
+  }
+  return lotes;
+}
+
+// Mescla o retorno do ViaCEP nos dados do cadastro: preenche
+// cidade, UF, bairro e endereço (logradouro) SÓ onde o campo
+// está vazio — o que o cadastro trouxe NUNCA é sobrescrito
+// (pedido do Rafael, 24/12/2026: "o sistema deve buscar cep,
+// entender bairro etc"). Fonte única da regra, usada pelo
+// Cadastro por Conversa/Cadastro Colado; o formulário tem a
+// mesma regra no buscarCEP (src/App.tsx).
+export interface EnderecoViaCepLike {
+  localidade?: string;
+  uf?: string;
+  bairro?: string;
+  logradouro?: string;
+}
+
+export function mesclarEnderecoViaCep<T extends Record<string, any>>(
+  dados: T,
+  addr: EnderecoViaCepLike | null | undefined
+): T {
+  if (!addr) return dados;
+  const vazio = (v: any) => !String(v ?? "").trim();
+  const out = { ...dados };
+  if (vazio(out.cidade) && addr.localidade) out.cidade = addr.localidade;
+  if (vazio(out.estado) && addr.uf) out.estado = addr.uf;
+  if (vazio(out.bairro) && addr.bairro) out.bairro = addr.bairro;
+  if (vazio(out.endereco) && addr.logradouro) out.endereco = addr.logradouro;
+  return out;
+}
+
 export function parseFicha(text: string): Record<string, any> {
   const result: Record<string, any> = {};
   const lines = text.split(/\r?\n/);
@@ -134,8 +200,11 @@ export function parseFicha(text: string): Record<string, any> {
       result.telefone2 = val.split("/")[0].trim();
     }
     else if (key === "LOTE") {
-      // Suporte a múltiplos lotes: "5, 8, 12" ou "5/8/12"
-      const lotes = val.split(/[,\/;]/).map((l:string) => l.trim()).filter(Boolean);
+      // Múltiplos lotes (24/12/2026): "10", "10 e 11", "10, 11",
+      // "10,11,12" e a faixa "10 a 12" viram lote + lotesExtras —
+      // a venda nasce com TODOS preenchidos. Um lote só no texto
+      // preenche um só, sem inventar.
+      const lotes = expandirLotesDoTexto(val);
       result.lote = lotes[0] || val;
       if (lotes.length > 1) result.lotesExtras = lotes.slice(1);
     }

@@ -10,9 +10,10 @@ import {
   Square,
   Loader2,
   CheckCheck,
+  Trash2,
 } from 'lucide-react';
 import type { Empreendimento } from '../../types';
-import { parseFicha, normalizarDadosChat, limparCargoDoNome } from '../../lib/cadastroTexto';
+import { parseFicha, normalizarDadosChat, limparCargoDoNome, mesclarEnderecoViaCep } from '../../lib/cadastroTexto';
 import { geminiService } from '../../geminiService';
 import {
   analisarDivergenciaParcelas,
@@ -101,6 +102,11 @@ interface CadastroConversaProps {
   // valorParcela já calculado quando a ficha só trouxe o
   // plano) pra aplicar no formulário de origem e voltar.
   onPreencher: (parsed: Record<string, any>) => void;
+  // Identidade do rascunho persistente desta instância (ver o
+  // bloco RASCUNHO logo abaixo): cada montagem do App passa o
+  // seu (venda / recibo / recibo-avulso) pra uma conversa não
+  // vazar pra outra. Sem a prop, usa o próprio `modo`.
+  rascunhoId?: string;
 }
 
 type MsgConversa =
@@ -127,6 +133,119 @@ type MsgConversa =
       bloco: string;
       parsedFinal: Record<string, any>;
     };
+
+// ─────────────────────────────────────────────────────────────
+// RASCUNHO DA CONVERSA (pedido do Rafael, 24/12/2026): se ele
+// NÃO finalizar, a conversa fica salva neste aparelho
+// (localStorage — mesmo padrão dos outros rascunhos do app,
+// ex.: venda_rascunho). Fechar o app, trocar de tela, ficar
+// offline ou atualizar o app NÃO apaga: ao entrar de novo, a
+// conversa reaparece exatamente onde parou (mensagens + dados
+// já coletados). O rascunho só some em dois casos: a venda é
+// FINALIZADA (botão "Preencher o formulário") ou ele aperta
+// "Limpar conversa" no cabeçalho.
+// ─────────────────────────────────────────────────────────────
+export interface RascunhoConversa {
+  versao: 1;
+  salvoEm: number;
+  msgs: MsgConversa[];
+  dados: Record<string, any>;
+  devEscolhidoId: string | null;
+  contatoDispensado: boolean;
+  valorPendente: { valor: number; valorTexto: string; campos: string[] } | null;
+  generoAnunciado: boolean;
+  generoManual: boolean;
+  proximoId: number;
+}
+
+export const chaveRascunhoConversa = (id: string) =>
+  `cadastro_conversa_rascunho_${id}`;
+
+// Conversa "de verdade" = passou da saudação inicial ou já
+// coletou algum dado. Sem conteúdo não há o que guardar — e
+// um rascunho existente deve ser removido (é o estado logo
+// depois de finalizar ou de limpar).
+export function rascunhoConversaTemConteudo(
+  msgs: MsgConversa[],
+  dados: Record<string, any>,
+): boolean {
+  return msgs.length > 1 || Object.keys(dados || {}).length > 0;
+}
+
+export function montarRascunhoConversa(
+  partes: Omit<RascunhoConversa, 'versao' | 'salvoEm'>,
+): RascunhoConversa {
+  return { versao: 1, salvoEm: Date.now(), ...partes };
+}
+
+export function serializarRascunhoConversa(r: RascunhoConversa): string {
+  return JSON.stringify(r);
+}
+
+// Leitura defensiva: qualquer coisa fora do formato (versão
+// desconhecida, mensagens vazias, dados que não são objeto)
+// volta null — a conversa abre do zero em vez de quebrar.
+export function lerRascunhoConversa(raw: string | null): RascunhoConversa | null {
+  if (!raw) return null;
+  try {
+    const r: any = JSON.parse(raw);
+    if (!r || r.versao !== 1) return null;
+    if (!Array.isArray(r.msgs) || r.msgs.length === 0) return null;
+    if (!r.dados || typeof r.dados !== 'object' || Array.isArray(r.dados)) return null;
+    const maiorId = r.msgs.reduce(
+      (m: number, x: any) => Math.max(m, typeof x?.id === 'number' ? x.id : 0),
+      0,
+    );
+    return {
+      versao: 1,
+      salvoEm: typeof r.salvoEm === 'number' ? r.salvoEm : 0,
+      msgs: r.msgs,
+      dados: r.dados,
+      devEscolhidoId: typeof r.devEscolhidoId === 'string' ? r.devEscolhidoId : null,
+      contatoDispensado: !!r.contatoDispensado,
+      valorPendente:
+        r.valorPendente &&
+        typeof r.valorPendente === 'object' &&
+        typeof r.valorPendente.valor === 'number'
+          ? {
+              valor: r.valorPendente.valor,
+              valorTexto: String(r.valorPendente.valorTexto || ''),
+              campos: Array.isArray(r.valorPendente.campos) ? r.valorPendente.campos : [],
+            }
+          : null,
+      generoAnunciado: !!r.generoAnunciado,
+      generoManual: !!r.generoManual,
+      // Nunca reutilizar id de mensagem já existente.
+      proximoId: Math.max(typeof r.proximoId === 'number' ? r.proximoId : 0, maiorId),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const carregarRascunhoConversa = (chave: string): RascunhoConversa | null => {
+  try {
+    return lerRascunhoConversa(localStorage.getItem(chave));
+  } catch {
+    return null;
+  }
+};
+
+const gravarRascunhoConversa = (chave: string, r: RascunhoConversa) => {
+  try {
+    localStorage.setItem(chave, serializarRascunhoConversa(r));
+  } catch {
+    // Sem espaço (fotos grandes estouram a cota) ou
+    // armazenamento negado: a conversa segue em memória —
+    // só não persiste este estado.
+  }
+};
+
+const apagarRascunhoConversa = (chave: string) => {
+  try {
+    localStorage.removeItem(chave);
+  } catch {}
+};
 
 const horaAgora = () =>
   new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
@@ -582,7 +701,7 @@ export function rotulosRecebidos(
 
 // Bloco do cadastro no PADRÃO DE TEXTO do Rafael: CAIXA ALTA,
 // ordem exata da ficha, sem linhas em branco.
-function montarBlocoCadastro(
+export function montarBlocoCadastro(
   d: Record<string, any>,
   nomeEmpreendimentoFinal: string,
   vendedorNome: string
@@ -606,7 +725,10 @@ function montarBlocoCadastro(
     // Sem nenhum telefone (ele enviou mesmo assim), a linha
     // CONTATO some do bloco — nunca sai número inventado.
     ...(contato ? [`CONTATO: ${contato}`] : []),
-    `LOTE: ${d.lote || ''}`,
+    // Venda de 2+ lotes: a linha LOTE traz TODOS (o 1º + os
+    // extras), no mesmo formato que o parser aceita de volta
+    // ("LOTE: 10, 11") — o resumo copiado não esconde lote.
+    `LOTE: ${[d.lote, ...((d.lotesExtras as any[]) || [])].filter(Boolean).join(', ')}`,
     `QUADRA: ${d.quadra || ''}`,
     `EMPREENDIMENTO: ${up(nomeEmpreendimentoFinal)}`,
     `VALOR TOTAL: ${fmtValor(Number(d.valorTotal) || 0)}`,
@@ -1097,14 +1219,27 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   modo,
   vendedorNome,
   onPreencher,
+  rascunhoId,
 }) => {
   const ehRecibo = modo === 'recibo';
   const saudacaoInicial = () => (ehRecibo ? textoSaudacaoRecibo() : textoSaudacao());
-  const [msgs, setMsgs] = useState<MsgConversa[]>(() => [
-    { id: 1, autor: 'sistema', tipo: 'texto', texto: saudacaoInicial(), hora: horaAgora() },
-  ]);
-  const [dados, setDados] = useState<Record<string, any>>({});
-  const [devEscolhidoId, setDevEscolhidoId] = useState<string | null>(null);
+  // Rascunho persistente (24/12/2026): se houver conversa
+  // salva neste aparelho, ela abre restaurada — mensagens e
+  // dados de onde pararam, mesmo depois de fechar o app.
+  const chaveRascunho = chaveRascunhoConversa(rascunhoId ?? modo);
+  const [rascunhoInicial] = useState<RascunhoConversa | null>(() =>
+    carregarRascunhoConversa(chaveRascunho),
+  );
+  const [msgs, setMsgs] = useState<MsgConversa[]>(
+    () =>
+      rascunhoInicial?.msgs ?? [
+        { id: 1, autor: 'sistema', tipo: 'texto', texto: saudacaoInicial(), hora: horaAgora() },
+      ],
+  );
+  const [dados, setDados] = useState<Record<string, any>>(() => rascunhoInicial?.dados ?? {});
+  const [devEscolhidoId, setDevEscolhidoId] = useState<string | null>(
+    () => rascunhoInicial?.devEscolhidoId ?? null,
+  );
   const [input, setInput] = useState('');
   const [processando, setProcessando] = useState<string | null>(null);
   const [gravando, setGravando] = useState(false);
@@ -1119,16 +1254,20 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   const envioRef = useRef(0);
   // "Enviar mesmo assim": ele dispensou o contato — o campo
   // não é mais cobrado e o cadastro conclui sem ele.
-  const [contatoDispensado, setContatoDispensado] = useState(false);
+  const [contatoDispensado, setContatoDispensado] = useState(
+    () => rascunhoInicial?.contatoDispensado ?? false,
+  );
   // Valor solto ambíguo aguardando ele dizer o campo (ajuste
   // 22/12: faltam entrada E valor total e ele manda "600" —
   // o sistema pergunta em vez de chutar; a resposta dele com
   // o nome do campo resolve usando este valor guardado).
-  const valorPendenteRef = useRef<{ valor: number; valorTexto: string; campos: string[] } | null>(null);
+  const valorPendenteRef = useRef<{ valor: number; valorTexto: string; campos: string[] } | null>(
+    rascunhoInicial?.valorPendente ?? null,
+  );
   // Gênero (FRENTE 6, só modo contrato): já avisou a sugestão
   // nesta conversa? / ele corrigiu manualmente?
-  const generoAnunciadoRef = useRef(false);
-  const generoManualRef = useRef(false);
+  const generoAnunciadoRef = useRef(rascunhoInicial?.generoAnunciado ?? false);
+  const generoManualRef = useRef(rascunhoInicial?.generoManual ?? false);
   // Botão COLAR (pedido do Rafael, 22/12 13:38): no iPhone o
   // toque longo no campo web falha pra colar — o botão lê a
   // área de transferência com um toque. Se o navegador negar
@@ -1140,7 +1279,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   // galeria" (o input com capture força só a câmera e a
   // galeria nunca aparecia — defeito achado por ele no iPhone).
   const [escolhaFoto, setEscolhaFoto] = useState(false);
-  const idRef = useRef(1);
+  const idRef = useRef(rascunhoInicial?.proximoId ?? 1);
   const chatRef = useRef<HTMLDivElement>(null);
   const galeriaRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -1152,10 +1291,12 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
 
   // Zera a conversa (ajuste 22/12 — memória): acontece SÓ ao
   // concluir pelo "Preencher o formulário" (aquele cadastro
-  // acabou) — fechar pela seta NÃO passa por aqui, e o pai
-  // (App.tsx) mantém o componente montado enquanto o
-  // formulário vive, então fechar/reabrir conserva tudo.
+  // acabou) ou ao apertar "Limpar conversa" no cabeçalho —
+  // fechar pela seta NÃO passa por aqui. Desde 24/12/2026 a
+  // conversa também vive no rascunho persistente deste
+  // aparelho: limpar aqui apaga o rascunho junto.
   const limparConversa = () => {
+    apagarRascunhoConversa(chaveRascunho);
     idRef.current = 1;
     setMsgs([
       { id: 1, autor: 'sistema', tipo: 'texto', texto: saudacaoInicial(), hora: horaAgora() },
@@ -1169,6 +1310,30 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     generoAnunciadoRef.current = false;
     generoManualRef.current = false;
   };
+
+  // Grava o rascunho a cada mudança da conversa: fechar o
+  // app e voltar encontra tudo como estava. Conversa sem
+  // conteúdo (logo depois de finalizar ou de limpar) remove
+  // o rascunho — são os dois únicos jeitos de ele sumir.
+  useEffect(() => {
+    if (!rascunhoConversaTemConteudo(msgs, dados)) {
+      apagarRascunhoConversa(chaveRascunho);
+      return;
+    }
+    gravarRascunhoConversa(
+      chaveRascunho,
+      montarRascunhoConversa({
+        msgs,
+        dados,
+        devEscolhidoId,
+        contatoDispensado,
+        valorPendente: valorPendenteRef.current,
+        generoAnunciado: generoAnunciadoRef.current,
+        generoManual: generoManualRef.current,
+        proximoId: idRef.current,
+      }),
+    );
+  }, [msgs, dados, devEscolhidoId, contatoDispensado]);
 
   // Aplica uma resposta do sistema respeitando a demora
   // mínima de 1s desde o envio dele: o que faltar de espera é
@@ -1258,21 +1423,19 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   };
 
   const empEnriquecerCep = (d: Record<string, any>) => {
-    // CEP sem cidade/UF: resolve pelo ViaCEP (mesma cortesia do
-    // painel antigo) — silêncio se falhar, nada trava.
+    // CEP sem cidade/UF/bairro: resolve pelo ViaCEP (mesma
+    // cortesia do painel antigo) — a consulta preenche o que
+    // faltar (cidade, UF, bairro e logradouro), NUNCA o que o
+    // cadastro já trouxe (regra única: mesclarEnderecoViaCep,
+    // em lib/cadastroTexto). Silêncio se falhar, nada trava.
     const cepDigitos = String(d.cep || '').replace(/\D/g, '');
-    if (cepDigitos.length === 8 && (!d.cidade || !d.estado)) {
+    if (cepDigitos.length === 8 && (!d.cidade || !d.estado || !d.bairro)) {
       fetchAddressByCEP(cepDigitos)
         .then((addr) => {
           if (!addr) return;
           setDados((prev) => {
             if (String(prev.cep || '').replace(/\D/g, '') !== cepDigitos) return prev;
-            if (prev.cidade && prev.estado) return prev;
-            return {
-              ...prev,
-              cidade: prev.cidade || addr.localidade || '',
-              estado: prev.estado || addr.uf || '',
-            };
+            return mesclarEnderecoViaCep(prev, addr);
           });
         })
         .catch(() => {});
@@ -1909,6 +2072,28 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                 : `${modo === 'venda' ? 'Nova Venda' : 'Contrato'} · voltar leva ao formulário`}
             </div>
           </div>
+          {/* Limpar conversa (24/12/2026): o jeito explícito
+              de descartar o rascunho — some com as mensagens
+              e os dados coletados, com confirmação. Sem
+              conteúdo, nem aparece. */}
+          {rascunhoConversaTemConteudo(msgs, dados) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Limpar a conversa? As mensagens e os dados coletados serão apagados.',
+                  )
+                )
+                  limparConversa();
+              }}
+              aria-label="Limpar conversa"
+              title="Limpar conversa"
+              className="p-2 -mr-1 rounded-full hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            >
+              <Trash2 className="w-5 h-5" />
+            </button>
+          )}
         </div>
       </div>
 
