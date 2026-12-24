@@ -816,7 +816,15 @@ export const referenteRecibo = (d: Record<string, any>): string => {
   if (String(d.empreendimento || '').trim()) partes.push(String(d.empreendimento).trim());
   const ql: string[] = [];
   if (String(d.quadra || '').trim()) ql.push(`Quadra ${String(d.quadra).trim()}`);
-  if (String(d.lote || '').trim()) ql.push(`Lote ${String(d.lote).trim()}`);
+  if (String(d.lote || '').trim()) {
+    // Lotes extras da mesma quadra entram no referente
+    // ("Lote 10, 11") — a venda de 2 lotes aparece inteira
+    // na conferência e na observação do recibo.
+    const extras = Array.isArray(d.lotesExtras)
+      ? d.lotesExtras.map((l: any) => String(l).trim()).filter(Boolean)
+      : [];
+    ql.push(`Lote ${[String(d.lote).trim(), ...extras].join(', ')}`);
+  }
   if (ql.length) partes.push(ql.join(', '));
   if (String(d.referenteLivre || '').trim()) partes.push(String(d.referenteLivre).trim());
   return partes.join(' — ');
@@ -887,12 +895,28 @@ export function interpretarMensagemRecibo(
     capturaNome(t.match(/\bquem\s+pagou\s*(?:foi|:)?\s*([A-Za-zÀ-Ú][A-Za-zÀ-Ú ]{2,60}?)(?=\s*(?:,|R\$|\d|referente|quadra|lote|empreendimento|valor|entrada|$))/i));
   if (nome) out.nome = nome;
 
-  // VALOR: o da ficha (total ou entrada — no recibo, o que
-  // vale é o recebido), R$ explícito, "X reais" ou o valor
-  // solto quando a mensagem é só ele.
+  // CPF (correção 24/12/2026 — defeito do print das 20:22):
+  // a ficha TRAZ o CPF (parseFicha extrai), mas o modo recibo
+  // nunca copiava pro resultado — o campo CPF do Recibo
+  // Avulso abria vazio. Vale o da ficha, o da regra nomeada
+  // ou o "cpf ..." solto na frase.
+  const cpf =
+    ficha.cpf ||
+    livre.cpf ||
+    (t.match(/\bcpf\s*(?:é|eh|:)?\s*([\d.\-\s]{11,16})/i)?.[1] || '').trim();
+  if (cpf) out.cpf = cpf;
+
+  // VALOR: no recibo vale o RECEBIDO — a ENTRADA da ficha
+  // manda; o valor total (preço cheio do lote) só entra
+  // quando o texto NÃO traz entrada. Correção 24/12/2026:
+  // a ordem antiga (total primeiro) fazia o "Valor Recebido"
+  // abrir com o preço cheio do lote (R$ 30.500 no caso do
+  // Mario) em vez da entrada colada (R$ 1.000). Depois da
+  // ficha: R$ explícito, "X reais" ou o valor solto quando a
+  // mensagem é só ele.
   let valor =
-    Number(ficha.valorTotal) || Number(ficha.entrada) ||
-    Number(livre.valorTotal) || Number(livre.entrada) || 0;
+    Number(ficha.entrada) || Number(livre.entrada) ||
+    Number(ficha.valorTotal) || Number(livre.valorTotal) || 0;
   if (!valor) {
     const mRs = t.match(/R\$\s*([\d.,]+)/i);
     if (mRs) valor = moedaDeTexto(mRs[1]);
@@ -911,6 +935,19 @@ export function interpretarMensagemRecibo(
   const lote = ficha.lote || livre.lote;
   if (quadra) out.quadra = String(quadra);
   if (lote) out.lote = String(lote);
+
+  // LOTES EXTRAS da mesma quadra (correção 24/12/2026): o
+  // parseFicha já extrai lotesExtras da linha LOTE ("10 e
+  // 11", "10, 11", "10 a 12"), mas o modo recibo descartava
+  // — o segundo lote da venda (Q12 L11, caso do Mario) não
+  // chegava aos "Quadras/Lotes adicionais" do avulso.
+  const extras =
+    ficha.lotesExtras && ficha.lotesExtras.length
+      ? ficha.lotesExtras
+      : livre.lotesExtras;
+  if (Array.isArray(extras) && extras.length) {
+    out.lotesExtras = extras.map((l: any) => String(l));
+  }
 
   // EMPREENDIMENTO: o nome citado (ficha ou "empreendimento
   // X") resolvido pela busca tolerante de sempre; sem citação
@@ -986,6 +1023,7 @@ function montarBlocoRecibo(d: Record<string, any>): string {
   return [
     'RECIBO',
     `NOME: ${String(d.nome || '').toUpperCase()}`,
+    ...(d.cpf ? [`CPF: ${String(d.cpf).toUpperCase()}`] : []),
     `VALOR: ${valorFmt}`,
     `REFERENTE: ${referenteRecibo(d).toUpperCase()}`,
     ...(d.formaPagamento
@@ -1497,6 +1535,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     const faltam = calcularFaltantesRecibo(merged);
     const recebidos: string[] = [];
     if (novoParsed.nome) recebidos.push('nome');
+    if (novoParsed.cpf) recebidos.push('cpf');
     if (Number(novoParsed.valor) > 0) recebidos.push('valor');
     if (
       novoParsed.empreendimento ||
@@ -1512,6 +1551,14 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       const parsedFinal: Record<string, any> = {
         __recibo: true,
         clienteNome: String(merged.nome || ''),
+        // CPF e lotes extras viajam na conclusão (correção
+        // 24/12/2026): sem eles o aplicar do avulso não tinha
+        // o que preencher — campo CPF vazio e o segundo lote
+        // fora dos adicionais.
+        clienteCpf: merged.cpf || '',
+        lotesExtras: Array.isArray(merged.lotesExtras)
+          ? merged.lotesExtras.map((l: any) => String(l))
+          : [],
         valor: Number(merged.valor) || 0,
         formaPagamento: merged.formaPagamento || '',
         empreendimento: merged.empreendimento || '',
@@ -1798,9 +1845,18 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     ]);
     // MODO RECIBO: interpretação própria (nome/valor/
     // referente/forma), sem valor ambíguo, CEP ou plano.
+    // A interpretação roda DENTRO do responderSistema (fora
+    // do caminho crítico do toque): a mensagem dele e o
+    // "digitando…" pintam na hora e o trabalho síncrono de
+    // ler a ficha acontece depois, no tick da resposta —
+    // correção 24/12/2026 da "travada no início" ao colar
+    // (a leitura em si é rápida, ~0,2ms medida na ficha do
+    // Mario; o que travava era ela disputar o toque com a
+    // pintura da tela no mesmo instante).
     if (ehRecibo) {
-      const parsedRecibo = interpretarMensagemRecibo(texto, developments);
-      responderSistema(() => processarNovosDadosRecibo(parsedRecibo));
+      responderSistema(() =>
+        processarNovosDadosRecibo(interpretarMensagemRecibo(texto, developments))
+      );
       return;
     }
     // Resposta ao valor ambíguo (ajuste 22/12): ele nomeou o

@@ -33452,8 +33452,18 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       setReciboAvulsoData((p) => ({
         ...p,
         clienteNome: parsed.clienteNome || p.clienteNome,
+        // CPF da conversa entra COM a máscara do campo
+        // (correção 24/12/2026: o campo existia no estado e
+        // no formulário, mas o aplicar nunca copiava — abria
+        // vazio mesmo com o CPF na ficha colada).
+        clienteCpf: parsed.clienteCpf
+          ? maskCPF(String(parsed.clienteCpf))
+          : p.clienteCpf,
         // O campo Valor do formulário é texto livre no mesmo
-        // formato que ele digitaria ("5.000,00").
+        // formato que ele digitaria ("5.000,00"). O valor da
+        // conversa é o RECEBIDO (a entrada da ficha — quem
+        // lê a ficha já resolveu isso; aqui NUNCA se busca o
+        // preço do lote pra sobrescrever o que ele colou).
         valor: Number(parsed.valor) > 0
           ? Number(parsed.valor).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
           : p.valor,
@@ -33464,6 +33474,18 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         lote: parsed.lote || p.lote,
         observacao: parsed.referenteLivre || p.observacao,
       }));
+      // Lotes extras da mesma quadra (venda de 2+ lotes):
+      // viram o grupo de "Quadras/Lotes adicionais" da
+      // quadra principal (correção 24/12/2026 — o segundo
+      // lote, Q12 L11 no caso do Mario, não chegava).
+      if (Array.isArray(parsed.lotesExtras) && parsed.lotesExtras.length) {
+        setAvulsoLotesAdicionais([
+          {
+            quadra: parsed.quadra || '',
+            lotes: parsed.lotesExtras.map((l: any) => String(l)).join(', '),
+          },
+        ]);
+      }
     }
     setShowReciboAvulso(true);
   };
