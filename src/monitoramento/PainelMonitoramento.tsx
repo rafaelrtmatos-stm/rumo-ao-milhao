@@ -105,12 +105,14 @@ import {
 import {
   classificarReservaCiclo,
   contarReservasPorCorretor,
+  estadoCicloTerminal,
   mapaDeDiaPosteriorMs,
   ordenarPorColocacao,
   reservaCorrendo,
   ROTULO_EM_NEGOCIACAO_RESERVA,
   type EstadoReservaCiclo,
 } from "./reservas";
+import { limitesPeriodo, type Periodo } from "./periodo";
 
 /** Alerta GRAVADO em mon_alertas, devolvido por GET
  *  /monitoramento/painel (rodada 23/12/2026: a classificação
@@ -143,6 +145,12 @@ export interface MarcacaoPainel {
   empreendimento: string;
   confianca: string;
   origem: string;
+  /** Estado do ciclo gravado em mon_marcacoes (aguardando_
+   *  confirmacao · em_negociacao · confirmada · liberada ·
+   *  cancelada · corrigida), devolvido pelo GET /painel quando
+   *  existe a linha da marcação. É dele que a Classificação
+   *  conta o "aguardando mapa" (auditoria 24/12/2026). */
+  estadoCiclo?: string;
 }
 
 interface EstadoPainel {
@@ -285,7 +293,10 @@ function montarMapaStatus(
 }
 
 // ── Período ───────────────────────────────────────────────────
-type Periodo = "hoje" | "ontem" | "semana" | "mes" | "personalizado";
+// Tipo e limites moram em ./periodo (puros e testáveis) — a
+// janela recebe o tick `agora` do componente pra andar com o
+// relógio (auditoria 24/12/2026: o fim ficava congelado na
+// montagem e a tela virava um retrato velho sem avisar).
 const ROTULOS_PERIODO: Array<{ id: Periodo; rotulo: string }> = [
   { id: "hoje", rotulo: "Hoje" },
   { id: "ontem", rotulo: "Ontem" },
@@ -293,36 +304,6 @@ const ROTULOS_PERIODO: Array<{ id: Periodo; rotulo: string }> = [
   { id: "mes", rotulo: "Mês" },
   { id: "personalizado", rotulo: "Personalizado" },
 ];
-
-function limitesPeriodo(
-  periodo: Periodo,
-  de: string,
-  ate: string
-): { inicio: number; fim: number } {
-  const agora = new Date();
-  const inicioDia = new Date(
-    agora.getFullYear(),
-    agora.getMonth(),
-    agora.getDate()
-  ).getTime();
-  switch (periodo) {
-    case "hoje":
-      return { inicio: inicioDia, fim: Date.now() };
-    case "ontem":
-      return { inicio: inicioDia - 86400000, fim: inicioDia - 1 };
-    case "semana":
-      return { inicio: inicioDia - 6 * 86400000, fim: Date.now() };
-    case "mes":
-      return { inicio: inicioDia - 29 * 86400000, fim: Date.now() };
-    case "personalizado": {
-      const ini = de ? new Date(`${de}T00:00:00`).getTime() : 0;
-      const fim = ate
-        ? new Date(`${ate}T23:59:59`).getTime()
-        : Date.now();
-      return { inicio: ini, fim };
-    }
-  }
-}
 
 function fmtHora(iso: string): string {
   const d = new Date(iso);
@@ -415,6 +396,12 @@ export function PainelMonitoramento({
     isAdmin: false,
   });
   const [carregando, setCarregando] = useState(true);
+  // Carimbo do último carregamento BEM-SUCEDIDO (auditoria
+  // 24/12/2026): a tela mostra "atualizado às HH:MM" pra um
+  // retrato velho nunca mais passar por atual.
+  const [ultimaAtualizacao, setUltimaAtualizacao] = useState<number | null>(
+    null
+  );
   const [erro, setErro] = useState("");
   // DUAS ABAS (23/12/2026): "painel" = só informação (ranking,
   // marcações, reservas, histórico, alertas); "configuracao" =
@@ -468,6 +455,7 @@ export function PainelMonitoramento({
       );
       setEu(j.eu || { nome: "", isAdmin: false });
       setErro("");
+      setUltimaAtualizacao(Date.now());
     } catch (e: any) {
       setErro(e?.message || "Falha ao carregar o painel.");
     } finally {
@@ -478,7 +466,27 @@ export function PainelMonitoramento({
   useEffect(() => {
     void carregar();
     const t = setInterval(() => void carregar(), 60000);
-    return () => clearInterval(t);
+    // Recarga AO VOLTAR (auditoria 24/12/2026): no iOS o
+    // intervalo é suspenso com o app em segundo plano e a tela
+    // voltava com o retrato da abertura por horas. Voltou pra
+    // tela (aba visível ou janela em foco) → relógio e dados
+    // atualizam na hora.
+    const aoVoltarVisivel = () => {
+      if (document.visibilityState !== "visible") return;
+      setAgora(Date.now());
+      void carregar();
+    };
+    const aoFocar = () => {
+      setAgora(Date.now());
+      void carregar();
+    };
+    document.addEventListener("visibilitychange", aoVoltarVisivel);
+    window.addEventListener("focus", aoFocar);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", aoVoltarVisivel);
+      window.removeEventListener("focus", aoFocar);
+    };
   }, [carregar]);
 
   // Relógio das contagens regressivas.
@@ -550,9 +558,12 @@ export function PainelMonitoramento({
     [infoDoLote]
   );
 
+  // JANELA VIVA (auditoria 24/12/2026): o tick `agora` (30s)
+  // entra nas dependências e é injetado nos limites — o fim do
+  // período "hoje" é sempre AGORA, nunca a hora da abertura.
   const limites = useMemo(
-    () => limitesPeriodo(periodo, periodoDe, periodoAte),
-    [periodo, periodoDe, periodoAte]
+    () => limitesPeriodo(periodo, periodoDe, periodoAte, agora),
+    [periodo, periodoDe, periodoAte, agora]
   );
   const noPeriodo = useCallback(
     (iso: string) => {
@@ -944,7 +955,10 @@ export function PainelMonitoramento({
       arr.push(m);
       porCorretor.set(m.corretorNome, arr);
     }
-    const corte = (dias: number) => Date.now() - dias * 86400000;
+    // Janelas móveis pelo tick `agora` (auditoria 24/12/2026):
+    // Date.now() solto aqui dentro congelava os cortes na
+    // montagem, igual ao fim do período.
+    const corte = (dias: number) => agora - dias * 86400000;
     return [...porCorretor.entries()]
       .map(([nome, lista]) => {
         const conf = lista.filter(confirmada);
@@ -959,14 +973,25 @@ export function PainelMonitoramento({
           trinta: conf.filter(
             (m) => new Date(m.dataHora).getTime() >= corte(30)
           ).length,
+          // AGUARDANDO PELO CICLO (auditoria 24/12/2026): conta
+          // quem segue no ciclo da reserva — estado gravado não
+          // encerrado (mon_marcacoes) — e cujo lote o mapa atual
+          // ainda não mostra vendido. A chave da marcação já vem
+          // traduzida do servidor pra numeração impressa, então
+          // o statusDe lê o lote CERTO (antes, pras quadras
+          // renumeradas do Paes, ele lia o status de OUTRO lote
+          // e o ranking divergia da reconciliação das mon_*).
           aguardando: lista.filter(
-            (m) => m.tipo === "venda" && statusDe(m) !== "vendido"
+            (m) =>
+              m.tipo === "venda" &&
+              !estadoCicloTerminal(m.estadoCiclo) &&
+              statusDe(m) !== "vendido"
           ).length,
           lista,
         };
       })
       .sort((a, b) => b.hoje - a.hoje || b.sete - a.sete);
-  }, [marcacoes, abaClassif, confirmada, statusDe]);
+  }, [marcacoes, abaClassif, confirmada, statusDe, agora]);
 
   // ── Ações ──────────────────────────────────────────────────
   const abrirNoGrupo = (jid: string, mensagemId?: string) => {
@@ -1362,6 +1387,15 @@ export function PainelMonitoramento({
               ? `${Object.keys(selecao.vinculos).length} grupo(s) ligado(s) ao robô dos mapas`
               : "Nenhum grupo ligado ao robô ainda — ative na aba Configuração."}
           </p>
+          {ultimaAtualizacao !== null && (
+            <p className="text-[11px] text-slate-400">
+              Atualizado às{" "}
+              {new Date(ultimaAtualizacao).toLocaleTimeString("pt-BR", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </p>
+          )}
         </div>
         {onAbrirWhatsapp && (
           <button

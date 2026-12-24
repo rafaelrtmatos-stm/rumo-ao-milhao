@@ -97,6 +97,24 @@ export function reservaCorrendo(e: EstadoReservaCiclo): boolean {
   return e === "ativa" || e === "em_negociacao" || e === "vencida";
 }
 
+/** Estados ENCERRADOS do ciclo gravado em mon_marcacoes (a linha
+ *  nasce "aguardando_confirmacao" e a leitura de mapas do
+ *  servidor transiciona pra confirmada/em_negociacao/liberada;
+ *  cancelada/corrigida vêm da sincronização de apagada/editada).
+ *  Quem está num estado encerrado NÃO está mais aguardando —
+ *  a Classificação do Painel usa isto (auditoria 24/12/2026):
+ *  o "aguardando mapa" sai do estado do ciclo, não de uma
+ *  fórmula paralela no cliente. Sem estado gravado (undefined),
+ *  nada está encerrado. */
+export function estadoCicloTerminal(estado?: string | null): boolean {
+  return (
+    estado === "confirmada" ||
+    estado === "liberada" ||
+    estado === "cancelada" ||
+    estado === "corrigida"
+  );
+}
+
 /** Ordem de colocação: cronológica pela marcação (a mais antiga
  *  primeiro — foi a primeira colocada). Desempate estável pelo
  *  vencimento, pra lista não pular entre renderizações. */

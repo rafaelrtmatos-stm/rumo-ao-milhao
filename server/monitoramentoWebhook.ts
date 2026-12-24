@@ -169,6 +169,7 @@ import {
   desfazerDescidaDaMensagem,
 } from "./monitoramentoDescida.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
+import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -7803,7 +7804,26 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                     chave,
                   },
                 ];
+          const empNome =
+            typeof resultado.empreendimento === "string" && resultado.empreendimento
+              ? resultado.empreendimento
+              : vinculo && vinculo !== VINCULO_MULTI
+                ? vinculo
+                : "";
           for (const [idxItem, item] of itensFinais.entries()) {
+            // TRADUÇÃO DE CHAVE (auditoria 24/12/2026): marcação
+            // do Paes anterior à renumeração traz a numeração
+            // ANTIGA do sistema; o cadastro vive na IMPRESSA.
+            // O payload sai traduzido pra todo cruzamento com o
+            // cadastro ler o lote certo. O ID fica com a chave
+            // ORIGINAL — é a convenção determinística da
+            // derivação (mon_marcacoes) e do motor.
+            const trad = traduzirChavePaes(
+              empNome,
+              item.quadra,
+              item.lote,
+              r.recebida_em
+            );
             marcacoes.push({
               id: idxItem === 0 ? r.id : `${r.id}:${item.chave}`,
               grupoJid: r.grupo_jid,
@@ -7813,15 +7833,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               texto: r.texto_original || "",
               dataHora: r.recebida_em,
               tipo: resultado.tipo,
-              chave: item.chave,
-              quadra: item.quadra,
-              lote: item.lote,
-              empreendimento:
-                typeof resultado.empreendimento === "string" && resultado.empreendimento
-                  ? resultado.empreendimento
-                  : vinculo && vinculo !== VINCULO_MULTI
-                    ? vinculo
-                    : "",
+              chave: trad.chave,
+              quadra: trad.quadra,
+              lote: trad.lote,
+              empreendimento: empNome,
               confianca:
                 typeof resultado.confianca === "string" ? resultado.confianca : "media",
               origem: typeof resultado.origem === "string" ? resultado.origem : "grupo",
@@ -7835,6 +7850,14 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             const q = String(item?.quadra ?? "");
             const l = String(item?.lote ?? "");
             if (!q || !l) continue;
+            // Mesma tradução de chave do bloco de cima (o id
+            // fica com a quadra/lote originais da etiqueta).
+            const tradEtq = traduzirChavePaes(
+              typeof etq.empreendimento === "string" ? etq.empreendimento : "",
+              q,
+              l,
+              r.recebida_em
+            );
             marcacoes.push({
               id: `${r.id}:etq:${q}-${l}`,
               grupoJid: r.grupo_jid,
@@ -7844,9 +7867,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               texto: r.texto_original || "",
               dataHora: r.recebida_em,
               tipo: "marcacao",
-              chave: `${q}-${l}`,
-              quadra: q,
-              lote: l,
+              chave: tradEtq.chave,
+              quadra: tradEtq.quadra,
+              lote: tradEtq.lote,
               empreendimento:
                 typeof etq.empreendimento === "string" ? etq.empreendimento : "",
               confianca: "alta",
@@ -7894,6 +7917,34 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         }
       }
       marcacoes.sort((a, b) => String(a.dataHora).localeCompare(String(b.dataHora)));
+    }
+    // ESTADO DO CICLO POR MARCAÇÃO (auditoria 24/12/2026): a
+    // Classificação do Painel conta o "aguardando mapa" a partir
+    // do estado gravado em mon_marcacoes — a linha nasce
+    // aguardando_confirmacao e a leitura de mapas do servidor
+    // transiciona (confirmada/em_negociacao/liberada). O join é
+    // pelo id determinístico da derivação (o da mensagem pro
+    // primeiro lote; "id:chave" pros demais, com a chave
+    // ORIGINAL, pré-tradução). Sem linha (backfill antigo só tem
+    // a do primeiro lote), a marcação vai sem estadoCiclo e o
+    // cliente conta pelo status do lote, como antes.
+    if (fonte === "banco" && supabase && dono && marcacoes.length > 0) {
+      const { data } = await supabase
+        .from("mon_marcacoes")
+        .select("id, estado")
+        .eq("user_id", dono)
+        .gte("ocorrida_em", de.toISOString())
+        .lte("ocorrida_em", ate.toISOString())
+        .limit(3000);
+      if (Array.isArray(data)) {
+        const estadoPorId = new Map<string, string>(
+          (data as any[]).map((l) => [String(l.id), String(l.estado || "")])
+        );
+        for (const m of marcacoes) {
+          const est = estadoPorId.get(String(m.id));
+          if (est) m.estadoCiclo = est;
+        }
+      }
     }
     // Nomes dos grupos — ordem da rodada 23/12/2026 (acréscimo do
     // Painel: as linhas vinham todas como "Grupo" seco porque o
