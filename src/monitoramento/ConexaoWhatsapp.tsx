@@ -26,6 +26,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   Loader2,
   QrCode,
@@ -408,6 +409,50 @@ function nomeExibicaoGrupo(g: GrupoReal): string {
   return grupoSemNome(g) ? `Grupo sem nome · final ${finaisDoJid(g.jid)}` : g.nome;
 }
 
+// Barra de seção recolhível da lista de grupos (rodada
+// 24/12/2026): cabeçalho com nome + contagem e chevron; tocar no
+// cabeçalho expande/recolhe o corpo. A dos Selecionados vem em
+// verde (destaque), a dos Não selecionados em cinza.
+function BarraSecaoGrupos({
+  titulo,
+  total,
+  aberta,
+  aoAlternar,
+  destaque = false,
+  children,
+}: {
+  titulo: string;
+  total: number;
+  aberta: boolean;
+  aoAlternar: () => void;
+  destaque?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={aoAlternar}
+        aria-expanded={aberta}
+        className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all ${
+          destaque
+            ? "bg-emerald-100/70 border-emerald-200 text-emerald-900"
+            : "bg-slate-100 border-slate-200 text-slate-600"
+        }`}
+      >
+        <span>
+          {titulo} ({total})
+        </span>
+        <ChevronDown
+          size={18}
+          className={`shrink-0 transition-transform ${aberta ? "" : "-rotate-90"}`}
+        />
+      </button>
+      {aberta && <div className="space-y-3 pt-3">{children}</div>}
+    </div>
+  );
+}
+
 export function GruposWhatsappLive({
   opcoesEmpreendimento,
 }: {
@@ -428,6 +473,10 @@ export function GruposWhatsappLive({
   const [retornoSalvar, setRetornoSalvar] = useState("");
   // Busca por nome no topo da lista (ele participa de muitos grupos).
   const [busca, setBusca] = useState("");
+  // Barrinhas das duas seções (rodada 24/12/2026): as duas abrem
+  // abertas; ele fecha a dos Selecionados quando termina de escolher.
+  const [selAberto, setSelAberto] = useState(true);
+  const [naoSelAberto, setNaoSelAberto] = useState(true);
 
   const carregar = useCallback(async () => {
     setEstado("carregando");
@@ -549,6 +598,111 @@ export function GruposWhatsappLive({
       )
     : gruposOrdenados;
 
+  // RODADA 24/12/2026 (desenho do Rafael): a lista se organiza em
+  // DUAS seções recolhíveis — Selecionados no topo, Não selecionados
+  // embaixo. Marcar o checkbox move o grupo de seção NA HORA (é só
+  // o filtro abaixo sobre o mesmo estado `grupos`); desmarcar, ele
+  // desce de volta. A busca filtra os itens visíveis das DUAS
+  // seções. Nada muda no salvamento: é a mesma seleção de sempre.
+  const visiveisSel = gruposVisiveis.filter((g) => g.selecionado);
+  const visiveisNaoSel = gruposVisiveis.filter((g) => !g.selecionado);
+  const totalNaoSel = grupos.length - totalSel;
+
+  // Cartão de UM grupo (nome, selo, checkbox e vínculo com o
+  // empreendimento) — o MESMO cartão serve às duas seções da
+  // rodada 24/12/2026; quem muda é a lista que o chama.
+  const cartaoGrupo = (g: GrupoReal) => (
+    <div
+      key={g.jid}
+      className={`rounded-xl border p-3 space-y-2.5 ${
+        g.selecionado ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-slate-800 break-words">
+            {nomeExibicaoGrupo(g)}
+          </p>
+          {typeof g.participantes === "number" && (
+            <p className="text-[11px] text-slate-500 font-semibold">
+              {g.participantes} participantes
+            </p>
+          )}
+          {grupoSemNome(g) && (
+            <p className="text-[11px] text-slate-500 font-semibold">
+              A Evolution não devolveu o nome deste grupo — o ID dele termina em{" "}
+              {finaisDoJid(g.jid)}; confira no seu WhatsApp.
+            </p>
+          )}
+        </div>
+        <span
+          className={`text-[11px] font-black uppercase tracking-wide border rounded-full px-2 py-0.5 shrink-0 ${
+            g.selecionado
+              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+              : "bg-slate-50 text-slate-500 border-slate-200"
+          }`}
+        >
+          {g.selecionado ? "Monitorando" : "Não monitorado"}
+        </span>
+      </div>
+      <label className="flex items-center gap-2.5 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={g.selecionado}
+          onChange={(e) =>
+            setGrupos((lista) =>
+              lista.map((x) =>
+                x.jid === g.jid ? { ...x, selecionado: e.target.checked } : x
+              )
+            )
+          }
+          className="w-5 h-5 accent-emerald-600 shrink-0"
+        />
+        <span className="text-xs font-bold text-slate-600">
+          Monitorar este grupo (somente leitura)
+        </span>
+      </label>
+      {g.selecionado && (
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold text-slate-500 shrink-0">Empreendimento:</span>
+          <select
+            value={g.empreendimento}
+            onChange={(e) =>
+              setGrupos((lista) =>
+                lista.map((x) =>
+                  x.jid === g.jid ? { ...x, empreendimento: e.target.value } : x
+                )
+              )
+            }
+            className="flex-1 min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white"
+          >
+            <option value="">A definir</option>
+            <option value={VINCULO_MULTI}>
+              Vários empreendimentos (identificar na mensagem)
+            </option>
+            {opcoesEmpreendimento.map((nome) => (
+              <option key={nome} value={nome}>
+                {nome}
+              </option>
+            ))}
+            {g.empreendimento &&
+              g.empreendimento !== VINCULO_MULTI &&
+              !opcoesEmpreendimento.includes(g.empreendimento) && (
+                <option value={g.empreendimento}>{g.empreendimento}</option>
+              )}
+          </select>
+        </div>
+      )}
+      {g.selecionado && g.empreendimento === VINCULO_MULTI && (
+        <p className="text-[11px] text-slate-500 font-medium leading-snug">
+          Grupo geral: a marcação só entra se a mensagem disser o
+          empreendimento (nome ou abreviação). Sem o nome, ela cai
+          na área de revisão — nada é marcado.
+        </p>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-3">
       <div className="rounded-xl bg-emerald-50/60 border border-emerald-200 p-3 space-y-1">
@@ -600,97 +754,43 @@ export function GruposWhatsappLive({
           Nenhum grupo encontrado para essa busca.
         </p>
       )}
-      {gruposVisiveis.map((g) => (
-        <div
-          key={g.jid}
-          className={`rounded-xl border p-3 space-y-2.5 ${
-            g.selecionado ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200"
-          }`}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-sm font-bold text-slate-800 break-words">
-                {nomeExibicaoGrupo(g)}
+      {gruposVisiveis.length > 0 && (
+        <>
+          <BarraSecaoGrupos
+            titulo="Selecionados"
+            total={totalSel}
+            aberta={selAberto}
+            aoAlternar={() => setSelAberto((v) => !v)}
+            destaque
+          >
+            {visiveisSel.length > 0 ? (
+              visiveisSel.map(cartaoGrupo)
+            ) : (
+              <p className="text-sm text-slate-400 font-semibold">
+                {termoBusca
+                  ? "Nenhum grupo selecionado aparece nesta busca."
+                  : "Nenhum grupo selecionado ainda — marque um grupo abaixo e ele sobe pra cá."}
               </p>
-              {typeof g.participantes === "number" && (
-                <p className="text-[11px] text-slate-500 font-semibold">
-                  {g.participantes} participantes
-                </p>
-              )}
-              {grupoSemNome(g) && (
-                <p className="text-[11px] text-slate-500 font-semibold">
-                  A Evolution não devolveu o nome deste grupo — o ID dele termina em{" "}
-                  {finaisDoJid(g.jid)}; confira no seu WhatsApp.
-                </p>
-              )}
-            </div>
-            <span
-              className={`text-[11px] font-black uppercase tracking-wide border rounded-full px-2 py-0.5 shrink-0 ${
-                g.selecionado
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                  : "bg-slate-50 text-slate-500 border-slate-200"
-              }`}
-            >
-              {g.selecionado ? "Monitorando" : "Não monitorado"}
-            </span>
-          </div>
-          <label className="flex items-center gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={g.selecionado}
-              onChange={(e) =>
-                setGrupos((lista) =>
-                  lista.map((x) =>
-                    x.jid === g.jid ? { ...x, selecionado: e.target.checked } : x
-                  )
-                )
-              }
-              className="w-5 h-5 accent-emerald-600 shrink-0"
-            />
-            <span className="text-xs font-bold text-slate-600">
-              Monitorar este grupo (somente leitura)
-            </span>
-          </label>
-          {g.selecionado && (
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-slate-500 shrink-0">Empreendimento:</span>
-              <select
-                value={g.empreendimento}
-                onChange={(e) =>
-                  setGrupos((lista) =>
-                    lista.map((x) =>
-                      x.jid === g.jid ? { ...x, empreendimento: e.target.value } : x
-                    )
-                  )
-                }
-                className="flex-1 min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white"
-              >
-                <option value="">A definir</option>
-                <option value={VINCULO_MULTI}>
-                  Vários empreendimentos (identificar na mensagem)
-                </option>
-                {opcoesEmpreendimento.map((nome) => (
-                  <option key={nome} value={nome}>
-                    {nome}
-                  </option>
-                ))}
-                {g.empreendimento &&
-                  g.empreendimento !== VINCULO_MULTI &&
-                  !opcoesEmpreendimento.includes(g.empreendimento) && (
-                    <option value={g.empreendimento}>{g.empreendimento}</option>
-                  )}
-              </select>
-            </div>
-          )}
-          {g.selecionado && g.empreendimento === VINCULO_MULTI && (
-            <p className="text-[11px] text-slate-500 font-medium leading-snug">
-              Grupo geral: a marcação só entra se a mensagem disser o
-              empreendimento (nome ou abreviação). Sem o nome, ela cai
-              na área de revisão — nada é marcado.
-            </p>
-          )}
-        </div>
-      ))}
+            )}
+          </BarraSecaoGrupos>
+          <BarraSecaoGrupos
+            titulo="Não selecionados"
+            total={totalNaoSel}
+            aberta={naoSelAberto}
+            aoAlternar={() => setNaoSelAberto((v) => !v)}
+          >
+            {visiveisNaoSel.length > 0 ? (
+              visiveisNaoSel.map(cartaoGrupo)
+            ) : (
+              <p className="text-sm text-slate-400 font-semibold">
+                {termoBusca
+                  ? "Nenhum grupo não selecionado aparece nesta busca."
+                  : "Todos os grupos estão selecionados."}
+              </p>
+            )}
+          </BarraSecaoGrupos>
+        </>
+      )}
       {grupos.length > 0 && (
         <div className="space-y-2">
           <button
