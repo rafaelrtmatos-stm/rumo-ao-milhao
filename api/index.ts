@@ -38,6 +38,7 @@ import {
 import { montarMapaVersoes } from "../server/syncVersoes.js";
 import { supabase } from "../server/supabase.js";
 import { aplicarEdicaoVenda } from "../server/edicaoVenda.js";
+import { novoPasse, GEO_CORRETOR_URL } from "../server/passeGeoCorretor.js";
 import { aplicarMudanca } from "../server/mapaReservas.js";
 import { limparConversaRecebida, TIPOS_CONVERSA, LIMITE_CONVERSAS } from "../server/conversasCadastro.js";
 import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
@@ -1139,6 +1140,30 @@ app.post("/api/vendas/:id/editar", isAuthenticated, async (req: any, res) => {
   } catch (e: any) {
     console.error("[vendas/editar]", e?.message || e);
     res.status(500).json({ error: "Não consegui salvar a edição. Nada foi alterado." });
+  }
+});
+
+// GEO CORRETOR DENTRO DO RUMO: passe de entrada para a conta com o MESMO
+// e-mail do usuário logado (lido do cadastro, nunca do pedido).
+app.post("/api/geo-corretor/passe", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const eu: any = await localUsersService.findById(getUserId(req));
+    const email = String(eu?.email || "").trim().toLowerCase();
+    if (!email) return res.status(403).json({ error: "Usuário não encontrado. Entre de novo no Rumo ao Milhão." });
+    const c: any = await db.execute(sql`select telefone from portal_acessos where lower(email) = ${email} limit 2`);
+    if (c.rows.length !== 1) {
+      return res.status(404).json({ error: `Não há conta no Geo Corretor com o e-mail ${email}.` });
+    }
+    const p = novoPasse();
+    await db.execute(sql`insert into portal_tokens (token_hash, tipo, telefone, expira_em)
+      values (${p.hash}, 'rumo', ${c.rows[0].telefone}, ${p.expiraEm})`);
+    // Passes velhos não servem para nada: limpa os de mais de um dia.
+    await db.execute(sql`delete from portal_tokens where tipo = 'rumo' and expira_em < now() - interval '1 day'`);
+    res.json({ passe: p.passe, url: process.env.GEO_CORRETOR_URL || GEO_CORRETOR_URL });
+  } catch (e: any) {
+    console.error("[geo-corretor/passe]", e?.message || e);
+    res.status(500).json({ error: "Não consegui abrir o Geo Corretor agora. Tente de novo." });
   }
 });
 

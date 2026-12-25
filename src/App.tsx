@@ -44,6 +44,7 @@ import {
   FileDown,
   UserCheck,
   Pencil,
+  Images,
   ArrowLeft,
   User,
   List,
@@ -175,6 +176,7 @@ import {
 } from "./contratos/utils/vendaPrefill";
 import { fetchSavedParties } from "./contratos/utils/savedPartiesRepository";
 import { CadastroConversa } from "./contratos/components/CadastroConversa";
+import { GeoCorretorDentro, type DestinoGeo } from "./components/GeoCorretorDentro";
 import { EditorMapaReservas, FaixaMapaReservas, useMapasReserva } from "./components/MapaReservas";
 import { EditarVendaModal, type RespostaEdicao } from "./components/EditarVendaModal";
 import { sugerirGeneroPorNome } from "./contratos/utils/generoNome";
@@ -2191,6 +2193,8 @@ const Sidebar = ({
     { id: "monitoramento", label: "Monitoramento", icon: Radar },
     { id: "whatsapp", label: "WhatsApp", icon: MessageCircle },
     { id: "empreendimentos", label: "Empreendimentos", icon: Building2 },
+    // Abre por cima da tela atual (não é uma seção): ver GeoCorretorDentro.
+    { id: "geocorretor", label: "Geo Corretor", icon: Images },
     { id: "clientes", label: "Clientes", icon: Users },
     { id: "aniversarios", label: "Aniversários", icon: Cake },
     { id: "proprietarios", label: "Proprietários", icon: UserCheck },
@@ -2211,7 +2215,7 @@ const Sidebar = ({
     // Vendas, Clientes e Início) + Contratos e Monitoramento SÓ no menu lateral
     // (pedido do Rafael em 20/12/2026: sem cartões deles na tela inicial do lite).
     if (tipoVisualizacao === "lite") {
-      const liteAllowed = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento", "whatsapp"];
+      const liteAllowed = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento", "whatsapp", "geocorretor"];
       items = items.filter(item => liteAllowed.includes(item.id));
     }
     // Remover ocultos
@@ -14660,6 +14664,7 @@ const EmpreendimentosSection = ({
   onUpdateLotesInfo,
   onDeleteLot,
   onStartSale,
+  onAbrirGaleria,
   onViewContract,
   onReleaseSoldLot,
   proprietarios = [],
@@ -14680,6 +14685,7 @@ const EmpreendimentosSection = ({
   ) => void;
   onDeleteLot: (devId: string, key: string) => void;
   onStartSale: (v: Partial<Venda>) => void;
+  onAbrirGaleria: (d: Empreendimento) => void;
   onViewContract: (v: Venda) => void;
   onReleaseSoldLot: (vendaId: string) => void;
   proprietarios?: Proprietario[];
@@ -16403,6 +16409,11 @@ const EmpreendimentosSection = ({
                 className="w-full py-3 bg-slate-900 text-white rounded-2xl font-black text-sm hover:bg-primary-main transition-colors flex items-center justify-center gap-2">
                 <MapPin size={16} />
                 Ver Mapa
+              </button>
+              <button onClick={() => onAbrirGaleria(dev)}
+                className="w-full mt-2 py-3 bg-white border border-slate-200 text-slate-700 rounded-2xl font-black text-sm hover:bg-slate-50 active:scale-[0.99] transition-all flex items-center justify-center gap-2">
+                <Images size={16} />
+                Galeria
               </button>
             </div>
 
@@ -33339,6 +33350,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   const [reciboVenda, setReciboVenda] = useState<Venda | null>(null);
   // Editar venda (Histórico de Vendas e botão Editar do recibo).
   const [editarVenda, setEditarVenda] = useState<Venda | null>(null);
+  // Geo Corretor aberto por cima (galeria de um empreendimento ou o início).
+  const [geoDestino, setGeoDestino] = useState<DestinoGeo | null>(null);
   const [showPixModal, setShowPixModal] = useState(false);
   const [showReciboAvulso, setShowReciboAvulso] = useState(false);
   // RECIBO POR CONVERSA no avulso (rodada 22/12/2026): a
@@ -34653,6 +34666,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onUpdateLotesInfo={updateLotesInfo}
             onDeleteLot={deleteLot}
             onStartSale={handleStartSale}
+            onAbrirGaleria={(d) => setGeoDestino({ empId: d.id, titulo: d.nome })}
             onViewContract={handleViewContractFromVenda}
             onReleaseSoldLot={(vendaId) => updateVendaStatus(vendaId, "cancelado")}
             proprietarios={config.proprietarios || []}
@@ -35246,6 +35260,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         />
       )}
 
+      {geoDestino && <GeoCorretorDentro destino={geoDestino} onVoltar={() => setGeoDestino(null)} />}
+
       {editarVenda && (
         <EditarVendaModal
           key={editarVenda.id}
@@ -35304,6 +35320,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       <Sidebar
         currentSection={section}
         setSection={(s) => {
+          if ((s as string) === "geocorretor") { setGeoDestino({}); return; }
           // Só navega se tiver permissão
           if (userPermissions && !userPermissions[s] && !isAdmin) return;
           setSection(s);
