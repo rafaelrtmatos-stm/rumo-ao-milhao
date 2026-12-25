@@ -581,6 +581,26 @@ async function guardarDoServidor(r: {
   }
 }
 
+// ── Junção de duplicados: gravação/exclusão CONFIRMADAS ─────────────────────
+// Diferente de upsertVenda/deleteClienteById (que enfileiram offline e
+// resolvem mesmo sem confirmação), estas variantes só resolvem quando o
+// servidor confirma — e lançam em falha, sem enfileirar. A junção de
+// clientes duplicados depende disso: excluir o duplicado só depois que
+// as vendas estiverem gravadas no cadastro principal.
+async function upsertVendaConfirmada(item: Venda): Promise<void> {
+  assertOnlineParaSalvar();
+  const encId = encodeURIComponent(item.id);
+  await apiPut(`/api/vendas/${encId}`, item);
+  await db.vendas.put({ id: item.id, data: item, syncStatus: 'synced', updatedAt: Date.now() });
+}
+
+async function deleteClienteConfirmado(id: string): Promise<void> {
+  assertOnlineParaSalvar();
+  const encId = encodeURIComponent(id);
+  await apiDelete(`/api/clientes/${encId}`);
+  await db.clientes.delete(id);
+}
+
 async function deleteClienteById(id: string): Promise<void> {
   assertOnlineParaSalvar();
   const encId = encodeURIComponent(id);
@@ -817,6 +837,8 @@ export const dbService = {
   upsertVenda,
   deleteClienteById,
   deleteVendaById,
+  upsertVendaConfirmada,
+  deleteClienteConfirmado,
   guardarDoServidor,
   getAppConfig,
   saveAppConfig,

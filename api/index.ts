@@ -42,6 +42,7 @@ import { novoPasse, GEO_CORRETOR_URL } from "../server/passeGeoCorretor.js";
 import { aplicarMudanca } from "../server/mapaReservas.js";
 import { limparConversaRecebida, TIPOS_CONVERSA, LIMITE_CONVERSAS } from "../server/conversasCadastro.js";
 import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
+import { salvarListaClientes, salvarListaVendas } from "../server/salvarLista.js";
 
 /** Cliente de Storage do Supabase (service role no servidor) adaptado
  *  pras interfaces mínimas dos cortes de egress. Null quando o Supabase
@@ -998,27 +999,29 @@ app.post("/api/clientes", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const items: any[] = req.body;
-    const existing = await db.select().from(clientes).where(eq(clientes.userId, SHARED_USER));
-    const existingIds = new Set(existing.map((e: any) => e.id));
-    const existingData = new Map(existing.map((e: any) => [e.id, e.data]));
-    const newIds = new Set(items.map((e: any) => e.id));
-    for (const id of existingIds)
-      if (!newIds.has(id))
-        await db.delete(clientes).where(and(eq(clientes.id, id as string), eq(clientes.userId, SHARED_USER)));
-    for (const item of items) {
+    if (!Array.isArray(items)) return res.status(400).json({ error: "Lista de clientes inválida." });
+    // SALVAR NUNCA APAGA: grava só quem veio na lista. Quem ficou fora
+    // (lista incompleta ou vazia) continua no banco; excluir é só pelo
+    // DELETE /api/clientes/:id. Ver server/salvarLista.ts.
+    await salvarListaClientes(items, {
+      listarExistentes: () => db.select().from(clientes).where(eq(clientes.userId, SHARED_USER)),
+      gravar: async (id, dataFinal) => {
+        await db.insert(clientes).values({ id, userId: SHARED_USER, data: dataFinal }).onConflictDoUpdate({ target: clientes.id, set: { data: dataFinal } });
+      },
+    }, (item, existente) => {
       // Idem empreendimentos: item de lista leve não traz `fotos` — o
       // salvamento em lote não pode apagar as fotos guardadas.
-      let dataFinal = preservarCamposPesados(item, existingData.get(item.id), CAMPOS_PESADOS_CLIENTE);
+      let dataFinal = preservarCamposPesados(item, existente, CAMPOS_PESADOS_CLIENTE);
       // Corte 2: se o banco guarda REFERÊNCIA de Storage e o item traz
       // base64 (aparelho com cache velho), a referência vence — o
       // documento não volta embutido pro JSON.
       const fotosMescladas = mesclarFotosCliente(
         (dataFinal as any).fotos,
-        (existingData.get(item.id) as any)?.fotos,
+        (existente as any)?.fotos,
       );
       if (fotosMescladas) dataFinal = { ...dataFinal, fotos: fotosMescladas };
-      await db.insert(clientes).values({ id: item.id, userId: SHARED_USER, data: dataFinal }).onConflictDoUpdate({ target: clientes.id, set: { data: dataFinal } });
-    }
+      return dataFinal;
+    });
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to save clientes" });
@@ -1043,14 +1046,15 @@ app.post("/api/vendas", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const items: any[] = req.body;
-    const existing = await db.select({ id: vendas.id }).from(vendas).where(eq(vendas.userId, SHARED_USER));
-    const existingIds = new Set(existing.map((e: any) => e.id));
-    const newIds = new Set(items.map((e: any) => e.id));
-    for (const id of existingIds)
-      if (!newIds.has(id))
-        await db.delete(vendas).where(and(eq(vendas.id, id as string), eq(vendas.userId, SHARED_USER)));
-    for (const item of items)
-      await db.insert(vendas).values({ id: item.id, userId: SHARED_USER, data: item }).onConflictDoUpdate({ target: vendas.id, set: { data: item } });
+    if (!Array.isArray(items)) return res.status(400).json({ error: "Lista de vendas inválida." });
+    // SALVAR NUNCA APAGA: idem clientes — quem ficou fora da lista
+    // continua no banco; excluir é só pelo DELETE /api/vendas/:id.
+    await salvarListaVendas(items, {
+      listarExistentes: async () => [],
+      gravar: async (id, data) => {
+        await db.insert(vendas).values({ id, userId: SHARED_USER, data }).onConflictDoUpdate({ target: vendas.id, set: { data } });
+      },
+    });
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to save vendas" });
