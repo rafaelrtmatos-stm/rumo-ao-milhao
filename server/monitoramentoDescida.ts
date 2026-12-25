@@ -167,7 +167,9 @@ async function outraMarcacaoAtiva(
   userId: string,
   empreendimento: string,
   chave: string,
-  linhaIdExcluida: string
+  linhaIdExcluida: string,
+  /** Momento da mensagem nova: marcação 24h mais velha já venceu. */
+  quandoMs = Date.now()
 ): Promise<MarcacaoDoLoteMon | null> {
   const { data } = await supabase
     .from("mon_marcacoes")
@@ -178,7 +180,13 @@ async function outraMarcacaoAtiva(
     .in("estado", ["aguardando_confirmacao", "em_negociacao"])
     .neq("mensagem_id", linhaIdExcluida);
   // A primeira que marcou é a dona do lote.
-  const linhas = (Array.isArray(data) ? [...data] : []).sort((a: any, b: any) =>
+  const linhas = (Array.isArray(data) ? [...data] : [])
+    .filter(
+      (m: any) =>
+        !m.ocorrida_em ||
+        quandoMs - new Date(m.ocorrida_em).getTime() < 24 * 3600_000
+    )
+    .sort((a: any, b: any) =>
     String(a.ocorrida_em || "").localeCompare(String(b.ocorrida_em || ""))
   );
   if (linhas.length === 0) return null;
@@ -479,7 +487,8 @@ export async function aplicarDescidaDaMensagem(
             userId,
             empreendimento,
             item.chave,
-            linha.id
+            linha.id,
+            new Date(eventoISO).getTime()
           );
           const meuCliente = nomeComparavel(marcacao.cliente_nome);
           const meuCorretor = nomeComparavel(corretor);

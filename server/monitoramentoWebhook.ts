@@ -174,6 +174,7 @@ import {
 } from "./monitoramentoDescida.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
 import { nomeDeArquivoNaoEMapa } from "./mapaBolinhas.js";
+import { vencerReservas } from "./monitoramentoVencimento.js";
 import { lerMapaPendente } from "./monitoramentoMapasPendentes.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
@@ -2075,6 +2076,11 @@ async function tarefasDoMonitoramento(prazoReservaHoras?: number): Promise<void>
     if (mapa && !mapa.ok && mapa.motivo) {
       registrarFalhaPersistencia("leitura_mapa", mapa.motivo);
     }
+    // Só com a fila de PDF vazia: o vencimento consulta o último mapa.
+    if (!mapa) {
+      const v = await vencerReservas(supabase, userId, { prazoHoras: prazoReservaHoras });
+      for (const e of v.erros) registrarFalhaPersistencia("vencimento", e);
+    }
   } catch (e) {
     registrarFalhaPersistencia("tarefas", e);
   }
@@ -3571,7 +3577,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                     (x) =>
                       x.chave === marcacao.chave &&
                       (x.empreendimento || "") ===
-                        (marcacao.empreendimento || "")
+                        (marcacao.empreendimento || "") &&
+                      x.estado === "aguardando_confirmacao" &&
+                      // Marcação de mais de 24h já venceu: não é repetido.
+                      marcacao.dataHora.getTime() - x.dataHora.getTime() <
+                        (prazoAgente ?? 24) * 3600_000
                   )
                   .map((x) => ({
                     mensagemId: x.mensagemId,
@@ -7949,6 +7959,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   router.get("/monitoramento/painel", async (req: any, res: any) => {
     const u = exigirUsuario(req, res);
     if (!u) return;
+    // Abrir a tela também põe a casa em dia (reserva vencida, PDF novo).
+    await tarefasDoMonitoramento(
+      await prazoReservaHorasDoPainel().catch(() => undefined)
+    );
     const agora = new Date();
     const deQ = typeof req.query?.de === "string" ? new Date(req.query.de) : null;
     const ateQ = typeof req.query?.ate === "string" ? new Date(req.query.ate) : null;
@@ -7997,7 +8011,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           // reservas; contar por mensagem escondia lote e gente.
           const itens = expandirItensDaMarcacao(
             r.texto_original || "",
-            chave
+            chave,
+            resultado.lotes
           );
           const itensFinais =
             itens.length > 0

@@ -1,0 +1,186 @@
+// ============================================================
+// RESERVA DE 24 HORAS (etapa 7, 25/12/2026).
+//
+// Conta do horário da mensagem. Acabou o prazo:
+//   · lote já vendido no sistema, ou vermelho no último PDF lido depois
+//     da marcação → fica VENDIDO e a marcação sai da lista;
+//   · senão → a marcação vence e o lote volta a livre, mas SÓ quando a
+//     bolinha tem a prova de que foi esta mensagem que a reservou. Lote
+//     amarelo posto à mão nunca é solto por aqui.
+// Quem marcou em segundo não herda o lote: precisa marcar de novo.
+// ============================================================
+import {
+  acharPonto,
+  encontrarEmpreendimento,
+  statusNormalizado,
+  type LinhaEmpreendimento,
+} from "./cadastroMapaPontos.js";
+import { criarExecutorSupabase, gravarComTrava, versaoDoRegistro } from "./empreendimentoVersao.js";
+import { chaveLote, normalizarTexto } from "../src/monitoramento/motor.js";
+
+export interface ResumoVencimento {
+  vencidas: number;
+  liberados: string[];
+  vendidos: string[];
+  erros: string[];
+}
+
+/** Último PDF lido de cada empreendimento: quando chegou e o que é vermelho. */
+export async function vermelhosPorEmpreendimento(
+  supabase: any,
+  userId: string
+): Promise<Map<string, { em: number; chaves: Set<string> }>> {
+  const mapa = new Map<string, { em: number; chaves: Set<string> }>();
+  const { data } = await supabase
+    .from("mon_mensagens")
+    .select("id, recebida_em, documento")
+    .eq("user_id", userId)
+    .eq("tipo_midia", "documento")
+    .order("recebida_em", { ascending: false })
+    .limit(200);
+  for (const l of Array.isArray(data) ? data : []) {
+    const v = l.documento?.leituraServidor?.vermelhos;
+    if (!Array.isArray(v) || !l.documento.empreendimento) continue;
+    const k = normalizarTexto(l.documento.empreendimento);
+    const em = new Date(l.recebida_em).getTime();
+    if (!mapa.has(k) || mapa.get(k)!.em < em) mapa.set(k, { em, chaves: new Set(v.map(String)) });
+  }
+  return mapa;
+}
+
+export async function vencerReservas(
+  supabase: any,
+  userId: string,
+  opcoes: { agora?: Date; prazoHoras?: number } = {}
+): Promise<ResumoVencimento> {
+  const r: ResumoVencimento = { vencidas: 0, liberados: [], vendidos: [], erros: [] };
+  const agora = opcoes.agora ?? new Date();
+  const agoraISO = agora.toISOString();
+  const prazoMs = (opcoes.prazoHoras && opcoes.prazoHoras > 0 ? opcoes.prazoHoras : 24) * 3600_000;
+  try {
+    const { data, error } = await supabase
+      .from("mon_marcacoes")
+      .select("*")
+      .eq("user_id", userId)
+      .in("estado", ["aguardando_confirmacao", "em_negociacao"]);
+    if (error) throw new Error(error.message || String(error));
+    const vencidas = (Array.isArray(data) ? data : []).filter((m: any) => {
+      const fim = m.expira_em ? new Date(m.expira_em).getTime() : new Date(m.ocorrida_em).getTime() + prazoMs;
+      return fim <= agora.getTime();
+    });
+    if (!vencidas.length) return r;
+    const vermelhos = await vermelhosPorEmpreendimento(supabase, userId);
+
+    const porEmp = new Map<string, any[]>();
+    for (const m of vencidas) {
+      const k = m.empreendimento_id || "";
+      porEmp.set(k, [...(porEmp.get(k) || []), m]);
+    }
+    for (const [nome, marcas] of porEmp) {
+      let final = new Map<string, { estado: string; motivo: string }>();
+      let gravou = false;
+      let soltos: string[] = [];
+      let vendidos: string[] = [];
+      for (let t = 0; t < 6 && !gravou; t++) {
+        if (t) await new Promise((ok) => setTimeout(ok, 60 * t));
+        const { data: emps, error: e2 } = await supabase.from("empreendimentos").select("id, data");
+        if (e2 || !Array.isArray(emps)) throw new Error("cadastro indisponível");
+        final = new Map();
+        soltos = [];
+        vendidos = [];
+        const mexidos = new Map<string, LinhaEmpreendimento>();
+        for (const m of marcas) {
+          const chave = chaveLote(m.quadra, m.lote);
+          const cad = encontrarEmpreendimento(emps, nome, m.texto_original || "");
+          const ponto = cad ? acharPonto(cad.data, m.quadra, m.lote) : null;
+          const status = ponto ? statusNormalizado(ponto.status) || "disponivel" : "";
+          if (status === "vendido" || status === "indisponivel" || status === "bloqueado") {
+            final.set(m.id, { estado: "confirmada", motivo: "lote_vendido" });
+            continue;
+          }
+          const pdf = vermelhos.get(normalizarTexto(nome));
+          const vermelhoNoPdf =
+            !!pdf && pdf.em > new Date(m.ocorrida_em).getTime() && pdf.chaves.has(chave);
+          const mudar = (para: string, motivo: string) => {
+            const de = ponto.status || "disponivel";
+            ponto.status = para;
+            ponto.atualizadoEm = agoraISO;
+            if (!Array.isArray(ponto.historico)) ponto.historico = [];
+            ponto.historico.push({
+              tipo: "alteracao_status",
+              de,
+              para,
+              usuario: "Monitoramento (prazo de 24h)",
+              data: agoraISO,
+              origem: "monitoramento",
+              motivo,
+              corretor: m.corretor_nome || null,
+              chave,
+            });
+            mexidos.set(cad!.id, cad!);
+          };
+          if (ponto && vermelhoNoPdf && status === "reservado") {
+            mudar("vendido", "vermelho_no_pdf");
+            vendidos.push(chave);
+            final.set(m.id, { estado: "confirmada", motivo: "vermelho_no_pdf" });
+            continue;
+          }
+          final.set(m.id, {
+            estado: vermelhoNoPdf ? "confirmada" : "liberada",
+            motivo: vermelhoNoPdf ? "vermelho_no_pdf" : "prazo_vencido",
+          });
+          // Prova: a ÚLTIMA mudança da bolinha foi esta mensagem reservando.
+          const h = Array.isArray(ponto?.historico) ? ponto.historico[ponto.historico.length - 1] : null;
+          const whats = String(m.mensagem_id || "").split(":").pop();
+          if (
+            ponto &&
+            status === "reservado" &&
+            !ponto.vendaId &&
+            !ponto.contratoReservaId &&
+            h?.origem === "monitoramento" &&
+            h.para === "reservado" &&
+            h.mensagemId === whats
+          ) {
+            mudar("disponivel", "prazo_vencido");
+            soltos.push(chave);
+          }
+        }
+        gravou = true;
+        for (const cad of mexidos.values()) {
+          const g = await gravarComTrava(criarExecutorSupabase(supabase), {
+            id: cad.id,
+            userId: "shared",
+            dados: cad.data,
+            versaoEsperada: versaoDoRegistro(cad.data),
+          });
+          if (!g.ok) gravou = false;
+        }
+      }
+      if (!gravou) {
+        r.erros.push(`${nome}: mapa em uso em outra tela, fica pra próxima volta`);
+        continue;
+      }
+      r.liberados.push(...soltos);
+      r.vendidos.push(...vendidos);
+      for (const m of marcas) {
+        const f = final.get(m.id);
+        if (!f) continue;
+        const { error: e3 } = await supabase
+          .from("mon_marcacoes")
+          .update({
+            estado: f.estado,
+            ...(f.estado === "confirmada" ? { confirmada_em: agoraISO } : {}),
+            data: { ...(m.data || {}), encerradaEm: agoraISO, encerradaPor: f.motivo },
+            updated_at: agoraISO,
+          })
+          .eq("id", m.id)
+          .eq("user_id", userId);
+        if (e3) r.erros.push(`${m.chave}: ${e3.message || e3}`);
+        else r.vencidas++;
+      }
+    }
+  } catch (e) {
+    r.erros.push(e instanceof Error ? e.message : String(e));
+  }
+  return r;
+}
