@@ -37,6 +37,7 @@ import {
 } from "../server/fotosCliente.js";
 import { montarMapaVersoes } from "../server/syncVersoes.js";
 import { supabase } from "../server/supabase.js";
+import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
 
 /** Cliente de Storage do Supabase (service role no servidor) adaptado
  *  pras interfaces mínimas dos cortes de egress. Null quando o Supabase
@@ -2794,19 +2795,11 @@ app.post("/api/resolve-maps-url", isAuthenticated, async (req: any, res: any) =>
     const { url } = req.body;
     if (!url) return res.status(400).json({ error: "URL não fornecida." });
 
-    // Tentar extrair coords direto da URL antes de fazer fetch
-    const patterns = [
-      /@(-?\d+\.\d+),(-?\d+\.\d+)/,
-      /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/,
-      /ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
-      /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
-      new RegExp('place/[^/]+/@(-?\\d+\\.\\d+),(-?\\d+\\.\\d+)'),
-    ];
-
-    for (const pat of patterns) {
-      const m = url.match(pat);
-      if (m) return res.json({ lat: parseFloat(m[1]), lng: parseFloat(m[2]), resolvedUrl: url });
-    }
+    // Leitor único (src/lib/localizacao.ts): pino exato, graus, decimal ou link longo
+    const direto = lerLocalizacao(url);
+    if (direto) return res.json({ ...direto, resolvedUrl: url });
+    // Só abre link do Google — não busca endereço qualquer pelo servidor.
+    if (!ehLinkGoogleMaps(url)) return res.json({ resolvedUrl: url, lat: null, lng: null, hint: "Não é um link do Google Maps." });
 
     // Link encurtado: seguir redirect com diferentes user agents
     const userAgents = [
@@ -2829,14 +2822,13 @@ app.post("/api/resolve-maps-url", isAuthenticated, async (req: any, res: any) =>
         finalUrl = response.url;
         html = await response.text().catch(() => "");
 
-        // Tentar na URL final primeiro
-        for (const pat of patterns) {
-          const m = finalUrl.match(pat);
-          if (m) return res.json({ lat: parseFloat(m[1]), lng: parseFloat(m[2]), resolvedUrl: finalUrl });
-        }
+        // Tentar na URL final primeiro (o Google às vezes põe o link na página de consentimento)
+        const naUrl = lerLocalizacao(finalUrl) || lerLocalizacao(new URL(finalUrl).searchParams.get("continue") || new URL(finalUrl).searchParams.get("link"));
+        if (naUrl) return res.json({ ...naUrl, resolvedUrl: finalUrl });
 
         // Tentar no HTML
         const htmlPatterns = [
+          /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
           /@(-?\d+\.\d+),(-?\d+\.\d+)/,
           /center=(-?\d+\.\d+),(-?\d+\.\d+)/,
           /"lat":(-?\d+\.\d+),"lng":(-?\d+\.\d+)/,

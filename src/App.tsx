@@ -138,6 +138,7 @@ import SolOeste from "./components/SolOeste";
 import MapaGlobalDashboard, { MapaGlobalHandle } from "./components/MapaGlobalDashboard";
 import ConsumoVercelCard from "./components/ConsumoVercelCard";
 import PickLocationMap from "./components/PickLocationMap";
+import { lerLocalizacao, ehLinkGoogleMaps, linkDoPonto, aplicarLocalizacao } from "./lib/localizacao";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY } from "./lib/mapaPaesTiles";
@@ -14683,6 +14684,36 @@ const EmpreendimentosSection = ({
   const [isAdding, setIsAdding] = useState(false);
   const [editingDev, setEditingDev] = useState<Empreendimento | null>(null);
   const [formData, setFormData] = useState<Partial<Empreendimento>>(emptyForm);
+  // Localização colada no cadastro: o ponto sempre acompanha o que foi colado.
+  const [locStatus, setLocStatus] = useState<"" | "lendo" | "ok" | "erro">("");
+  const locLidaRef = useRef<string>("");
+  const lerLocalizacaoDoCadastro = async (valor: string) => {
+    const val = valor.trim();
+    if (!val || (val === locLidaRef.current && (formData as any).lat && (formData as any).lng)) return;
+    locLidaRef.current = val;
+    const gravar = (p: { lat: number; lng: number } | null) => {
+      if (locLidaRef.current !== val) return; // já colou outra coisa
+      setFormData((prev: any) => ({ ...prev, googleMapsUrl: val, mapaLocalizacaoUrl: val, lat: p ? p.lat : null, lng: p ? p.lng : null }));
+      setLocStatus(p ? "ok" : "erro");
+    };
+    const direto = lerLocalizacao(val);
+    if (direto || !ehLinkGoogleMaps(val)) { gravar(direto); return; }
+    setLocStatus("lendo");
+    // Enquanto lê, tira o ponto antigo para não salvar o errado.
+    setFormData((prev: any) => ({ ...prev, lat: null, lng: null }));
+    try {
+      const res = await authFetch('/api/resolve-maps-url', { method: 'POST', body: JSON.stringify({ url: val }) });
+      const data = await res.json();
+      gravar(data?.lat && data?.lng ? { lat: data.lat, lng: data.lng } : null);
+    } catch { gravar(null); }
+  };
+  // Ponto marcado no mapa ou pelo GPS vira também a localização salva.
+  const marcarPontoDoCadastro = (lat: number, lng: number) => {
+    const link = linkDoPonto({ lat, lng });
+    locLidaRef.current = link;
+    setLocStatus("ok");
+    setFormData((prev: any) => ({ ...prev, lat, lng, googleMapsUrl: link, mapaLocalizacaoUrl: link }));
+  };
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [devSearch, setDevSearch] = useState("");
   const [showMapaGlobal, setShowMapaGlobal] = useState(true);
@@ -15263,6 +15294,8 @@ const EmpreendimentosSection = ({
 
   const openEditForm = (dev: Empreendimento) => {
     setEditingDev(dev);
+    locLidaRef.current = dev.lat && dev.lng ? getEmpreendimentoMapsUrl(dev).trim() : "";
+    setLocStatus("");
     const calculatedTotal = countConfiguredLots(dev);
     const currentTotal = Number(dev.totalLotes || 0);
     const finalTotal = Math.max(currentTotal, calculatedTotal);
@@ -15270,6 +15303,8 @@ const EmpreendimentosSection = ({
       nome: dev.nome, endereco: dev.endereco, cidade: dev.cidade, estado: dev.estado,
       totalLotes: finalTotal, descricao: dev.descricao, comunidade: dev.comunidade,
       mapaLocalizacaoUrl: getEmpreendimentoMapsUrl(dev),
+      googleMapsUrl: getEmpreendimentoMapsUrl(dev),
+      lat: dev.lat, lng: dev.lng,
       quadras: dev.quadras, ruas: dev.ruas,
       ruasPorQuadra: dev.ruasPorQuadra || {},
       ruasFaixas: dev.ruasFaixas || [],
@@ -15712,8 +15747,8 @@ const EmpreendimentosSection = ({
                 </label>
                 {/* Mapa Google Maps iframe — satélite, sem cadeado */}
                 {(() => {
-                  const _lat = (formData as any).lat || (editingDev as any)?.lat;
-                  const _lng = (formData as any).lng || (editingDev as any)?.lng;
+                  const _lat = 'lat' in formData ? (formData as any).lat : (editingDev as any)?.lat;
+                  const _lng = 'lng' in formData ? (formData as any).lng : (editingDev as any)?.lng;
                   const _hasCoords = !!(_lat && _lng && !isNaN(_lat) && !isNaN(_lng) && _lat !== 0 && _lng !== 0);
                   return (
                     <div style={{position:'relative', borderRadius:16, overflow:'hidden', border:'1px solid #e2e8f0', height:300, background:'#1a1a2e'}}>
@@ -15736,7 +15771,7 @@ const EmpreendimentosSection = ({
                             <button style={{width:36,height:36,background:'rgba(255,255,255,0.95)',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',boxShadow:'0 2px 8px rgba(0,0,0,0.15)',fontSize:18,fontWeight:900,color:'#374151'}}>+</button>
                             {/* GPS */}
                             <button style={{width:36,height:36,background:'rgba(26,74,26,0.9)',border:'none',borderRadius:10,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',boxShadow:'0 2px 8px rgba(0,0,0,0.15)'}}
-                              onClick={() => navigator.geolocation.getCurrentPosition(p => setFormData((prev:any) => ({...prev, lat:p.coords.latitude, lng:p.coords.longitude})))}>
+                              onClick={() => navigator.geolocation.getCurrentPosition(p => marcarPontoDoCadastro(p.coords.latitude, p.coords.longitude))}>
                               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
                             </button>
                             {/* Zoom - */}
@@ -15759,7 +15794,7 @@ const EmpreendimentosSection = ({
                         <PickLocationMap
                           lat={(formData as any).lat ?? null}
                           lng={(formData as any).lng ?? null}
-                          onChange={(lat, lng) => setFormData((prev: any) => ({ ...prev, lat, lng }))}
+                          onChange={marcarPontoDoCadastro}
                         />
                       )}
                     </div>
@@ -15810,115 +15845,22 @@ const EmpreendimentosSection = ({
                 <div className="flex gap-2">
                   <input
                     className="input-field flex-1"
-                    placeholder="Cole link do Maps, coordenadas DMS ou decimais (-2.447, -54.805)"
+                    placeholder="Cole o link do Google Maps ou a coordenada"
                     value={(formData as any).googleMapsUrl || (formData as any).mapaLocalizacaoUrl || ""}
                     onChange={(e) => {
                       const val = e.target.value.trim();
                       setFormData({ ...formData, googleMapsUrl: val, mapaLocalizacaoUrl: val } as any);
                     }}
-                    onBlur={async (e) => {
-                      const val = e.target.value.trim();
-                      if (!val) return;
-
-                      // 0. Verificar se é formato DMS: 2°26'50.1"S 54°48'18.1"W
-                      const dmsPattern = /(\d+)[°º]\s*(\d+)['′]\s*([\d.]+)["″]?\s*([NSns])[,\s]+(\d+)[°º]\s*(\d+)['′]\s*([\d.]+)["″]?\s*([EWew])/;
-                      const dmsMatch = val.replace(/['']/g, "'").replace(/[""]/g, '"').match(dmsPattern);
-                      if (dmsMatch) {
-                        const [,gLat,mLat,sLat,dirLat,gLng,mLng,sLng,dirLng] = dmsMatch;
-                        const lat = (parseFloat(gLat) + parseFloat(mLat)/60 + parseFloat(sLat)/3600) * (/[Ss]/.test(dirLat) ? -1 : 1);
-                        const lng = (parseFloat(gLng) + parseFloat(mLng)/60 + parseFloat(sLng)/3600) * (/[Ww]/.test(dirLng) ? -1 : 1);
-                        setFormData((prev: any) => ({ ...prev, lat, lng }));
-                        return;
-                      }
-
-                      // 0b. Formato decimal direto: -2.4472, -54.8050
-                      const decimalPattern = /^(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)$/;
-                      const decMatch = val.match(decimalPattern);
-                      if (decMatch) {
-                        setFormData((prev: any) => ({ ...prev, lat: parseFloat(decMatch[1]), lng: parseFloat(decMatch[2]) }));
-                        return;
-                      }
-
-                      // 1. Tentar extrair coords direto da URL (links longos)
-                      const patterns = [
-                        /@(-?\d+\.\d+),(-?\d+\.\d+)/,
-                        /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/,
-                        /ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
-                        /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
-                        /place\/[^@]+@(-?\d+\.\d+),(-?\d+\.\d+)/,
-                        /maps\/(-?\d+\.\d+),(-?\d+\.\d+)/,
-                      ];
-                      for (const pat of patterns) {
-                        const m = val.match(pat);
-                        if (m) {
-                          setFormData((prev: any) => ({ ...prev, lat: parseFloat(m[1]), lng: parseFloat(m[2]) }));
-                          return;
-                        }
-                      }
-                      // 2. Link encurtado: tentar via servidor
-                      try {
-                        const res = await authFetch('/api/resolve-maps-url', {
-                          method: 'POST',
-                          body: JSON.stringify({ url: val }),
-                        });
-                        const data = await res.json();
-                        if (data?.lat && data?.lng) {
-                          setFormData((prev: any) => ({ ...prev, lat: data.lat, lng: data.lng }));
-                        }
-                      } catch {}
-                    }}
-                    onPaste={async (e) => {
-                      // Ao colar, aguarda o valor ser inserido e tenta extrair
-                      setTimeout(async () => {
-                        const val = (e.target as HTMLInputElement).value.trim();
-                        if (!val) return;
-                        // DMS no paste
-                        const dmsP = /(\d+)[°º]\s*(\d+)['′]\s*([\d.]+)["″]?\s*([NSns])[,\s]+(\d+)[°º]\s*(\d+)['′]\s*([\d.]+)["″]?\s*([EWew])/;
-                        const dmsM = val.replace(/['']/g, "'").replace(/[""]/g, '"').match(dmsP);
-                        if (dmsM) {
-                          const [,gLat,mLat,sLat,dirLat,gLng,mLng,sLng,dirLng] = dmsM;
-                          const lat = (parseFloat(gLat) + parseFloat(mLat)/60 + parseFloat(sLat)/3600) * (/[Ss]/.test(dirLat) ? -1 : 1);
-                          const lng = (parseFloat(gLng) + parseFloat(mLng)/60 + parseFloat(sLng)/3600) * (/[Ww]/.test(dirLng) ? -1 : 1);
-                          setFormData((prev: any) => ({ ...prev, lat, lng }));
-                          return;
-                        }
-                        // Decimal direto
-                        const decM = val.match(/^(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)$/);
-                        if (decM) {
-                          setFormData((prev: any) => ({ ...prev, lat: parseFloat(decM[1]), lng: parseFloat(decM[2]) }));
-                          return;
-                        }
-                        const patterns = [
-                          /@(-?\d+\.\d+),(-?\d+\.\d+)/,
-                          /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/,
-                          /ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
-                          /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
-                          /place\/[^@]+@(-?\d+\.\d+),(-?\d+\.\d+)/,
-                        ];
-                        for (const pat of patterns) {
-                          const m = val.match(pat);
-                          if (m) {
-                            setFormData((prev: any) => ({ ...prev, lat: parseFloat(m[1]), lng: parseFloat(m[2]) }));
-                            return;
-                          }
-                        }
-                        // Link encurtado: resolver via servidor
-                        try {
-                          const res = await authFetch('/api/resolve-maps-url', {
-                            method: 'POST',
-                            body: JSON.stringify({ url: val }),
-                          });
-                          const data = await res.json();
-                          if (data?.lat && data?.lng) {
-                            setFormData((prev: any) => ({ ...prev, lat: data.lat, lng: data.lng }));
-                          }
-                        } catch {}
-                      }, 100);
+                    onBlur={(e) => { void lerLocalizacaoDoCadastro(e.target.value); }}
+                    onPaste={(e) => {
+                      // Ao colar, espera o valor entrar no campo e já lê
+                      const campo = e.currentTarget;
+                      setTimeout(() => { void lerLocalizacaoDoCadastro(campo.value); }, 100);
                     }}
                   />
                   {((formData as any).googleMapsUrl || (formData as any).mapaLocalizacaoUrl) && (
                     <a
-                      href={(formData as any).googleMapsUrl || (formData as any).mapaLocalizacaoUrl}
+                      href={(formData as any).lat && (formData as any).lng ? linkDoPonto({ lat: Number((formData as any).lat), lng: Number((formData as any).lng) }) : ((formData as any).googleMapsUrl || (formData as any).mapaLocalizacaoUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex items-center px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 whitespace-nowrap border border-emerald-200"
@@ -15927,7 +15869,11 @@ const EmpreendimentosSection = ({
                     </a>
                   )}
                 </div>
-                {(formData as any).lat && (formData as any).lng ? (
+                {locStatus === "lendo" && (formData as any).mapaLocalizacaoUrl ? (
+                  <p className="text-xs text-slate-500 font-bold mt-1">Lendo a localização…</p>
+                ) : locStatus === "erro" && !(formData as any).lat && (formData as any).mapaLocalizacaoUrl ? (
+                  <p className="text-xs text-red-600 font-bold mt-1">Não consegui ler essa localização. Cole a coordenada (toque e segure no ponto, no Google Maps, para copiar) ou marque no mapa.</p>
+                ) : (formData as any).lat && (formData as any).lng ? (
                   <p className="text-[10px] text-emerald-600 font-bold mt-1">
                     ✓ Coordenadas: {Number((formData as any).lat).toFixed(5)}, {Number((formData as any).lng).toFixed(5)} — aparecerá no mapa global
                   </p>
@@ -33647,64 +33593,17 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         subClientes = dbService.subscribeToClientes((d) => setClients(d));
         subVendas = dbService.subscribeToVendas((d) => setSales(d));
 
-        // Geocoding automático em background: empreendimentos com link Maps mas sem lat/lng
+        // Localização salva mas sem ponto: lê o que foi colado. Nunca usa o
+        // centro da cidade — se não der para ler, fica sem ponto (25/12/2026).
         if (r0.status === 'fulfilled') {
-          const devs = r0.value as Empreendimento[];
-          const semCoords = devs.filter((d: any) => {
-            const semLatLng = !d.lat || !d.lng || d.lat === 0;
-            const temLink = getEmpreendimentoMapsUrl(d);
-            const temCidade = d.cidade?.trim();
-            // Incluir: sem coords OU com link mas coordenadas ainda não resolvidas via servidor
-            return (semLatLng || (temLink && !(d as any).coordsResolvidas)) && (temLink || temCidade);
-          });
-          // Geocodificar em sequência (throttled para não sobrecarregar Nominatim)
-          const geocodificar = async () => {
-            for (const d of semCoords) {
-              try {
-                const mapsUrl = getEmpreendimentoMapsUrl(d);
-                let lat: number | undefined, lng: number | undefined;
-                // Tentar extrair do link do Maps
-                if (mapsUrl) {
-                  // Padrões de URL longa
-                  const patterns = [/@(-?\d+\.\d+),(-?\d+\.\d+)/, /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/, /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/, /ll=(-?\d+\.\d+),(-?\d+\.\d+)/];
-                  for (const pat of patterns) {
-                    const m = mapsUrl.match(pat);
-                    if (m) { lat = parseFloat(m[1]); lng = parseFloat(m[2]); break; }
-                  }
-                  // Link encurtado (goo.gl): resolver via servidor
-                  if (!lat && (mapsUrl.includes('goo.gl') || mapsUrl.includes('maps.app'))) {
-                    try {
-                      const r = await authFetch('/api/resolve-maps-url', {
-                        method: 'POST',
-                        body: JSON.stringify({ url: mapsUrl }),
-                      });
-                      const data = await r.json();
-                      if (data?.lat && data?.lng) { lat = data.lat; lng = data.lng; }
-                    } catch {}
-                  }
-                }
-                // Fallback: Nominatim por cidade
-                if (!lat && d.cidade) {
-                  const q = [d.cidade, d.estado, 'Brasil'].filter(Boolean).join(', ');
-                  const r = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1`);
-                  const data: any[] = await r.json();
-                  if (data?.[0]) { lat = parseFloat(data[0].lat); lng = parseFloat(data[0].lon); }
-                  await new Promise(res => setTimeout(res, 1100)); // Respeitar rate limit Nominatim
-                }
-                if (lat && lng) {
-                  const updated = { ...d, lat, lng, coordsResolvidas: true } as any;
-                  const recalc = recalcularEstatisticasEmpreendimento(updated, []);
-                  setDevelopments(prev => prev.map(p => p.id === recalc.id ? { ...recalc, coordsResolvidas: true } as any : p));
-                  // Salvar apenas lat/lng sem imagem (evita 413)
-                  authFetch('/api/empreendimentos/' + d.id, {
-                    method: 'PUT',
-                    body: JSON.stringify({ ...d, lat, lng, coordsResolvidas: true, mapaImagemBase64: undefined, mapaImagemLeveBase64: undefined, mapaImagemHighResBase64: undefined, mapaImagemMedResBase64: undefined, mapaPdfOriginalBase64: undefined }),
-                  }).catch(() => {});
-                }
-              } catch {}
+          const semPonto = (r0.value as Empreendimento[]).filter((d) => (!d.lat || !d.lng) && getEmpreendimentoMapsUrl(d));
+          const preencherPontos = async () => {
+            for (const d of semPonto) {
+              const ponto = await resolverPontoDoEmpreendimento(d);
+              if (ponto) salvarPontoDoEmpreendimento(d, ponto);
             }
           };
-          if (semCoords.length > 0) void geocodificar();
+          if (semPonto.length > 0) void preencherPontos();
         }
       } catch (e: unknown) {
         console.error('[init] Erro ao carregar dados:', e);
@@ -33750,86 +33649,45 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     document.documentElement.setAttribute("data-theme", config.theme);
   }, [config.theme]);
 
+  // Lê o ponto do que foi colado; link curto do Google é aberto pelo servidor.
+  const resolverPontoDoEmpreendimento = async (d: Empreendimento): Promise<{ lat: number; lng: number } | null> => {
+    const texto = getEmpreendimentoMapsUrl(d);
+    const direto = lerLocalizacao(texto);
+    if (direto || !ehLinkGoogleMaps(texto)) return direto;
+    try {
+      const r = await authFetch('/api/resolve-maps-url', { method: 'POST', body: JSON.stringify({ url: texto }) });
+      const data = await r.json();
+      return data?.lat && data?.lng ? { lat: data.lat, lng: data.lng } : null;
+    } catch { return null; }
+  };
+
+  // Salva só o ponto (o servidor mantém os demais campos do cadastro).
+  const salvarPontoDoEmpreendimento = (d: Empreendimento, { lat, lng }: { lat: number; lng: number }) => {
+    setDevelopments(prev => prev.map(p => p.id === d.id ? { ...p, lat, lng, coordsResolvidas: true } as any : p));
+    authFetch(`/api/empreendimentos/${d.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ ...d, lat, lng, coordsResolvidas: true, mapaImagemBase64: undefined, mapaImagemLeveBase64: undefined, mapaImagemHighResBase64: undefined, mapaImagemMedResBase64: undefined, mapaPdfOriginalBase64: undefined }),
+    }).catch(() => {});
+  };
+
   const saveDev = (newDev: Empreendimento) => {
     if (!isLoaded) return;
-    const devRecalculado = recalcularEstatisticasEmpreendimento(newDev, sales);
+    // O que foi colado na localização manda no ponto do mapa.
+    const devRecalculado = aplicarLocalizacao(recalcularEstatisticasEmpreendimento(newDev, sales) as any) as Empreendimento;
     const exists = developments.some((d) => d.id === newDev.id);
     const updated = exists
       ? developments.map((d) => (d.id === newDev.id ? devRecalculado : d))
       : [...developments, devRecalculado];
     setDevelopments(updated);
     // Upsert atômico: salva apenas este empreendimento
-    dbService.upsertEmpreendimento(devRecalculado).catch((e) => alert('Erro ao salvar empreendimento:\n' + JSON.stringify(e)));
+    const salvo = dbService.upsertEmpreendimento(devRecalculado).catch((e) => alert('Erro ao salvar empreendimento:\n' + JSON.stringify(e)));
 
-    // Extrai coordenadas de link do Google Maps se disponível
-    const mapsLink = getEmpreendimentoMapsUrl(devRecalculado);
-    const semCoordenadas = !devRecalculado.lat || !devRecalculado.lng || devRecalculado.lat === 0;
-
-    if (semCoordenadas && mapsLink) {
-      // Tentar extrair lat/lng direto da URL
-      const patterns = [
-        /@(-?\d+\.\d+),(-?\d+\.\d+)/,
-        /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/,
-        /ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
-        /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
-        /(-?\d{1,3}\.\d{5,}),(-?\d{1,3}\.\d{5,})/,
-      ];
-      let found = false;
-      // Helper: salva apenas as coords (sem imagem base64 para evitar 413)
-      const salvarApenasCoordenadas = (lat: number, lng: number) => {
-        setDevelopments(prev => prev.map(d => d.id === devRecalculado.id ? { ...d, lat, lng } : d));
-        authFetch(`/api/empreendimentos/${devRecalculado.id}`, {
-          method: 'PUT',
-          body: JSON.stringify({ ...devRecalculado, lat, lng, mapaImagemBase64: undefined, mapaImagemLeveBase64: undefined, mapaImagemHighResBase64: undefined, mapaImagemMedResBase64: undefined, mapaPdfOriginalBase64: undefined }),
-        }).catch(() => {});
-      };
-
-      for (const pat of patterns) {
-        const m = mapsLink.match(pat);
-        if (m) {
-          salvarApenasCoordenadas(parseFloat(m[1]), parseFloat(m[2]));
-          found = true;
-          break;
-        }
-      }
-
-      if (!found) {
-        // Link encurtado (goo.gl, maps.app.goo.gl): resolver no servidor
-        authFetch('/api/resolve-maps-url', {
-          method: 'POST',
-          body: JSON.stringify({ url: mapsLink }),
-        })
-          .then(r => r.json())
-          .then((data: any) => {
-            if (data?.lat && data?.lng) {
-              salvarApenasCoordenadas(data.lat, data.lng);
-            } else {
-              // Fallback: Nominatim pela cidade
-              const query = [devRecalculado.cidade, devRecalculado.estado, "Brasil"].filter(Boolean).join(", ");
-              if (query.trim()) {
-                fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=1`)
-                  .then(r => r.json())
-                  .then((results: any[]) => {
-                    if (results?.[0]?.lat) salvarApenasCoordenadas(parseFloat(results[0].lat), parseFloat(results[0].lon));
-                  }).catch(() => {});
-              }
-            }
-          }).catch(() => {});
-      }
-    } else if (semCoordenadas && devRecalculado.cidade?.trim()) {
-      const query = [devRecalculado.cidade, devRecalculado.estado, "Brasil"].filter(Boolean).join(", ");
-      fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=1`)
-        .then(r => r.json())
-        .then((results: any[]) => {
-          if (results?.[0]?.lat) {
-            const lat = parseFloat(results[0].lat), lng = parseFloat(results[0].lon);
-            setDevelopments(prev => prev.map(d => d.id === devRecalculado.id ? { ...d, lat, lng } : d));
-            authFetch(`/api/empreendimentos/${devRecalculado.id}`, {
-              method: 'PUT',
-              body: JSON.stringify({ ...devRecalculado, lat, lng, mapaImagemBase64: undefined, mapaImagemLeveBase64: undefined, mapaImagemHighResBase64: undefined, mapaImagemMedResBase64: undefined, mapaPdfOriginalBase64: undefined }),
-            }).catch(() => {});
-          }
-        }).catch(() => {});
+    // Link curto ainda sem ponto: resolve depois de salvar. Sem leitura, fica
+    // sem ponto — nunca mais grava o centro da cidade.
+    if ((!devRecalculado.lat || !devRecalculado.lng) && getEmpreendimentoMapsUrl(devRecalculado)) {
+      void Promise.resolve(salvo)
+        .then(() => resolverPontoDoEmpreendimento(devRecalculado))
+        .then((ponto) => { if (ponto) salvarPontoDoEmpreendimento(devRecalculado, ponto); });
     }
   };
 
