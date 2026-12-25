@@ -174,6 +174,7 @@ import {
 } from "./monitoramentoDescida.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
 import { nomeDeArquivoNaoEMapa } from "./mapaBolinhas.js";
+import { rankingDeCorretores, reservasDeAgora, type MarcacaoResumo } from "../src/monitoramento/resumoSimples.js";
 import { vencerReservas } from "./monitoramentoVencimento.js";
 import { lerMapaPendente } from "./monitoramentoMapasPendentes.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
@@ -7956,6 +7957,116 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   }
 
   // ── GET /monitoramento/painel ─────────────────────────────────
+  // ── Tela simples (etapa 8, 25/12/2026) ──────────────────────
+  router.get("/monitoramento/resumo", async (req: any, res: any) => {
+    if (!exigirUsuario(req, res)) return;
+    const prazo = await prazoReservaHorasDoPainel().catch(() => undefined);
+    await tarefasDoMonitoramento(prazo);
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) {
+      return res.status(503).json({ error: "Banco do Monitoramento fora do ar." });
+    }
+    const agora = new Date();
+    const desde = (dias: number) => new Date(agora.getTime() - dias * 86_400_000).toISOString();
+    const [marc, alertas, docs, selecao, gruposNomes] = await Promise.all([
+      supabase
+        .from("mon_marcacoes")
+        .select("id, empreendimento_id, quadra, lote, corretor_nome, corretor_jid, estado, ocorrida_em, expira_em")
+        .eq("user_id", dono)
+        .gte("ocorrida_em", desde(30))
+        .limit(3000),
+      supabase
+        .from("mon_alertas")
+        .select("id, tipo, resumo, evidencias, created_at")
+        .eq("user_id", dono)
+        .eq("estado", "pendente")
+        .in("tipo", ["revisao", "mapa_divergente", "lote_indisponivel_marcado"])
+        .gte("created_at", desde(3))
+        .order("created_at", { ascending: false })
+        .limit(40),
+      supabase
+        .from("mon_mensagens")
+        .select("id, recebida_em, documento")
+        .eq("user_id", dono)
+        .eq("tipo_midia", "documento")
+        .gte("recebida_em", desde(15))
+        .order("recebida_em", { ascending: false })
+        .limit(200),
+      lerSelecaoGrupos().catch(() => null),
+      supabase.from("mon_grupos").select("grupo_jid, nome").eq("user_id", dono),
+    ]);
+    if (marc.error) return res.status(502).json({ error: "Não consegui ler as marcações." });
+    const marcacoes: MarcacaoResumo[] = (marc.data || []).map((m: any) => ({
+      id: m.id,
+      empreendimento: m.empreendimento_id || "",
+      quadra: String(m.quadra ?? ""),
+      lote: String(m.lote ?? ""),
+      corretor: m.corretor_nome || "Sem nome",
+      corretorId: m.corretor_jid,
+      estado: m.estado,
+      ocorridaEm: m.ocorrida_em,
+      expiraEm: m.expira_em,
+    }));
+    // Quem mandou a mensagem que está na conferência.
+    const idsMsg = (alertas.data || [])
+      .map((a: any) =>
+        a.evidencias?.mensagemId && a.evidencias?.grupoJid
+          ? `${a.evidencias.grupoJid}:${a.evidencias.mensagemId}`
+          : ""
+      )
+      .filter(Boolean);
+    const quemPorId = new Map<string, string>();
+    if (idsMsg.length) {
+      const { data } = await supabase
+        .from("mon_mensagens")
+        .select("id, remetente_nome")
+        .in("id", idsMsg);
+      for (const l of data || []) quemPorId.set(l.id, l.remetente_nome || "");
+    }
+    const vistos = new Set<string>();
+    const mapas: any[] = [];
+    for (const l of docs.data || []) {
+      const d: any = l.documento;
+      if (!d?.empreendimento || nomeDeArquivoNaoEMapa(d.nomeArquivo)) continue;
+      const k = normalizarTexto(d.empreendimento);
+      if (vistos.has(k)) continue;
+      vistos.add(k);
+      const v = d.leituraServidor?.vermelhos;
+      mapas.push({
+        id: l.id,
+        empreendimento: d.empreendimento,
+        em: l.recebida_em,
+        lido: Array.isArray(v),
+        vermelhos: Array.isArray(v) ? v.length : 0,
+        erro: d.leitorVersao ? d.erroLeitura || "" : "",
+      });
+    }
+    const nomes = new Map<string, string>(
+      (gruposNomes.data || []).map((g: any) => [g.grupo_jid, g.nome])
+    );
+    const grupos = await Promise.all(
+      [...(selecao?.jids || [])].map(async (jid) => ({
+        nome: nomes.get(jid) || rotuloGrupoSemNome(jid),
+        empreendimentos: await empreendimentosDoGrupo(jid).catch(() => [] as string[]),
+      }))
+    );
+    return res.json({
+      ok: true,
+      reservas: reservasDeAgora(marcacoes, agora, prazo),
+      ranking: rankingDeCorretores(marcacoes),
+      conferencia: (alertas.data || []).map((a: any) => ({
+        id: a.id,
+        quem: quemPorId.get(`${a.evidencias?.grupoJid}:${a.evidencias?.mensagemId}`) || "",
+        texto: String(a.evidencias?.texto || "").slice(0, 200),
+        motivo: a.resumo || "",
+        em: a.created_at,
+      })),
+      mapas,
+      grupos,
+    });
+  });
+
   router.get("/monitoramento/painel", async (req: any, res: any) => {
     const u = exigirUsuario(req, res);
     if (!u) return;
