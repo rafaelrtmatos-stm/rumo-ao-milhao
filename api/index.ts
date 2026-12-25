@@ -1149,7 +1149,7 @@ const paraTelaMapaReservas = (x: any) => ({
   ligado: !!x.ligado,
   lotes: x.lotes || {},
 });
-app.get("/api/mapas-reserva", isAuthenticated, async (_req: any, res) => {
+app.get("/api/mapas-reserva", isAuthenticated, isAdminUser, async (_req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const r: any = await db.execute(sql`select empreendimento_id, ligado, lotes from mapas_reserva`);
@@ -1161,10 +1161,10 @@ app.get("/api/mapas-reserva", isAuthenticated, async (_req: any, res) => {
 app.patch("/api/mapas-reserva/:id", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    // Muda o que o cliente vê no site: mesma permissão de editar mapas.
+    // Por enquanto só o ADM (Rafael, 25/12/2026).
     const eu: any = await localUsersService.findById(getUserId(req)).catch(() => null);
-    if (!eu?.is_admin && eu?.permissions?.editar_mapas !== true) {
-      return res.status(403).json({ error: "Sua conta não tem permissão para editar mapas." });
+    if (!eu?.is_admin) {
+      return res.status(403).json({ error: "O Mapa de reservas é só para o administrador." });
     }
     const id = String(req.params.id);
     const saida = await db.transaction(async (tx) => {

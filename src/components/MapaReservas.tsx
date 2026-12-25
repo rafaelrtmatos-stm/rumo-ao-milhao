@@ -22,7 +22,7 @@ export const linkDoMapa = (devId: string): string | null =>
 
 const VAZIO = { ligado: false, lotes: {} as MapaReservas["lotes"] };
 
-export function useMapasReserva() {
+export function useMapasReserva(ativo: boolean) {
   const [mapas, setMapas] = useState<Record<string, MapaReservas>>({});
   const [estado, setEstado] = useState<"carregando" | "ok" | "erro">("carregando");
   const carregar = useCallback(async () => {
@@ -37,10 +37,11 @@ export function useMapasReserva() {
     }
   }, []);
   useEffect(() => {
+    if (!ativo) return;
     carregar();
     window.addEventListener("focus", carregar);
     return () => window.removeEventListener("focus", carregar);
-  }, [carregar]);
+  }, [carregar, ativo]);
   const mudar = useCallback(async (devId: string, m: MudancaMapaReservas): Promise<string[]> => {
     const r = await authFetch(`/api/mapas-reserva/${encodeURIComponent(devId)}`, {
       method: "PATCH",

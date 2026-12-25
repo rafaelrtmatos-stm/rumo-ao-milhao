@@ -14688,7 +14688,7 @@ const EmpreendimentosSection = ({
     descricao: "", comunidade: "", mapaLocalizacaoUrl: "", quadras: "", ruas: "", ruasPorQuadra: {}, ruasFaixas: [], lotesPorQuadra: {},
   } as any;
   // Mapa de reservas (só do site): fica fora do cadastro do empreendimento.
-  const mapasReserva = useMapasReserva();
+  const mapasReserva = useMapasReserva(isAdmin);
   const [editarReservasId, setEditarReservasId] = useState<string | null>(null);
   const devReservas = editarReservasId ? developments.find((d) => d.id === editarReservasId) : undefined;
   const [isAdding, setIsAdding] = useState(false);
@@ -16202,7 +16202,7 @@ const EmpreendimentosSection = ({
         <button onClick={() => setDevViewMode('lista')} className={`p-2 rounded-xl text-xs font-bold border transition-all ${devViewMode==='lista' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-400 border-slate-200 hover:border-slate-400'}`} title="Lista">☰</button>
       </div>
 
-      {devReservas && (
+      {isAdmin && devReservas && (
         <EditorMapaReservas dev={devReservas} ctl={mapasReserva} onFechar={() => setEditarReservasId(null)} />
       )}
 
@@ -16247,7 +16247,7 @@ const EmpreendimentosSection = ({
                     className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-900 text-white rounded-xl text-[10px] font-black uppercase whitespace-nowrap hover:bg-primary-main transition-colors">
                     <MapPin size={11} /><span>Mapa</span>
                   </button>
-                  {canEditMap && ((dev as any).mapaPontos || []).length > 0 && (
+                  {isAdmin && ((dev as any).mapaPontos || []).length > 0 && (
                     <button onClick={() => setEditarReservasId(dev.id)} title="Mapa de reservas"
                       className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap ${mapasReserva.mapas[dev.id]?.ligado ? "bg-blue-600 text-white" : "bg-blue-50 text-blue-700"}`}>
                       <Pencil size={11} /><span>Reservas</span>
@@ -16400,12 +16400,15 @@ const EmpreendimentosSection = ({
               </button>
             </div>
 
-            <FaixaMapaReservas
-              dev={dev}
-              ctl={mapasReserva}
-              podeEditar={canEditMap}
-              onEditar={() => setEditarReservasId(dev.id)}
-            />
+            {/* Mapa de reservas: por enquanto só para o ADM. */}
+            {isAdmin && (
+              <FaixaMapaReservas
+                dev={dev}
+                ctl={mapasReserva}
+                podeEditar
+                onEditar={() => setEditarReservasId(dev.id)}
+              />
+            )}
 
             {/* AÇÕES SECUNDÁRIAS */}
             {tipoVisualizacao === "lite" ? (
