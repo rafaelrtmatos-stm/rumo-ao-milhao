@@ -123,6 +123,7 @@
 // ============================================================
 
 import { numeroDoContato } from "./numeroContato.js";
+import { criarIndiceContatos, SUFIXO_CLIENTE } from "./indiceContatos.js";
 import { Router } from "express";
 import { createHmac, timingSafeEqual } from "crypto";
 import {
@@ -3873,6 +3874,69 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return data.map(registroDeLinhaDb);
   }
 
+  // Nome e última mensagem de TODAS as conversas de clientes, sem
+  // depender do recorte de 800 acima (ver indiceContatos.ts).
+  const indiceContatos = criarIndiceContatos({
+    async lerPagina(de, ate) {
+      const supabase = clienteServicoSupabase();
+      const userId = await resolverUsuarioDonoMonitoramento();
+      if (!supabase || !userId) return [];
+      const { data, error } = await supabase
+        .from("mon_mensagens")
+        .select("id, grupo_jid, recebida_em, remetente_nome, deMim:resultado->>deMim")
+        .eq("user_id", userId)
+        .like("grupo_jid", `%${SUFIXO_CLIENTE}`)
+        .order("recebida_em", { ascending: false })
+        .order("id", { ascending: false })
+        .range(de, ate);
+      // Página além do fim da tabela não é falha: é o fim.
+      if (error?.code === "PGRST103") return [];
+      if (error || !data) throw new Error("indice_contatos_indisponivel");
+      return data as any[];
+    },
+    async lerContatosEvolution() {
+      const base = evolutionBase();
+      if (!base) return [];
+      const r = await evolutionPost(
+        `/chat/findContacts/${encodeURIComponent(base.instancia)}`,
+        { where: {} },
+        4000
+      );
+      if (!r.ok) throw new Error(`evolution_http_${r.status}`);
+      return Array.isArray(r.json) ? r.json : [];
+    },
+  });
+
+  /** Mensagens recentes + a última de cada conversa de cliente que
+   *  ficou fora do recorte: nenhuma conversa some da lista. */
+  async function lerRegistrosDaLista(): Promise<RegistroMensagem[] | null> {
+    const recentes = await lerRegistrosRecentes();
+    if (!recentes) return null;
+    try {
+      const ids = await indiceContatos.ultimasForaDe(
+        new Set(recentes.map((r) => r.jid))
+      );
+      const supabase = clienteServicoSupabase();
+      if (!ids.length || !supabase) return recentes;
+      const lotes: string[][] = [];
+      for (let i = 0; i < ids.length; i += 80) lotes.push(ids.slice(i, i + 80));
+      const extras = await Promise.all(
+        lotes.map(async (lote) => {
+          const { data } = await supabase
+            .from("mon_mensagens")
+            .select(
+              "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado, documento"
+            )
+            .in("id", lote);
+          return (data || []).map(registroDeLinhaDb);
+        })
+      );
+      return [...recentes, ...extras.flat()];
+    } catch {
+      return recentes;
+    }
+  }
+
   function registrosDaMemoria(): RegistroMensagem[] {
     const saida: RegistroMensagem[] = [];
     for (const [jid, g] of gruposEstado.entries()) {
@@ -5334,7 +5398,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         );
         grupos.sort((a, b) => a.nome.localeCompare(b.nome));
         const registros =
-          (await lerRegistrosRecentes().catch(() => null)) ??
+          (await lerRegistrosDaLista().catch(() => null)) ??
           registrosDaMemoria();
         const jidsClientes: string[] = [
           ...new Set<string>(
@@ -5405,7 +5469,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       estadoConexaoEvolution(),
     ]);
     const registros: RegistroMensagem[] =
-      (await lerRegistrosRecentes().catch(() => null)) ?? registrosDaMemoria();
+      (await lerRegistrosDaLista().catch(() => null)) ?? registrosDaMemoria();
+    const nomePorContato = await indiceContatos.nomes();
     // CACHE DA LISTA (rodada cache-whatsapp): com lista salva, nome,
     // foto e participantes vêm DELA — nenhuma chamada à Evolution
     // nesta rota — e a atualização roda em segundo plano. Sem
@@ -5514,7 +5579,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           return {
             tipo: "cliente" as const,
             jid,
-            nome: nomeDoContato(registros, jid),
+            nome: nomePorContato(jid) || nomeDoContato(registros, jid),
             ...(cacheWa || conexao.conectado
               ? { fotoUrl: await fotoDoCliente(jid) }
               : {}),
@@ -5677,7 +5742,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           }
         }
       } else {
-        nome = nomeDoContato(registros, jid);
+        nome =
+          (await indiceContatos.nomes())(jid) || nomeDoContato(registros, jid);
         if (cacheMsg && jid in cacheMsg.fotosClientes) {
           fotoUrl = cacheMsg.fotosClientes[jid];
           fotoResolvida = true;
@@ -6901,7 +6967,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       lerSelecaoGrupos().catch(() => null),
     ]);
     const registros: RegistroMensagem[] =
-      (await lerRegistrosRecentes().catch(() => null)) ?? registrosDaMemoria();
+      (await lerRegistrosDaLista().catch(() => null)) ?? registrosDaMemoria();
+    const nomePorContato = await indiceContatos.nomes();
     const infos = await infosDaInstancia();
     const jidsRegistros: string[] = [
       ...new Set(
@@ -6934,7 +7001,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           .filter((r) => r.jid.endsWith("@s.whatsapp.net"))
           .map((r) => String(r.jid))
       ),
-    ].map((jid) => ({ jid, nome: nomeDoContato(registros, jid) }));
+    ].map((jid) => ({
+      jid,
+      nome: nomePorContato(jid) || nomeDoContato(registros, jid),
+    }));
     return res.json({
       ok: true,
       usuarios: (usuarios as any[]).map((x) => ({
