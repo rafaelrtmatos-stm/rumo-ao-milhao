@@ -180,7 +180,7 @@ export const geminiService = {
     });
     try {
       const result = await apiFetch('/api/gemini/analyze-map', { base64Data, mimeType: file.type });
-      console.log('Gemini analyze-map retornou:', result);
+      // (24/12/2026) Sem log da resposta da IA: ela carrega dado pessoal (nome/CPF) — lacuna de privacidade do plugin.
       return result;
     } catch (err) {
       console.error('analyze-map error:', err);
@@ -191,7 +191,7 @@ export const geminiService = {
   async extractFromFiles(files: File[]) {
     const fileData = await Promise.all(files.map((file) => arquivoParaBase64(file)));
     const result = await apiFetch('/api/gemini/extract-files', { files: fileData });
-    console.log('Gemini extract-files retornou:', result);
+    // (24/12/2026) Sem log da resposta da IA: dado pessoal (nome/CPF) não vai pro console.
     if (!result || Object.keys(result).length === 0) {
       throw new Error('A IA não retornou dados dos documentos. Verifique se os arquivos estão legíveis.');
     }
@@ -224,7 +224,7 @@ export const geminiService = {
   async extractSaleData(rawText: string) {
     try {
       const result = await apiFetch('/api/gemini/extract-sale', { rawText });
-      console.log('Gemini extract-sale retornou:', result);
+      // (24/12/2026) Sem log da resposta da IA: dado pessoal (nome/CPF) não vai pro console.
       return result;
     } catch (err) {
       console.error('extract-sale fallback local:', err);
@@ -234,7 +234,7 @@ export const geminiService = {
 
   async smartPaste(rawText: string): Promise<Record<string, any>> {
     const result = await apiFetch('/api/gemini/smart-paste', { rawText });
-    console.log('Gemini smart-paste retornou:', result);
+    // (24/12/2026) Sem log da resposta da IA: dado pessoal (nome/CPF) não vai pro console.
     if (!result || Object.keys(result).length === 0) {
       throw new Error('A IA não retornou dados. Verifique se o texto contém informações de cadastro.');
     }

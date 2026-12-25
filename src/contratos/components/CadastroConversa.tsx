@@ -13,7 +13,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Empreendimento } from '../../types';
-import { parseFicha, normalizarDadosChat, limparCargoDoNome, mesclarEnderecoViaCep } from '../../lib/cadastroTexto';
+import { parseFicha, normalizarDadosChat, limparCargoDoNome, mesclarEnderecoViaCep, extrairParesLoteQuadra } from '../../lib/cadastroTexto';
+import { validateCPF } from '../../lib/masks';
+import {
+  aplicarRegraEspecial,
+  ehEmpreendimentoEspecial,
+  PLANOS_ESPECIAIS,
+} from '../utils/especiaisCadastro';
 import { geminiService } from '../../geminiService';
 import {
   analisarDivergenciaParcelas,
@@ -319,7 +325,8 @@ const planoSatisfeito = (d: Record<string, any>) =>
 function campoPreenchido(
   d: Record<string, any>,
   chave: string,
-  statusEmp: StatusEmpreendimento
+  statusEmp: StatusEmpreendimento,
+  especial = false
 ): boolean {
   switch (chave) {
     case 'contato':
@@ -330,11 +337,24 @@ function campoPreenchido(
       // como ele escreveu, igual ao painel antigo), com aviso.
       return statusEmp === 'resolvido' || statusEmp === 'naoEncontrado';
     case 'valorTotal':
+      // ESPECIAL (Mararu/Bela Vista): o total fica EM BRANCO
+      // por regra — nunca é exigido de quem cadastra.
+      if (especial) return true;
       return Number(d.valorTotal) > 0;
     case 'entrada':
       if (d.avista) return true;
+      // ESPECIAL: a entrada é a regra (600 × lotes) quem
+      // preenche — não é cobrada dele; o lote, que é o que
+      // falta pra conta nascer, é cobrado no campo próprio.
+      if (especial) return true;
       return d.entrada !== undefined && d.entrada !== null && String(d.entrada) !== '';
     case 'plano':
+      // ESPECIAL: só fecha com um dos planos da regra
+      // (36/120/180) — outro nº não satisfaz (a regra tira
+      // ele dos dados e a pergunta volta com a lista).
+      if (especial && !d.avista) {
+        return PLANOS_ESPECIAIS.includes(Number(d.numeroParcelas) || 0);
+      }
       return planoSatisfeito(d);
     case 'vencimento':
       return textoPreenchido(d.dataVencimento) || textoPreenchido(d.diaVencimento);
@@ -351,11 +371,30 @@ function campoPreenchido(
 export const calcularFaltantes = (
   d: Record<string, any>,
   statusEmp: StatusEmpreendimento,
-  semContato = false
+  semContato = false,
+  especial = false
 ) =>
   CAMPOS_FALTA.filter(
-    (c) => !(semContato && c.chave === 'contato') && !campoPreenchido(d, c.chave, statusEmp)
+    (c) =>
+      !(semContato && c.chave === 'contato') &&
+      !campoPreenchido(d, c.chave, statusEmp, especial)
   );
+
+// ============================================================
+// CPF CONFERIDO (lacuna 4 do plugin, 24/12/2026): o
+// validateCPF (dígitos verificadores) existia em lib/masks
+// sem NENHUMA chamada — CPF com dígito errado entrava calado
+// na conversa e só estourava no Finalizar do formulário. A
+// conversa agora sinaliza na hora em que o CPF chega e de
+// novo na conclusão: nunca aceito em silêncio, mas também
+// não trava — quem confere e corrige é ele.
+// ============================================================
+export const notaCpfInvalido = (cpf: any): string | null => {
+  const bruto = String(cpf ?? '').trim();
+  if (!bruto) return null;
+  if (validateCPF(bruto)) return null;
+  return `⚠️ O CPF **${bruto}** não passou na conferência dos dígitos — confere se está certo? Se estiver errado, me manda o CPF correto que eu troco.`;
+};
 
 // Mescla o que chegou de novo no acumulado: texto novo
 // sobrescreve, número só entra se for > 0 (uma linha ilegível
@@ -371,6 +410,36 @@ export function mesclarDados(
     if (typeof v === 'string' && v.trim() === '') continue;
     if (k === 'valorTotal' || k === 'numeroParcelas' || k === 'valorParcela') {
       if (Number(v) > 0) out[k] = v;
+      continue;
+    }
+    if (k === 'gruposQuadras' && Array.isArray(v)) {
+      // Grupos de OUTRAS quadras ACUMULAM por quadra (uma
+      // mensagem traz a Q13, outra a Q14 — nenhuma apaga a
+      // outra); lote repetido na mesma quadra entra uma vez.
+      const chaveQ = (q: any) => {
+        const s = String(q ?? '').trim().toUpperCase();
+        return /^\d+$/.test(s) ? String(parseInt(s, 10)) : s;
+      };
+      const grupos: { quadra: string; lotes: string[] }[] = Array.isArray(out.gruposQuadras)
+        ? out.gruposQuadras.map((g: any) => ({
+            quadra: String(g?.quadra ?? ''),
+            lotes: [...(Array.isArray(g?.lotes) ? g.lotes.map((l: any) => String(l)) : [])],
+          }))
+        : [];
+      for (const g of v) {
+        const quadra = String((g as any)?.quadra ?? '').trim();
+        const lotes = Array.isArray((g as any)?.lotes)
+          ? (g as any).lotes.map((l: any) => String(l))
+          : [];
+        if (!quadra || !lotes.length) continue;
+        const existente = grupos.find((x) => chaveQ(x.quadra) === chaveQ(quadra));
+        if (existente) {
+          for (const l of lotes) if (!existente.lotes.includes(l)) existente.lotes.push(l);
+        } else {
+          grupos.push({ quadra, lotes: [...lotes] });
+        }
+      }
+      out.gruposQuadras = grupos;
       continue;
     }
     out[k] = v;
@@ -539,12 +608,54 @@ export function interpretarMensagemLivre(
     Object.assign(out, parseFicha(sintetico.join('\n')));
   }
 
+  // ABREVIAÇÃO "500 e 100x300" (lacuna 7 do plugin,
+  // 24/12/2026): o 1º valor é a ENTRADA e "NxVALOR" é o
+  // plano (N parcelas de VALOR) — atribuição determinística
+  // do par na mesma frase, sem depender do que falta. Sem o
+  // valor da parcela ("500 e 100x"), entram entrada + nº de
+  // parcelas e o restante é perguntado pelo fluxo normal.
+  const valorDe = (s: string) =>
+    parseFloat(s.replace(/\./g, '').replace(',', '.')) || undefined;
+  const mPar = t.match(
+    /^(?:R\$\s*)?([\d.,]+)\s+e\s+(\d+)\s*[xX]\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)$/i
+  );
+  const mParSemValor = !mPar
+    ? t.match(/^(?:R\$\s*)?([\d.,]+)\s+e\s+(\d+)\s*[xX]$/i)
+    : null;
+  if (mPar) {
+    out.entrada = valorDe(mPar[1]);
+    out.numeroParcelas = parseInt(mPar[2]);
+    out.valorParcela = valorDe(mPar[3]);
+  } else if (mParSemValor) {
+    out.entrada = valorDe(mParSemValor[1]);
+    out.numeroParcelas = parseInt(mParSemValor[2]);
+  }
+
   // "180x de 350" — quantidade e valor da parcela juntos.
   const mComplex = t.match(/(\d+)\s*[xX]\s*(?:de\s*)?(?:R\$\s*)?([\d.,]+)/);
-  if (mComplex) {
+  if (mComplex && !mPar) {
     out.numeroParcelas = parseInt(mComplex[1]);
     out.valorParcela =
       parseFloat(mComplex[2].replace(/\./g, '').replace(',', '.')) || undefined;
+  }
+
+  // LOTES AMARRADOS À QUADRA (lacuna 3 do plugin,
+  // 24/12/2026): "quadra 12 lote 10 e quadra 13 lote 5",
+  // "Q12 L10 e Q13 L5" — o par (quadra, lotes) manda sobre
+  // as regras soltas de LOTE/QUADRA, que só capturam a 1ª
+  // menção. Só sobrescreve quando os pares ACRESCENTAM
+  // (outra quadra, mais de um lote, ou nada coletado ainda):
+  // o caso simples de 1 lote já coletado pelas regras —
+  // inclusive lote alfanumérico ("10A") — fica como está.
+  const pares = extrairParesLoteQuadra(t);
+  if (pares.length) {
+    const [principal, ...demais] = pares;
+    if (demais.length > 0 || principal.lotes.length > 1 || !out.lote) {
+      out.quadra = principal.quadra;
+      out.lote = principal.lotes[0];
+      if (principal.lotes.length > 1) out.lotesExtras = principal.lotes.slice(1);
+      if (demais.length) out.gruposQuadras = demais;
+    }
   }
 
   // Endereço completo numa linha: "Rua das Flores, 123, Maracanã"
@@ -670,7 +781,7 @@ const ORDEM_ROTULOS_RECEBIDOS: { chaves: string[]; rotulo: string }[] = [
   { chaves: ['cep'], rotulo: 'CEP' },
   { chaves: ['telefone1', 'telefone2', 'telefone', 'contato'], rotulo: 'contato' },
   { chaves: ['quadra'], rotulo: 'quadra' },
-  { chaves: ['lote'], rotulo: 'lote' },
+  { chaves: ['lote', 'gruposQuadras'], rotulo: 'lote' },
   { chaves: ['empreendimento'], rotulo: 'empreendimento' },
   { chaves: ['valorTotal'], rotulo: 'valor total' },
   { chaves: ['entrada'], rotulo: 'entrada' },
@@ -1449,7 +1560,12 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         : 'naoEncontrado';
   const nomeEmpFinal = devMatch?.nome || String(dados.empreendimento || '');
 
-  const faltantes = calcularFaltantes(dados, statusEmp, contatoDispensado);
+  const faltantes = calcularFaltantes(
+    dados,
+    statusEmp,
+    contatoDispensado,
+    ehEmpreendimentoEspecial(nomeEmpFinal)
+  );
   // Modo recibo: o progresso conta os campos do recibo.
   const faltantesRec = ehRecibo ? calcularFaltantesRecibo(dados) : [];
   const completo = ehRecibo ? faltantesRec.length === 0 : faltantes.length === 0;
@@ -1575,7 +1691,9 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           autor: 'sistema',
           tipo: 'conclusao',
           hora: horaAgora(),
-          obs: '',
+          // CPF inválido não passa calado nem na conclusão
+          // do recibo (ele sai impresso na folha).
+          obs: notaCpfInvalido(merged.cpf) || '',
           bloco: montarBlocoRecibo(merged),
           parsedFinal,
         },
@@ -1585,7 +1703,12 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     const partes: string[] = [];
     if (recebidos.length) {
       partes.push(`Recebi ✓ ${juntarLista(recebidos)}.`);
-    } else {
+    }
+    const avisoCpfRecibo = novoParsed.cpf ? notaCpfInvalido(merged.cpf) : null;
+    if (avisoCpfRecibo) {
+      partes.push(avisoCpfRecibo);
+    }
+    if (!recebidos.length && !avisoCpfRecibo) {
       partes.push(
         'Não consegui identificar os dados do recibo nessa mensagem. Pode mandar assim: **"Recebi de NOME, R$ VALOR, referente ao EMPREENDIMENTO quadra X lote Y, via Pix"** — ou em pedaços, que eu junto.'
       );
@@ -1621,7 +1744,12 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     const amb = (novoParsed as any)?.__ambiguo;
     if (amb) {
       valorPendenteRef.current = amb;
-      const faltamAmb = calcularFaltantes(dadosAnteriores, statusEmp, contatoDispensado);
+      const faltamAmb = calcularFaltantes(
+        dadosAnteriores,
+        statusEmp,
+        contatoDispensado,
+        ehEmpreendimentoEspecial(nomeEmpFinal)
+      );
       const nomes = amb.campos.map((c: string) =>
         c === 'valorTotal' ? 'valor total' : 'entrada'
       );
@@ -1674,7 +1802,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     // guardado já é o derivado, então progresso, "o que falta"
     // e conclusão enxergam o total como resolvido.
     const derivPlano = derivarDoPlano(merged, match);
-    let dadosFinais = derivPlano.dados;
+    // REGRA ESPECIAL (Mararu Ville / Bela Vista, 24/12/2026):
+    // aplicada DEPOIS da derivação — desfaz o total que o
+    // plano traria (lá o total fica em branco), impõe a
+    // entrada de R$ 600 por lote e o plano fechado 36/120/180.
+    const especial = ehEmpreendimentoEspecial(nomeFinal);
+    const regraEsp = aplicarRegraEspecial(derivPlano.dados, nomeFinal);
+    let dadosFinais = regraEsp.dados;
     // ── GÊNERO (FRENTE 6 — SOMENTE modo contrato; na venda
     // não existe campo de gênero e este bloco não roda) ──
     // Sugere pelo nome quando o nome chega; a correção dele
@@ -1702,7 +1836,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     }
     setDados(dadosFinais);
     empEnriquecerCep(dadosFinais);
-    const faltam = calcularFaltantes(dadosFinais, status, contatoDispensado);
+    const faltam = calcularFaltantes(dadosFinais, status, contatoDispensado, especial);
+    // CPF que CHEGOU nesta mensagem e não confere: sinaliza
+    // na hora (e de novo na conclusão, via obs).
+    const avisoCpf =
+      novoParsed.cpf && String(novoParsed.cpf) !== String(dadosAnteriores.cpf || '')
+        ? notaCpfInvalido(dadosFinais.cpf)
+        : null;
 
     // Rótulos do que ESTA mensagem trouxe (pro "Recebi ✓ ..."):
     // TODOS os campos coletados, não só os da lista do que
@@ -1733,12 +1873,21 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       const obsBase = cepViaEndereco
         ? `${plano.obs}${plano.obs ? ' ' : ''}CEP localizado pela rua: ${cepViaEndereco} ✔`
         : plano.obs;
+      // Lotes de OUTRAS quadras: o bloco (formato fechado)
+      // mostra a quadra principal — os demais grupos são
+      // nomeados AQUI, na observação fora do bloco, e vão
+      // inteiros pro formulário no parsedFinal.
+      const obsOutrasQuadras = Array.isArray(dadosFinais.gruposQuadras) && dadosFinais.gruposQuadras.length
+        ? `Também: ${dadosFinais.gruposQuadras
+            .map((g: any) => `quadra ${g.quadra} — lote(s) ${(g.lotes || []).join(', ')}`)
+            .join('; ')}.`
+        : '';
       novas.push({
         id: novoId(),
         autor: 'sistema',
         tipo: 'conclusao',
         hora: horaAgora(),
-        obs: [obsBase, notaGenero, obsGenero].filter(Boolean).join(' '),
+        obs: [obsBase, notaCpfInvalido(dadosFinais.cpf), obsOutrasQuadras, notaGenero, obsGenero].filter(Boolean).join(' '),
         bloco: montarBlocoCadastro(dadosFinais, nomeFinal, vendedorNome),
         parsedFinal,
       });
@@ -1754,15 +1903,30 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       if (cepViaEndereco) {
         partes.push(`CEP localizado pela rua: **${cepViaEndereco}** ✔`);
       }
-      if (derivPlano.nota) {
+      // No especial, a nota da derivação (que anuncia o
+      // total do plano) não vale — quem fala é a regra.
+      if (derivPlano.nota && !especial) {
         partes.push(derivPlano.nota);
+      }
+      if (regraEsp.nota) {
+        partes.push(regraEsp.nota);
+      }
+      if (avisoCpf) {
+        partes.push(avisoCpf);
       }
       if (notaGenero) {
         partes.push(notaGenero);
       }
-      const notaSemPlano = notaPlanoSemCorrespondencia(dadosFinais, match);
+      const notaSemPlano = especial
+        ? null
+        : notaPlanoSemCorrespondencia(dadosFinais, match);
       if (notaSemPlano) {
         partes.push(notaSemPlano);
+      }
+      if (especial && faltam.some((f) => f.chave === 'plano')) {
+        partes.push(
+          'Nesse empreendimento a entrada é **R$ 600 por lote** e o **valor total fica em branco** — me diz só o plano: **36, 120 ou 180** parcelas.'
+        );
       }
       if (sugestao?.via === 'fuzzy' && match) {
         partes.push(
@@ -1784,7 +1948,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       } else {
         partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
       }
-      if (faltam.some((f) => f.chave === 'plano')) {
+      if (faltam.some((f) => f.chave === 'plano') && !especial) {
         partes.push('O **valor da parcela não precisa**: eu calculo do total, da entrada e do plano.');
       }
       if (match && faltam.some((f) => f.chave === 'valorTotal')) {
@@ -1879,7 +2043,12 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       }
     }
 
-    const faltamChaves = calcularFaltantes(dados, statusEmp, contatoDispensado).map((f) => f.chave);
+    const faltamChaves = calcularFaltantes(
+      dados,
+      statusEmp,
+      contatoDispensado,
+      ehEmpreendimentoEspecial(nomeEmpFinal)
+    ).map((f) => f.chave);
     const parsed = interpretarMensagemLivre(texto, faltamChaves);
     if ((parsed as any).__ambiguo) {
       responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId, texto));
@@ -1908,9 +2077,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     // REAJUSTE PELO PLANO: a escolha do empreendimento pode
     // resolver o total na hora (planos múltiplos cadastrados).
     const deriv = derivarDoPlano(merged, dev);
-    const dadosFinais = deriv.dados;
+    // REGRA ESPECIAL (Mararu/Bela Vista): mesma aplicação do
+    // fluxo principal — total em branco, 600/lote, 36/120/180.
+    const especialDev = ehEmpreendimentoEspecial(dev.nome);
+    const regraEsp = aplicarRegraEspecial(deriv.dados, dev.nome);
+    const dadosFinais = regraEsp.dados;
     setDados(dadosFinais);
-    const faltam = calcularFaltantes(dadosFinais, 'resolvido', contatoDispensado);
+    const faltam = calcularFaltantes(dadosFinais, 'resolvido', contatoDispensado, especialDev);
     if (faltam.length === 0) {
       const plano = calcularPlano(dadosFinais);
       const parsedFinal: Record<string, any> = { ...dadosFinais, empreendimento: dev.nome };
@@ -1924,17 +2097,22 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           autor: 'sistema',
           tipo: 'conclusao',
           hora: horaAgora(),
-          obs: plano.obs,
+          obs: [plano.obs, notaCpfInvalido(dadosFinais.cpf)].filter(Boolean).join(' '),
           bloco: montarBlocoCadastro(dadosFinais, dev.nome, vendedorNome),
           parsedFinal,
         },
       ]);
     } else {
       const partes = [`Empreendimento: **${dev.nome}** ✓`];
-      if (deriv.nota) {
+      if (deriv.nota && !especialDev) {
         partes.push(deriv.nota);
       }
-      const notaSemPlano = notaPlanoSemCorrespondencia(dadosFinais, dev);
+      if (regraEsp.nota) {
+        partes.push(regraEsp.nota);
+      }
+      const notaSemPlano = especialDev
+        ? null
+        : notaPlanoSemCorrespondencia(dadosFinais, dev);
       if (notaSemPlano) {
         partes.push(notaSemPlano);
       }
@@ -1943,8 +2121,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       } else {
         partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
       }
-      if (faltam.some((f) => f.chave === 'plano')) {
+      if (faltam.some((f) => f.chave === 'plano') && !especialDev) {
         partes.push('O **valor da parcela não precisa**: eu calculo do total, da entrada e do plano.');
+      }
+      if (especialDev && faltam.some((f) => f.chave === 'plano')) {
+        partes.push(
+          'Nesse empreendimento a entrada é **R$ 600 por lote** e o **valor total fica em branco** — me diz só o plano: **36, 120 ou 180** parcelas.'
+        );
       }
       setMsgs((prev) => [
         ...prev,
@@ -1970,7 +2153,8 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     setContatoDispensado(true);
     envioRef.current = Date.now();
     responderSistema(() => {
-      const faltam = calcularFaltantes(dados, statusEmp, true);
+      const especialAtual = ehEmpreendimentoEspecial(nomeEmpFinal);
+      const faltam = calcularFaltantes(dados, statusEmp, true, especialAtual);
       if (faltam.length === 0) {
         const plano = calcularPlano(dados);
         const parsedFinal: Record<string, any> = {
@@ -1987,7 +2171,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
             autor: 'sistema',
             tipo: 'conclusao',
             hora: horaAgora(),
-            obs: plano.obs,
+            obs: [plano.obs, notaCpfInvalido(dados.cpf)].filter(Boolean).join(' '),
             bloco: montarBlocoCadastro(dados, nomeEmpFinal, vendedorNome),
             parsedFinal,
           },
@@ -1999,7 +2183,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         } else {
           partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
         }
-        if (faltam.some((f) => f.chave === 'plano')) {
+        if (faltam.some((f) => f.chave === 'plano') && !especialAtual) {
           partes.push('O **valor da parcela não precisa**: eu calculo do total, da entrada e do plano.');
         }
         setMsgs((prev) => [

@@ -1819,18 +1819,13 @@ const BuscarCEPPorRua = ({
 // ─────────────────────────────────────────────────────────────────────────────
 
 function validarCPF(cpf: string): boolean {
-  const c = cpf.replace(/\D/g, "");
-  if (c.length !== 11 || /^(\d)\1+$/.test(c)) return false;
-  let sum = 0;
-  for (let i = 0; i < 9; i++) sum += parseInt(c[i]) * (10 - i);
-  let r = (sum * 10) % 11;
-  if (r === 10 || r === 11) r = 0;
-  if (r !== parseInt(c[9])) return false;
-  sum = 0;
-  for (let i = 0; i < 10; i++) sum += parseInt(c[i]) * (11 - i);
-  r = (sum * 10) % 11;
-  if (r === 10 || r === 11) r = 0;
-  return r === parseInt(c[10]);
+  // Fonte ÚNICA (24/12/2026): a conferência dos dígitos
+  // verificadores mora em lib/masks (validateCPF) — esta
+  // função local era uma CÓPIA do mesmo algoritmo e o
+  // validateCPF nunca era chamado. Agora tudo que valida
+  // CPF no formulário (Finalizar, cpfStatus, duplicidade)
+  // passa pela implementação única.
+  return validateCPF(cpf || "");
 }
 
 function validarRG(rg: string): boolean {
@@ -20287,7 +20282,8 @@ const VendasSection = ({
     setPasteFilledFields([]);
     try {
       const data = await geminiService.smartPaste(text);
-      console.log("Gemini retornou:", data);
+      // (24/12/2026) Sem log da resposta da IA aqui: ela
+      // carrega dado pessoal (nome/CPF) — privacidade.
       const fields = getFilledFieldNames(data);
       if (fields.length > 0) {
         applyDataToState(data, developments);
@@ -20510,7 +20506,8 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     setFileFilledFields([]);
     try {
       const data = await geminiService.extractFromFiles(attachedFiles);
-      console.log("Gemini retornou:", data);
+      // (24/12/2026) Sem log da resposta da IA: dado pessoal
+      // de documento (nome/CPF) não vai pro console.
       const fields = getFilledFieldNames(data);
       if (fields.length > 0) {
         applyExtractedData(data, developments);
@@ -21160,8 +21157,34 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       }
     }
     if (tem("dataVencimento") || tem("diaVencimento")) rotulos.push("Vencimento");
+    // Lotes adicionais no formulário: extras da MESMA quadra
+    // (comportamento de sempre) + um grupo por OUTRA quadra
+    // (gruposQuadras, 24/12/2026) — o formulário já monta um
+    // grupo por quadra; antes o lote de outra quadra se
+    // perdia entre a conversa e o formulário.
+    const gruposAdicionais: { quadra: string; lotes: string }[] = [];
     if (tem("lote") && parsed.lotesExtras && parsed.lotesExtras.length > 0) {
-      setLotesAdicionais([{ quadra: parsed.quadra || "", lotes: parsed.lotesExtras.join(", ") }]);
+      gruposAdicionais.push({ quadra: parsed.quadra || "", lotes: parsed.lotesExtras.join(", ") });
+    }
+    if (Array.isArray(parsed.gruposQuadras)) {
+      for (const g of parsed.gruposQuadras) {
+        const quadraG = String(g?.quadra ?? "").trim();
+        const lotesG = Array.isArray(g?.lotes) ? g.lotes.map((l: any) => String(l)).filter(Boolean) : [];
+        if (quadraG && lotesG.length) {
+          gruposAdicionais.push({ quadra: quadraG, lotes: lotesG.join(", ") });
+        }
+      }
+    }
+    if (gruposAdicionais.length) {
+      setLotesAdicionais(gruposAdicionais);
+    }
+    // CPF conferido na ENTRADA do formulário (24/12/2026):
+    // CPF com dígito verificador errado gera aviso na
+    // conversa — nunca entra calado (o Finalizar já barrava;
+    // agora ele sabe na hora, não só no fim).
+    let cpfMsg: string | null = null;
+    if (tem("cpf") && !validarCPF(String(parsed.cpf))) {
+      cpfMsg = `⚠️ O CPF ${maskCPF(String(parsed.cpf))} não passou na conferência dos dígitos — confira se está certo; se estiver errado, me mande o correto.`;
     }
     applyDataToState(parsed, developments);
     let next = { ...base, ...parsed };
@@ -21210,7 +21233,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
 
     setChatDados(next);
-    return { rotulos, next, precoMsg, empMsg };
+    return { rotulos, next, precoMsg, empMsg, cpfMsg };
   };
 
   const perguntarProximoChat = (dados: Record<string, any>) => {
@@ -21348,9 +21371,12 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
     const parsed = res.parsed || {};
     if (parsed.numeroParcelas) setTipoVenda("parcelado");
-    const { rotulos, next, precoMsg, empMsg } = aplicarDadosChat(chatDados, parsed);
+    const { rotulos, next, precoMsg, empMsg, cpfMsg } = aplicarDadosChat(chatDados, parsed);
     if (empMsg) {
       chatPush("sistema", empMsg);
+    }
+    if (cpfMsg) {
+      chatPush("sistema", cpfMsg);
     }
     if (parsed.empreendimento && !next.empreendimentoId && !empMsg) {
       chatPush("sistema", `⚠️ Não encontrei o empreendimento "${parsed.empreendimento}" na lista de empreendimentos. Confira o nome — pode corrigir aqui na conversa ou escolher no formulário.`);
@@ -21377,12 +21403,15 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     setChatProcessando(true);
     try {
       const data = await geminiService.extractFromFiles(lista);
-      const { rotulos, next, precoMsg, empMsg } = aplicarDadosChat(chatDados, normalizarDadosChat(data || {}));
+      const { rotulos, next, precoMsg, empMsg, cpfMsg } = aplicarDadosChat(chatDados, normalizarDadosChat(data || {}));
       if (rotulos.length > 0) {
         chatPush("sistema", `✓ Li a foto e anotei: ${rotulos.join(", ")}`);
       }
       if (empMsg) {
         chatPush("sistema", empMsg);
+      }
+      if (cpfMsg) {
+        chatPush("sistema", cpfMsg);
       }
       if (precoMsg) {
         chatPush("sistema", precoMsg);

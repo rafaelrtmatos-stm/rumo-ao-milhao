@@ -67,6 +67,62 @@ export interface EnderecoViaCepLike {
   logradouro?: string;
 }
 
+// ============================================================
+// LOTES EM QUADRAS DIFERENTES (lacuna 3 do plugin de cadastro
+// dele, incorporada em 24/12/2026): o vínculo lote↔quadra de
+// CADA lote é preservado — "Q12 L10 e Q13 L5", "quadra 12
+// lotes 10 e 11 e quadra 13 lote 5", "lote 5 da quadra 13".
+// extrairParesLoteQuadra devolve os grupos na ordem citada:
+// [{quadra, lotes[]}]. Padrões conservadores — só casa quando
+// quadra e lote(s) aparecem AMARRADOS na mesma expressão;
+// menção solta de quadra ou de lote não entra aqui (quem lê é
+// o caminho de sempre). Grupo repetido da mesma quadra funde
+// os lotes, sem duplicar.
+// ============================================================
+export interface GrupoQuadraLotes {
+  quadra: string;
+  lotes: string[];
+}
+
+export function extrairParesLoteQuadra(texto: string): GrupoQuadraLotes[] {
+  const t = String(texto || "");
+  if (!t) return [];
+  const LISTA = String.raw`(\d+(?:\s*(?:,|;|/)\s*\d+|\s+e\s+\d+|\s+a\s+\d+)*)`;
+  const QUADRA = String.raw`([0-9A-Za-z]+)`;
+  const padroes: { re: RegExp; quadraNo: number; listaNo: number }[] = [
+    // "quadra 12 lote 10" · "quadra 12 lotes 10, 11" · "QUADRA: 12 LOTE: 10"
+    { re: new RegExp(String.raw`quadra\s*[:#]?\s*${QUADRA}[\s,\-–—]*lotes?\s*[:#]?\s*${LISTA}`, "gi"), quadraNo: 1, listaNo: 2 },
+    // "Q12 L10" (compacto)
+    { re: new RegExp(String.raw`\bq\s*${QUADRA}\s*l\s*[:#]?\s*${LISTA}`, "gi"), quadraNo: 1, listaNo: 2 },
+    // "lote 5 da quadra 13" · "lotes 5 e 6 na quadra 13"
+    { re: new RegExp(String.raw`lotes?\s*[:#]?\s*${LISTA}\s*(?:da|na|de)?\s*quadra\s*[:#]?\s*${QUADRA}`, "gi"), quadraNo: 2, listaNo: 1 },
+  ];
+  const achados: { idx: number; quadra: string; lotes: string[] }[] = [];
+  for (const { re, quadraNo, listaNo } of padroes) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(t)) !== null) {
+      const quadra = String(m[quadraNo] || "").trim();
+      const lotes = expandirLotesDoTexto(String(m[listaNo] || ""));
+      if (quadra && lotes.length) achados.push({ idx: m.index, quadra, lotes });
+    }
+  }
+  achados.sort((a, b) => a.idx - b.idx);
+  const grupos: GrupoQuadraLotes[] = [];
+  const chaveQuadra = (q: string) => {
+    const s = q.trim().toUpperCase();
+    return /^\d+$/.test(s) ? String(parseInt(s, 10)) : s;
+  };
+  for (const a of achados) {
+    const existente = grupos.find((g) => chaveQuadra(g.quadra) === chaveQuadra(a.quadra));
+    if (existente) {
+      for (const l of a.lotes) if (!existente.lotes.includes(l)) existente.lotes.push(l);
+    } else {
+      grupos.push({ quadra: a.quadra, lotes: [...a.lotes] });
+    }
+  }
+  return grupos;
+}
+
 export function mesclarEnderecoViaCep<T extends Record<string, any>>(
   dados: T,
   addr: EnderecoViaCepLike | null | undefined
@@ -261,6 +317,22 @@ export function parseFicha(text: string): Record<string, any> {
     else if (key === "NACIONALIDADE") { result.nacionalidade = val; }
     else if (key === "VENDEDOR") { result.vendedor = val; }
   }
+  // LOTES EM QUADRAS DIFERENTES (24/12/2026): se o texto
+  // amarra lotes a 2+ quadras ("QUADRA: 12 LOTE: 10" + "e
+  // quadra 13 lote 5"), o vínculo de cada lote manda: o 1º
+  // grupo vira quadra/lote (+ extras da MESMA quadra) e os
+  // demais vão em gruposQuadras — o formulário já sabe
+  // montar um grupo por quadra. Com uma quadra só, NADA muda
+  // (o caminho rotulado acima é o de sempre).
+  const pares = extrairParesLoteQuadra(text);
+  if (pares.length >= 2) {
+    const [principal, ...demais] = pares;
+    result.quadra = principal.quadra;
+    result.lote = principal.lotes[0];
+    if (principal.lotes.length > 1) result.lotesExtras = principal.lotes.slice(1);
+    else delete result.lotesExtras;
+    result.gruposQuadras = demais;
+  }
   return result;
 }
 
@@ -293,6 +365,27 @@ export function normalizarDadosChat(d: Record<string, any>): Record<string, any>
   put("telefone2", d.telefone2);
   put("lote", d.lote || d.numeroLote);
   put("quadra", d.quadra);
+  // Lotes extras da MESMA quadra e grupos de OUTRAS quadras
+  // (24/12/2026): os prompts da IA passaram a devolver os
+  // dois (lotesExtras / gruposQuadras) — sem carregar aqui,
+  // o segundo lote se perdia entre a IA e a conversa, igual
+  // acontecia no recibo. Só entram no formato certo: extras
+  // como lista de textos; grupos como {quadra, lotes[]}.
+  if (Array.isArray(d.lotesExtras) && d.lotesExtras.length) {
+    put("lotesExtras", d.lotesExtras.map((l: any) => String(l)));
+  }
+  if (Array.isArray(d.gruposQuadras) && d.gruposQuadras.length) {
+    const grupos = d.gruposQuadras
+      .map((g: any) => ({
+        quadra: String(g?.quadra ?? "").trim(),
+        lotes: Array.isArray(g?.lotes) ? g.lotes.map((l: any) => String(l)) : [],
+      }))
+      .filter((g: GrupoQuadraLotes) => g.quadra && g.lotes.length);
+    if (grupos.length) put("gruposQuadras", grupos);
+  }
+  // À vista vindo da IA: só o true é informação (false é o
+  // padrão de tudo que é parcelado — não vira campo).
+  if (d.avista === true) put("avista", true);
   put("empreendimento", d.empreendimento || d.empreendimentoNome);
   put("valorTotal", d.valorTotal ?? d.valorLote);
   put("entrada", d.entrada ?? d.valorEntrada);
