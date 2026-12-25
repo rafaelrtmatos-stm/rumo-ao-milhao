@@ -79,6 +79,7 @@ import {
 import {
   acharBolinhas,
   fotoDoPdf,
+  jpegDoPdf,
   lerPeloEncaixe,
   lerPeloGabarito,
   nomeDeArquivoNaoEMapa,
@@ -88,7 +89,7 @@ import { gabaritoDoMapa } from "./gabaritosMapa.js";
 const require = createRequire(import.meta.url);
 
 /** Sobe quando o leitor muda: mapa que falhou no leitor antigo é relido. */
-export const VERSAO_LEITOR_MAPA = 2;
+export const VERSAO_LEITOR_MAPA = 3;
 
 // ── 1) Retângulo da imagem principal (PURO) ─────────────────
 
@@ -686,7 +687,32 @@ export async function processarMapaVersaoServidor(
             })),
             proporcao
           );
-      if (lido.ok === false) return falhar(lido.motivo);
+      if (lido.ok === false) {
+        // Mapa que ainda não tem gabarito: a foto vai pra junto das plantas
+        // do sistema e as posições ficam no documento, pra montar um.
+        if (bolinhas.length >= 10) {
+          const jpg = jpegDoPdf(bytes);
+          const caminho = `gabarito/${emp.id}.jpg`;
+          const up = jpg
+            ? await supabase.storage
+                .from("mapas")
+                .upload(caminho, Buffer.from(jpg), { contentType: "image/jpeg", upsert: true })
+                .catch((e: any) => ({ error: e }))
+            : null;
+          docParaFalha = {
+            ...doc,
+            paraGabarito: {
+              largura: foto.largura,
+              altura: foto.altura,
+              foto: up && !up.error ? caminho : null,
+              bolinhas: bolinhas
+                .map((b) => `${Math.round(b.x * 1e5)}:${Math.round(b.y * 1e5)}:${b.cor[0]}`)
+                .join(" "),
+            },
+          };
+        }
+        return falhar(lido.motivo);
+      }
       leitura = lido.lotes.map((l) => ({
         chave: chaveLote(l.quadra, l.lote),
         statusFinal: l.cor,

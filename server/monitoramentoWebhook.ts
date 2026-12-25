@@ -560,6 +560,54 @@ export function extrairMensagensEvolution(body: any): MensagemEvolution[] {
   return saida;
 }
 
+/**
+ * AVISO DE MENSAGEM APAGADA (25/12/2026): conforme a versão, a Evolution
+ * avisa num evento próprio ("messages.delete", ou "messages.update" com
+ * status DELETED) em vez de mandar a mensagem de REVOKE. Aqui ele vira a
+ * mesma coisa. Qualquer outro evento → lista vazia.
+ */
+export function extrairApagadasEvolution(body: any): MensagemEvolution[] {
+  const evento = String(body?.event || "").toLowerCase().replace(/_/g, ".");
+  if (evento !== "messages.delete" && evento !== "messages.update") return [];
+  const data = body?.data;
+  const itens = Array.isArray(data) ? data : data ? [data] : [];
+  const saida: MensagemEvolution[] = [];
+  for (const item of itens) {
+    const key = item?.key || item?.message?.key || item || {};
+    const alvo = key.id || item?.keyId || item?.messageId;
+    const jid = String(key.remoteJid || item?.remoteJid || "");
+    const ehGrupo = jid.endsWith("@g.us");
+    const ehCliente = jid.endsWith("@s.whatsapp.net");
+    if (typeof alvo !== "string" || !alvo || (!ehGrupo && !ehCliente)) continue;
+    if (evento === "messages.update") {
+      const sinal = String(item?.status || item?.update?.status || "").toUpperCase();
+      const revogada =
+        sinal === "DELETED" ||
+        item?.update?.messageStubType === 1 ||
+        item?.update?.messageStubType === "REVOKE" ||
+        item?.update?.message?.protocolMessage?.type === "REVOKE" ||
+        item?.update?.message?.protocolMessage?.type === 0;
+      if (!revogada) continue;
+    }
+    saida.push({
+      mensagemId: `apagou:${alvo}`,
+      grupoJid: jid,
+      remetenteJid: key.participant || item?.participant || jid,
+      dataHora: new Date(),
+      deMim: key.fromMe === true || item?.fromMe === true,
+      ehCliente,
+      texto: "",
+      tipoMidia: "apagada",
+      citadaId: alvo,
+      apagada: true,
+    } as MensagemEvolution);
+  }
+  return saida;
+}
+
+/** Quantos eventos de cada nome chegaram e não foram usados (diagnóstico). */
+const eventosNaoUsados: Record<string, number> = {};
+
 // ── Seleção de grupos (o que o webhook pode ler) ────────────
 // A seleção mora na config compartilhada (app_config 'shared',
 // chave abaixo): { jids: string[], vinculos: { [jid]: nome do
@@ -2194,6 +2242,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       mensagensRecebidas: totalRecebidas,
       mensagensClientesRecebidas: totalClientesRecebidas,
       mensagensIgnoradasDuplicadas: totalIgnoradasDuplicadas,
+      eventosNaoUsados,
       mensagensIgnoradasGrupoNaoSelecionado: totalIgnoradasGrupoNaoSelecionado,
       mensagensRegistradasAbaWhatsapp: totalRegistradasAbaWhatsapp,
       gruposComMensagens: gruposEstado.size,
@@ -3073,7 +3122,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       if (state === "open") await registrarConexaoAberta();
       return res.json({ ok: true, ignorado: "evento_nao_monitorado", evento });
     }
-    if (evento && evento !== "messages.upsert") {
+    const apagadas = extrairApagadasEvolution(req.body);
+    if (evento && evento !== "messages.upsert" && apagadas.length === 0) {
+      const nome = String(evento).slice(0, 40);
+      eventosNaoUsados[nome] = (eventosNaoUsados[nome] || 0) + 1;
       return res.json({ ok: true, ignorado: "evento_nao_monitorado", evento });
     }
     // Mensagem chegando = sessão aberta por definição (a Evolution
@@ -3081,7 +3133,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     // mesmo carimbo do indicador (com freio de 1 gravação/minuto).
     await registrarConexaoAberta();
 
-    const mensagens = extrairMensagensEvolution(req.body);
+    const mensagens = apagadas.length ? apagadas : extrairMensagensEvolution(req.body);
     const resultados: any[] = [];
     let clientesRegistradas = 0;
 

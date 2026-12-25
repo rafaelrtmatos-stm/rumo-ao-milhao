@@ -80,6 +80,23 @@ export async function fotoDoPdf(bytes: Uint8Array): Promise<Foto | null> {
   }
 }
 
+/** A foto do mapa como veio dentro do PDF (JPEG), sem recomprimir. */
+export function jpegDoPdf(bytes: Uint8Array): Uint8Array | null {
+  const b = Buffer.from(bytes);
+  let melhor: Uint8Array | null = null;
+  for (let i = b.indexOf("stream"); i >= 0; i = b.indexOf("stream", i + 6)) {
+    let ini = i + 6;
+    if (b[ini] === 13) ini++;
+    if (b[ini] === 10) ini++;
+    if (b[ini] !== 0xff || b[ini + 1] !== 0xd8 || b[ini + 2] !== 0xff) continue;
+    const fim = b.indexOf("endstream", ini);
+    if (fim < 0) break;
+    if (!melhor || fim - ini > melhor.length) melhor = b.subarray(ini, fim);
+    i = fim + 3;
+  }
+  return melhor;
+}
+
 function classeDoPonto(r: number, g: number, b: number): 0 | 1 | 2 | 3 | 4 {
   if (r > 185 && g < 75 && b < 85) return 1; // vermelho
   if (b > 190 && r < 85 && g < 145) return 2; // azul

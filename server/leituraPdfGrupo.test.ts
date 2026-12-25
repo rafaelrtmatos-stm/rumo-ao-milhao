@@ -143,7 +143,7 @@ ok(!lerPeloEncaixe(b.slice(1), outroRef.slice(0, -1), H / W).ok, "desenho difere
 ok(nomeDeArquivoNaoEMapa("Preço - Paes de Carvalho (1).pdf") && nomeDeArquivoNaoEMapa("Tabela de Preços.pdf") && !nomeDeArquivoNaoEMapa("paes_de_carvalho_mapa_lotes_24-12-2026_12h50.pdf"), "tabela de preço não é mapa");
 const d = (id: string, em: string, nomeArquivo: string, extra = {}) => ({ id, recebida_em: em, documento: { empreendimento: "Paes", nomeArquivo, arquivoSalvo: true, storagePath: "x", ...extra } });
 ok(escolherMapaPendente([d("a", "2026-12-24T11:00:00Z", "mapa1.pdf"), d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { status: "substituido" }), d("c", "2026-12-24T17:03:00Z", "Preço.pdf")])?.id === "b", "tabela de preço não tira o mapa da fila");
-ok(escolherMapaPendente([d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 2 })]) === null, "mapa já lido não repete");
+ok(escolherMapaPendente([d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 99 })]) === null, "mapa já lido não repete");
 ok(!mapaDeDiaPosteriorMs(Date.parse("2026-12-23T20:00:00Z"), Date.parse("2026-12-24T01:30:00Z")) && mapaDeDiaPosteriorMs(Date.parse("2026-12-24T01:30:00Z"), Date.parse("2026-12-24T11:00:00Z")), "dia seguinte pelo horário de Santarém");
 
 // Com o PDF real na mão, confere o caminho inteiro no banco simulado.
