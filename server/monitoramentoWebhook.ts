@@ -173,6 +173,8 @@ import {
   comNovaTentativa,
 } from "./monitoramentoDescida.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
+import { nomeDeArquivoNaoEMapa } from "./mapaBolinhas.js";
+import { lerMapaPendente } from "./monitoramentoMapasPendentes.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
 
@@ -1586,11 +1588,14 @@ async function aplicarRegraMapaMaisNovo(opts: {
   const emAtual = opts.recebidaEm.toISOString();
   let superado = false;
   const atualizados: string[] = [];
+  // Tabela de preço, licença etc. nunca tira o mapa de verdade da fila.
+  if (nomeDeArquivoNaoEMapa(opts.nomeArquivo)) return { superado, atualizados };
   let nomeMaisNovo = opts.nomeArquivo;
   for (const row of data as any[]) {
     const doc: any = row?.documento;
     if (!doc || typeof doc !== "object") continue;
     if (normalizarTexto(doc.empreendimento || "") !== alvo) continue;
+    if (nomeDeArquivoNaoEMapa(doc.nomeArquivo)) continue;
     const ehAtual =
       row.grupo_jid === opts.grupoJid && row.mensagem_id === opts.mensagemId;
     if (ehAtual) continue;
@@ -2052,6 +2057,26 @@ async function processarMapaMon(
     }
   } catch (e) {
     registrarFalhaPersistencia("leitura_mapa", e);
+  }
+}
+
+let proximaTarefa = 0;
+/** Serviço de casa do Monitoramento, no máximo uma vez por minuto: roda
+ *  junto com as mensagens que chegam (o servidor não tem relógio
+ *  próprio). Nunca lança. */
+async function tarefasDoMonitoramento(prazoReservaHoras?: number): Promise<void> {
+  if (Date.now() < proximaTarefa) return;
+  proximaTarefa = Date.now() + 60_000;
+  try {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return;
+    const mapa = await lerMapaPendente(supabase, userId, { prazoReservaHoras });
+    if (mapa && !mapa.ok && mapa.motivo) {
+      registrarFalhaPersistencia("leitura_mapa", mapa.motivo);
+    }
+  } catch (e) {
+    registrarFalhaPersistencia("tarefas", e);
   }
 }
 
@@ -3642,6 +3667,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       });
     }
 
+    await tarefasDoMonitoramento(
+      await prazoReservaHorasDoPainel().catch(() => undefined)
+    );
     return res.json({
       ok: true,
       // "recebidas" mantém o significado histórico: mensagens de

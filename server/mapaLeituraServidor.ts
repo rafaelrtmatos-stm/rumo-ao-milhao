@@ -71,7 +71,24 @@ import {
   statusNormalizado,
 } from "./cadastroMapaPontos.js";
 
+import {
+  criarExecutorSupabase,
+  gravarComTrava,
+  versaoDoRegistro,
+} from "./empreendimentoVersao.js";
+import {
+  acharBolinhas,
+  fotoDoPdf,
+  lerPeloEncaixe,
+  lerPeloGabarito,
+  nomeDeArquivoNaoEMapa,
+} from "./mapaBolinhas.js";
+import { gabaritoDoMapa } from "./gabaritosMapa.js";
+
 const require = createRequire(import.meta.url);
+
+/** Sobe quando o leitor muda: mapa que falhou no leitor antigo é relido. */
+export const VERSAO_LEITOR_MAPA = 2;
 
 // ── 1) Retângulo da imagem principal (PURO) ─────────────────
 
@@ -392,6 +409,8 @@ export interface ResumoLeituraMapaServidor {
   liberados: number;
   emNegociacao: number;
   incertos: number;
+  /** Lotes livres que passaram a vendido por estarem vermelhos no PDF. */
+  novosVendidos?: number;
 }
 
 export interface DepsProcessarMapa {
@@ -403,6 +422,9 @@ export interface DepsProcessarMapa {
   agora?: () => Date;
   /** Prazo da reserva quando a marcação não tem expira_em. */
   prazoReservaHoras?: number;
+  /** Lê mesmo marcado como substituído (quem chama já provou que é o
+   *  mapa de verdade mais novo). */
+  ignorarSubstituido?: boolean;
 }
 
 const RESUMO_VAZIO = {
@@ -462,7 +484,12 @@ async function registrarFalhaLeitura(
     await supabase
       .from("mon_mapas_versoes")
       .update({
-        leitura: { ...atual, erroLeitura: motivo, tentadoEm: agoraISO },
+        leitura: {
+          ...atual,
+          erroLeitura: motivo,
+          tentadoEm: agoraISO,
+          leitorVersao: VERSAO_LEITOR_MAPA,
+        },
       })
       .eq("id", linhaId);
   } catch {
@@ -472,7 +499,9 @@ async function registrarFalhaLeitura(
     try {
       await supabase
         .from("mon_mensagens")
-        .update({ documento: { ...doc, erroLeitura: motivo } })
+        .update({
+          documento: { ...doc, erroLeitura: motivo, leitorVersao: VERSAO_LEITOR_MAPA },
+        })
         .eq("id", linhaId);
     } catch {
       /* best-effort */
@@ -569,7 +598,7 @@ export async function processarMapaVersaoServidor(
       ...RESUMO_VAZIO,
     };
   }
-  if (doc.status === "substituido") {
+  if (doc.status === "substituido" && !deps.ignorarSubstituido) {
     return {
       ok: false,
       motivo: "mapa substituído por uma versão mais nova — só o último vale",
@@ -577,8 +606,16 @@ export async function processarMapaVersaoServidor(
     };
   }
   const leituraVersaoAtual = await lerLeituraVersao(supabase, linhaId);
-  if (doc.processadoEm && leituraVersaoAtual?.processadoEm) {
+  if (
+    doc.processadoEm &&
+    leituraVersaoAtual?.processadoEm &&
+    !(deps.ignorarSubstituido && Number(doc.leitorVersao || 0) < VERSAO_LEITOR_MAPA)
+  ) {
     return { ok: false, motivo: "mapa já processado", ...RESUMO_VAZIO };
+  }
+
+  if (nomeDeArquivoNaoEMapa(doc.nomeArquivo)) {
+    return falhar("não é mapa de lotes (tabela de preço ou outro documento)");
   }
 
   const mapaRecebidoEm: string = linha.recebida_em;
@@ -611,7 +648,7 @@ export async function processarMapaVersaoServidor(
       .from("empreendimentos")
       .select("id, data");
     if (erroEmp) throw new Error(erroEmp.message || String(erroEmp));
-    const emp = encontrarEmpreendimento(linhasEmp || [], nomeEmpreendimento);
+    let emp = encontrarEmpreendimento(linhasEmp || [], nomeEmpreendimento);
     if (!emp) {
       return falhar(
         `empreendimento "${nomeEmpreendimento}" não encontrado no cadastro`
@@ -627,37 +664,69 @@ export async function processarMapaVersaoServidor(
         `o cadastro de "${nomeEmpreendimento}" não tem mapaPontos para ler`
       );
     }
-    const renderizar = deps.renderizar || renderizarMapaPdfServidor;
-    const render = await renderizar(bytes);
-    if (!render.retangulo) {
-      return falhar(
-        "mapa sem imagem principal — leitura impossível (a planta não é uma imagem raster no PDF)"
-      );
-    }
+    let leitura: Array<
+      Pick<LeituraLote, "chave" | "statusFinal" | "precisaConferencia">
+    >;
+    if (!deps.renderizar) {
+      // Leitor de bolinhas (25/12/2026): exato ou nada.
+      const foto = await fotoDoPdf(bytes);
+      if (!foto) return falhar("o PDF não tem a foto do mapa");
+      const bolinhas = acharBolinhas(foto);
+      const proporcao = foto.altura / foto.largura;
+      const gabarito = gabaritoDoMapa(emp.id);
+      const lido = gabarito
+        ? lerPeloGabarito(bolinhas, gabarito, proporcao)
+        : lerPeloEncaixe(
+            bolinhas,
+            pontosBrutos.map((p: any) => ({
+              quadra: String(p?.quadra ?? ""),
+              lote: String(p?.lote ?? ""),
+              x: Number(p?.xPercent) / 100,
+              y: Number(p?.yPercent) / 100,
+            })),
+            proporcao
+          );
+      if (lido.ok === false) return falhar(lido.motivo);
+      leitura = lido.lotes.map((l) => ({
+        chave: chaveLote(l.quadra, l.lote),
+        statusFinal: l.cor,
+        precisaConferencia: false,
+      }));
+    } else {
+      const render = await deps.renderizar(bytes);
+      if (!render.retangulo) {
+        return falhar(
+          "mapa sem imagem principal — leitura impossível (a planta não é uma imagem raster no PDF)"
+        );
+      }
 
-    // ── e) a leitura oficial, com a legenda do empreendimento ──
-    const pontos: PontoOficial[] = pontosBrutos.map((p: any) => ({
-      quadra: String(p?.quadra ?? ""),
-      lote: String(p?.lote ?? ""),
-      status: typeof p?.status === "string" ? p.status : "disponivel",
-      xPercent: Number(p?.xPercent),
-      yPercent: Number(p?.yPercent),
-    }));
-    const leitura: LeituraLote[] = lerMapa(
-      comporAmostradorDoMapa(render.amostrar, render.retangulo),
-      pontos,
-      legendaDoPerfil(perfilLegendaPara(nomeEmpreendimento)),
-      { larguraImagemPx: render.largura, alturaImagemPx: render.altura }
-    );
-    const validacao = validarLeituraMapa(leitura, pontos.length);
-    if (!validacao.valida) {
-      // Leitura divergente: NÃO toca em bolinha nenhuma.
-      return falhar(validacao.motivo || "leitura divergente do mapa");
+      // ── e) a leitura oficial, com a legenda do empreendimento ──
+      const pontos: PontoOficial[] = pontosBrutos.map((p: any) => ({
+        quadra: String(p?.quadra ?? ""),
+        lote: String(p?.lote ?? ""),
+        status: typeof p?.status === "string" ? p.status : "disponivel",
+        xPercent: Number(p?.xPercent),
+        yPercent: Number(p?.yPercent),
+      }));
+      leitura = lerMapa(
+        comporAmostradorDoMapa(render.amostrar, render.retangulo),
+        pontos,
+        legendaDoPerfil(perfilLegendaPara(nomeEmpreendimento)),
+        { larguraImagemPx: render.largura, alturaImagemPx: render.altura }
+      );
+      const validacao = validarLeituraMapa(leitura as LeituraLote[], pontos.length);
+      if (!validacao.valida) {
+        // Leitura divergente: NÃO toca em bolinha nenhuma.
+        return falhar(validacao.motivo || "leitura divergente do mapa");
+      }
     }
 
     // ── g) reconciliação das marcações abertas ──────────────
-    const resumo = { ...RESUMO_VAZIO, lidos: leitura.length };
-    const leituraPorChave = new Map<string, LeituraLote>();
+    const resumo: typeof RESUMO_VAZIO & { novosVendidos?: number } = {
+      ...RESUMO_VAZIO,
+      lidos: leitura.length,
+    };
+    const leituraPorChave = new Map<string, (typeof leitura)[number]>();
     for (const l of leitura) leituraPorChave.set(l.chave, l);
 
     const { data: marcacoes, error: erroMarc } = await supabase
@@ -668,149 +737,211 @@ export async function processarMapaVersaoServidor(
       .in("estado", ["aguardando_confirmacao", "em_negociacao"]);
     if (erroMarc) throw new Error(erroMarc.message || String(erroMarc));
     const abertas: any[] = Array.isArray(marcacoes) ? marcacoes : [];
-    // Estado vivo das marcações nesta rodada (o snapshot da
-    // consulta não enxerga as transições que nós mesmos fazemos).
-    const estadoVivo = new Map<string, string>(
-      abertas.map((m: any) => [m.id, m.estado])
-    );
+    const idsDoRafael = await idsEnviadosPelaConta(supabase, abertas);
 
-    let bolinhaMudou = false;
-    const mudarBolinha = (
-      ponto: any,
-      novoStatus: string,
-      extra: Record<string, unknown> = {}
-    ) => {
-      const de = ponto.status;
-      ponto.status = novoStatus;
-      ponto.atualizadoEm = agoraISO;
-      if (!Array.isArray(ponto.historico)) ponto.historico = [];
-      ponto.historico.push({
-        tipo: "alteracao_status",
-        de,
-        para: novoStatus,
-        usuario: "Monitoramento (mapa do grupo)",
-        data: mapaRecebidoEm,
-        ...extra,
-      });
-      bolinhaMudou = true;
-    };
-
-    const transicionarMarcacao = async (
-      m: any,
-      acao: "confirmada" | "liberada" | "em_negociacao",
-      campos: Record<string, any>
-    ) => {
-      const { error } = await supabase
-        .from("mon_marcacoes")
-        .update(campos)
-        .eq("id", m.id);
-      if (error) throw new Error(error.message || String(error));
-      estadoVivo.set(m.id, acao);
-      await gravarHistorico(supabase, {
-        id: `hist:marcacao:${m.id}:${acao}:${linhaId}`,
-        user_id: userId,
-        entidade: "marcacao",
-        entidade_id: m.id,
-        acao,
-        detalhe: { chave: m.chave ?? chaveLote(m.quadra, m.lote), mapaMensagemId: linhaId },
-        ator: "mapa_servidor",
-        created_at: agoraISO,
-      });
-    };
-
-    const confirmar = async (m: any) => {
-      const ponto = acharPonto(emp.data, m.quadra, m.lote);
-      if (ponto && statusNormalizado(ponto.status) !== "vendido") {
-        mudarBolinha(ponto, "vendido", { origem: "monitoramento_mapa" });
+    // Decide tudo sobre o cadastro mais novo, grava com a trava e SÓ
+    // depois mexe nas marcações. Outra tela gravou no meio → relê e refaz.
+    let transicoes: Array<{
+      m: any;
+      acao: "confirmada" | "liberada" | "em_negociacao";
+      campos: Record<string, any>;
+    }> = [];
+    let divergentes: string[] = [];
+    let gravou = false;
+    for (let tentativa = 0; tentativa < 6 && !gravou; tentativa++) {
+      if (tentativa > 0) {
+        await new Promise((ok) => setTimeout(ok, 60 * tentativa));
+        const { data: denovo, error } = await supabase
+          .from("empreendimentos")
+          .select("id, data")
+          .eq("id", emp.id);
+        if (error || !denovo?.[0]) throw new Error("cadastro indisponível");
+        emp = denovo[0] as NonNullable<typeof emp>;
       }
-      await transicionarMarcacao(m, "confirmada", {
-        estado: "confirmada",
-        confirmada_em: mapaRecebidoEm,
-      });
-      resumo.confirmados++;
-    };
-
-    for (const m of abertas) {
-      const chave = chaveLote(m.quadra, m.lote);
-      const lida = leituraPorChave.get(chave);
-      if (!lida || lida.precisaConferencia) {
-        resumo.incertos++;
-        continue;
-      }
-      const ocorridaMs = new Date(m.ocorrida_em).getTime();
-
-      if (m.tipo === "venda") {
-        // Venda só confirma com o lote VERMELHO num mapa de dia
-        // POSTERIOR ao da marcação (exceção do Rafael, 23/12).
-        if (
-          statusEhVermelho(lida.statusFinal) &&
-          mapaDeDiaPosteriorMs(ocorridaMs, mapaEmMs)
-        ) {
-          await confirmar(m);
+      const cadastro = emp;
+      Object.assign(resumo, { ...RESUMO_VAZIO, lidos: leitura.length, novosVendidos: 0 });
+      transicoes = [];
+      divergentes = [];
+      const estadoVivo = new Map<string, string>(
+        abertas.map((m: any) => [m.id, m.estado])
+      );
+      let bolinhaMudou = false;
+      const mudarBolinha = (
+        ponto: any,
+        novoStatus: string,
+        extra: Record<string, unknown> = {}
+      ) => {
+        const de = ponto.status;
+        ponto.status = novoStatus;
+        ponto.atualizadoEm = agoraISO;
+        if (!Array.isArray(ponto.historico)) ponto.historico = [];
+        ponto.historico.push({
+          tipo: "alteracao_status",
+          de,
+          para: novoStatus,
+          usuario: "Monitoramento (mapa do grupo)",
+          data: mapaRecebidoEm,
+          ...extra,
+        });
+        bolinhaMudou = true;
+      };
+      const transicionar = (
+        m: any,
+        acao: "confirmada" | "liberada" | "em_negociacao",
+        campos: Record<string, any>
+      ) => {
+        transicoes.push({ m, acao, campos });
+        estadoVivo.set(m.id, acao);
+      };
+      const confirmar = (m: any) => {
+        const ponto = acharPonto(cadastro.data, m.quadra, m.lote);
+        if (ponto && statusNormalizado(ponto.status) !== "vendido") {
+          mudarBolinha(ponto, "vendido", { origem: "monitoramento_mapa" });
         }
-        continue;
-      }
+        transicionar(m, "confirmada", {
+          estado: "confirmada",
+          confirmada_em: mapaRecebidoEm,
+        });
+        resumo.confirmados++;
+      };
 
-      if (m.tipo === "marcacao") {
+      for (const m of abertas) {
+        const chave = chaveLote(m.quadra, m.lote);
+        const lida = leituraPorChave.get(chave);
+        if (!lida || lida.precisaConferencia) {
+          resumo.incertos++;
+          continue;
+        }
+        const ocorridaMs = new Date(m.ocorrida_em).getTime();
         const expiraMs = m.expira_em
           ? new Date(m.expira_em).getTime()
           : ocorridaMs + (deps.prazoReservaHoras ?? 24) * 3600_000;
-        const ciclo = classificarReservaCiclo({
-          criadaEmMs: ocorridaMs,
-          expiraEmMs: expiraMs,
-          agoraMs,
-          statusMapa: lida.statusFinal,
-          ultimoMapaEmMs: mapaEmMs,
-        });
-        if (ciclo === "confirmada") {
-          await confirmar(m);
-        } else if (ciclo === "em_negociacao") {
-          if (estadoVivo.get(m.id) !== "em_negociacao") {
-            await transicionarMarcacao(m, "em_negociacao", {
-              estado: "em_negociacao",
-            });
-            resumo.emNegociacao++;
-          }
-        } else if (ciclo === "liberada") {
-          await transicionarMarcacao(m, "liberada", { estado: "liberada" });
-          resumo.liberados++;
-          // A bolinha só volta a disponível quando foi a DESCIDA
-          // automática que a reservou, sem contrato/venda presos
-          // a ela e sem outra marcação ativa segurando o lote.
-          const ponto = acharPonto(emp.data, m.quadra, m.lote);
-          const outraAtiva = abertas.some(
-            (x: any) =>
-              x.id !== m.id &&
-              chaveLote(x.quadra, x.lote) === chave &&
-              (estadoVivo.get(x.id) === "aguardando_confirmacao" ||
-                estadoVivo.get(x.id) === "em_negociacao")
-          );
+        // O que o Rafael marcou fica amarelo até o prazo acabar, mesmo
+        // vermelho no PDF (ordem dele, 24/12/2026).
+        if (idsDoRafael.has(m.mensagem_id) && agoraMs < expiraMs) continue;
+
+        if (m.tipo === "venda") {
           if (
-            ponto &&
-            statusNormalizado(ponto.status) === "reservado" &&
-            m.data?.descida?.aplicada === true &&
-            !ponto.contratoReservaId &&
-            !ponto.vendaId &&
-            !outraAtiva
+            statusEhVermelho(lida.statusFinal) &&
+            mapaDeDiaPosteriorMs(ocorridaMs, mapaEmMs)
           ) {
-            mudarBolinha(ponto, "disponivel", {
-              motivo: "reserva_liberada_mapa",
-            });
+            confirmar(m);
+          }
+          continue;
+        }
+        if (m.tipo === "marcacao") {
+          const ciclo = classificarReservaCiclo({
+            criadaEmMs: ocorridaMs,
+            expiraEmMs: expiraMs,
+            agoraMs,
+            statusMapa: lida.statusFinal,
+            ultimoMapaEmMs: mapaEmMs,
+          });
+          if (ciclo === "confirmada") {
+            confirmar(m);
+          } else if (ciclo === "em_negociacao") {
+            if (estadoVivo.get(m.id) !== "em_negociacao") {
+              transicionar(m, "em_negociacao", { estado: "em_negociacao" });
+              resumo.emNegociacao++;
+            }
+          } else if (ciclo === "liberada") {
+            transicionar(m, "liberada", { estado: "liberada" });
+            resumo.liberados++;
+            // A bolinha só volta a disponível quando foi a DESCIDA
+            // automática que a reservou, sem contrato/venda presos
+            // a ela e sem outra marcação ativa segurando o lote.
+            const ponto = acharPonto(cadastro.data, m.quadra, m.lote);
+            const outraAtiva = abertas.some(
+              (x: any) =>
+                x.id !== m.id &&
+                chaveLote(x.quadra, x.lote) === chave &&
+                (estadoVivo.get(x.id) === "aguardando_confirmacao" ||
+                  estadoVivo.get(x.id) === "em_negociacao")
+            );
+            if (
+              ponto &&
+              statusNormalizado(ponto.status) === "reservado" &&
+              m.data?.descida?.aplicada === true &&
+              !ponto.contratoReservaId &&
+              !ponto.vendaId &&
+              !outraAtiva
+            ) {
+              mudarBolinha(ponto, "disponivel", { motivo: "reserva_liberada_mapa" });
+            }
           }
         }
-        // "ativa"/"vencida": nada muda nesta rodada.
-        continue;
       }
-      // tipo desconhecido: ignora.
-    }
 
-    // ── h) grava o cadastro se alguma bolinha mudou ─────────
-    if (bolinhaMudou) {
+      // O PDF é a base: livre no sistema e vermelho no PDF vira vendido.
+      // O contrário (vendido aqui, livre no PDF) NUNCA muda: só avisa. O que
+      // mudou aqui depois do PDF vale mais que ele.
+      if (!deps.renderizar) {
+        for (const l of leitura) {
+          const [q, lt] = l.chave.split("-");
+          const ponto = acharPonto(cadastro.data, q, lt);
+          if (!ponto) continue;
+          const s = statusNormalizado(ponto.status) || "disponivel";
+          const mexidoDepois = new Date(ponto.atualizadoEm || 0).getTime() > mapaEmMs;
+          if (l.statusFinal === "vendido" && s === "disponivel" && !mexidoDepois) {
+            mudarBolinha(ponto, "vendido", {
+              origem: "monitoramento_mapa",
+              mapaMensagemId: linhaId,
+            });
+            resumo.novosVendidos = (resumo.novosVendidos || 0) + 1;
+          } else if (l.statusFinal === "disponivel" && s === "vendido" && !mexidoDepois) {
+            divergentes.push(l.chave);
+          }
+        }
+      }
+
+      if (!bolinhaMudou) {
+        gravou = true;
+        break;
+      }
+      const g = await gravarComTrava(criarExecutorSupabase(supabase), {
+        id: cadastro.id,
+        userId: "shared",
+        dados: cadastro.data,
+        versaoEsperada: versaoDoRegistro(cadastro.data),
+      });
+      gravou = g.ok;
+    }
+    if (!gravou) throw new Error("o mapa estava sendo alterado em outra tela");
+
+    for (const t of transicoes) {
       const { error } = await supabase
-        .from("empreendimentos")
-        .update({ data: emp.data })
-        .eq("id", emp.id);
+        .from("mon_marcacoes")
+        .update(t.campos)
+        .eq("id", t.m.id);
       if (error) throw new Error(error.message || String(error));
+      await gravarHistorico(supabase, {
+        id: `hist:marcacao:${t.m.id}:${t.acao}:${linhaId}`,
+        user_id: userId,
+        entidade: "marcacao",
+        entidade_id: t.m.id,
+        acao: t.acao,
+        detalhe: { chave: t.m.chave ?? chaveLote(t.m.quadra, t.m.lote), mapaMensagemId: linhaId },
+        ator: "mapa_servidor",
+        created_at: agoraISO,
+      });
+    }
+    if (divergentes.length) {
+      await supabase.from("mon_alertas").upsert(
+        {
+          id: `mapa_livre:${linhaId}`,
+          user_id: userId,
+          tipo: "mapa_divergente",
+          empreendimento_id: nomeEmpreendimento,
+          quadra: null,
+          lote: null,
+          chave: null,
+          resumo: `${divergentes.length} lote(s) vendidos no sistema aparecem livres no PDF. Nada mudou: ${divergentes.join(", ")}.`,
+          evidencias: { mapaMensagemId: linhaId, lotes: divergentes },
+          estado: "pendente",
+          created_at: mapaRecebidoEm,
+        },
+        { onConflict: "id", ignoreDuplicates: true }
+      );
     }
 
     // ── i) marca a versão como processada ───────────────────
@@ -820,9 +951,19 @@ export async function processarMapaVersaoServidor(
     const docSucesso: Record<string, any> = {
       ...doc,
       processadoEm: agoraISO,
-      leituraServidor: { ...resumo },
+      leituraServidor: {
+        ...resumo,
+        // Guarda os vermelhos: o vencimento da reserva consulta.
+        vermelhos: leitura
+          .filter((l) => statusEhVermelho(l.statusFinal) && !l.precisaConferencia)
+          .map((l) => l.chave),
+      },
+      leitorVersao: VERSAO_LEITOR_MAPA,
+      status: "processado",
     };
     delete docSucesso.erroLeitura;
+    delete docSucesso.substituidoEm;
+    delete docSucesso.substituidoPor;
     const { error: erroMsg } = await supabase
       .from("mon_mensagens")
       .update({ documento: docSucesso })
@@ -855,5 +996,24 @@ export async function processarMapaVersaoServidor(
   } catch (e: any) {
     // ── j) qualquer exceção vira falha registrada ───────────
     return falhar(e?.message || String(e));
+  }
+}
+
+/** Mensagens que saíram da conta do próprio Rafael. */
+async function idsEnviadosPelaConta(supabase: any, marcacoes: any[]): Promise<Set<string>> {
+  const ids = [...new Set(marcacoes.map((m) => m.mensagem_id).filter(Boolean))];
+  if (!ids.length) return new Set();
+  try {
+    const { data } = await supabase
+      .from("mon_mensagens")
+      .select("id, resultado")
+      .in("id", ids);
+    return new Set(
+      (data || [])
+        .filter((r: any) => ids.includes(r.id) && r.resultado?.deMim === true)
+        .map((r: any) => r.id)
+    );
+  } catch {
+    return new Set();
   }
 }

@@ -62,10 +62,11 @@ export interface FatosReservaCiclo {
  *  (Exceção do Rafael, 23/12/2026 ~16:39 — a confirmação pelo mapa
  *  só vale a partir da atualização do dia seguinte.) */
 export function mapaDeDiaPosteriorMs(marcacaoMs: number, mapaMs: number): boolean {
-  const a = new Date(marcacaoMs);
-  const b = new Date(mapaMs);
-  const diaA = new Date(a.getFullYear(), a.getMonth(), a.getDate()).getTime();
-  const diaB = new Date(b.getFullYear(), b.getMonth(), b.getDate()).getTime();
+  // Dia de Santarém (UTC-3), não o do servidor: na nuvem o "dia seguinte"
+  // começava às 21h.
+  const dia = (ms: number) => Math.floor((ms - 3 * 3600_000) / 86_400_000);
+  const diaA = dia(marcacaoMs);
+  const diaB = dia(mapaMs);
   return diaB > diaA;
 }
 
