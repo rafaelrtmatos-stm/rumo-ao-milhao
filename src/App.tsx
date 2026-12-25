@@ -131,6 +131,8 @@ import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
 import { buildNomeArquivoContratoPadrao } from "./contratos/utils/pdfFileName";
 import { LOGO_RT_DATA_URL } from "./lib/logoRt";
 import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF, separarRgOrgao, resolverCpfDoRecibo } from "./lib/masks";
+import { FormasPagamentoRecibo } from './components/FormasPagamentoRecibo';
+import { FormaPagaRecibo, formasReciboFecham, lerFormasRecibo } from './lib/formasPagamentoRecibo';
 import { geminiService } from "./geminiService";
 import BussolaInterativa from "./components/BussolaInterativa";
 import ClimaCard from "./components/ClimaCard";
@@ -25125,6 +25127,7 @@ const ReciboModalPadrao = ({
     limparCargoDoNome(userProfile?.nome || "")
   );
   const [reciboFormaPagamento, setReciboFormaPagamento] = useState((venda as any).reciboFormaPagamento || "Pix");
+  const [reciboFormas, setReciboFormas] = useState(() => lerFormasRecibo((venda as any).reciboFormas));
   const [numeroRecibo, setNumeroRecibo] = useState((venda as any).numeroRecibo || "");
   const [qrReciboUrl, setQrReciboUrl] = useState("");
   const [geradoEm] = useState(() => new Date());
@@ -25221,6 +25224,13 @@ const ReciboModalPadrao = ({
     const nova = { ...vendaAtual, ...patch } as Venda;
     setVendaAtual(nova);
     onUpdateVenda(nova);
+  };
+
+  // Lista vazia = recibo de forma única, como sempre foi.
+  const aplicarFormas = (forma: string, formas: FormaPagaRecibo[]) => {
+    setReciboFormaPagamento(forma);
+    setReciboFormas(formas);
+    persistir({ reciboFormaPagamento: forma, reciboFormas: formas });
   };
 
   // Numeração sequencial do recibo: se esta venda ainda não tem
@@ -25437,8 +25447,11 @@ const ReciboModalPadrao = ({
       if (parsed.lote) patch.numeroLote = parsed.lote;
     }
     if (parsed.formaPagamento) {
+      const formasConv = lerFormasRecibo(parsed.formasPagamento);
       setReciboFormaPagamento(parsed.formaPagamento);
+      setReciboFormas(formasConv);
       patch.reciboFormaPagamento = parsed.formaPagamento;
+      patch.reciboFormas = formasConv;
     }
     if (parsed.referenteLivre) {
       setReciboObservacao(parsed.referenteLivre);
@@ -25450,6 +25463,8 @@ const ReciboModalPadrao = ({
   // Valores derivados da folha nova (modelo do Rafael, 20/12/2026).
   const fmtBRL = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
   const valorRecibo = vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada;
+  // Dividido e a soma não fecha com o total: não deixa baixar.
+  const formasFecham = formasReciboFecham(reciboFormas, valorRecibo);
   const extensoRecibo = (() => { const t = numeroPorExtensoReais(valorRecibo); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; })();
   const tipoRecebimento = vendaAtual.quantidadeParcelas === 0 ? 'Pagamento à vista' : 'Entrada';
   // Data/hora da folha SEMPRE no fuso de Santarém (decisão do Rafael,
@@ -25491,7 +25506,7 @@ const ReciboModalPadrao = ({
               initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.97 }}
-              className="bg-white w-full max-w-3xl h-full lg:h-auto lg:max-h-full rounded-[24px] lg:rounded-[32px] shadow-2xl flex flex-col overflow-hidden"
+              className="bg-white w-full max-w-3xl h-full lg:h-auto lg:max-h-full rounded-[24px] lg:rounded-[32px] shadow-2xl flex flex-col overflow-x-hidden overflow-y-auto"
             >
               <div className="p-4 sm:p-6 border-b border-slate-100">
                 <div className="flex items-start justify-between gap-3 mb-3">
@@ -25549,23 +25564,15 @@ const ReciboModalPadrao = ({
                     </div>
                     <p className="text-[10px] text-slate-400 font-semibold mt-1">Recibo emitido sempre com o seu nome e a sua assinatura.</p>
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Forma de pagamento</label>
-                    <select className="input-field text-sm"
-                      value={reciboFormaPagamento}
-                      onChange={e => {
-                        const val = e.target.value;
-                        setReciboFormaPagamento(val);
-                        persistir({ reciboFormaPagamento: val });
-                      }}>
-                      <option value="Pix">Pix</option>
-                      <option value="Dinheiro">Dinheiro</option>
-                      <option value="Transferência">Transferência</option>
-                      <option value="Boleto">Boleto</option>
-                      <option value="Cartão de crédito">Cartão de crédito</option>
-                      <option value="Cartão de débito">Cartão de débito</option>
-                    </select>
-                  </div>
+                  {/* Uma ou MAIS formas no mesmo recibo, cada uma com seu
+                      valor (pedido do Rafael, 25/12/2026). */}
+                  <FormasPagamentoRecibo
+                    total={valorRecibo}
+                    forma={reciboFormaPagamento}
+                    formas={reciboFormas}
+                    onForma={(val) => aplicarFormas(val, [])}
+                    onFormas={(l) => aplicarFormas(l[0]?.forma || reciboFormaPagamento, l)}
+                  />
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Cidade</label>
                     <select className="input-field text-sm"
@@ -25606,7 +25613,7 @@ const ReciboModalPadrao = ({
                 <div className="flex gap-2 flex-wrap">
                   <button
                     onClick={handleDownloadImage}
-                    disabled={reciboDownloading !== null}
+                    disabled={reciboDownloading !== null || !formasFecham}
                     className="btn-secondary flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     {reciboDownloading === 'img' ? (
@@ -25617,7 +25624,7 @@ const ReciboModalPadrao = ({
                   </button>
                   <button
                     onClick={handleDownloadPdf}
-                    disabled={reciboDownloading !== null}
+                    disabled={reciboDownloading !== null || !formasFecham}
                     className="btn-secondary flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     {reciboDownloading === 'pdf' ? (
@@ -25636,7 +25643,7 @@ const ReciboModalPadrao = ({
                   </button>
                 </div>
               </div>
-              <div ref={previewAreaRef} className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8 bg-slate-100/50">
+              <div ref={previewAreaRef} className="shrink-0 overflow-hidden p-4 sm:p-8 bg-slate-100/50">
                 <div style={{width: `${900 * folhaEscala}px`, height: `${folhaAltura * folhaEscala}px`, margin: '0 auto', position: 'relative'}}>
                   <div ref={folhaEscalaRef} style={{transform: `scale(${folhaEscala})`, transformOrigin: 'top left', width: '900px', height: `${folhaAltura}px`}}>
                 <div ref={reciboRef} style={{width:'900px',minHeight:'1260px',flexShrink:0,margin:'0 auto',position:'relative',fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',background:'#ffffff',color:'#111111',border:'1px solid #e2e2e2',borderRadius:'24px',display:'flex',flexDirection:'column',overflow:'hidden'}}>
@@ -25720,8 +25727,12 @@ const ReciboModalPadrao = ({
                           <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
                             <div style={{width:'48px',flexShrink:0,paddingTop:'4px'}}><IconeCartaoRecibo size={40} /></div>
                             <div>
-                              <p style={{fontSize:'19px',color:'#5a5a5a'}}>Forma de pagamento</p>
-                              <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{reciboFormaPagamento}</p>
+                              <p style={{fontSize:'19px',color:'#5a5a5a'}}>{reciboFormas.length > 1 ? 'Formas de pagamento' : 'Forma de pagamento'}</p>
+                              {reciboFormas.length > 1 ? reciboFormas.map((f, fi) => (
+                                <p key={fi} style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px',display:'flex',justifyContent:'space-between',width:'430px'}}><span>{f.forma === 'Dinheiro' ? 'Dinheiro (espécie)' : f.forma}</span><span style={{whiteSpace:'nowrap'}}>{fmtBRL(f.valor)}</span></p>
+                              )) : (
+                                <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{reciboFormaPagamento}</p>
+                              )}
                             </div>
                           </div>
                           <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
@@ -25806,158 +25817,6 @@ const ReciboModalPadrao = ({
                 </div>
                   </div>
                 </div>
-                  <div className="flex justify-between items-start border-b-4 border-slate-900 pb-8 mb-10">
-                    <div>
-                      <h1 className="text-4xl font-black italic tracking-tighter text-slate-900">RECIBO</h1>
-                      <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">Instrumento de Quitação de Valores</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Valor do Recibo</p>
-                      <p className="text-3xl font-bold bg-slate-900 text-white px-4 py-1 rounded-xl">
-                        {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
-                          vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada
-                        )}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="space-y-8 text-lg leading-loose flex-1">
-                    <p className="text-justify">
-                      Recebemos de{" "}
-                      <span className="font-bold uppercase underline underline-offset-4">{vendaAtual.clienteNome}</span>
-                      , inscrito(a) no CPF nº{" "}
-                      <span className="font-bold">{cpfRecibo || "___.___.___-__"}</span>
-                      , a importância supra de{" "}
-                      <span className="font-bold italic">
-                        ({new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
-                          vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada
-                        )})
-                      </span>
-                      , referente ao{" "}
-                      <span className="font-bold">
-                        {vendaAtual.quantidadeParcelas === 0
-                          ? "PAGAMENTO INTEGRAL À VISTA"
-                          : "SINAL E PRINCÍPIO DE PAGAMENTO (ENTRADA)"}
-                      </span>{" "}
-                      para aquisição do imóvel:
-                    </p>
-                    <div className="bg-slate-50 p-8 rounded-[32px] border-2 border-dashed border-slate-200 grid grid-cols-2 gap-6">
-                      <div>
-                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Empreendimento</p>
-                        <p className="font-bold text-slate-800">{vendaAtual.empreendimentoNome}</p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Localização</p>
-                        <p className="font-bold text-slate-800">
-                          {(() => {
-                            const reciboDev2 = developments.find((d) => d.id === vendaAtual.empreendimentoId);
-                            const snap2 = vendaAtual.contratoSnapshot;
-                            const comunidade2 = snap2?.empreendimento?.comunidade || reciboDev2?.comunidade || '';
-                            const cidade2 = snap2?.empreendimento?.cidade || reciboDev2?.cidade || 'Santarém';
-                            const estado2 = snap2?.empreendimento?.estado || reciboDev2?.estado || 'PA';
-                            return comunidade2 ? `${comunidade2} - ${cidade2}/${estado2}` : `${cidade2}/${estado2}`;
-                          })()}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Localização</p>
-                        {(() => {
-                          const lotesArr = String(vendaAtual.numeroLote || '').split(',').map(x => x.trim()).filter(Boolean);
-                          const pDif = (vendaAtual as any)?.precosDiferentes;
-                          const pInd = (vendaAtual as any)?.precosIndividuais || {};
-                          if (!pDif || lotesArr.length <= 1) {
-                            const txt = lotesArr.length > 1
-                              ? `Lotes ${lotesArr.join(', ')} da Quadra ${vendaAtual.quadra}`
-                              : `Lote ${lotesArr[0] || vendaAtual.numeroLote} da Quadra ${vendaAtual.quadra}`;
-                            return <p className="font-bold text-slate-800">{txt}</p>;
-                          }
-                          return lotesArr.map((lNum) => {
-                            const e = pInd[`preco_${vendaAtual.quadra}_${lNum}_entrada`] || '';
-                            const p = pInd[`preco_${vendaAtual.quadra}_${lNum}_parcelas`] || '';
-                            const v = pInd[`preco_${vendaAtual.quadra}_${lNum}_valor`] || '';
-                            const isMararu = isMararuOuBelaVista(vendaAtual.empreendimentoNome);
-                            const preco = (e || p)
-                              ? ` · ${e ? `Entrada: R$${e} ` : ''}${isMararu ? (p ? `Plano ${p}x` : '') : (p && v ? `${p}×R$${v}` : '')}`
-                              : '';
-                            return (
-                              <p key={lNum} className="font-bold text-slate-800">
-                                Lote {lNum} da Quadra {vendaAtual.quadra}{preco}
-                              </p>
-                            );
-                          });
-                        })()}
-                        {(vendaAtual as any)?.lotesAdicionais?.filter((l: any) => l.quadra && (l.lotes || l.lote)).map((l: any, li: number) => {
-                          const pDif = (vendaAtual as any)?.precosDiferentes;
-                          const lotesArr = String(l.lotes || l.lote || '').split(',').map((x: string) => x.trim()).filter(Boolean);
-                          if (!pDif || lotesArr.length <= 1) {
-                            const txt = lotesArr.length > 1
-                              ? `Lotes ${lotesArr.join(', ')} da Quadra ${l.quadra}`
-                              : `Lote ${lotesArr[0] || ''} da Quadra ${l.quadra}`;
-                            return <p key={li} className="font-bold text-slate-800">{txt}</p>;
-                          }
-                          return lotesArr.map((lNum: string) => {
-                            const e = (l as any)[`entrada_${lNum}`] || '';
-                            const p = (l as any)[`parcelas_${lNum}`] || '';
-                            const v = (l as any)[`valor_${lNum}`] || '';
-                            const isMararu = isMararuOuBelaVista(vendaAtual.empreendimentoNome);
-                            const preco = (e || p)
-                              ? ` · ${e ? `Entrada: R$${e} ` : ''}${isMararu ? (p ? `Plano ${p}x` : '') : (p && v ? `${p}×R$${v}` : '')}`
-                              : '';
-                            return (
-                              <p key={`${li}-${lNum}`} className="font-bold text-slate-800">
-                                Lote {lNum} da Quadra {l.quadra}{preco}
-                              </p>
-                            );
-                          });
-                        })}
-                      </div>
-                      {vendaAtual.rua && (
-                        <div>
-                          <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Logradouro</p>
-                          <p className="font-bold text-slate-800">{vendaAtual.rua}</p>
-                        </div>
-                      )}
-                    </div>
-                    {reciboObservacao && (
-                      <div className="mb-6 pt-5 border-t border-slate-200">
-                        <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Observações</p>
-                        <p className="text-sm text-slate-800 leading-relaxed">{reciboObservacao}</p>
-                      </div>
-                    )}
-                    <p className="text-sm font-medium italic text-slate-500">
-                      Pelo que damos plena, geral e irrevogável quitação do referido valor, para que nada mais se reclame.
-                    </p>
-                  </div>
-                  <div className="pt-10 border-t border-slate-100 flex justify-between items-end">
-                    <div>
-                      <p className="text-sm font-bold text-slate-800">
-                        Santarém/PA,{" "}
-                        {new Date(vendaAtual.dataVenda).toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" })}
-                      </p>
-                    </div>
-                    <div className="w-64 text-center">
-                      {/* Assinatura do usuário LOGADO (trava por conta,
-                          22/12/2026): a dedicada do recibo quando
-                          existir; senão, a assinatura do perfil dele.
-                          Nunca a de outra conta. */}
-                      {((userProfile as any)?.assinaturaReciboUrl || userProfile?.assinaturaUrl) && (
-                        <img src={(userProfile as any)?.assinaturaReciboUrl || userProfile?.assinaturaUrl} alt="Assinatura" className="mx-auto max-h-24 max-w-[230px] object-contain -mb-2" />
-                      )}
-                      <div className="h-px bg-slate-900 mb-2" />
-                      <p className="text-[10px] font-bold uppercase text-slate-400">
-                        {userProfile?.creci ? "Corretor de Imóveis" : "Angariador/Captador"}
-                      </p>
-                      {userProfile?.nome ? (
-                        <>
-                          <p className="font-bold text-slate-900">{userProfile.nome}</p>
-                          {userProfile.creci && (
-                            <p className="text-[10px] font-bold text-slate-400 mt-0.5">CRECI: {userProfile.creci}</p>
-                          )}
-                        </>
-                      ) : (
-                        <p className="font-bold text-slate-900">___________________________</p>
-                      )}
-                    </div>
-                  </div>
               </div>
             </motion.div>
           </div>
@@ -33435,7 +33294,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   const [reciboAvulsoConversaAberta, setReciboAvulsoConversaAberta] = useState(false);
   const [reciboAvulsoData, setReciboAvulsoData] = useState({
     clienteNome: '', clienteCpf: '', quadra: '', lote: '',
-    empreendimento: '', valor: '', observacao: '', vendedor: ''
+    empreendimento: '', valor: '', observacao: '', vendedor: '',
+    formaPagamento: '', formasPagamento: [] as FormaPagaRecibo[],
   });
   const aplicarConversaReciboAvulso = (parsed: Record<string, any>) => {
     setReciboAvulsoConversaAberta(false);
@@ -33464,6 +33324,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         quadra: parsed.quadra || p.quadra,
         lote: parsed.lote || p.lote,
         observacao: parsed.referenteLivre || p.observacao,
+        // Forma(s) citada(s) na conversa chegam ao recibo.
+        formaPagamento: parsed.formaPagamento || '',
+        formasPagamento: lerFormasRecibo(parsed.formasPagamento),
       }));
       // Lotes extras da mesma quadra (venda de 2+ lotes):
       // viram o grupo de "Quadras/Lotes adicionais" da
@@ -35210,6 +35073,12 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                   // setShowReciboModal, estados da antiga ContratosSection
                   // que não existem neste escopo (o clique quebrava em
                   // silêncio). Agora abre o ReciboModalPadrao do App.
+                  if (reciboAvulsoData.formaPagamento) {
+                    vendaFake.reciboFormaPagamento = reciboAvulsoData.formaPagamento;
+                    vendaFake.reciboFormas = reciboAvulsoData.formasPagamento;
+                  }
+                  // Só vale pra este recibo — não vaza pro próximo.
+                  setReciboAvulsoData(p => ({ ...p, formaPagamento: '', formasPagamento: [] }));
                   setReciboVenda(vendaFake);
                   setShowReciboAvulso(false);
                   setAvulsoLotesAdicionais([]);

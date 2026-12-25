@@ -90,8 +90,8 @@ teste(
     !modal.includes('client?.cpf || "___.___.___-__"')
 );
 teste(
-  "a folha em texto corrido também usa cpfRecibo",
-  modal.includes('{cpfRecibo || "___.___.___-__"}')
+  "o modelo antigo em texto corrido não aparece mais sob a folha",
+  !modal.includes("Instrumento de Quitação de Valores")
 );
 teste(
   "a conversa dentro do modal também grava o CPF na venda",

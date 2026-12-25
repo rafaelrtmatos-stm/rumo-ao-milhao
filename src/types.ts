@@ -80,6 +80,8 @@ export interface Venda {
   reciboCorretor?: string;
   reciboCidade?: string;
   reciboFormaPagamento?: string;
+  // Recibo pago em 2+ formas (ex.: Pix 700 + Dinheiro 300). Vazio = forma única.
+  reciboFormas?: { forma: string; valor: number }[];
   numeroRecibo?: string;
 }
 

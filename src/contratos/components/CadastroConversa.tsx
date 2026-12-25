@@ -15,6 +15,7 @@ import {
 import type { Empreendimento } from '../../types';
 import { parseFicha, normalizarDadosChat, limparCargoDoNome, mesclarEnderecoViaCep, extrairParesLoteQuadra } from '../../lib/cadastroTexto';
 import { validateCPF } from '../../lib/masks';
+import { formasDoTexto } from '../../lib/formasPagamentoRecibo';
 import {
   aplicarRegraEspecial,
   ehEmpreendimentoEspecial,
@@ -1010,7 +1011,7 @@ const FORMAS_PAGAMENTO_RECIBO: [RegExp, string][] = [
   [/\bcart[ãa]o\s+de\s+d[ée]bito\b/i, 'Cartão de débito'],
   [/\btransfer[êe]ncia\b/i, 'Transferência'],
   [/\bpix\b/i, 'Pix'],
-  [/\bdinheiro\b/i, 'Dinheiro'],
+  [/\b(?:dinheiro|esp[ée]cie)(?![A-Za-zÀ-ú])/i, 'Dinheiro'],
   [/\bboleto\b/i, 'Boleto'],
 ];
 
@@ -1051,7 +1052,7 @@ export function interpretarMensagemRecibo(
   const capturaNome = (m: RegExpMatchArray | null) => {
     if (!m) return '';
     return m[1]
-      .replace(/\s+(?:no|na|via|pelo|pela|por|em)\s+(?:pix|dinheiro|cart[ãa]o|boleto|transfer[êe]ncia).*$/i, '')
+      .replace(/\s+(?:no|na|via|pelo|pela|por|em)\s+(?:pix|dinheiro|esp[ée]cie|cart[ãa]o|boleto|transfer[êe]ncia).*$/i, '')
       .trim();
   };
   const nome =
@@ -1093,6 +1094,20 @@ export function interpretarMensagemRecibo(
   }
   if (!valor && /^(?:R\$\s*)?(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+,\d{1,2}|\d+)$/.test(t)) {
     valor = moedaDeTexto(t);
+  }
+  // DUAS OU MAIS FORMAS ("700 no pix e 300 em espécie",
+  // 25/12/2026): o recebido é a SOMA delas. Só um valor
+  // recebido dito À PARTE ("recebi R$ 1.000: 700 no pix...")
+  // manda — se não bater, a tela do recibo avisa a diferença.
+  // O preço cheio do lote (valor total) nunca entra aqui.
+  const { formas, resto } = formasDoTexto(t);
+  if (formas.length) {
+    const totalLote = Number(ficha.valorTotal) || Number(livre.valorTotal) || 0;
+    const avulsos = [...resto.matchAll(/R\$\s*(\d[\d.,]*)|(\d[\d.,]*)\s*reais\b/gi)]
+      .map((m) => moedaDeTexto(m[1] || m[2]))
+      .filter((v) => v > 0 && v !== totalLote);
+    const soma = formas.reduce((s, f) => s + Math.round(f.valor * 100), 0) / 100;
+    valor = !totalLote && avulsos.length === 1 ? avulsos[0] : soma;
   }
   if (valor > 0) out.valor = valor;
 
@@ -1159,8 +1174,14 @@ export function interpretarMensagemRecibo(
   for (const [re, forma] of FORMAS_PAGAMENTO_RECIBO) {
     if (re.test(t)) {
       out.formaPagamento = forma;
+      // Forma nova sem divisão desfaz a divisão anterior.
+      out.formasPagamento = [];
       break;
     }
+  }
+  if (formas.length) {
+    out.formaPagamento = formas[0].forma;
+    out.formasPagamento = formas;
   }
 
   // REFERENTE LIVRE: o "referente/obs:" explícito; ou a
@@ -1192,7 +1213,15 @@ function montarBlocoRecibo(d: Record<string, any>): string {
     ...(d.cpf ? [`CPF: ${String(d.cpf).toUpperCase()}`] : []),
     `VALOR: ${valorFmt}`,
     `REFERENTE: ${referenteRecibo(d).toUpperCase()}`,
-    ...(d.formaPagamento
+    ...(d.formasPagamento?.length > 1
+      ? [
+          'FORMAS DE PAGAMENTO:',
+          ...d.formasPagamento.map(
+            (f: any) =>
+              `• ${String(f.forma).toUpperCase()}: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(f.valor)}`
+          ),
+        ]
+      : d.formaPagamento
       ? [`FORMA DE PAGAMENTO: ${String(d.formaPagamento).toUpperCase()}`]
       : []),
   ].join('\n');
@@ -1732,6 +1761,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           : [],
         valor: Number(merged.valor) || 0,
         formaPagamento: merged.formaPagamento || '',
+        formasPagamento: merged.formasPagamento || [],
         empreendimento: merged.empreendimento || '',
         empreendimentoId: merged.empreendimentoId || '',
         quadra: merged.quadra ? String(merged.quadra) : '',
