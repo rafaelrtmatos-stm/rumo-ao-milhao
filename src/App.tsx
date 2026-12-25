@@ -146,6 +146,7 @@ import { lerLocalizacao, ehLinkGoogleMaps, linkDoPonto, aplicarLocalizacao } fro
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "./lib/mapaPaesTiles";
+import { recorteDosLotes } from "./lib/recorteMapa";
 import { formatarTamanhoLote } from "./lib/tamanhoLote";
 // (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
 import ReservaPublica from "./components/ReservaPublica";
@@ -8692,6 +8693,7 @@ const LotDashboard = ({
             imageUrl={isPaesMapa ? undefined : imagemAltaMapa}
             natW={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalWidth) || 0}
             natH={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalHeight) || 0}
+            recorte={devIdStr === "1798049392345" ? recorteDosLotes(mapaPontos as any[]) : null}
             tilesUrl={
               isPaesMapa
                 ? "https://www.rafaeltavarescorretor.com.br/imagens/paes-mapa-tiles-v4/{z}/{x}/{y}.jpg"

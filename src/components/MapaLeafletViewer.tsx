@@ -42,6 +42,9 @@ interface MapaLeafletViewerProps {
   /** Dimensões naturais da imagem. Se 0 e houver imageUrl, mede sozinho. */
   natW?: number;
   natH?: number;
+  /** Parte da imagem que aparece, em % (0–100). O resto fica escondido:
+   *  serve para mapa com grande área sem lote. Só vale com imageUrl. */
+  recorte?: { xMin: number; xMax: number; yMin: number; yMax: number } | null;
   /** Camada de tiles (Paes): URL no formato {z}/{x}/{y}. */
   tilesUrl?: string;
   tilesW?: number;
@@ -88,6 +91,7 @@ export default function MapaLeafletViewer({
   imageUrl,
   natW = 0,
   natH = 0,
+  recorte = null,
   tilesUrl,
   tilesW = 0,
   tilesH = 0,
@@ -130,6 +134,14 @@ export default function MapaLeafletViewer({
   const [dims, setDims] = useState<{ w: number; h: number } | null>(
     tilesUrl ? { w: tilesW, h: tilesH } : natW > 0 && natH > 0 ? { w: natW, h: natH } : null
   );
+  const rec = !tilesUrl && recorte ? recorte : { xMin: 0, xMax: 100, yMin: 0, yMax: 100 };
+  const recSig = `${rec.xMin}|${rec.xMax}|${rec.yMin}|${rec.yMax}`;
+  // Área visível no espaço do mapa (a imagem inteira, sem recorte).
+  const areaVisivel = (W: number, H: number) =>
+    L.latLngBounds(
+      L.latLng(-(rec.yMax / 100) * H, (rec.xMin / 100) * W),
+      L.latLng(-(rec.yMin / 100) * H, (rec.xMax / 100) * W)
+    );
   const [carregou, setCarregou] = useState(false);
   // Tamanho da área disponível (o suporte do portal, medido abaixo): é a
   // base da MOLDURA PADRÃO dos mapas — ver o cálculo de `moldura` antes da
@@ -234,7 +246,8 @@ export default function MapaLeafletViewer({
     });
     mapRef.current = map;
 
-    const bounds = L.latLngBounds(L.latLng(-H, 0), L.latLng(0, W));
+    const inteira = L.latLngBounds(L.latLng(-H, 0), L.latLng(0, W));
+    const bounds = areaVisivel(W, H);
     if (tilesUrl) {
       const tl = L.tileLayer(tilesUrl, {
         tileSize: 256,
@@ -247,7 +260,7 @@ export default function MapaLeafletViewer({
       tl.on("load", () => setCarregou(true));
       tl.addTo(map);
     } else if (imageUrl) {
-      const ov = L.imageOverlay(imageUrl, bounds, { interactive: false });
+      const ov = L.imageOverlay(imageUrl, inteira, { interactive: false });
       ov.on("load", () => {
         setCarregou(true);
         if (autoFitRef.current && mapRef.current) {
@@ -256,6 +269,10 @@ export default function MapaLeafletViewer({
         }
       });
       ov.addTo(map);
+      const elImg = ov.getElement();
+      if (elImg && recorte) {
+        elImg.style.clipPath = `inset(${rec.yMin}% ${100 - rec.xMax}% ${100 - rec.yMax}% ${rec.xMin}%)`;
+      }
     }
 
     layerRef.current = L.layerGroup().addTo(map);
@@ -336,7 +353,7 @@ export default function MapaLeafletViewer({
       pontosSigRef.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dims, imageUrl, tilesUrl, mapEpoch]);
+  }, [dims, imageUrl, tilesUrl, mapEpoch, recSig]);
 
   // (Re)desenha as bolinhas no canvas do Leaflet — sem tocar no DOM do React.
   useEffect(() => {
@@ -487,7 +504,7 @@ export default function MapaLeafletViewer({
   // continua ocupando a tela inteira, como já era.
   const moldura = (() => {
     if (!dims || emFs || !caixa || caixa.w <= 0 || caixa.h <= 0) return null;
-    const ar = dims.w / dims.h;
+    const ar = (dims.w * (rec.xMax - rec.xMin)) / (dims.h * (rec.yMax - rec.yMin));
     if (!Number.isFinite(ar) || ar <= 0) return null;
     const fw = Math.min(caixa.w, caixa.h * ar);
     let fh = fw / ar;
@@ -580,7 +597,7 @@ export default function MapaLeafletViewer({
           onClick={() => {
             if (mapRef.current && dims) {
               mapRef.current.fitBounds(
-                L.latLngBounds(L.latLng(-(dims.h * coordS), 0), L.latLng(0, dims.w * coordS)),
+                areaVisivel(dims.w * coordS, dims.h * coordS),
                 { animate: true }
               );
             }
