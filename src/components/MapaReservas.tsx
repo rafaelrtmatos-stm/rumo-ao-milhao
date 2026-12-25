@@ -176,7 +176,7 @@ export const EditorMapaReservas: React.FC<{
 }> = ({ dev, ctl, onFechar }) => {
   const salvo = ctl.mapas[dev.id] || VAZIO;
   const [mud, setMud] = useState<Record<string, boolean>>({}); // true = pôr, false = tirar
-  const [aviso, setAviso] = useState("Toque na bolinha para reservar ou tirar o lote.");
+  const [aviso, setAviso] = useState("Toque nos lotes que você quer reservar. Pode escolher vários.");
   const [salvando, setSalvando] = useState(false);
   const [sair, setSair] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -242,12 +242,18 @@ export const EditorMapaReservas: React.FC<{
     setZoom(Math.min(4, Math.max(1, zoom + n)));
   };
 
-  const situacao = (k: string): "vendido" | "azul" | "amarelo" | "fora" => {
-    if (vendidoNoOficial(oficial.get(k))) return "vendido";
-    if (k in mud) return mud[k] ? "azul" : "fora";
-    return salvo.lotes[k] === "reservado" ? "amarelo" : salvo.lotes[k] ? "azul" : "fora";
+  // Cores DESTA tela (Rafael, 25/12/2026): amarelo = reservei (no site sai
+  // azul); azul = livre no oficial, dá para reservar; vermelho = vendido ou
+  // reservado no oficial; roxo = um cliente já reservou pelo link.
+  type Situacao = "vendido" | "meu" | "cliente" | "livre" | "ocupado";
+  const situacao = (k: string): Situacao => {
+    const of = oficial.get(k);
+    if (vendidoNoOficial(of)) return "vendido";
+    if (k in mud ? mud[k] : salvo.lotes[k] === "livre") return "meu";
+    if (!(k in mud) && salvo.lotes[k] === "reservado") return "cliente";
+    return of === "reservado" ? "ocupado" : "livre";
   };
-  const COR = { vendido: "#ef4444", fora: "#ef4444", azul: "#3b82f6", amarelo: "#eab308" };
+  const COR: Record<Situacao, string> = { vendido: "#ef4444", ocupado: "#ef4444", livre: "#3b82f6", meu: "#facc15", cliente: "#7c3aed" };
 
   const tocar = (ev: React.PointerEvent) => {
     const i = toque.current;
@@ -264,20 +270,37 @@ export const EditorMapaReservas: React.FC<{
     const nome = `Quadra ${melhor.q} Lote ${melhor.l}`;
     const s = situacao(melhor.k);
     if (s === "vendido") return setAviso(`${nome} está vendido no mapa oficial.`);
-    if (s === "amarelo" ) {
+    if (s === "cliente") {
       setMud({ ...mud, [melhor.k]: false });
       return setAviso(`${nome} foi reservado por um cliente no site. Ao salvar, ele sai do mapa de reservas.`);
     }
-    const vaiPor = s === "fora";
+    const vaiPor = s !== "meu";
     const n = { ...mud };
     if (vaiPor === (salvo.lotes[melhor.k] === "livre")) delete n[melhor.k];
     else n[melhor.k] = vaiPor;
     setMud(n);
-    setAviso(vaiPor ? `${nome} reservado: aparece disponível no site.` : `${nome} tirado: aparece vendido no site.`);
+    setAviso(
+      !vaiPor
+        ? `${nome} tirado: aparece vendido no site.`
+        : s === "ocupado"
+          ? `${nome} escolhido. Atenção: ele está reservado no mapa oficial. Confira se é seu.`
+          : `${nome} escolhido. Pode tocar em mais lotes.`,
+    );
   };
 
   const qtd = Object.keys(mud).length;
-  const azuis = pontos.filter((p) => situacao(p.k) === "azul").length;
+  const meus = pontos.filter((p) => situacao(p.k) === "meu").length;
+  const temCliente = pontos.some((p) => situacao(p.k) === "cliente");
+  const escolhidos = pontos.filter((p) => p.k in mud);
+  const poe = escolhidos.filter((p) => mud[p.k]).length, tira = qtd - poe;
+  const rotulo = !qtd
+    ? "Toque nos lotes para reservar"
+    : !tira
+      ? `Reservar ${lotesTxt(poe)}`
+      : !poe
+        ? `Tirar ${lotesTxt(tira)}`
+        : `Salvar: reservar ${poe}, tirar ${tira}`;
+  const desfazer = (k: string) => setMud(({ [k]: _fora, ...resto }) => resto);
   const salvar = async () => {
     setSalvando(true);
     try {
@@ -287,7 +310,10 @@ export const EditorMapaReservas: React.FC<{
       });
       setMud({});
       if (recusados.length) setAviso(`Salvo. Ficaram de fora, já vendidos no oficial: ${recusados.map((k) => "Q" + k.replace("-", " L")).join(", ")}.`);
-      else { setAviso("Salvo."); if (sair) onFechar(); }
+      else {
+        setAviso(salvo.ligado ? "Salvo. O site já mostra assim." : "Salvo. Para aparecer no site, ligue o Mapa de reservas no cartão do empreendimento.");
+        if (sair) onFechar();
+      }
     } catch (e: any) {
       setAviso(e.message);
     }
@@ -305,7 +331,7 @@ export const EditorMapaReservas: React.FC<{
           <p className="font-bold text-[16px] leading-tight">Mapa de reservas</p>
           <p className="text-[13px] text-white/85 truncate">{dev.nome}</p>
         </div>
-        <span className="text-[14px] font-bold whitespace-nowrap">{azuis} azu{azuis === 1 ? "l" : "is"}</span>
+        <span className="text-[14px] font-bold whitespace-nowrap">{meus} reservado{meus === 1 ? "" : "s"}</span>
       </div>
       <p role="status" className="px-4 py-2 text-[14px] text-blue-900 bg-blue-50 border-b border-blue-100 shrink-0 min-h-[44px] flex items-center">{aviso}</p>
       <div className="flex-1 min-h-0 relative">
@@ -334,7 +360,7 @@ export const EditorMapaReservas: React.FC<{
               />
             )}
             {pontos.map((p) => {
-              const c = px(p), s = situacao(p.k), t = s === "azul" || s === "amarelo" ? bola * 1.35 : bola;
+              const c = px(p), s = situacao(p.k), t = s === "meu" || s === "cliente" ? bola * 1.45 : bola;
               return (
                 <span
                   key={p.k + p.x}
@@ -354,10 +380,20 @@ export const EditorMapaReservas: React.FC<{
       </div>
       <div className="px-4 pt-3 border-t border-slate-200 shrink-0" style={{ paddingBottom: "max(0.9rem, env(safe-area-inset-bottom))" }}>
         <div className="flex gap-4 text-[13px] text-slate-600 mb-2.5 flex-wrap">
-          {[["#3b82f6", "Disponível no site"], ["#eab308", "Reservado por cliente"], ["#ef4444", "Vendido no site"]].map(([c, t]) => (
+          {[["#facc15", "Reservei (azul no site)"], ["#3b82f6", "Livre"], ["#ef4444", "Vendido ou reservado"], ...(temCliente ? [["#7c3aed", "Cliente reservou"]] : [])].map(([c, t]) => (
             <span key={t} className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-full" style={{ background: c }} />{t}</span>
           ))}
         </div>
+        {qtd > 0 && !sair && (
+          <div className="flex gap-2 overflow-x-auto pb-2.5 -mx-4 px-4">
+            {escolhidos.map((p) => (
+              <button key={p.k} onClick={() => desfazer(p.k)} aria-label={`Desfazer Quadra ${p.q} Lote ${p.l}`}
+                className={`h-11 px-3 rounded-full border text-[14px] font-bold whitespace-nowrap flex items-center gap-1.5 shrink-0 ${mud[p.k] ? "bg-yellow-100 border-yellow-300 text-yellow-950" : "bg-slate-100 border-slate-300 text-slate-600 line-through"}`}>
+                Q{p.q} L{p.l} <X size={15} />
+              </button>
+            ))}
+          </div>
+        )}
         {sair ? (
           <div>
             <p className="text-[14px] text-slate-700 mb-2">Você tem {qtd} mudança{qtd === 1 ? "" : "s"} sem salvar.</p>
@@ -368,7 +404,7 @@ export const EditorMapaReservas: React.FC<{
           </div>
         ) : (
           <button onClick={salvar} disabled={!qtd || salvando} className="w-full h-12 rounded-2xl bg-primary-main text-white font-bold text-sm disabled:opacity-40">
-            {salvando ? "Salvando…" : qtd ? `Salvar ${qtd} mudança${qtd === 1 ? "" : "s"}` : "Nada para salvar"}
+            {salvando ? "Salvando…" : rotulo}
           </button>
         )}
       </div>
