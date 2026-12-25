@@ -172,6 +172,7 @@ import {
 } from "./contratos/utils/vendaPrefill";
 import { fetchSavedParties } from "./contratos/utils/savedPartiesRepository";
 import { CadastroConversa } from "./contratos/components/CadastroConversa";
+import { EditarVendaModal, type RespostaEdicao } from "./components/EditarVendaModal";
 import { sugerirGeneroPorNome } from "./contratos/utils/generoNome";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
@@ -22039,13 +22040,14 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           tudo como estava; só some ao concluir pelo
           "Preencher o formulário" ou no "Limpar conversa". */}
       <CadastroConversa
+        key={modoContratoAtivo ? "contrato" : "venda"}
         isOpen={showColarVenda}
         onClose={() => setShowColarVenda(false)}
         developments={developments || []}
         modo={modoContratoAtivo ? "contrato" : "venda"}
         vendedorNome={limparCargoDoNome(vendedorLogado)}
         onPreencher={preencherFormularioDaConversa}
-        rascunhoId="venda"
+        rascunhoId={modoContratoAtivo ? "contrato" : "venda"}
       />
 
       {/* Modal: Cadastro por Conversa (substitui o antigo "Colar Ficha") */}
@@ -24605,6 +24607,7 @@ const HistoricoVendasSection = ({
   onRecibo,
   onContrato,
   onExcluirVenda,
+  onEditarVenda,
 }: {
   sales: Venda[];
   clients: Cliente[];
@@ -24612,6 +24615,7 @@ const HistoricoVendasSection = ({
   onRecibo: (v: Venda) => void;
   onContrato: (v: Venda) => void;
   onExcluirVenda: (v: Venda) => void;
+  onEditarVenda: (v: Venda) => void;
 }) => {
   const [busca, setBusca] = useState("");
   const [filtroStatus, setFiltroStatus] = useState<"todas" | "ativas" | "canceladas">("todas");
@@ -24790,6 +24794,10 @@ const HistoricoVendasSection = ({
                       <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-amber-100 text-amber-700">
                         Pré-venda
                       </span>
+                    ) : (v as any).contratoDesatualizado ? (
+                      <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-amber-100 text-amber-700">
+                        Refazer contrato
+                      </span>
                     ) : v.contratoGerado ? (
                       <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700">
                         Contrato gerado
@@ -24816,31 +24824,42 @@ const HistoricoVendasSection = ({
                   )}
                 </div>
 
-                <div className="grid grid-cols-4 gap-2">
+                {/* Editar (25/12/2026): só para venda ativa — cancelada
+                    e pré-venda não seguram lote. */}
+                <div className={`grid gap-1.5 ${isVendaAtiva(v) ? "grid-cols-5" : "grid-cols-4"}`}>
+                  {isVendaAtiva(v) && (
+                    <button
+                      onClick={() => onEditarVenda(v)}
+                      className="flex flex-col items-center gap-1 py-3 px-1 bg-primary-main text-white rounded-xl shadow-sm transition-all active:scale-95"
+                    >
+                      <Pencil size={18} />
+                      <span className="text-[9px] font-bold uppercase">Editar</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => onRecibo(v)}
-                    className="flex flex-col items-center gap-1 p-3 bg-white text-emerald-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
+                    className="flex flex-col items-center gap-1 py-3 px-1 bg-white text-emerald-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
                   >
                     <FileCheck size={18} />
                     <span className="text-[9px] font-bold uppercase">Recibo</span>
                   </button>
                   <button
                     onClick={() => { setCadastroVenda(v); setCopiado(false); }}
-                    className="flex flex-col items-center gap-1 p-3 bg-white text-slate-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
+                    className="flex flex-col items-center gap-1 py-3 px-1 bg-white text-slate-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
                   >
                     <Copy size={18} />
                     <span className="text-[9px] font-bold uppercase">Cadastro</span>
                   </button>
                   <button
                     onClick={() => onContrato(v)}
-                    className="flex flex-col items-center gap-1 p-3 bg-primary-main/10 text-primary-main rounded-xl shadow-sm border border-primary-main/20 transition-all active:scale-95"
+                    className="flex flex-col items-center gap-1 py-3 px-1 bg-primary-main/10 text-primary-main rounded-xl shadow-sm border border-primary-main/20 transition-all active:scale-95"
                   >
                     <FileText size={18} />
                     <span className="text-[9px] font-bold uppercase">Contrato</span>
                   </button>
                   <button
                     onClick={() => setExcluirVenda(v)}
-                    className="flex flex-col items-center gap-1 p-3 bg-white text-red-600 rounded-xl shadow-sm border border-red-200 transition-all active:scale-95"
+                    className="flex flex-col items-center gap-1 py-3 px-1 bg-white text-red-600 rounded-xl shadow-sm border border-red-200 transition-all active:scale-95"
                   >
                     <Trash2 size={18} />
                     <span className="text-[9px] font-bold uppercase">Excluir</span>
@@ -33285,6 +33304,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // "Gerar Recibo" (pós-venda, recibo avulso) abre o modal direto,
   // sem navegar para a seção de contratos.
   const [reciboVenda, setReciboVenda] = useState<Venda | null>(null);
+  // Editar venda (Histórico de Vendas e botão Editar do recibo).
+  const [editarVenda, setEditarVenda] = useState<Venda | null>(null);
   const [showPixModal, setShowPixModal] = useState(false);
   const [showReciboAvulso, setShowReciboAvulso] = useState(false);
   // RECIBO POR CONVERSA no avulso (rodada 22/12/2026): a
@@ -33871,6 +33892,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     if (!venda) return;
     if (
       venda.contratoGerado &&
+      !(venda as any).contratoDesatualizado &&
       (venda as any).contratoId === contrato.id &&
       venda.numeroContrato === (contrato.numeroContrato || venda.numeroContrato)
     ) {
@@ -33881,6 +33903,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       contratoGerado: true,
       numeroContrato: contrato.numeroContrato || venda.numeroContrato,
       contratoId: contrato.id,
+      contratoDesatualizado: false,
     } as Venda);
   };
 
@@ -34252,6 +34275,35 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // observação) a partir do ReciboModalPadrao. O recibo avulso usa
   // uma venda temporária (id "avulso-...") que NÃO existe em sales:
   // nesse caso não persiste nada no banco.
+  // Venda editada: o servidor já gravou; aqui só entra o resultado.
+  const handleVendaEditada = (r: RespostaEdicao) => {
+    setSales((prev) => prev.map((s) => (s.id === r.venda.id ? r.venda : s)));
+    if (r.cliente) {
+      const c = r.cliente;
+      setClients((prev) => prev.map((x) => (x.id === c.id ? { ...x, ...c } : x)));
+    }
+    if (r.empreendimento) {
+      const d = r.empreendimento;
+      setDevelopments((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...d } : x)));
+    }
+    dbService.guardarDoServidor(r).catch(console.error);
+  };
+
+  // Recibo novo depois da edição: número novo; o antigo fica anotado.
+  const handleNovoRecibo = (v: Venda) => {
+    const nova = {
+      ...v,
+      numeroRecibo: "",
+      recibosAnteriores: [
+        ...(((v as any).recibosAnteriores as any[]) || []),
+        ...(v.numeroRecibo ? [{ numero: v.numeroRecibo, substituidoEm: new Date().toISOString() }] : []),
+      ],
+    } as Venda;
+    setEditarVenda(null);
+    updateVenda(nova);
+    setReciboVenda(nova);
+  };
+
   const handleUpdateVendaRecibo = (v: Venda) => {
     if (!sales.some((s) => s.id === v.id)) return;
     updateVenda(v);
@@ -34616,6 +34668,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onRecibo={handleGoToContractsRecibo}
             onContrato={handleGoToContracts}
             onExcluirVenda={(v) => deleteVendaDoHistorico(v.id)}
+            onEditarVenda={setEditarVenda}
           />
         );
       case "contratos":
@@ -35122,8 +35175,29 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           appConfig={config}
           userProfile={userProfile}
           onUpdateVenda={handleUpdateVendaRecibo}
-          onEditar={(v) => { setReciboVenda(null); handleGoToContracts(v); }}
+          onEditar={(v) => {
+            setReciboVenda(null);
+            // Venda cadastrada: edita a própria venda. Recibo avulso
+            // não tem venda por trás e segue para o contrato, como antes.
+            const real = sales.find((s) => s.id === v.id);
+            if (real && isVendaAtiva(real)) setEditarVenda(real);
+            else handleGoToContracts(v);
+          }}
           onClose={() => setReciboVenda(null)}
+        />
+      )}
+
+      {editarVenda && (
+        <EditarVendaModal
+          key={editarVenda.id}
+          venda={editarVenda}
+          nomeCliente={editarVenda.clienteNome || clients.find((c) => c.id === editarVenda.clienteId)?.nome || ""}
+          dev={developments.find((d) => d.id === editarVenda.empreendimentoId)}
+          vendas={sales}
+          isOnline={isOnline}
+          onFechar={() => setEditarVenda(null)}
+          onSalva={handleVendaEditada}
+          onNovoRecibo={handleNovoRecibo}
         />
       )}
 

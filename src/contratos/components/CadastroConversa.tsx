@@ -10,10 +10,21 @@ import {
   Square,
   Loader2,
   CheckCheck,
-  Trash2,
+  History,
+  Plus,
 } from 'lucide-react';
 import type { Empreendimento } from '../../types';
 import { parseFicha, normalizarDadosChat, limparCargoDoNome, mesclarEnderecoViaCep, extrairParesLoteQuadra } from '../../lib/cadastroTexto';
+import {
+  avisoLoteOcupado,
+  carregarConversas,
+  guardarConversa,
+  montarConversaSalva,
+  novoIdConversa,
+  textoParaReaproveitar,
+  type ConversaSalva,
+} from '../utils/historicoConversas';
+import { ListaConversas, TelaHistoricoConversas } from './HistoricoConversas';
 import { validateCPF } from '../../lib/masks';
 import { formasDoTexto } from '../../lib/formasPagamentoRecibo';
 import {
@@ -150,7 +161,7 @@ type MsgConversa =
 // conversa reaparece exatamente onde parou (mensagens + dados
 // já coletados). O rascunho só some em dois casos: a venda é
 // FINALIZADA (botão "Preencher o formulário") ou ele aperta
-// "Limpar conversa" no cabeçalho.
+// "+" (25/12/2026: guarda no histórico e começa outra).
 // ─────────────────────────────────────────────────────────────
 export interface RascunhoConversa {
   versao: 1;
@@ -1589,6 +1600,63 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     generoManualRef.current = false;
   };
 
+  // HISTÓRICO (pedido do Rafael, 25/12/2026): a conversa que acaba
+  // — concluída, trocada pelo "+" ou por um reaproveitar — vai para
+  // o histórico DESTA tela e a próxima começa separada, vazia.
+  const [historico, setHistorico] = useState<ConversaSalva[]>([]);
+  const [historicoFalhou, setHistoricoFalhou] = useState(false);
+  const [verHistorico, setVerHistorico] = useState(false);
+  useEffect(() => {
+    if (!isOpen) return;
+    let vivo = true;
+    carregarConversas(modo).then(({ lista, falhou }) => {
+      if (!vivo) return;
+      setHistoricoFalhou(falhou);
+      // Junta com o que acabou de ser guardado nesta tela.
+      setHistorico((atual) => {
+        const ids = new Set(lista.map((c) => c.id));
+        return [...atual.filter((c) => !ids.has(c.id)), ...lista].sort((a, b) =>
+          b.salvaEm.localeCompare(a.salvaEm),
+        );
+      });
+    });
+    return () => {
+      vivo = false;
+    };
+  }, [isOpen, modo]);
+
+  const encerrarConversa = (concluida: boolean) => {
+    const c = montarConversaSalva({
+      id: novoIdConversa(),
+      tipo: modo,
+      msgs,
+      dados,
+      concluida,
+      salvaEm: new Date().toISOString(),
+    });
+    if (c) {
+      setHistorico((atual) => [c, ...atual]);
+      void guardarConversa(c);
+    }
+    limparConversa();
+  };
+
+  // A mensagem que ele tinha enviado volta para a caixa de texto. O
+  // que estava em andamento vai para o histórico: não se mistura.
+  const reaproveitar = (c: ConversaSalva) => {
+    if (processando || digitando || gravando) return;
+    encerrarConversa(false);
+    setVerHistorico(false);
+    setInput(textoParaReaproveitar(c));
+    window.setTimeout(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      ta.setSelectionRange(0, 0);
+      ta.scrollTop = 0;
+    }, 50);
+  };
+
   // Grava o rascunho a cada mudança da conversa: fechar o
   // app e voltar encontra tudo como estava. Conversa sem
   // conteúdo (logo depois de finalizar ou de limpar) remove
@@ -1659,13 +1727,13 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   useEffect(() => {
     const el = chatRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [msgs, processando, digitando]);
+  }, [msgs, processando, digitando, historico, isOpen]);
 
   useEffect(() => {
     const ta = textareaRef.current;
     if (ta) {
       ta.style.height = 'auto';
-      ta.style.height = `${Math.min(ta.scrollHeight, 112)}px`;
+      ta.style.height = `${Math.min(ta.scrollHeight, 210)}px`;
     }
   }, [input]);
 
@@ -2462,28 +2530,28 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                 : `${modo === 'venda' ? 'Nova Venda' : 'Contrato'} · voltar leva ao formulário`}
             </div>
           </div>
-          {/* Limpar conversa (24/12/2026): o jeito explícito
-              de descartar o rascunho — some com as mensagens
-              e os dados coletados, com confirmação. Sem
-              conteúdo, nem aparece. */}
-          {rascunhoConversaTemConteudo(msgs, dados) && (
-            <button
-              type="button"
-              onClick={() => {
-                if (
-                  window.confirm(
-                    'Limpar a conversa? As mensagens e os dados coletados serão apagados.',
-                  )
-                )
-                  limparConversa();
-              }}
-              aria-label="Limpar conversa"
-              title="Limpar conversa"
-              className="p-2 -mr-1 rounded-full hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-            >
-              <Trash2 className="w-5 h-5" />
-            </button>
-          )}
+          {/* Histórico desta tela + começar outra (25/12/2026):
+              o "+" entrou no lugar da lixeira — em vez de
+              apagar, guarda a conversa no histórico. */}
+          <button
+            type="button"
+            onClick={() => setVerHistorico(true)}
+            aria-label="Histórico"
+            title="Histórico"
+            className="w-10 h-10 -mr-1 rounded-full hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          >
+            <History className="w-[22px] h-[22px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => encerrarConversa(false)}
+            disabled={!!processando || digitando || gravando}
+            aria-label="Começar outra conversa"
+            title="Começar outra"
+            className="w-10 h-10 -mr-1.5 rounded-full hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-40"
+          >
+            <Plus className="w-6 h-6" />
+          </button>
         </div>
       </div>
 
@@ -2516,6 +2584,18 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           backgroundSize: '18px 18px',
         }}
       >
+        {/* As últimas conversas desta tela, acima da atual. O
+            histórico inteiro fica no relógio do cabeçalho. */}
+        {historico.length > 0 && (
+          <>
+            <ListaConversas lista={historico.slice(0, 5).reverse()} onReaproveitar={reaproveitar} />
+            <div className="flex items-center gap-2.5 my-1 text-[13.5px] font-bold shrink-0" style={{ color: '#075e54' }}>
+              <span className="flex-1 border-t-2" style={{ borderColor: '#00a884' }} />
+              {modo === 'venda' ? 'Nova venda' : ehRecibo ? 'Novo recibo' : 'Novo contrato'}
+              <span className="flex-1 border-t-2" style={{ borderColor: '#00a884' }} />
+            </div>
+          </>
+        )}
         {msgs.map((m) => {
           if (m.autor === 'eu' && m.tipo === 'texto') {
             return (
@@ -2571,6 +2651,11 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                       : '✓ Cadastro completo — não falta nada'}
                   </h4>
                   {m.obs && <div className="text-[13px] text-[#444] mb-2">{m.obs}</div>}
+                  {!ehRecibo && m.id === ultimaMsgId && avisoLoteOcupado(devMatch, m.parsedFinal) && (
+                    <div className="text-[13px] font-semibold rounded-md px-2.5 py-2 mb-2" style={{ backgroundColor: '#fde6e3', color: '#8c1d14' }}>
+                      {avisoLoteOcupado(devMatch, m.parsedFinal)}
+                    </div>
+                  )}
                   <pre
                     className="font-mono text-[12px] leading-[1.5] text-[#111] rounded-md px-2.5 py-2 whitespace-pre-wrap break-words"
                     style={{ backgroundColor: '#f6f6f0', border: '1px solid #e3ddc8' }}
@@ -2581,7 +2666,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        limparConversa();
+                        encerrarConversa(true);
                         onPreencher(m.parsedFinal);
                       }}
                       className="mt-2.5 w-full text-white text-center font-semibold text-[15px] py-3 rounded-lg transition-colors cursor-pointer"
@@ -2698,11 +2783,14 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
             rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={gravando ? 'Gravando áudio...' : 'Digite ou cole aqui...'}
+            placeholder={gravando ? 'Gravando áudio...' : 'Digite ou cole...'}
             disabled={gravando || !!processando || digitando}
-            className="flex-1 resize-none outline-none text-[15px] max-h-28 py-1.5 bg-transparent text-[#111] placeholder:text-[#667781] min-w-0"
+            className="flex-1 resize-none outline-none text-[15px] max-h-[210px] py-1.5 bg-transparent text-[#111] placeholder:text-[#667781] min-w-0"
             aria-label="Digite ou cole os dados do cadastro"
           />
+          {/* Com texto na caixa, os botões saem para a mensagem
+              usar a largura toda; vazia, voltam. */}
+          {!input && (<>
           <button
             type="button"
             onClick={colarDaAreaDeTransferencia}
@@ -2731,6 +2819,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           >
             <Camera className="w-[23px] h-[23px]" />
           </button>
+          </>)}
         </div>
         <input
           ref={galeriaRef}
@@ -2828,6 +2917,15 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
             </button>
           </div>
         </div>
+      )}
+      {verHistorico && (
+        <TelaHistoricoConversas
+          tipo={modo}
+          lista={historico}
+          falhou={historicoFalhou}
+          onVoltar={() => setVerHistorico(false)}
+          onReaproveitar={reaproveitar}
+        />
       )}
     </div>
   );

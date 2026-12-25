@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import * as schema from "../shared/schema.js";
+import { SQL_TABELA_CONVERSAS } from "./conversasCadastro.js";
 const { Pool } = pg;
 
 const rawDbUrl = process.env.DATABASE_URL;
@@ -87,6 +88,10 @@ export async function initDatabaseTables() {
         );
       `);
       isDbAvailable = true;
+      // Tabela do histórico de conversas: falha aqui não derruba o resto.
+      await client.query(SQL_TABELA_CONVERSAS).catch((e: any) =>
+        console.error("[DB] conversas_cadastro:", e?.message || e)
+      );
       console.log("[DB] PostgreSQL tables ready.");
     } finally {
       client.release();

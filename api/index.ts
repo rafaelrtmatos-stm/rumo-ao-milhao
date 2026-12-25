@@ -37,6 +37,8 @@ import {
 } from "../server/fotosCliente.js";
 import { montarMapaVersoes } from "../server/syncVersoes.js";
 import { supabase } from "../server/supabase.js";
+import { aplicarEdicaoVenda } from "../server/edicaoVenda.js";
+import { limparConversaRecebida, TIPOS_CONVERSA, LIMITE_CONVERSAS } from "../server/conversasCadastro.js";
 import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
 
 /** Cliente de Storage do Supabase (service role no servidor) adaptado
@@ -1066,6 +1068,108 @@ app.put("/api/vendas/:id", isAuthenticated, async (req: any, res) => {
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to upsert venda" });
+  }
+});
+
+// EDITAR VENDA (25/12/2026): troca de lote, valores e nome. Tudo numa
+// transação com os registros lidos e travados agora — o mapa aberto no
+// aparelho nunca é gravado por cima do banco.
+app.post("/api/vendas/:id/editar", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const { patch, antes, confirmarOcupado } = req.body || {};
+    const saida = await db.transaction(async (tx) => {
+      const ler = async (tabela: string, id: string) => {
+        const r: any = await tx.execute(
+          sql`select data from ${sql.identifier(tabela)} where id = ${id} and user_id = ${SHARED_USER} for update`
+        );
+        return r.rows?.[0]?.data ?? null;
+      };
+      // Empreendimento travado ANTES da venda: duas trocas ao mesmo tempo
+      // esperam uma pela outra e a segunda já enxerga o lote ocupado.
+      const [previa] = await db.select().from(vendas)
+        .where(and(eq(vendas.id, req.params.id), eq(vendas.userId, SHARED_USER)));
+      const devId = (previa?.data as any)?.empreendimentoId;
+      const dev = devId ? await ler("empreendimentos", devId) : null;
+      const venda = await ler("vendas", req.params.id);
+      const linhas: any = devId
+        ? await tx.execute(sql`select data from vendas where user_id = ${SHARED_USER} and data->>'empreendimentoId' = ${devId}`)
+        : { rows: [] };
+      const r = aplicarEdicaoVenda({
+        venda,
+        dev,
+        vendas: linhas.rows.map((x: any) => x.data),
+        patch: patch || {},
+        antes,
+        confirmarOcupado: confirmarOcupado === true,
+        usuario: getRequestUser(req)?.email || null,
+        agora: new Date().toISOString(),
+      });
+      if (r.ok === false) return { r };
+      await tx.update(vendas).set({ data: r.venda })
+        .where(and(eq(vendas.id, req.params.id), eq(vendas.userId, SHARED_USER)));
+      if (r.dev) {
+        await tx.update(empreendimentos).set({ data: r.dev })
+          .where(and(eq(empreendimentos.id, devId), eq(empreendimentos.userId, SHARED_USER)));
+      }
+      // Correção do nome vale também no cadastro do cliente (é dele que
+      // saem o contrato e o cadastro); os demais dados não mudam.
+      let cliente: any = null;
+      if (r.venda.clienteNome !== venda.clienteNome && r.venda.clienteId) {
+        const atual = await ler("clientes", r.venda.clienteId);
+        if (atual) {
+          cliente = { ...atual, nome: r.venda.clienteNome };
+          await tx.update(clientes).set({ data: cliente })
+            .where(and(eq(clientes.id, r.venda.clienteId), eq(clientes.userId, SHARED_USER)));
+        }
+      }
+      return { r, cliente };
+    });
+    const { r } = saida;
+    if (r.ok === false) return res.status(r.status).json({ error: r.erro, codigo: r.codigo });
+    res.json({
+      ok: true,
+      venda: r.venda,
+      cliente: saida.cliente ? clienteParaLista(saida.cliente) : null,
+      empreendimento: r.dev ? empreendimentoParaLista(r.dev) : null,
+      trocou: r.trocou,
+      liberou: r.liberou,
+    });
+  } catch (e: any) {
+    console.error("[vendas/editar]", e?.message || e);
+    res.status(500).json({ error: "Não consegui salvar a edição. Nada foi alterado." });
+  }
+});
+
+// Histórico das conversas de cadastro: cada um só vê as próprias.
+app.get("/api/conversas", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const tipo = String(req.query.tipo || "");
+    if (!(TIPOS_CONVERSA as readonly string[]).includes(tipo)) return res.status(400).json({ error: "Tipo inválido." });
+    const r: any = await db.execute(
+      sql`select data from conversas_cadastro where user_id = ${String(getUserId(req))} and tipo = ${tipo}
+          order by data->>'salvaEm' desc limit ${LIMITE_CONVERSAS}`
+    );
+    res.json(r.rows.map((x: any) => x.data));
+  } catch (e: any) {
+    res.status(500).json({ error: "Não consegui carregar o histórico." });
+  }
+});
+
+app.put("/api/conversas/:id", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const c = limparConversaRecebida(req.params.id, req.body, new Date().toISOString());
+    if (!c) return res.status(400).json({ error: "Conversa inválida." });
+    await db.execute(
+      sql`insert into conversas_cadastro (id, user_id, tipo, data)
+          values (${c.id}, ${String(getUserId(req))}, ${c.tipo}, ${JSON.stringify(c)}::jsonb)
+          on conflict (user_id, id) do update set data = excluded.data`
+    );
+    res.json({ ok: true });
+  } catch (e: any) {
+    res.status(500).json({ error: "Não consegui guardar a conversa." });
   }
 });
 

@@ -1,0 +1,69 @@
+// Rodar: npx tsx server/edicaoVenda.test.ts
+import { aplicarEdicaoVenda, chaveLote, situacaoDoLote } from "./edicaoVenda";
+import { limparConversaRecebida } from "./conversasCadastro";
+import { avisoLoteOcupado, diaDaConversa, filtrarConversas, montarConversaSalva, textoParaReaproveitar } from "../src/contratos/utils/historicoConversas";
+import { lerValorBR } from "../src/components/EditarVendaModal";
+
+let falhas = 0, total = 0;
+const t = (nome: string, ok: boolean, d: any = "") => {
+  total++;
+  if (!ok) falhas++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${nome} ${ok ? "" : JSON.stringify(d)}`);
+};
+const agora = "2026-12-25T20:00:00.000Z";
+const dev = () => ({
+  id: "d", lotesDisponiveis: 2, lotesReservados: 1, lotesVendidos: 2, lotesIndisponiveis: 2, precosRegras: [1],
+  lotesInfo: { "36-9": { status: "disponivel" }, "37-2": { status: "vendido", vendaId: "v1", clienteNome: "A" }, "8-1": { status: "reservado" }, "9-9": { status: "indisponivel" } } as any,
+  mapaPontos: [
+    { quadra: "36", lote: "9", status: "disponivel", xPercent: 1 }, { quadra: "36", lote: "10", status: "disponivel" },
+    { quadra: "37", lote: "2", status: "indisponivel", vendaId: "v1", clienteNome: "A" }, { quadra: "8", lote: "1", status: "reservado" }, { quadra: "9", lote: "9", status: "indisponivel" },
+  ] as any[],
+});
+const venda = { id: "v1", empreendimentoId: "d", clienteId: "c1", clienteNome: "A", quadra: "37", numeroLote: "2", valorLote: 41000, valorEntrada: 1000, quantidadeParcelas: 100, valorParcela: 400, dataVencimento: "2027-01-24", status: "pendente", contratoGerado: true, numeroRecibo: "7" };
+const base = { venda, dev: dev(), vendas: [venda], agora };
+
+let r: any = aplicarEdicaoVenda({ ...base, patch: { quadra: "36", numeroLote: "9" }, antes: { quadra: "37", numeroLote: "2" } });
+t("troca de lote", r.ok && r.trocou && r.liberou && r.venda.numeroLote === "9");
+t("novo vendido, antigo livre no mapa", situacaoDoLote(r.dev, 36, 9) === "indisponivel" && situacaoDoLote(r.dev, 37, 2) === "disponivel");
+t("lotesInfo acompanha", r.dev.lotesInfo["36-9"].status === "vendido" && r.dev.lotesInfo["36-9"].vendaId === "v1" && !r.dev.lotesInfo["37-2"].vendaId);
+t("nome sai do lote liberado", !r.dev.mapaPontos[2].clienteNome && r.dev.mapaPontos[0].xPercent === 1);
+t("contagem", r.dev.lotesDisponiveis === 2 && r.dev.lotesVendidos === 2);
+t("outros lotes intactos", JSON.stringify(r.dev.mapaPontos.slice(3)) === JSON.stringify(dev().mapaPontos.slice(3)));
+t("contrato marcado e histórico", r.venda.contratoDesatualizado && r.venda.historicoEdicoes[0].antes.numeroLote === "2");
+t("não altera a entrada", venda.quadra === "37" && base.dev.mapaPontos[0].status === "disponivel");
+
+const v2 = { ...venda, id: "v2", clienteNome: "B" };
+r = aplicarEdicaoVenda({ ...base, vendas: [venda, v2], patch: { quadra: "36", numeroLote: "9" } });
+t("outra venda segura o antigo", r.ok && !r.liberou && situacaoDoLote(r.dev, 37, 2) === "indisponivel" && r.dev.lotesDisponiveis === 1 && r.dev.lotesVendidos === 3);
+r = aplicarEdicaoVenda({ ...base, vendas: [venda, { ...v2, quadra: "36", numeroLote: "09" }], patch: { quadra: "36", numeroLote: "9" }, confirmarOcupado: true });
+t("vendido para outro trava (09 = 9)", !r.ok && r.codigo === "vendido", r);
+r = aplicarEdicaoVenda({ ...base, vendas: [venda, { ...v2, quadra: "36", numeroLote: "9", status: "cancelado" }], patch: { quadra: "36", numeroLote: "9" } });
+t("venda cancelada não trava", r.ok);
+r = aplicarEdicaoVenda({ ...base, patch: { quadra: "8", numeroLote: "1" } });
+t("reservado pede confirmação", !r.ok && r.codigo === "ocupado");
+r = aplicarEdicaoVenda({ ...base, patch: { quadra: "8", numeroLote: "1" }, confirmarOcupado: true });
+t("reservado confirmado", r.ok && r.dev.lotesReservados === 0 && r.dev.lotesDisponiveis === 3);
+t("fora da oferta pede confirmação", (aplicarEdicaoVenda({ ...base, patch: { quadra: "9", numeroLote: "9" } }) as any).codigo === "ocupado");
+t("lote que não existe", (aplicarEdicaoVenda({ ...base, patch: { numeroLote: "99" } }) as any).codigo === "inexistente");
+t("mudou em outro aparelho", (aplicarEdicaoVenda({ ...base, antes: { quadra: "1", numeroLote: "1" }, patch: { valorLote: 1 } }) as any).codigo === "mudou");
+t("nada mudou", (aplicarEdicaoVenda({ ...base, patch: { numeroLote: "02", valorLote: 41000 } }) as any).codigo === "nada");
+t("número inválido", (aplicarEdicaoVenda({ ...base, patch: { valorLote: "x" } }) as any).codigo === "valor");
+r = aplicarEdicaoVenda({ ...base, patch: { valorEntrada: 2000, status: "cancelado", id: "zzz" } });
+t("só valor: mapa não é tocado e campo estranho é ignorado", r.ok && r.dev === null && r.venda.status === "pendente" && r.venda.id === "v1");
+t("cancelada não edita", (aplicarEdicaoVenda({ ...base, venda: { ...venda, status: "cancelado" }, patch: { valorLote: 1 } }) as any).codigo === "inativa");
+t("chave", chaveLote("07", "19a") === "7-19A");
+
+t("valores BR", lerValorBR("30.500,00") === 30500 && lerValorBR("30.500") === 30500 && lerValorBR("R$ 138,89") === 138.89 && lerValorBR("400") === 400);
+const msgs = [{ autor: "sistema", tipo: "texto", texto: "Olá", hora: "1" }, { autor: "eu", tipo: "texto", texto: "NOME: Ana", hora: "2" }, { autor: "eu", tipo: "foto", imagens: ["data:image/png;base64,AAA"], hora: "3" }, { autor: "sistema", tipo: "conclusao", bloco: "FICHA", hora: "4" }];
+const c = montarConversaSalva({ id: "conv-123", tipo: "venda", msgs, dados: { nome: "Ana", quadra: "36", lote: "9", lotesExtras: ["10"] }, concluida: true, salvaEm: agora })!;
+t("foto não é guardada", !JSON.stringify(c).includes("base64"));
+t("reaproveitar com foto usa a ficha", textoParaReaproveitar(c) === "FICHA");
+t("reaproveitar só texto", textoParaReaproveitar(montarConversaSalva({ id: "conv-123", tipo: "venda", msgs: msgs.filter((m) => m.tipo !== "foto"), dados: {}, concluida: false, salvaEm: agora })!) === "NOME: Ana");
+t("sem mensagem dele não guarda", montarConversaSalva({ id: "x", tipo: "venda", msgs: msgs.slice(0, 1), dados: {}, concluida: false, salvaEm: agora }) === null);
+t("servidor recusa tipo estranho e tira extras", limparConversaRecebida("conv-123", { ...c, tipo: "x" }, agora) === null && !("imagens" in (limparConversaRecebida("conv-123", { ...c, imagens: ["a"] }, agora) as any)));
+t("busca", filtrarConversas([c], "ana q36").length === 1 && filtrarConversas([c], "lote 99").length === 0);
+t("dia", diaDaConversa(new Date().toISOString()) === "Hoje");
+t("aviso de lote ocupado", avisoLoteOcupado(dev() as any, { quadra: "37", lote: "02" }).includes("não está livre") && avisoLoteOcupado(dev() as any, { quadra: "36", lote: "9" }) === "");
+
+console.log(`\n${total - falhas}/${total}`);
+if (falhas) process.exit(1);

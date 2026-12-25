@@ -562,6 +562,25 @@ async function upsertVenda(item: Venda): Promise<void> {
   processSyncQueue();
 }
 
+// Registros que o SERVIDOR acabou de gravar (editar venda): entram no
+// cache como sincronizados, sem enviar nada de volta.
+async function guardarDoServidor(r: {
+  venda?: Venda | null;
+  cliente?: Cliente | null;
+  empreendimento?: Empreendimento | null;
+}): Promise<void> {
+  const updatedAt = Date.now();
+  if (r.venda) await db.vendas.put({ id: r.venda.id, data: r.venda, syncStatus: 'synced', updatedAt });
+  if (r.cliente) {
+    const local = await db.clientes.get(r.cliente.id);
+    await db.clientes.put({ id: r.cliente.id, data: { ...(local?.data || {}), ...r.cliente }, syncStatus: 'synced', updatedAt });
+  }
+  if (r.empreendimento) {
+    const local = await db.empreendimentos.get(r.empreendimento.id);
+    await db.empreendimentos.put({ id: r.empreendimento.id, data: { ...(local?.data || {}), ...r.empreendimento }, syncStatus: 'synced', updatedAt });
+  }
+}
+
 async function deleteClienteById(id: string): Promise<void> {
   assertOnlineParaSalvar();
   const encId = encodeURIComponent(id);
@@ -778,6 +797,7 @@ export const dbService = {
   upsertVenda,
   deleteClienteById,
   deleteVendaById,
+  guardarDoServidor,
   getAppConfig,
   saveAppConfig,
   subscribeToEmpreendimentos,
