@@ -955,12 +955,12 @@ app.post("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   try {
     const items: any[] = req.body;
     const existing = await db.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
-    const existingIds = new Set(existing.map((e: any) => e.id));
     const existingData = new Map(existing.map((e: any) => [e.id, e.data]));
-    const newIds = new Set(items.map((e: any) => e.id));
-    for (const id of existingIds)
-      if (!newIds.has(id))
-        await db.delete(empreendimentos).where(and(eq(empreendimentos.id, id as string), eq(empreendimentos.userId, SHARED_USER)));
+    // CORREÇÃO URGENTE (25/12/2026): salvar NUNCA apaga. Esta rota
+    // NÃO exclui mais os registros que não vieram no pedido —
+    // antes, um POST com a lista incompleta (ou vazia) apagava do
+    // banco todo empreendimento fora da lista. Excluir é só pela
+    // rota DELETE /api/empreendimentos/:id.
     for (const item of items) {
       // Item vindo de uma lista leve não traz as imagens em base64: sem
       // esta preservação, o salvamento em lote apagaria a imagem salva.

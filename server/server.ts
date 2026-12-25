@@ -871,14 +871,12 @@ app.post("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
       syncSupabaseInBackground("empreendimentos", "upsert", rows);
     }
     syncDbInBackground(async () => {
-      const existing = await db.select({ id: empreendimentos.id }).from(empreendimentos).where(eq(empreendimentos.userId, SHARED_DATA_USER));
-      const existingIds = new Set(existing.map((e: any) => e.id));
-      const newIds = new Set(items.map((e: any) => e.id));
-      for (const id of existingIds) {
-        if (!newIds.has(id)) {
-          await db.delete(empreendimentos).where(and(eq(empreendimentos.id, id as string), eq(empreendimentos.userId, SHARED_DATA_USER)));
-        }
-      }
+      // CORREÇÃO URGENTE (25/12/2026): salvar NUNCA apaga. Esta
+      // sincronização NÃO exclui mais os registros que não vieram
+      // no pedido — antes, um POST com a lista incompleta (ou
+      // vazia) apagava do banco local todo empreendimento fora da
+      // lista. Excluir é só pela rota DELETE
+      // /api/empreendimentos/:id.
       for (const item of items) {
         await db.insert(empreendimentos).values({ id: item.id, userId: SHARED_DATA_USER, data: item }).onConflictDoUpdate({ target: empreendimentos.id, set: { data: item } });
       }
