@@ -50,10 +50,35 @@ export function chaveLoteComparavel(quadra: unknown, lote: unknown): string {
  */
 export function encontrarEmpreendimento(
   linhas: LinhaEmpreendimento[] | null | undefined,
-  nome: string
+  nome: string,
+  /** Texto da mensagem: "1ª etapa" escrito nela manda. */
+  texto = ""
 ): LinhaEmpreendimento | null {
   const alvo = normalizarTexto(nome || "");
   if (!alvo || !Array.isArray(linhas)) return null;
+  // ETAPAS (25/12/2026): "PAES DE CARVALHO" é o nome exato da 1ª etapa,
+  // toda vendida, e quem marca não escreve a etapa. Etapa toda vendida
+  // sai da disputa; sobrando uma, é ela; sobrando mais de uma, ninguém
+  // (não dá pra saber).
+  const etapas = linhas.filter((l) => {
+    const n = normalizarTexto(l?.data?.nome || "");
+    return n === alvo || (n.startsWith(`${alvo} `) && /ETAPA/.test(n.slice(alvo.length)));
+  });
+  if (etapas.length > 1) {
+    if (/\b(1|I|PRIMEIRA)\s*[\u00AA\u00BA\u00B0A]?\s*ETAPA/.test(normalizarTexto(texto))) {
+      return etapas.find((l) => normalizarTexto(l.data.nome) === alvo) || null;
+    }
+    const abertas = etapas.filter((l) =>
+      (Array.isArray(l.data.mapaPontos) ? l.data.mapaPontos : []).some(
+        (p: any) => {
+          const s = statusNormalizado(p?.status) || "disponivel";
+          return s === "disponivel" || s === "reservado";
+        }
+      )
+    );
+    if (abertas.length === 1) return abertas[0];
+    if (abertas.length > 1) return null;
+  }
   for (const l of linhas) {
     if (l?.data && normalizarTexto(l.data.nome || "") === alvo) return l;
   }

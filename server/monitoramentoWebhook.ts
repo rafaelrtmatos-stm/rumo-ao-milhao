@@ -169,7 +169,10 @@ import {
 import {
   aplicarDescidaDaMensagem,
   desfazerDescidaDaMensagem,
+  liberarMarcacoes,
+  comNovaTentativa,
 } from "./monitoramentoDescida.js";
+import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
 
@@ -724,12 +727,14 @@ function contextoDoGrupo(
     // Monte Alegre é a Chácara Cumaru, nunca o "Cumaru" de
     // Santarém. Grupo ainda sem nenhum conhecido cai na lista
     // geral de sempre.
+    const todos = conhecidos;
     if (nomesDoGrupo && nomesDoGrupo.length) {
       conhecidos = restringirAosDoGrupo(conhecidos, nomesDoGrupo);
     }
     return {
       modo: "multi",
       empreendimentosConhecidos: conhecidos,
+      todosEmpreendimentos: todos,
       ...(lotesPorEmpreendimento
         ? { lotesPorEmpreendimento }
         : {}),
@@ -1663,9 +1668,10 @@ export function avaliarLoteNoCadastro(
   const alvo = normalizarTexto(empreendimento || "");
   if (!alvo) return { encontrado: false };
   const chaveAlvo = chaveLoteComparavel(quadra, lote);
-  for (const linha of linhas || []) {
+  // Mesmo cadastro que a descida usa (etapa certa do empreendimento).
+  const escolhido = encontrarEmpreendimento(linhas as any, empreendimento);
+  for (const linha of escolhido ? [escolhido] : []) {
     const d = linha?.data;
-    if (!d || normalizarTexto(d.nome || "") !== alvo) continue;
     // 1) lotesInfo: chave crua "QUADRA-LOTE" — varre comparando
     //    normalizado (a grafia salva pode ter zero à esquerda).
     let info: any = null;
@@ -1936,6 +1942,20 @@ async function persistirDerivacaoDaMensagem(params: {
   }
 }
 
+/** Todos os lotes que a mensagem marcou + os que não existem no mapa. */
+function lotesDoResultado(
+  proc: ReturnType<typeof processarMensagens>,
+  mensagemId: string
+): Record<string, unknown> {
+  const lotes = proc.marcacoes
+    .filter((x) => x.mensagemId === mensagemId)
+    .map((x) => x.chave);
+  const fora = proc.revisao.find(
+    (x) => x.mensagemId === mensagemId && x.motivo === "lote_inexistente"
+  )?.candidatos;
+  return { lotes, ...(fora?.length ? { lotesInexistentes: fora } : {}) };
+}
+
 /** Status do lote no cadastro-mãe pra uma marcação (alimenta o
  *  alerta de divergência da derivação — o mesmo caminho que o
  *  gancho do Agente usa). Best-effort: sem cadastro, decide sem. */
@@ -1971,7 +1991,24 @@ async function aplicarDescidaMon(linhaId: string): Promise<void> {
     const supabase = clienteServicoSupabase();
     const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
     if (!supabase || !userId) return;
-    const r = await aplicarDescidaDaMensagem(supabase, userId, linhaId);
+    const r = await comNovaTentativa(() =>
+      aplicarDescidaDaMensagem(supabase, userId, linhaId)
+    );
+    for (const e of r.erros) registrarFalhaPersistencia("descida", e);
+  } catch (e) {
+    registrarFalhaPersistencia("descida", e);
+  }
+}
+
+async function liberarMon(
+  pedidos: Parameters<typeof liberarMarcacoes>[2],
+  mensagemId: string
+): Promise<void> {
+  try {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return;
+    const r = await liberarMarcacoes(supabase, userId, pedidos, mensagemId);
     for (const e of r.erros) registrarFalhaPersistencia("descida", e);
   } catch (e) {
     registrarFalhaPersistencia("descida", e);
@@ -1986,7 +2023,9 @@ async function desfazerDescidaMon(linhaId: string): Promise<void> {
     const supabase = clienteServicoSupabase();
     const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
     if (!supabase || !userId) return;
-    const r = await desfazerDescidaDaMensagem(supabase, userId, linhaId);
+    const r = await comNovaTentativa(() =>
+      desfazerDescidaDaMensagem(supabase, userId, linhaId)
+    );
     for (const e of r.erros) registrarFalhaPersistencia("descida", e);
   } catch (e) {
     registrarFalhaPersistencia("descida", e);
@@ -3052,7 +3091,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         // reclassificada — sincroniza a marcação dela (nova
         // classificação grava; a antiga, se não vale mais, vira
         // "corrigida" sem sumir).
-        void sincronizarMensagemMon(`${m.grupoJid}:${m.edicao.alvoId}`);
+        await sincronizarMensagemMon(`${m.grupoJid}:${m.edicao.alvoId}`);
         resultados.push({
           mensagemId: m.mensagemId,
           grupoJid: m.grupoJid,
@@ -3098,7 +3137,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         // "cancelada" e o alerta de revisão abre, sem apagar a
         // linha de histórico.
         if (m.citadaId) {
-          void sincronizarMensagemMon(`${m.grupoJid}:${m.citadaId}`);
+          await sincronizarMensagemMon(`${m.grupoJid}:${m.citadaId}`);
         }
         resultados.push({
           mensagemId: m.mensagemId,
@@ -3284,8 +3323,15 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // Grupo MULTI (22/12/2026): o motor só marca se a mensagem
       // identificar o empreendimento; senão, a mensagem cai na lista
       // de REVISÃO do processamento (nada é marcado).
+      // O servidor dorme e acorda (e pode ter mais de uma cópia no ar): a
+      // memória não tem a conversa inteira. Mensagem com lote é lida junto
+      // das últimas 48h gravadas no banco.
+      const historicoGrupo =
+        /\d/.test(m.texto || "") && /\b(L(OTES?|TS?)?|Q(UADRAS?|D)?)[\b\s.\d]/i.test(m.texto || "")
+          ? await historicoComBanco(m.grupoJid, grupo.mensagens)
+          : grupo.mensagens;
       const processamento = processarMensagens(
-        grupo.mensagens,
+        historicoGrupo,
         await configMotorDoPainel(),
         contextoDoGrupo(
           selecao,
@@ -3332,6 +3378,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               tipo: marcacao.tipo,
               confianca: marcacao.confianca,
               chave: marcacao.chave,
+              ...lotesDoResultado(processamento, m.mensagemId),
               ...(marcacao.empreendimento
                 ? { empreendimento: marcacao.empreendimento }
                 : {}),
@@ -3439,7 +3486,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // gravado segue o formato de sempre); o status do lote no
       // cadastro alimenta o alerta de divergência.
       if (persistida) {
-        void (async () => {
+        await (async () => {
+          // "await": no servidor da Vercel, o que fica solto depois da
+          // resposta pode ser interrompido no meio.
           const status = marcacao
             ? await statusLoteCadastroDaMarcacao(marcacao)
             : null;
@@ -3458,6 +3507,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                     tipo: marcacao.tipo,
                     confianca: marcacao.confianca,
                     chave: marcacao.chave,
+                    ...lotesDoResultado(processamento, m.mensagemId),
                     ...(marcacao.empreendimento
                       ? { empreendimento: marcacao.empreendimento }
                       : {}),
@@ -3512,6 +3562,19 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           // automática) e o mapa novo é LIDO no servidor e
           // reconcilia as marcações. Mesma IIFE de persistência:
           // a ordem (derivar → descer/ler) é a garantia.
+          const pedidos = processamento.liberacoes.filter(
+            (x) => x.mensagemId === m.mensagemId
+          );
+          if (pedidos.length) {
+            await liberarMon(
+              pedidos.map((x) => ({
+                origemLinhaId: `${m.grupoJid}:${x.origemMensagemId}`,
+                chave: x.chave,
+                tipo: x.tipo,
+              })),
+              m.mensagemId
+            );
+          }
           if (marcacao) {
             await aplicarDescidaMon(`${m.grupoJid}:${m.mensagemId}`);
           }
@@ -3986,6 +4049,48 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   }
 
   /** Mensagens de UMA conversa, da mais antiga pra mais nova. */
+  /** Memória da sessão + últimas 48h do banco, sem repetir. Conversa
+   *  importada fica de fora (é só leitura). */
+  async function historicoComBanco(
+    jid: string,
+    memoria: MensagemEntrada[]
+  ): Promise<MensagemEntrada[]> {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return memoria;
+    try {
+      const { data, error } = await supabase
+        .from("mon_mensagens")
+        .select("mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado")
+        .eq("user_id", userId)
+        .eq("grupo_jid", jid)
+        .gte("recebida_em", new Date(Date.now() - 48 * 3600_000).toISOString())
+        .order("recebida_em", { ascending: false })
+        .limit(600);
+      if (error || !Array.isArray(data)) return memoria;
+      const porId = new Map<string, MensagemEntrada>();
+      for (const r of data as any[]) {
+        const origem = r.resultado?.origem;
+        if (origem === "importado" || origem === "exportado") continue;
+        porId.set(r.mensagem_id, {
+          id: r.mensagem_id,
+          grupoId: jid,
+          remetenteNome: r.remetente_nome || undefined,
+          remetenteJid: r.remetente_jid || undefined,
+          texto: r.texto_original || "",
+          dataHora: new Date(r.recebida_em),
+          citadaId: r.resultado?.citadaId,
+          apagada: r.tipo_midia === "apagada" || r.resultado?.apagada === true,
+        });
+      }
+      // O banco é o mais novo pra edição/exclusão; a memória completa.
+      for (const x of memoria) if (!porId.has(x.id)) porId.set(x.id, x);
+      return [...porId.values()];
+    } catch {
+      return memoria;
+    }
+  }
+
   async function lerRegistrosDaConversa(
     jid: string,
     limite: number
@@ -4861,6 +4966,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                 tipo: marcacao.tipo,
                 confianca: marcacao.confianca,
                 chave: marcacao.chave,
+                ...lotesDoResultado(processamento, alvoId),
                 ...(marcacao.empreendimento
                   ? { empreendimento: marcacao.empreendimento }
                   : {}),

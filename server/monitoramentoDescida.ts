@@ -49,6 +49,7 @@ import {
 interface ResultadoGravado {
   tipo?: string;
   chave?: string;
+  lotes?: string[];
   empreendimento?: string;
   origem?: string;
   clienteNome?: string;
@@ -170,13 +171,16 @@ async function outraMarcacaoAtiva(
 ): Promise<MarcacaoDoLoteMon | null> {
   const { data } = await supabase
     .from("mon_marcacoes")
-    .select("mensagem_id, cliente_nome, corretor_nome")
+    .select("mensagem_id, cliente_nome, corretor_nome, ocorrida_em")
     .eq("user_id", userId)
     .eq("empreendimento_id", empreendimento)
     .eq("chave", chave)
     .in("estado", ["aguardando_confirmacao", "em_negociacao"])
     .neq("mensagem_id", linhaIdExcluida);
-  const linhas = Array.isArray(data) ? data : [];
+  // A primeira que marcou é a dona do lote.
+  const linhas = (Array.isArray(data) ? [...data] : []).sort((a: any, b: any) =>
+    String(a.ocorrida_em || "").localeCompare(String(b.ocorrida_em || ""))
+  );
   if (linhas.length === 0) return null;
   return {
     mensagemId:
@@ -318,7 +322,7 @@ export async function aplicarDescidaDaMensagem(
 
     const itensTexto =
       (r.tipo === "venda" || r.tipo === "marcacao") && r.chave
-        ? expandirItensDaMarcacao(linha.texto_original || "", r.chave)
+        ? expandirItensDaMarcacao(linha.texto_original || "", r.chave, r.lotes)
         : [];
     const itensEtiqueta: Array<{ quadra: string; lote: string }> =
       Array.isArray((r as any).etiqueta?.itens) ? (r as any).etiqueta.itens : [];
@@ -333,7 +337,8 @@ export async function aplicarDescidaDaMensagem(
 
     const cadastro = encontrarEmpreendimento(
       await lerEmpreendimentos(supabase),
-      empreendimento
+      empreendimento,
+      linha.texto_original || ""
     );
     if (!cadastro) {
       resumo.semCadastro = true;
@@ -661,11 +666,32 @@ export async function desfazerDescidaDaMensagem(
         m.estado !== "em_negociacao" &&
         m.estado !== "confirmada"
     );
-    if (orfas.length === 0) return resumo;
-
     const agora = opcoes.agora ?? new Date();
     const agoraISO = agora.toISOString();
+    const whatsId = linha?.mensagem_id || "";
+    // Mensagem editada troca o lote da própria linha: o lote antigo some
+    // das tabelas e só a bolinha lembra que foi esta mensagem.
+    const podeTerSobra = !!linha && linhas.length > 0;
+    if (orfas.length === 0 && !podeTerSobra) return resumo;
     const cadastros = await lerEmpreendimentos(supabase);
+    for (const c of podeTerSobra ? cadastros : []) {
+      for (const p of Array.isArray(c?.data?.mapaPontos) ? c.data.mapaPontos : []) {
+        if (statusNormalizado(p?.status) !== "reservado") continue;
+        const h = Array.isArray(p.historico) ? p.historico[p.historico.length - 1] : null;
+        if (h?.origem !== "monitoramento" || h.mensagemId !== whatsId || h.para !== "reservado") continue;
+        if (linhas.some((m: any) => m?.chave === h.chave)) continue;
+        orfas.push({
+          id: `${linhaId}:${h.chave}`,
+          mensagem_id: linhaId,
+          empreendimento_id: c.data.nome,
+          chave: h.chave,
+          corretor_nome: linha!.remetente_nome,
+          estado: "corrigida",
+          data: { descida: { aplicada: true, statusAnterior: "disponivel" } },
+        });
+      }
+    }
+    if (orfas.length === 0) return resumo;
     const mudados = new Map<string, LinhaEmpreendimento>();
     // Etapa 1: a marcação só é carimbada DEPOIS do cadastro
     // confirmado; cadastro recusado = marcação intacta.
@@ -675,13 +701,13 @@ export async function desfazerDescidaDaMensagem(
       chave: string;
       data: Record<string, any> | null;
     }> = [];
-    const whatsId = linha?.mensagem_id || "";
 
     for (const marcacao of orfas) {
       try {
         const cadastro = encontrarEmpreendimento(
           cadastros,
-          marcacao.empreendimento_id || ""
+          marcacao.empreendimento_id || "",
+          marcacao.texto_original || ""
         );
         if (!cadastro) continue;
         const [quadra, lote] = String(marcacao.chave || "").split("-");
@@ -775,4 +801,66 @@ export async function desfazerDescidaDaMensagem(
     resumo.erros.push(e instanceof Error ? e.message : String(e));
   }
   return resumo;
+}
+
+/**
+ * "Livre para venda" / cancelamento (25/12/2026): quem marcou soltou o
+ * lote. As marcações DELE naquele lote deixam de valer e a bolinha que
+ * elas reservaram volta (o desfazer de sempre: só com prova, nunca lote
+ * vendido, nunca se outro corretor também está segurando). Marcação de
+ * outra pessoa não é tocada.
+ */
+export async function liberarMarcacoes(
+  supabase: Supa,
+  userId: string,
+  pedidos: Array<{ origemLinhaId: string; chave: string; tipo: "liberada" | "cancelada" }>,
+  mensagemQueLiberou: string
+): Promise<ResumoDescida> {
+  const total = resumoVazio();
+  const agoraISO = new Date().toISOString();
+  const origens = new Set<string>();
+  for (const p of pedidos) {
+    const { data } = await supabase
+      .from("mon_marcacoes")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("mensagem_id", p.origemLinhaId)
+      .eq("chave", p.chave)
+      .in("estado", ["aguardando_confirmacao", "em_negociacao"]);
+    for (const m of Array.isArray(data) ? data : []) {
+      const { error } = await supabase
+        .from("mon_marcacoes")
+        .update({
+          estado: p.tipo,
+          data: { ...(m.data || {}), liberadaPor: mensagemQueLiberou },
+          updated_at: agoraISO,
+        })
+        .eq("user_id", userId)
+        .eq("id", m.id);
+      if (error) total.erros.push(`liberar ${p.chave}: ${error.message || error}`);
+      else origens.add(p.origemLinhaId);
+    }
+  }
+  for (const id of origens) {
+    const r = await comNovaTentativa(() =>
+      desfazerDescidaDaMensagem(supabase, userId, id)
+    );
+    total.desfeitas.push(...r.desfeitas);
+    total.erros.push(...r.erros);
+  }
+  return total;
+}
+
+/** Outra tela gravou o cadastro no mesmo instante: relê e tenta de novo,
+ *  pra marcação nenhuma se perder em silêncio. */
+export async function comNovaTentativa(
+  fn: () => Promise<ResumoDescida>,
+  tentativas = 5
+): Promise<ResumoDescida> {
+  let r = await fn();
+  for (let i = 1; i < tentativas && r.erros.some((e) => e.includes("em outra tela")); i++) {
+    await new Promise((ok) => setTimeout(ok, 60 * i));
+    r = await fn();
+  }
+  return r;
 }

@@ -235,7 +235,11 @@ export interface ItemRevisao {
   motivo:
     | "sem_empreendimento_identificado"
     | "empreendimento_ambiguo"
-    | "quadra_ambigua";
+    | "quadra_ambigua"
+    | "leitura_incerta"
+    | "aviso_de_vendido"
+    | "liberacao_sem_marcacao"
+    | "lote_inexistente";
   /** No motivo ambíguo: os empreendimentos que casaram com o texto.
    *  Na quadra ambígua: as quadras candidatas ("Quadra 1", ...). */
   candidatos?: string[];
@@ -249,6 +253,9 @@ export interface ContextoGrupoMotor {
   empreendimento?: string;
   /** Modo multi: nomes conhecidos pra identificar na mensagem. */
   empreendimentosConhecidos?: string[];
+  /** Todos os nomes do sistema, sem a trava do grupo: mensagem que cita
+   *  outro empreendimento NUNCA é tratada como se não citasse nenhum. */
+  todosEmpreendimentos?: string[];
   /** Lotes do CADASTRO por empreendimento (23/12/2026): nome do
    *  empreendimento → pontos {quadra, lote} (mapaPontos + lotesInfo).
    *  Alimenta a DEDUÇÃO de quadra: marcação que cita os lotes SEM a
@@ -528,6 +535,143 @@ export function extrairQuadraLote(
   return null;
 }
 
+// ── Leitor geral de lote/quadra (25/12/2026) ────────────────────────────────
+const NUM_LOTE =
+  "\\d{1,3}(?![\\d\\u00AA\\u00BA\\u00B0]|\\.\\d|\\s*(?:X\\s*\\d|X\\b|M2|MIL\\b|REAIS|PARCELA|ETAPA|HORAS?\\b))";
+const SEP_LOTE = "(?:\\s*(?:,|/|;|&)\\s*(?:E\\s+)?|\\s+(?:E|AO?|ATE)\\s+|\\s*-\\s*|\\s+)";
+const LISTA_LOTE = `${NUM_LOTE}(?:${SEP_LOTE}${NUM_LOTE})*`;
+const RE_QUADRA_GERAL =
+  /\b(?:QUADRAS?|QDRA|QUADA)\s*(?:N[O\u00BA\u00B0]?\.?\s*)?[:.]?\s*(\d{1,3}|[A-Z])\b|\bQD?\.?\s*:?\s*(\d{1,3})\b|\bQ\.?\s?([A-Z])\b/g;
+
+/** "1,2 e 5" → [1,2,5]; "1 a 4" → [1,2,3,4]. null = não dá pra saber. */
+function abrirListaDeLotes(lista: string): string[] | null {
+  const partes = lista.match(/\d{1,3}|-|\b(?:A|AO|ATE)\b/g) || [];
+  const saida: number[] = [];
+  const grafia = new Map<number, string>();
+  let faixa: "" | "faixa" | "traco" = "";
+  for (const p of partes) {
+    if (p === "-") {
+      faixa = "traco";
+      continue;
+    }
+    if (!/^\d/.test(p)) {
+      faixa = "faixa";
+      continue;
+    }
+    const n = parseInt(p, 10);
+    if (!grafia.has(n)) grafia.set(n, p);
+    if (faixa && saida.length) {
+      const ini = saida[saida.length - 1];
+      // "3-6" pode ser lista ou faixa: só vale quando é o seguinte.
+      if (faixa === "traco" && Math.abs(n - ini) !== 1) return null;
+      if (Math.abs(n - ini) > 30) return null;
+      const passo = n >= ini ? 1 : -1;
+      for (let i = ini + passo; i !== n; i += passo) saida.push(i);
+    }
+    faixa = "";
+    saida.push(n);
+  }
+  return [...new Set(saida)].filter((n) => n > 0).map((n) => grafia.get(n) || String(n));
+}
+
+function lerLotesEQuadras(t: string): {
+  itens: { quadra: string; lote: string }[];
+  incerto: boolean;
+} {
+  const nada = { itens: [], incerto: false };
+  const quadras = [...t.matchAll(RE_QUADRA_GERAL)].map((m) => ({
+    ini: m.index!,
+    fim: m.index! + m[0].length,
+    quadra: m[1] || m[2] || m[3],
+  }));
+  if (quadras.length === 0) return nada;
+  // Apaga as quadras do texto (mesmo tamanho) pra um número de quadra
+  // nunca ser lido como lote.
+  let limpo = t;
+  for (const q of quadras) {
+    limpo = limpo.slice(0, q.ini) + "#".repeat(q.fim - q.ini) + limpo.slice(q.fim);
+  }
+  let listas = [
+    ...limpo.matchAll(
+      new RegExp(`\\b(?:LOTES?|LTS?|LOTS?)\\b\\.?\\s*(?:N[O\u00BA\u00B0]?\\.?\\s*)?:?\\s*(?:DO\\s+)?(${LISTA_LOTE})`, "g")
+    ),
+    ...limpo.matchAll(new RegExp(`\\b(?:LT|L)\\.?\\s?(${NUM_LOTE})`, "g")),
+  ].map((m) => ({ ini: m.index!, fim: m.index! + m[0].length, bruto: m[1] }));
+  listas = listas
+    .filter(
+      (l, i) => !listas.some((o, j) => j < i && l.ini >= o.ini && l.ini < o.fim)
+    )
+    .sort((a, b) => a.ini - b.ini);
+  if (listas.length === 0) {
+    // Sem a palavra LOTE: só a lista colada na quadra ("20, 29 quadra
+    // 37" / "Quadra 36 8,9,10"). Dos dois lados = incerto.
+    if (quadras.length !== 1) return { itens: [], incerto: quadras.length > 1 && /\d/.test(limpo) };
+    const q = quadras[0];
+    const antes = limpo
+      .slice(0, q.ini)
+      .match(new RegExp(`(?:^|[^\\w$.,/])(${LISTA_LOTE})\\s*[,;:.-]?\\s*(?:DA\\s+)?$`));
+    const depois = limpo
+      .slice(q.fim)
+      .match(new RegExp(`^\\s*[,;:.-]?\\s*(${LISTA_LOTE})`));
+    if (antes && depois) return { itens: [], incerto: true };
+    const achado = antes || depois;
+    if (!achado) return nada;
+    listas = [{ ini: 0, fim: 0, bruto: achado[1] }];
+  }
+  const itens: { quadra: string; lote: string }[] = [];
+  const por = (quadra: string, bruto: string): boolean => {
+    const lotes = abrirListaDeLotes(bruto);
+    if (!lotes) return false;
+    for (const lote of lotes) {
+      if (!itens.some((i) => i.quadra === quadra && i.lote === lote)) {
+        itens.push({ quadra, lote });
+      }
+    }
+    return true;
+  };
+  const quadrasUnicas = quadras
+    .map((q) => q.quadra)
+    .filter((q, i, a) => a.findIndex((o) => parteComparavel(o) === parteComparavel(q)) === i);
+  if (quadrasUnicas.length === 1) {
+    for (const l of listas) if (!por(quadrasUnicas[0], l.bruto)) return { itens: [], incerto: true };
+    return { itens, incerto: false };
+  }
+  // Várias quadras: só quando lote e quadra se alternam, um pra um.
+  const ordem = [
+    ...quadras.map((q) => ({ t: "Q", ini: q.ini })),
+    ...listas.map((l) => ({ t: "L", ini: l.ini })),
+  ].sort((a, b) => a.ini - b.ini).map((x) => x.t).join("");
+  if (!/^(?:(?:QL)+|(?:LQ)+)$/.test(ordem)) return { itens: [], incerto: true };
+  for (let i = 0; i < listas.length; i++) {
+    if (!por(quadras[i].quadra, listas[i].bruto)) return { itens: [], incerto: true };
+  }
+  return { itens, incerto: false };
+}
+
+/** O texto fala em marcar/vender um lote numerado, mas a leitura não
+ *  é segura → conferência, nunca marcação. */
+export function leituraIncerta(texto: string): boolean {
+  const t = normalizarTexto(texto);
+  if (t.length > 200) return false;
+  return lerLotesEQuadras(t).incerto && temPalavraDeVenda(t);
+}
+
+/** "VENDIDO" e os erros comuns de digitação ("venddio", "vendio"). */
+export function temPalavraDeVenda(t: string): boolean {
+  if (/VENDID|VENDA FECHADA|FECHOU|COMPROU|CADASTRO (ENVIADO|FEITO|PRONTO)/.test(t)) return true;
+  return t.split(/[^A-Z]+/).some(
+    (p) =>
+      p.length >= 6 &&
+      p.length <= 9 &&
+      p.startsWith("VEN") &&
+      !/^VEND(E|IA|A)/.test(p) &&
+      (distanciaEdicao(p, "VENDIDO") <= 2 || distanciaEdicao(p, "VENDIDOS") <= 2)
+  );
+}
+
+const RE_LIBERACAO =
+  /LIBERAD|LIBEREI|LIBERA\b|DISPONIVEL (NOVAMENTE|DE NOVO|(PARA|PRA) VENDA)|VOLTOU PARA (O MAPA|VENDA)|LIVRES? (PARA|PRA|P\/?) ?VENDA|(ESTA|TA|FICOU) LIVRE\b/;
+
 /**
  * Extrai TODOS os lotes citados na mensagem (uma mensagem pode marcar
  * vários lotes de uma vez). Formatos:
@@ -544,6 +688,13 @@ export function extrairLotes(
   texto: string
 ): { quadra: string; lote: string }[] {
   const t = normalizarTexto(texto);
+
+  // Leitor geral (25/12/2026): lote/quadra em qualquer ordem ou linha,
+  // listas por vírgula, barra, "e" ou espaço, faixas ("1 a 6"), "Q 10",
+  // quadra em letra. Só quando ele não acha nada valem os antigos.
+  const geral = lerLotesEQuadras(t);
+  if (geral.incerto) return [];
+  if (geral.itens.length > 0) return geral.itens;
 
   // Vários lotes de uma quadra: "LOTE 4/5 QUADRA 34" / "LOTES 4/5/6 QUADRA 34".
   const multi = t.match(
@@ -635,8 +786,19 @@ export function extrairLotesSemQuadra(texto: string): string[] {
  */
 export function expandirItensDaMarcacao(
   texto: string,
-  chavePrincipal: string
+  chavePrincipal: string,
+  /** Lista gravada pela classificação (25/12/2026): quando existe, ela
+   *  manda — já vem sem os lotes que não existem no mapa. */
+  lotesGravados?: unknown
 ): Array<{ quadra: string; lote: string; chave: string }> {
+  if (Array.isArray(lotesGravados) && lotesGravados.length) {
+    return [...new Set(lotesGravados.map(String))].flatMap((chave) => {
+      const i = chave.indexOf("-");
+      return i > 0 && i < chave.length - 1
+        ? [{ quadra: chave.slice(0, i), lote: chave.slice(i + 1), chave }]
+        : [];
+    });
+  }
   const corte = (chavePrincipal || "").indexOf("-");
   if (corte <= 0) return [];
   const quadraPrincipal = chavePrincipal.slice(0, corte).trim();
@@ -834,8 +996,7 @@ export function classificarMensagem(texto: string): Classificacao {
     clienteNome: cliente,
   };
 
-  const temVerboVenda =
-    /VENDID|VENDA FECHADA|FECHOU|COMPROU|CADASTRO (ENVIADO|FEITO|PRONTO)/.test(t);
+  const temVerboVenda = temPalavraDeVenda(t);
   const temVerboMarcacao = /RESERV|MARCAD|MARQUEI|SEGURA|BLOQUEI/.test(t);
 
   if (!ql) {
@@ -857,7 +1018,7 @@ export function classificarMensagem(texto: string): Classificacao {
       if (/CANCELAD|CANCELEI|CANCELA\b|DESISTI|DESISTEN/.test(t)) {
         return { ...base, tipo: "cancelamento", confianca: "alta", motivo: "Palavra de cancelamento/desistência (sem quadra citada)." };
       }
-      if (/LIBERAD|LIBEREI|LIBERA\b|DISPONIVEL NOVAMENTE|VOLTOU PARA (O MAPA|VENDA)/.test(t)) {
+      if (RE_LIBERACAO.test(t)) {
         return { ...base, tipo: "liberacao", confianca: "alta", motivo: "Palavra de liberação (sem quadra citada)." };
       }
       const pareceConsultaSq =
@@ -893,7 +1054,7 @@ export function classificarMensagem(texto: string): Classificacao {
   if (/CANCELAD|CANCELEI|CANCELA\b|DESISTI|DESISTEN/.test(t)) {
     return { ...base, tipo: "cancelamento", confianca: "alta", motivo: "Palavra de cancelamento/desistência." };
   }
-  if (/LIBERAD|LIBEREI|LIBERA\b|DISPONIVEL NOVAMENTE|VOLTOU PARA (O MAPA|VENDA)/.test(t)) {
+  if (RE_LIBERACAO.test(t)) {
     return { ...base, tipo: "liberacao", confianca: "alta", motivo: "Palavra de liberação." };
   }
   if (/CORRECAO|CORRIGINDO|RETIFIC|NA VERDADE|ERRATA|CORRIGE\b/.test(t)) {
@@ -977,7 +1138,68 @@ export interface ResultadoProcessamento {
    *  não foi identificado (ou ficou ambíguo) — NADA foi marcado; os
    *  itens vão pra área de revisão, pra classificação manual. */
   revisao: ItemRevisao[];
+  /** Grupo MULTI: "livre para venda"/cancelamento feito por quem marcou —
+   *  mensagens cujas marcações daquele lote deixam de valer. */
+  liberacoes: {
+    mensagemId: string;
+    origemMensagemId: string;
+    chave: string;
+    tipo: "cancelada" | "liberada";
+  }[];
 }
+
+const cacheNomes = new Map<string, IdentificacaoEmpreendimento>();
+function identificarComCache(texto: string, contexto: ContextoGrupoMotor): IdentificacaoEmpreendimento {
+  const nomes = contexto.empreendimentosConhecidos || [];
+  const todos = contexto.todosEmpreendimentos || [];
+  const k = `${texto}\u0000${nomes.join("|")}\u0000${todos.join("|")}`;
+  const salvo = cacheNomes.get(k);
+  if (salvo !== undefined) return salvo;
+  // A quebra de linha e a pontuação não podem grudar no nome.
+  const limpo = (texto || "").replace(/[^\p{L}\p{N}\s]+/gu, " ");
+  // Primeiro o nome escrito certo em qualquer lugar do sistema; a
+  // tolerância de digitação fica pro grupo.
+  let r = identificarEmpreendimentoNoTexto(limpo, nomes);
+  if (!r && todos.length) {
+    r = identificarEmpreendimentoNoTexto(limpo, todos, { distintivaExata: true });
+  }
+  if (cacheNomes.size > 4000) cacheNomes.clear();
+  cacheNomes.set(k, r);
+  return r;
+}
+
+/** Pontos do empreendimento somando as etapas dele ("PAES DE CARVALHO"
+ *  + "PAES DE CARVALHO 2ª ETAPA"): quem marca não escreve a etapa. */
+function pontosDaFamilia(
+  contexto: ContextoGrupoMotor | undefined,
+  nome: string
+): Array<{ quadra: string; lote: string }> | undefined {
+  const mapa = contexto?.lotesPorEmpreendimento;
+  if (!mapa) return undefined;
+  const alvo = normalizarTexto(nome);
+  let achou = false;
+  const soma: Array<{ quadra: string; lote: string }> = [];
+  for (const [n, pontos] of Object.entries(mapa)) {
+    const nn = normalizarTexto(n);
+    if (nn === alvo || (nn.startsWith(`${alvo} `) && /ETAPA/.test(nn.slice(alvo.length)))) {
+      achou = true;
+      soma.push(...pontos);
+    }
+  }
+  return achou ? soma : undefined;
+}
+
+function lotesExistem(
+  itens: { quadra: string; lote: string }[],
+  pontos: Array<{ quadra: string; lote: string }> | undefined
+): boolean | null {
+  if (!pontos || pontos.length === 0) return null;
+  const chaves = new Set(pontos.map((p) => `${parteComparavel(p.quadra)}|${parteComparavel(p.lote)}`));
+  return itens.every((i) => chaves.has(`${parteComparavel(i.quadra)}|${parteComparavel(i.lote)}`));
+}
+
+const PRAZO_NOME_DO_CORRETOR_MS = 12 * 3600_000;
+const PRAZO_NOME_DO_GRUPO_MS = 3 * 3600_000;
 
 export function processarMensagens(
   mensagens: MensagemEntrada[],
@@ -995,6 +1217,13 @@ export function processarMensagens(
   const incompletas: Classificacao[] = [];
   const baixaConfianca: ResultadoProcessamento["baixaConfianca"] = [];
   const revisao: ItemRevisao[] = [];
+  const liberacoes: ResultadoProcessamento["liberacoes"] = [];
+  const multi = contexto?.modo === "multi";
+  /** Último empreendimento citado: por corretor e no grupo. */
+  const nomePorCorretor = new Map<string, { nome: string; em: number }>();
+  let nomeDoGrupo: { nome: string; em: number } | null = null;
+  const quem = (m: { remetenteJid?: string; remetenteNome?: string }) =>
+    m.remetenteJid || normalizarTexto(m.remetenteNome || "");
   let ignoradasDuplicadas = 0;
   let ignoradasPorCitacao = 0;
   let ignoradasApagadas = 0;
@@ -1025,9 +1254,68 @@ export function processarMensagens(
       continue;
     }
 
-    const c = classificarMensagem(msg.texto);
+    let c = classificarMensagem(msg.texto);
     const dataHora = new Date(msg.dataHora);
     const corretorNome = msg.remetenteNome || "Corretor não identificado";
+    const conferir = (motivo: ItemRevisao["motivo"], candidatos?: string[]) =>
+      revisao.push({
+        mensagemId: msg.id,
+        grupoId: msg.grupoId,
+        remetenteNome: msg.remetenteNome,
+        textoOriginal: msg.texto,
+        dataHora,
+        motivo,
+        ...(candidatos?.length ? { candidatos } : {}),
+      });
+    const nomeCitado: IdentificacaoEmpreendimento = multi
+      ? identificarComCache(msg.texto, contexto!)
+      : null;
+    // O que valia ANTES desta mensagem (a própria não conta como conversa).
+    const nomeAntesCorretor = nomePorCorretor.get(quem(msg));
+    const nomeAntesGrupo = nomeDoGrupo as { nome: string; em: number } | null;
+    if (nomeCitado && "nome" in nomeCitado) {
+      const agora = { nome: nomeCitado.nome, em: dataHora.getTime() };
+      nomePorCorretor.set(quem(msg), agora);
+      nomeDoGrupo = agora;
+    }
+    if (multi) {
+      if (leituraIncerta(msg.texto)) {
+        conferir("leitura_incerta");
+        continue;
+      }
+      // "Lote 24, está vendido": aviso de alguém, não marcação.
+      const tn = normalizarTexto(msg.texto);
+      if (
+        c.tipo === "venda" &&
+        /\b(NAO|NEM)\b.{0,20}VENDID|\b(JA|ESTA|ESTAO|TA|TAO|FOI|FORAM)\b (?:\w+ )?VENDID/.test(tn)
+      ) {
+        conferir("aviso_de_vendido");
+        continue;
+      }
+      // Só lote, quadra e o nome do empreendimento, sem "vendido": é o
+      // jeito curto de marcar. Qualquer outra conversa junto não marca.
+      if (
+        c.tipo === "incompleta" &&
+        c.lotes.length > 0 &&
+        nomeCitado &&
+        "nome" in nomeCitado &&
+        !msg.texto.includes("?")
+      ) {
+        const doNome = palavrasSignificativas(normalizarTexto(nomeCitado.nome));
+        const sobra = tn
+          .split(/[^A-Z]+/)
+          .filter(
+            (p) =>
+              p.length > 2 &&
+              !/^(LOTES?|QUADRAS?|EMPREENDIMENTO|ETAPA)$/.test(p) &&
+              !PALAVRAS_LIGACAO_EMP.has(p) &&
+              !doNome.some((d) => palavraCasa(p, d))
+          );
+        if (sobra.length === 0) {
+          c = { ...c, tipo: "marcacao", confianca: "media", motivo: "Só lote, quadra e empreendimento — marcação curta." };
+        }
+      }
+    }
 
     if (c.tipo === "consulta") {
       consultas.push(c);
@@ -1072,26 +1360,65 @@ export function processarMensagens(
     let empreendimentoResolvido: string | undefined =
       contexto?.modo === "unico" ? contexto.empreendimento : undefined;
     if (contexto?.modo === "multi") {
-      const ident = identificarEmpreendimentoNoTexto(
-        msg.texto,
-        contexto.empreendimentosConhecidos || []
-      );
-      if (!ident || "ambiguo" in ident) {
-        revisao.push({
-          mensagemId: msg.id,
-          grupoId: msg.grupoId,
-          remetenteNome: msg.remetenteNome,
-          textoOriginal: msg.texto,
-          dataHora,
-          motivo:
-            ident && "ambiguo" in ident
-              ? "empreendimento_ambiguo"
-              : "sem_empreendimento_identificado",
-          ...(ident && "ambiguo" in ident ? { candidatos: ident.ambiguo } : {}),
-        });
+      const ident = nomeCitado;
+      if (ident && "ambiguo" in ident) {
+        conferir("empreendimento_ambiguo", ident.ambiguo);
         continue;
       }
-      empreendimentoResolvido = ident.nome;
+      empreendimentoResolvido = ident && "nome" in ident ? ident.nome : undefined;
+      if (!empreendimentoResolvido && (c.tipo === "liberacao" || c.tipo === "cancelamento")) {
+        // Liberar sem citar o nome: vale o da marcação do próprio corretor.
+        const nomes = new Set(
+          marcacoes
+            .filter(
+              (m) =>
+                m.estado === "aguardando_confirmacao" &&
+                (m.corretorJid || normalizarTexto(m.corretorNome)) === quem(msg) &&
+                c.lotes.some((l) => chaveLote(l.quadra, l.lote) === m.chave)
+            )
+            .map((m) => m.empreendimento)
+        );
+        if (nomes.size !== 1) {
+          conferir("liberacao_sem_marcacao");
+          continue;
+        }
+        empreendimentoResolvido = [...nomes][0];
+      }
+      if (!empreendimentoResolvido && c.lotes.length > 0) {
+        // Sem o nome na mensagem (25/12/2026): vale o último que o próprio
+        // corretor citou (12h) ou o último do grupo (3h). Se os dois
+        // discordam, só vale quando os lotes existem em um só deles.
+        const t0 = dataHora.getTime();
+        const doCorretor =
+          nomeAntesCorretor && t0 - nomeAntesCorretor.em <= PRAZO_NOME_DO_CORRETOR_MS
+            ? nomeAntesCorretor
+            : null;
+        const doGrupo =
+          nomeAntesGrupo && t0 - nomeAntesGrupo.em <= PRAZO_NOME_DO_GRUPO_MS ? nomeAntesGrupo : null;
+        const possiveis = [
+          ...new Set([doCorretor?.nome, doGrupo?.nome].filter((n): n is string => !!n)),
+        ].filter((n) => lotesExistem(c.lotes, pontosDaFamilia(contexto, n)) === true);
+        if (possiveis.length === 1) empreendimentoResolvido = possiveis[0];
+        else if (possiveis.length > 1) {
+          conferir("empreendimento_ambiguo", possiveis);
+          continue;
+        }
+      }
+      if (!empreendimentoResolvido) {
+        conferir("sem_empreendimento_identificado");
+        continue;
+      }
+      if (
+        c.lotes.length > 0 &&
+        lotesExistem(c.lotes, pontosDaFamilia(contexto, empreendimentoResolvido)) === false
+      ) {
+        // Fica só o que existe no mapa; o resto vai pra conferência.
+        const pts = pontosDaFamilia(contexto, empreendimentoResolvido);
+        const fora = c.lotes.filter((l) => lotesExistem([l], pts) === false);
+        conferir("lote_inexistente", fora.map((l) => `Quadra ${l.quadra}, Lote ${l.lote}`));
+        c = { ...c, lotes: c.lotes.filter((l) => !fora.includes(l)) };
+        if (c.lotes.length === 0) continue;
+      }
     }
 
     if (candidataDeducao) {
@@ -1171,6 +1498,26 @@ export function processarMensagens(
               (m) => normalizarTexto(m.clienteNome || "") === normalizarTexto(c.clienteNome || "")
             )) ||
           candidatas[candidatas.length - 1];
+        if (multi) {
+          // Só quem marcou libera a própria marcação.
+          const minhas = candidatas.filter(
+            (m) => (m.corretorJid || normalizarTexto(m.corretorNome)) === quem(msg)
+          );
+          if (minhas.length === 0) {
+            conferir("liberacao_sem_marcacao");
+            break;
+          }
+          for (const m of minhas) {
+            m.estado = c.tipo === "cancelamento" ? "cancelada" : "liberada";
+            liberacoes.push({
+              mensagemId: msg.id,
+              origemMensagemId: m.mensagemId,
+              chave: m.chave,
+              tipo: m.estado,
+            });
+          }
+          continue;
+        }
         if (alvo) alvo.estado = c.tipo === "cancelamento" ? "cancelada" : "liberada";
       }
       continue;
@@ -1271,6 +1618,7 @@ export function processarMensagens(
     ignoradasApagadas,
     baixaConfianca,
     revisao,
+    liberacoes,
   };
 }
 

@@ -131,6 +131,14 @@ const RESUMOS_REVISAO: Record<string, string> = {
     "Mensagem com lote casando com mais de um empreendimento. Nada foi marcado — aguarda classificação manual.",
   quadra_ambigua:
     "Mensagem citou o lote sem a quadra e ele existe em mais de uma quadra do empreendimento. Nada foi marcado — aguarda classificação manual.",
+  leitura_incerta:
+    "Mensagem de venda com lote ou quadra que não deu pra ler com segurança. Nada foi marcado — aguarda conferência.",
+  aviso_de_vendido:
+    "Alguém avisou no grupo que o lote já está vendido. Não é marcação de corretor — aguarda conferência.",
+  liberacao_sem_marcacao:
+    "Pediram pra liberar um lote, mas quem pediu não tem marcação ativa nele. Nada mudou — aguarda conferência.",
+  lote_inexistente:
+    "O lote citado não existe no mapa do empreendimento. Nada foi marcado nele — aguarda conferência.",
   mensagem_apagada:
     "A mensagem que tinha gerado a marcação foi apagada no grupo. A marcação foi desfeita e o caso aguarda conferência.",
 };
@@ -229,7 +237,8 @@ export function derivarRegistrosMonitoramento(
       // não por mensagem.
       const itensExpansao = expandirItensDaMarcacao(
         linha.texto_original || "",
-        resultado.chave
+        resultado.chave,
+        resultado.lotes
       );
       for (const [idxItem, item] of itensExpansao.entries()) {
         empurrarMarcacao({
@@ -376,6 +385,35 @@ export function derivarRegistrosMonitoramento(
         );
       }
     }
+  }
+
+  // Parte dos lotes citados não existe no mapa: os que existem viram
+  // marcação, os outros vão pra conferência.
+  if (
+    (resultado.tipo === "venda" || resultado.tipo === "marcacao") &&
+    Array.isArray(resultado.lotesInexistentes) &&
+    resultado.lotesInexistentes.length
+  ) {
+    const alertaId = `rev:${linha.id}`;
+    saida.alertas.push({
+      id: alertaId,
+      user_id: userId,
+      tipo: "revisao",
+      empreendimento_id: empreendimento,
+      quadra: null,
+      lote: null,
+      chave: null,
+      resumo: `${resumoRevisaoMon("lote_inexistente")} (${resultado.lotesInexistentes.join("; ")})`,
+      evidencias: {
+        mensagemId: linha.mensagem_id,
+        grupoJid: linha.grupo_jid,
+        motivo: "lote_inexistente",
+        texto: linha.texto_original || "",
+        candidatos: resultado.lotesInexistentes,
+      },
+      estado: "pendente",
+      created_at: ocorridaEm,
+    });
   }
 
   // ── revisão ─────────────────────────────────────────────────
@@ -698,6 +736,27 @@ export async function sincronizarMensagemNasTabelas(
   // Sem marcação na classificação nova + marcação antiga
   // aguardando = a mensagem foi editada/apagada e a marcação
   // antiga não vale mais: vira "corrigida" (a linha fica).
+  // Lote que saiu da mensagem (editada, ou apagada com vários lotes)
+  // também deixa de valer, mesmo que ela ainda marque outros.
+  const idsVivos = new Set(derivacao.marcacoes.map((m) => m.id));
+  if (idsVivos.size) {
+    try {
+      const { data: irmas } = await supabase
+        .from("mon_marcacoes")
+        .select("id")
+        .eq("mensagem_id", linha.id)
+        .eq("estado", "aguardando_confirmacao");
+      for (const m of irmas || []) {
+        if (idsVivos.has(m.id)) continue;
+        await supabase
+          .from("mon_marcacoes")
+          .update({ estado: "corrigida", updated_at: new Date().toISOString() })
+          .eq("id", m.id);
+      }
+    } catch {
+      /* best-effort */
+    }
+  }
   const produzMarcacao = derivacao.marcacoes.some((m) => m.id === linha.id);
   if (!produzMarcacao) {
     try {
