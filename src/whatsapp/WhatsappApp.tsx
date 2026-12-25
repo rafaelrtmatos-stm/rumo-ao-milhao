@@ -25,6 +25,11 @@
 // A instância é a `monitoramento` da Evolution (8081) — a mesma
 // que o Monitor usa; a seção Conexão do Monitor NÃO é tocada.
 // ════════════════════════════════════════════════════════════════
+import {
+  RESPIRO_TOPO_IOS,
+  ehAppInstaladoIos,
+  medidasDoQuadro,
+} from "./areaSegura";
 import React, {
   useCallback,
   useEffect,
@@ -2367,8 +2372,16 @@ export default function WhatsappApp() {
       let quadro = 0;
       const aplicar = () => {
         quadro = 0;
-        el.style.top = `${Math.max(0, Math.round(vv.offsetTop))}px`;
-        el.style.height = `${Math.round(vv.height)}px`;
+        const { topo, altura } = medidasDoQuadro({
+          offsetTop: vv.offsetTop,
+          alturaVisivel: vv.height,
+          larguraVisivel: vv.width,
+          telaLargura: window.screen?.width || 0,
+          telaAltura: window.screen?.height || 0,
+          appInstaladoIos: ehAppInstaladoIos(),
+        });
+        el.style.top = `${topo}px`;
+        el.style.height = `${altura}px`;
       };
       const agendar = () => {
         if (!quadro) quadro = requestAnimationFrame(aplicar);
@@ -3718,7 +3731,9 @@ export default function WhatsappApp() {
                     // 0.5rem de sempre. Junto do ajuste da área
                     // visível (visualViewport) no quadro, o
                     // cabeçalho nunca fica sob o relógio/entalhe.
-                    paddingTop: "max(0.5rem, env(safe-area-inset-top, 0px))",
+                    // No app instalado do iPhone, o sistema desfoca
+                    // uma faixa ABAIXO do relógio: soma o respiro.
+                    paddingTop: `calc(max(0.5rem, env(safe-area-inset-top, 0px)) + ${ehAppInstaladoIos() ? RESPIRO_TOPO_IOS : 0}px)`,
                   }}
                 >
                   <button

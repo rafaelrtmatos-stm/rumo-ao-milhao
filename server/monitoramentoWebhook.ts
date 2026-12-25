@@ -122,6 +122,7 @@
 // está configurado, com o diagnóstico da persistência.
 // ============================================================
 
+import { numeroDoContato } from "./numeroContato.js";
 import { Router } from "express";
 import { createHmac, timingSafeEqual } from "crypto";
 import {
@@ -5128,10 +5129,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   // ════════════════════════════════════════════════════════════
 
   const nomeClienteSemNome = (jid: string) => {
-    const digitos = jid.replace(/\D/g, "");
-    return digitos.length >= 4
-      ? `Cliente · final ${digitos.slice(-4)}`
-      : "Cliente";
+    return numeroDoContato(jid) || "Cliente";
   };
 
   // Nome da conversa 1:1 = nome do CONTATO (a outra ponta), nunca

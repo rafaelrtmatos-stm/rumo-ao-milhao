@@ -207,8 +207,8 @@ await webhook({
 const lista2 = await chamar("GET", "/whatsapp/conversas", { usuario: "u-admin" });
 const itemCliente2 = lista2.j?.clientes?.find((c: any) => c.jid === CLIENTE2);
 teste(
-  "sem mensagem do contato: título é o rótulo pelo final do número",
-  itemCliente2?.nome === "Cliente · final 7777",
+  "sem mensagem do contato: título é o número do contato",
+  itemCliente2?.nome === "(93) 77777-7777",
   JSON.stringify(itemCliente2)
 );
 
