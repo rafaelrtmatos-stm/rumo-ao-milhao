@@ -65,10 +65,16 @@ function criarSupabaseFalso() {
         return { data: null, error: null };
       }
       if (modo === "update") {
+        const afetadas: any[] = [];
         for (const [id, r] of tab) {
-          if (filtros.every((f) => f(r))) tab.set(id, { ...r, ...payload });
+          if (filtros.every((f) => f(r))) {
+            tab.set(id, { ...r, ...payload });
+            afetadas.push({ id });
+          }
         }
-        return { data: null, error: null };
+        // update().select() do PostgREST devolve as linhas afetadas
+        // (é assim que a trava de versão detecta o conflito).
+        return { data: afetadas, error: null };
       }
       const linhas = [...tab.values()].filter((r) =>
         filtros.every((f) => f(r))
@@ -89,7 +95,21 @@ function criarSupabaseFalso() {
         return builder;
       },
       eq: (c: string, v: any) => {
-        filtros.push((r) => r[c] === v);
+        // Filtro JSON da trava de versão: data->>_versao (legado sem
+        // _versao vale "0", igual ao coalesce do servidor).
+        if (c === "data->>_versao") {
+          filtros.push((r) => String(r.data?._versao ?? 0) === String(v));
+        } else {
+          filtros.push((r) => r[c] === v);
+        }
+        return builder;
+      },
+      is: (c: string, v: any) => {
+        if (c === "data->_versao") {
+          filtros.push((r) => (r.data?._versao ?? null) === v);
+        } else {
+          filtros.push((r) => (r[c] ?? null) === v);
+        }
         return builder;
       },
       neq: (c: string, v: any) => {

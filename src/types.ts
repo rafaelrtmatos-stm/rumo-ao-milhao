@@ -138,6 +138,9 @@ export interface MapaPonto {
 export interface Empreendimento {
   id: string;
   nome: string;
+  // Trava de versão (Etapa 1): carimbo do servidor; toda gravação
+  // declara a versão em que se baseou e adota a devolvida.
+  _versao?: number;
   endereco?: string;
   cidade?: string;
   estado?: string;

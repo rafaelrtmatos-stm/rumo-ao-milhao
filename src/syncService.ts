@@ -104,7 +104,51 @@ export async function processSyncQueue(): Promise<{ synced: number; errors: numb
         if (res.ok) {
           await db.syncQueue.delete(item.id!);
           await markSynced(item.entity, item.entityId);
+          // Trava de versão: adota o _versao devolvido no cache, pra
+          // próxima gravação partir dele (sem autoconflito).
+          if (item.entity === 'empreendimento' && item.operation === 'upsert') {
+            const corpo: any = await res.json().catch(() => null);
+            if (Number.isInteger(corpo?._versao)) {
+              const rec = await db.empreendimentos.get(item.entityId).catch(() => null);
+              try {
+                window.dispatchEvent(
+                  new CustomEvent('rumo:versao-adotada', {
+                    detail: { empreendimentoId: item.entityId, versao: corpo._versao },
+                  })
+                );
+              } catch {}
+              if (rec) {
+                await db.empreendimentos.put({
+                  ...rec,
+                  data: { ...(rec.data as any), _versao: corpo._versao },
+                  syncStatus: 'synced',
+                  updatedAt: Date.now(),
+                });
+              }
+            }
+          }
           synced++;
+        } else if (res.status === 409) {
+          // Conflito de versão: outra tela gravou antes. O item SAI
+          // da fila (retentar com a versão velha nunca vai passar) e
+          // o aviso de conflito aparece pra pessoa recarregar.
+          const corpo: any = await res.json().catch(() => ({}));
+          if (corpo?.codigo === 'conflito-versao') {
+            await db.syncQueue.delete(item.id!);
+            try {
+              window.dispatchEvent(
+                new CustomEvent('rumo:conflito-versao', {
+                  detail: {
+                    empreendimentoId: corpo.empreendimentoId || item.entityId,
+                    versaoAtual: corpo.versaoAtual,
+                  },
+                })
+              );
+            } catch {}
+          } else {
+            await db.syncQueue.update(item.id!, { attempts: item.attempts + 1 });
+          }
+          errors++;
         } else {
           await db.syncQueue.update(item.id!, { attempts: item.attempts + 1 });
           errors++;

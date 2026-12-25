@@ -58,6 +58,11 @@ interface ResultadoGravado {
   };
 }
 import {
+  criarExecutorSupabase,
+  gravarComTrava,
+  versaoDoRegistro,
+} from "./empreendimentoVersao.js";
+import {
   acharPonto,
   encontrarEmpreendimento,
   statusNormalizado,
@@ -114,6 +119,26 @@ async function lerEmpreendimentos(
 ): Promise<LinhaEmpreendimento[]> {
   const { data } = await supabase.from("empreendimentos").select("id, data");
   return Array.isArray(data) ? data : [];
+}
+
+/**
+ * Grava o cadastro-mãe com a trava de versão (Etapa 1): o UPDATE só
+ * atinge a linha se o _versao ainda for o que foi lido. Quem chama
+ * só mexe na marcação DEPOIS desta confirmação — cadastro recusado
+ * (outra tela gravou antes) deixa a marcação intacta.
+ */
+async function gravarCadastroComTrava(
+  supabase: Supa,
+  cadastro: LinhaEmpreendimento
+): Promise<boolean> {
+  const r = await gravarComTrava(criarExecutorSupabase(supabase), {
+    id: cadastro.id,
+    userId: "shared",
+    dados: cadastro.data,
+    versaoEsperada: versaoDoRegistro(cadastro.data),
+  });
+  if (r.ok) cadastro.data = r.dados;
+  return r.ok;
 }
 
 async function lerMarcacao(
@@ -322,6 +347,13 @@ export async function aplicarDescidaDaMensagem(
       : agoraISO;
     const corretor = (linha.remetente_nome || "").trim();
     let cadastroMudou = false;
+    // Marcações só são carimbadas DEPOIS do cadastro confirmado
+    // (Etapa 1): se a trava recusar, a marcação fica intacta.
+    const pendentesDescida: Array<{
+      marcacaoId: string;
+      chave: string;
+      data: Record<string, any>;
+    }> = [];
 
     const itens: Array<{
       quadra: string;
@@ -420,23 +452,19 @@ export async function aplicarDescidaDaMensagem(
               : {}),
           });
           cadastroMudou = true;
-          await supabase
-            .from("mon_marcacoes")
-            .update({
-              data: {
-                ...(marcacao.data || {}),
-                descida: {
-                  aplicada: true,
-                  em: agoraISO,
-                  statusAnterior: "disponivel",
-                  chave: item.chave,
-                },
+          pendentesDescida.push({
+            marcacaoId: item.marcacaoId,
+            chave: item.chave,
+            data: {
+              ...(marcacao.data || {}),
+              descida: {
+                aplicada: true,
+                em: agoraISO,
+                statusAnterior: "disponivel",
+                chave: item.chave,
               },
-              updated_at: agoraISO,
-            })
-            .eq("user_id", userId)
-            .eq("id", item.marcacaoId);
-          resumo.aplicadas.push(item.chave);
+            },
+          });
           continue;
         }
 
@@ -574,10 +602,21 @@ export async function aplicarDescidaDaMensagem(
     }
 
     if (cadastroMudou) {
-      await supabase
-        .from("empreendimentos")
-        .update({ data: cadastro.data })
-        .eq("id", cadastro.id);
+      const gravou = await gravarCadastroComTrava(supabase, cadastro);
+      if (!gravou) {
+        resumo.erros.push(
+          "cadastro atualizado em outra tela: descida não aplicada e marcação intacta"
+        );
+      } else {
+        for (const pendente of pendentesDescida) {
+          await supabase
+            .from("mon_marcacoes")
+            .update({ data: pendente.data, updated_at: agoraISO })
+            .eq("user_id", userId)
+            .eq("id", pendente.marcacaoId);
+          resumo.aplicadas.push(pendente.chave);
+        }
+      }
     }
   } catch (e) {
     resumo.erros.push(e instanceof Error ? e.message : String(e));
@@ -628,6 +667,14 @@ export async function desfazerDescidaDaMensagem(
     const agoraISO = agora.toISOString();
     const cadastros = await lerEmpreendimentos(supabase);
     const mudados = new Map<string, LinhaEmpreendimento>();
+    // Etapa 1: a marcação só é carimbada DEPOIS do cadastro
+    // confirmado; cadastro recusado = marcação intacta.
+    const pendentesDesfazer: Array<{
+      cadastroId: string;
+      marcacaoId: string;
+      chave: string;
+      data: Record<string, any> | null;
+    }> = [];
     const whatsId = linha?.mensagem_id || "";
 
     for (const marcacao of orfas) {
@@ -678,24 +725,21 @@ export async function desfazerDescidaDaMensagem(
           chave: marcacao.chave,
         });
         mudados.set(cadastro.id, cadastro);
-        if (marcacao.data?.descida) {
-          await supabase
-            .from("mon_marcacoes")
-            .update({
-              data: {
+        pendentesDesfazer.push({
+          cadastroId: cadastro.id,
+          marcacaoId: marcacao.id,
+          chave: marcacao.chave,
+          data: marcacao.data?.descida
+            ? {
                 ...marcacao.data,
                 descida: {
                   ...marcacao.data.descida,
                   desfeitaEm: agoraISO,
                   motivo: "mensagem_apagada",
                 },
-              },
-              updated_at: agoraISO,
-            })
-            .eq("user_id", userId)
-            .eq("id", marcacao.id);
-        }
-        resumo.desfeitas.push(marcacao.chave);
+              }
+            : null,
+        });
       } catch (e) {
         resumo.erros.push(
           `${marcacao?.chave}: ${e instanceof Error ? e.message : String(e)}`
@@ -703,11 +747,29 @@ export async function desfazerDescidaDaMensagem(
       }
     }
 
+    // Cadastro PRIMEIRO (com trava); marcação só depois da
+    // confirmação. Recusado = marcação intacta, nada desfeito.
     for (const cadastro of mudados.values()) {
-      await supabase
-        .from("empreendimentos")
-        .update({ data: cadastro.data })
-        .eq("id", cadastro.id);
+      const gravou = await gravarCadastroComTrava(supabase, cadastro);
+      const pendentes = pendentesDesfazer.filter(
+        (p) => p.cadastroId === cadastro.id
+      );
+      if (!gravou) {
+        resumo.erros.push(
+          `cadastro ${cadastro.id} atualizado em outra tela: desfazer não aplicado e marcação intacta`
+        );
+        continue;
+      }
+      for (const pendente of pendentes) {
+        if (pendente.data) {
+          await supabase
+            .from("mon_marcacoes")
+            .update({ data: pendente.data, updated_at: agoraISO })
+            .eq("user_id", userId)
+            .eq("id", pendente.marcacaoId);
+        }
+        resumo.desfeitas.push(pendente.chave);
+      }
     }
   } catch (e) {
     resumo.erros.push(e instanceof Error ? e.message : String(e));

@@ -1,0 +1,65 @@
+-- ============================================================
+-- PROPOSTA — NÃO EXECUTADA. NÃO RODAR sem o ok direto do Rafael.
+-- ============================================================
+-- Etapa 1 (trava de versão): gatilho de banco como rede de
+-- segurança POR BAIXO da trava da aplicação
+-- (server/empreendimentoVersao.ts).
+--
+-- Hoje a trava vive nas rotas: o UPDATE leva a versão esperada na
+-- condição (coalesce((data->>'_versao')::bigint, 0) = esperada) e
+-- grava _versao + 1. Isso cobre api/index.ts, server/server.ts e a
+-- descida do monitoramento. O que ela NÃO cobre: escrita direta no
+-- banco por fora dessas rotas (SQL manual, outro serviço, script).
+-- Este gatilho fecharia esse buraco:
+--
+--   1. Em todo UPDATE de empreendimentos, se o _versao novo não for
+--      exatamente o antigo + 1, o banco corrige pra antigo + 1
+--      (ninguém consegue gravar "por cima" sem a versão subir, e
+--      uma tela antiga passa a receber 409 na próxima gravação em
+--      vez de sobrescrever em silêncio).
+--   2. Em INSERT sem _versao, carimba 1.
+--
+-- Efeito colateral conhecido: escrita que hoje não mexe no _versao
+-- (ex.: migração manual) passa a subir a versão — telas abertas
+-- recebem o aviso de conflito e recarregam. É o comportamento
+-- desejado, mas precisa ser combinado antes (janela/horário).
+--
+-- Antes de executar um dia: conferir se existe escrita legítima
+-- que precise manter o _versao (não conhecemos nenhuma), testar
+-- numa cópia, e só então aplicar em produção com o ok do Rafael.
+-- ============================================================
+
+-- create or replace function public.empreendimentos_trava_versao()
+-- returns trigger
+-- language plpgsql
+-- as $$
+-- declare
+--   versao_antiga bigint;
+--   versao_nova bigint;
+-- begin
+--   if tg_op = 'INSERT' then
+--     versao_nova := coalesce((new.data->>'_versao')::bigint, 0);
+--     if versao_nova < 1 then
+--       new.data := jsonb_set(coalesce(new.data, '{}'::jsonb), '{_versao}', '1'::jsonb);
+--     end if;
+--     return new;
+--   end if;
+--
+--   versao_antiga := coalesce((old.data->>'_versao')::bigint, 0);
+--   versao_nova := coalesce((new.data->>'_versao')::bigint, 0);
+--   if versao_nova <> versao_antiga + 1 then
+--     new.data := jsonb_set(
+--       coalesce(new.data, '{}'::jsonb),
+--       '{_versao}',
+--       to_jsonb(versao_antiga + 1)
+--     );
+--   end if;
+--   return new;
+-- end;
+-- $$;
+--
+-- drop trigger if exists empreendimentos_trava_versao on public.empreendimentos;
+-- create trigger empreendimentos_trava_versao
+--   before insert or update on public.empreendimentos
+--   for each row
+--   execute function public.empreendimentos_trava_versao();

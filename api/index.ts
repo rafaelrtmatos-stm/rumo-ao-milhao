@@ -42,6 +42,30 @@ import { novoPasse, GEO_CORRETOR_URL } from "../server/passeGeoCorretor.js";
 import { aplicarMudanca } from "../server/mapaReservas.js";
 import { limparConversaRecebida, TIPOS_CONVERSA, LIMITE_CONVERSAS } from "../server/conversasCadastro.js";
 import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
+import {
+  corpoConflito,
+  corpoSemVersao,
+  criarExecutorDrizzle,
+  ErroTravaVersao,
+  gravarComTrava,
+  mesmoConteudo,
+  versaoDoPedido,
+  versaoDoRegistro,
+  type ExecutorEmpreendimentos,
+} from "../server/empreendimentoVersao.js";
+
+// Etapa 1 — trava de versão: as rotas de empreendimentos gravam pelo
+// executor (CAS no drizzle em produção). O setter existe só pros
+// testes chamarem as rotas reais com um dublê em memória, sem banco.
+let executorEmpreendimentos: ExecutorEmpreendimentos = criarExecutorDrizzle(
+  db,
+  empreendimentos
+);
+export function definirExecutorEmpreendimentosParaTeste(
+  ex: ExecutorEmpreendimentos | null
+) {
+  executorEmpreendimentos = ex ?? criarExecutorDrizzle(db, empreendimentos);
+}
 
 /** Cliente de Storage do Supabase (service role no servidor) adaptado
  *  pras interfaces mínimas dos cortes de egress. Null quando o Supabase
@@ -928,12 +952,12 @@ app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const ids = idsDaQuery(req);
-    const rows = ids
-      ? await db.select().from(empreendimentos).where(and(eq(empreendimentos.userId, SHARED_USER), inArray(empreendimentos.id, ids)))
-      : await db.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
+    const rows = await executorEmpreendimentos.listar(SHARED_USER);
+    const filtradas = ids ? rows.filter((r) => ids.includes(r.id)) : rows;
     // LISTA LEVE (21/12/2026): sem as imagens de mapa em base64 — elas só
     // são usadas quando aquele mapa abre (GET /:id/mapa, sob demanda).
-    res.json(rows.map((r: any) => empreendimentoParaLista(r.data)));
+    // O `_versao` vai junto: é ele que a tela declara ao gravar.
+    res.json(filtradas.map((r: any) => empreendimentoParaLista(r.data)));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch empreendimentos" });
   }
@@ -944,36 +968,71 @@ app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
 app.get("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const [row] = await db
-      .select()
-      .from(empreendimentos)
-      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
-    if (!row) return res.status(404).json({ error: "Empreendimento não encontrado" });
-    res.json(camposImagemDoEmpreendimento(row.data as any));
+    const data = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
+    if (!data) return res.status(404).json({ error: "Empreendimento não encontrado" });
+    res.json(camposImagemDoEmpreendimento(data as any));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch mapa do empreendimento" });
   }
 });
 
+// POST da lista — Etapa 1 (trava de versão): transação real (tudo ou
+// nada), diff canônico (item igual ao banco não regrava nem sobe a
+// versão) e CAS por item alterado. Salvar NUNCA apaga: quem ficou
+// fora da lista continua no banco (correção de 25/12/2026); excluir
+// é só pela rota DELETE /api/empreendimentos/:id. A resposta traz as
+// versões finais pra tela adotar e não cair em autoconflito.
 app.post("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const items: any[] = req.body;
-    const existing = await db.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
-    const existingData = new Map(existing.map((e: any) => [e.id, e.data]));
-    // CORREÇÃO URGENTE (25/12/2026): salvar NUNCA apaga. Esta rota
-    // NÃO exclui mais os registros que não vieram no pedido —
-    // antes, um POST com a lista incompleta (ou vazia) apagava do
-    // banco todo empreendimento fora da lista. Excluir é só pela
-    // rota DELETE /api/empreendimentos/:id.
-    for (const item of items) {
-      // Item vindo de uma lista leve não traz as imagens em base64: sem
-      // esta preservação, o salvamento em lote apagaria a imagem salva.
-      const dataFinal = preservarCamposPesados(item, existingData.get(item.id), CAMPOS_IMAGEM_DEV);
-      await db.insert(empreendimentos).values({ id: item.id, userId: SHARED_USER, data: dataFinal }).onConflictDoUpdate({ target: empreendimentos.id, set: { data: dataFinal } });
-    }
-    res.json({ ok: true });
+    const items: any[] = Array.isArray(req.body) ? req.body : [];
+    const versoes = await executorEmpreendimentos.transacao(async (tx) => {
+      const existing = await tx.listar(SHARED_USER);
+      const existingData = new Map(existing.map((e: any) => [e.id, e.data]));
+      const finais: Record<string, number> = {};
+      // Pré-conferência de TODOS antes da primeira escrita.
+      const plano: Array<{ item: any; dataFinal: any; esperada: number; atual: any }> = [];
+      for (const item of items) {
+        if (!item?.id) throw new ErroTravaVersao(400, { ok: false, error: "Item sem id na lista de empreendimentos." });
+        const esperada = versaoDoPedido(item);
+        if (esperada === null) throw new ErroTravaVersao(400, corpoSemVersao(item.id));
+        const atual = existingData.get(item.id) ?? null;
+        // Item vindo de uma lista leve não traz as imagens em base64: sem
+        // esta preservação, o salvamento em lote apagaria a imagem salva.
+        const dataFinal = preservarCamposPesados(item, atual, CAMPOS_IMAGEM_DEV);
+        if (atual && mesmoConteudo(dataFinal, atual)) {
+          finais[item.id] = versaoDoRegistro(atual);
+          continue;
+        }
+        if (atual && versaoDoRegistro(atual) !== esperada) {
+          throw new ErroTravaVersao(409, corpoConflito(item.id, versaoDoRegistro(atual)));
+        }
+        if (!atual && esperada !== 0) {
+          throw new ErroTravaVersao(409, corpoConflito(item.id, null));
+        }
+        plano.push({ item, dataFinal, esperada, atual });
+      }
+      for (const passo of plano) {
+        const r = await gravarComTrava(tx, {
+          id: passo.item.id,
+          userId: SHARED_USER,
+          dados: passo.dataFinal,
+          versaoEsperada: passo.esperada,
+          permitirCriar: true,
+        });
+        if (!r.ok) {
+          throw new ErroTravaVersao(
+            409,
+            corpoConflito(passo.item.id, r.motivo === "conflito" ? r.versaoAtual : null)
+          );
+        }
+        finais[passo.item.id] = r.versao;
+      }
+      return finais;
+    });
+    res.json({ ok: true, versoes });
   } catch (e: any) {
+    if (e instanceof ErroTravaVersao) return res.status(e.status).json(e.corpo);
     res.status(500).json({ error: e?.message || "Failed to save empreendimentos" });
   }
 });
@@ -1111,6 +1170,9 @@ app.post("/api/vendas/:id/editar", isAuthenticated, async (req: any, res) => {
       await tx.update(vendas).set({ data: r.venda })
         .where(and(eq(vendas.id, req.params.id), eq(vendas.userId, SHARED_USER)));
       if (r.dev) {
+        // Trava de versão: a escrita interna também sobe o _versao,
+        // senão uma tela antiga gravaria por cima sem conflito.
+        r.dev = { ...r.dev, _versao: versaoDoRegistro(dev) + 1 };
         await tx.update(empreendimentos).set({ data: r.dev })
           .where(and(eq(empreendimentos.id, devId), eq(empreendimentos.userId, SHARED_USER)));
       }
@@ -1308,19 +1370,21 @@ app.delete("/api/clientes/:id", isAuthenticated, async (req: any, res) => {
 });
 
 // Upsert individual de um empreendimento (sem mapaImagemBase64 — enviada via /mapa para evitar 413)
+// Etapa 1: exige `_versao` no pedido e grava com CAS — versão velha
+// (outra tela gravou antes) volta 409 e nada é sobrescrito. A
+// proteção de imagens/campos pesados abaixo é a de sempre, intacta.
 app.put("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const item = req.body;
     if (!item || !req.params.id) return res.status(400).json({ error: "Dados inválidos." });
+    const esperada = versaoDoPedido(item);
+    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
     // Preservar campos pesados existentes que não vêm no payload base (stripHeavy os remove)
     let dataToSave = item;
-    const [existing] = await db
-      .select()
-      .from(empreendimentos)
-      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
-    if (existing?.data) {
-      const prev = existing.data as any;
+    const existingData = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
+    if (existingData) {
+      const prev = existingData as any;
       // Só tratar como "recorte" quando o cliente sinaliza explicitamente essa intenção.
       // A simples presença de mapaCrop/mapaPdfUrl residual no payload NÃO pode disparar limpeza.
       const isRecortado = item.mapaRecortado === true;
@@ -1351,52 +1415,93 @@ app.put("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
         // se perdia). O estado pré-corte fica guardado em mapaOriginalBackup.
         dataToSave.mapaRecortado = true;
       }
+      // Diff canônico: conteúdo idêntico ao banco não regrava nem sobe
+      // a versão (reenvio da mesma tela não vira conflito falso).
+      if (mesmoConteudo(dataToSave, prev)) {
+        return res.json({ ok: true, _versao: versaoDoRegistro(prev), versao: versaoDoRegistro(prev) });
+      }
     }
-    await db.insert(empreendimentos).values({ id: req.params.id, userId: SHARED_USER, data: dataToSave })
-      .onConflictDoUpdate({ target: empreendimentos.id, set: { data: dataToSave } });
-    res.json({ ok: true });
+    const r = await gravarComTrava(executorEmpreendimentos, {
+      id: req.params.id,
+      userId: SHARED_USER,
+      dados: { ...dataToSave, id: req.params.id },
+      versaoEsperada: esperada,
+      permitirCriar: true,
+    });
+    if (!r.ok) {
+      if (r.motivo === "nao-encontrado") return res.status(409).json(corpoConflito(req.params.id, null));
+      return res.status(409).json(corpoConflito(req.params.id, r.versaoAtual));
+    }
+    res.json({ ok: true, _versao: r.versao, versao: r.versao });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to upsert empreendimento" });
   }
 });
 
-// Rota separada para mapaPontos (bolinhas) — evita 413
+// Rota separada para mapaPontos (bolinhas) — evita 413. Com trava:
+// `_versao` no corpo, CAS no UPDATE, nova versão na resposta.
 app.put("/api/empreendimentos/:id/pontos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { mapaPontos } = req.body;
+    const { mapaPontos } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    const [existing] = await db.select().from(empreendimentos)
-      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
+    const esperada = versaoDoPedido(req.body);
+    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
+    const existing = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    const updatedData = { ...(existing.data as any), mapaPontos };
-    await db.insert(empreendimentos).values({ id: req.params.id, userId: SHARED_USER, data: updatedData })
-      .onConflictDoUpdate({ target: empreendimentos.id, set: { data: updatedData } });
-    res.json({ ok: true });
+    const updatedData = { ...(existing as any), mapaPontos };
+    if (mesmoConteudo(updatedData, existing)) {
+      return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });
+    }
+    const r = await gravarComTrava(executorEmpreendimentos, {
+      id: req.params.id,
+      userId: SHARED_USER,
+      dados: updatedData,
+      versaoEsperada: esperada,
+    });
+    if (!r.ok) {
+      if (r.motivo === "nao-encontrado") return res.status(404).json({ error: "Empreendimento não encontrado." });
+      return res.status(409).json(corpoConflito(req.params.id, r.versaoAtual));
+    }
+    res.json({ ok: true, _versao: r.versao, versao: r.versao });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to update mapaPontos" });
   }
 });
 
-// Rota separada para lotesInfo — evita 413
+// Rota separada para lotesInfo — evita 413. Com trava (idem pontos).
 app.put("/api/empreendimentos/:id/lotes", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { lotesInfo } = req.body;
+    const { lotesInfo } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    const [existing] = await db.select().from(empreendimentos)
-      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
+    const esperada = versaoDoPedido(req.body);
+    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
+    const existing = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    const updatedData = { ...(existing.data as any), lotesInfo };
-    await db.insert(empreendimentos).values({ id: req.params.id, userId: SHARED_USER, data: updatedData })
-      .onConflictDoUpdate({ target: empreendimentos.id, set: { data: updatedData } });
-    res.json({ ok: true });
+    const updatedData = { ...(existing as any), lotesInfo };
+    if (mesmoConteudo(updatedData, existing)) {
+      return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });
+    }
+    const r = await gravarComTrava(executorEmpreendimentos, {
+      id: req.params.id,
+      userId: SHARED_USER,
+      dados: updatedData,
+      versaoEsperada: esperada,
+    });
+    if (!r.ok) {
+      if (r.motivo === "nao-encontrado") return res.status(404).json({ error: "Empreendimento não encontrado." });
+      return res.status(409).json(corpoConflito(req.params.id, r.versaoAtual));
+    }
+    res.json({ ok: true, _versao: r.versao, versao: r.versao });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to update lotesInfo" });
   }
 });
 
 // Upload separado da imagem do mapa (evita 413 — imagens base64 podem ter vários MB)
+// Com trava: `_versao` no corpo; versão velha é recusada ANTES da
+// conversão pra Storage e de novo no CAS do UPDATE.
 app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
@@ -1414,13 +1519,15 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       mapaImagemNaturalWidth,
       mapaImagemNaturalHeight,
       mapaOriginalBackup,
-    } = req.body;
+    } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    const [existing] = await db
-      .select()
-      .from(empreendimentos)
-      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
+    const esperada = versaoDoPedido(req.body);
+    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
+    const existing = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
+    if (versaoDoRegistro(existing) !== esperada) {
+      return res.status(409).json(corpoConflito(req.params.id, versaoDoRegistro(existing)));
+    }
     // CORTE 1 DO EGRESS: imagem/PDF que chega em base64 (fallback do
     // aparelho quando o upload direto falha) é convertido pro Storage
     // AQUI — o JSON guarda só a URL, nunca mais o base64. Se a
@@ -1440,7 +1547,7 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
     // do PDF por causa de um recorte. mapaOriginalBackup guarda o estado pré-corte
     // (imagem original + pontos originais) para reeditar/restaurar.
     const updatedData = {
-      ...(existing.data as any),
+      ...(existing as any),
       ...(mapaImagemBase64 !== undefined ? { mapaImagemBase64: imgBase64Final ?? null } : {}),
       ...((mapaImagemUrl !== undefined || converteuImg) ? { mapaImagemUrl: imgUrlFinal } : {}),
       ...((mapaPdfUrl !== undefined || converteuPdf) ? { mapaPdfUrl: pdfUrlFinal } : {}),
@@ -1455,11 +1562,35 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       ...(mapaImagemNaturalHeight !== undefined ? { mapaImagemNaturalHeight } : {}),
       ...(mapaOriginalBackup !== undefined ? { mapaOriginalBackup } : {}),
     };
-    await db.insert(empreendimentos).values({ id: req.params.id, userId: SHARED_USER, data: updatedData })
-      .onConflictDoUpdate({ target: empreendimentos.id, set: { data: updatedData } });
-    res.json({ ok: true });
+    if (mesmoConteudo(updatedData, existing)) {
+      return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });
+    }
+    const r = await gravarComTrava(executorEmpreendimentos, {
+      id: req.params.id,
+      userId: SHARED_USER,
+      dados: updatedData,
+      versaoEsperada: esperada,
+    });
+    if (!r.ok) {
+      if (r.motivo === "nao-encontrado") return res.status(404).json({ error: "Empreendimento não encontrado." });
+      return res.status(409).json(corpoConflito(req.params.id, r.versaoAtual));
+    }
+    res.json({ ok: true, _versao: r.versao, versao: r.versao });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to update mapa imagem" });
+  }
+});
+
+// Excluir empreendimento é SÓ por aqui (salvar nunca apaga — o POST
+// da lista não exclui quem ficou fora). Não existia nesta entrada
+// (produção); o server/server.ts já tinha a dele.
+app.delete("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const excluidos = await executorEmpreendimentos.excluir(req.params.id, SHARED_USER);
+    res.json({ ok: true, excluidos });
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Failed to delete empreendimento" });
   }
 });
 
@@ -1710,7 +1841,7 @@ app.post('/api/admin/normalizar-cidades', isAuthenticated, async (_req: any, res
       
       if (cidadeNova !== cidadeOriginal) {
         await db.update(empreendimentos)
-          .set({ data: { ...d, cidade: cidadeNova, estado: 'Pará' } as any })
+          .set({ data: { ...d, cidade: cidadeNova, estado: 'Pará', _versao: versaoDoRegistro(d) + 1 } as any })
           .where(eq(empreendimentos.id, emp.id));
         console.log(`[normalizar] ${d.nome}: "${cidadeOriginal}" → "${cidadeNova}"`);
         atualizados++;
@@ -1776,8 +1907,9 @@ app.post('/api/admin/converter-mapa-base64/:id', async (req: any, res: any) => {
     const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/mapas/${nome}`;
     
     // Salvar URL no banco e limpar Base64
-    const newData = { 
-      ...d, 
+    const newData = {
+      ...d,
+      _versao: versaoDoRegistro(d) + 1,
       mapaImagemUrl: publicUrl,
       mapaImagemBase64: null,
       mapaImagemLeveBase64: null,

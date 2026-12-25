@@ -126,7 +126,7 @@ import {
   AppConfig,
   AppTheme,
 } from "./types";
-import { dbService, setCurrentUser } from "./dbService";
+import { dbService, setCurrentUser, ErroConflitoVersao, EVENTO_CONFLITO_VERSAO } from "./dbService";
 import { authFetch } from "./lib/authFetch";
 import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
 import { buildNomeArquivoContratoPadrao } from "./contratos/utils/pdfFileName";
@@ -3241,13 +3241,35 @@ const LotDashboard = ({
     latestPontosRef.current = ((localDev as any).mapaPontos || []) as any[];
   }, [(localDev as any).mapaPontos]);
 
+  // Reverte a tela pro estado do servidor depois de uma recusa por
+  // conflito de versão (a alteração local NÃO foi salva).
+  const reverterParaServidor = async (devId: string) => {
+    try {
+      const doServidor = await dbService.recarregarEmpreendimentoDoServidor(devId);
+      if (doServidor) {
+        latestDevRef.current = doServidor;
+        latestPontosRef.current = ((doServidor as any).mapaPontos || []) as any[];
+        setLocalDev(doServidor);
+      }
+    } catch {}
+  };
+
   const syncPontosDirect = (devId: string, pontos: any[]) => {
     if (!devId) return;
-    authFetch(`/api/empreendimentos/${devId}/pontos`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mapaPontos: pontos }),
-    }).catch((e) => console.warn("[db] Falha ao sincronizar pontos na API:", e));
+    // Pela fila do dbService (serializa com o upsert do persistDev e
+    // parte da versão adotada — sem autoconflito).
+    dbService
+      .salvarPontosEmpreendimento(devId, pontos, (latestDevRef.current as any)?._versao)
+      .then((versao) => {
+        latestDevRef.current = { ...latestDevRef.current, _versao: versao } as Empreendimento;
+      })
+      .catch((e) => {
+        if (e instanceof ErroConflitoVersao) {
+          void reverterParaServidor(devId);
+          return;
+        }
+        console.warn("[db] Falha ao sincronizar pontos na API:", e);
+      });
   };
 
   const handleConfirmCrop = async (
@@ -3338,36 +3360,37 @@ const LotDashboard = ({
     setLocalDev(nextDev);
     persistDev(nextDev);
 
-    // Enviar imediatamente para sincronização direta na API / Supabase
+    // Enviar pela fila do dbService (depois do upsert do persistDev,
+    // partindo da versão adotada — sem autoconflito). Conflito de
+    // versão reverte a tela pro estado do servidor.
     try {
-      await fetch(`/api/empreendimentos/${localDev.id}/mapa`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mapaImagemUrl: finalUrl,
-          mapaImagemBase64: null,
-          // Sem os nulls do PDF: os campos de origem são preservados no servidor
-          // (o endpoint só altera o que vem no corpo). Backup vai junto para o
-          // servidor guardar o estado pré-corte (reeditar/restaurar).
-          mapaOriginalBackup,
-          mapaRecortado: true,
-          mapaCrop: cropArea || (localDev as any).mapaCrop,
-          mapaOrientacao: isLandscape ? "landscape" : "portrait",
-          mapaMarkerReferenceWidth: a4RefWidth,
-          mapaImagemNaturalWidth: nw || (localDev as any).mapaImagemNaturalWidth,
-          mapaImagemNaturalHeight: nh || (localDev as any).mapaImagemNaturalHeight,
-        }),
+      await dbService.salvarMapaEmpreendimento(localDev.id, {
+        mapaImagemUrl: finalUrl,
+        mapaImagemBase64: null,
+        // Sem os nulls do PDF: os campos de origem são preservados no servidor
+        // (o endpoint só altera o que vem no corpo). Backup vai junto para o
+        // servidor guardar o estado pré-corte (reeditar/restaurar).
+        mapaOriginalBackup,
+        mapaRecortado: true,
+        mapaCrop: cropArea || (localDev as any).mapaCrop,
+        mapaOrientacao: isLandscape ? "landscape" : "portrait",
+        mapaMarkerReferenceWidth: a4RefWidth,
+        mapaImagemNaturalWidth: nw || (localDev as any).mapaImagemNaturalWidth,
+        mapaImagemNaturalHeight: nh || (localDev as any).mapaImagemNaturalHeight,
+        _versao: (localDev as any)._versao,
       });
-
-      await fetch(`/api/empreendimentos/${localDev.id}/pontos`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mapaPontos: updatedPoints,
-        }),
-      });
+      const versaoPontos = await dbService.salvarPontosEmpreendimento(
+        localDev.id,
+        updatedPoints,
+        (localDev as any)._versao
+      );
+      latestDevRef.current = { ...nextDev, _versao: versaoPontos } as Empreendimento;
     } catch (apiErr) {
-      console.warn('[handleConfirmCrop] Sincronização direta na API:', apiErr);
+      if (apiErr instanceof ErroConflitoVersao) {
+        await reverterParaServidor(localDev.id);
+      } else {
+        console.warn('[handleConfirmCrop] Sincronização direta na API:', apiErr);
+      }
     }
 
     setTimeout(() => {
@@ -3409,33 +3432,34 @@ const LotDashboard = ({
     persistDev(restoredDev);
 
     try {
-      await fetch(`/api/empreendimentos/${localDev.id}/mapa`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mapaImagemUrl: restoredDev.mapaImagemUrl,
-          mapaImagemBase64: backup.mapaImagemBase64 ?? "",
-          mapaPdfUrl: backup.mapaPdfUrl ?? "",
-          mapaPdfOriginalBase64: backup.mapaPdfOriginalBase64 ?? "",
-          mapaPdfOriginalName: backup.mapaPdfOriginalName ?? "",
-          mapaPdfPagina: backup.mapaPdfPagina ?? null,
-          mapaRecortado: false,
-          mapaCrop: null,
-          mapaOriginalBackup: null,
-          mapaOrientacao: restoredDev.mapaOrientacao,
-          mapaMarkerReferenceWidth: restoredDev.mapaMarkerReferenceWidth,
-          mapaImagemNaturalWidth: restoredDev.mapaImagemNaturalWidth,
-          mapaImagemNaturalHeight: restoredDev.mapaImagemNaturalHeight,
-        }),
+      await dbService.salvarMapaEmpreendimento(localDev.id, {
+        mapaImagemUrl: restoredDev.mapaImagemUrl,
+        mapaImagemBase64: backup.mapaImagemBase64 ?? "",
+        mapaPdfUrl: backup.mapaPdfUrl ?? "",
+        mapaPdfOriginalBase64: backup.mapaPdfOriginalBase64 ?? "",
+        mapaPdfOriginalName: backup.mapaPdfOriginalName ?? "",
+        mapaPdfPagina: backup.mapaPdfPagina ?? null,
+        mapaRecortado: false,
+        mapaCrop: null,
+        mapaOriginalBackup: null,
+        mapaOrientacao: restoredDev.mapaOrientacao,
+        mapaMarkerReferenceWidth: restoredDev.mapaMarkerReferenceWidth,
+        mapaImagemNaturalWidth: restoredDev.mapaImagemNaturalWidth,
+        mapaImagemNaturalHeight: restoredDev.mapaImagemNaturalHeight,
+        _versao: (localDev as any)._versao,
       });
-
-      await fetch(`/api/empreendimentos/${localDev.id}/pontos`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mapaPontos: restoredPoints }),
-      });
+      const versaoPontos = await dbService.salvarPontosEmpreendimento(
+        localDev.id,
+        restoredPoints,
+        (localDev as any)._versao
+      );
+      latestDevRef.current = { ...restoredDev, _versao: versaoPontos } as Empreendimento;
     } catch (apiErr) {
-      console.warn('[handleRestoreOriginalMap] Sincronização direta na API:', apiErr);
+      if (apiErr instanceof ErroConflitoVersao) {
+        await reverterParaServidor(localDev.id);
+      } else {
+        console.warn('[handleRestoreOriginalMap] Sincronização direta na API:', apiErr);
+      }
     }
 
     setTimeout(() => {
@@ -7630,20 +7654,26 @@ const LotDashboard = ({
     if (!window.confirm(msg)) return;
     const nextPontos = montarPontosComStatus(ponto, novoStatus, venda);
     setAlterandoStatus(true);
+    let versaoDevolvida: number;
     try {
-      const resp = await authFetch(`/api/empreendimentos/${localDev.id}/pontos`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mapaPontos: nextPontos }),
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      // Pela fila do dbService, com a trava de versão. Conflito usa o
+      // MESMO aviso (ConflitoVersaoAviso) — nada de alert genérico.
+      versaoDevolvida = await dbService.salvarPontosEmpreendimento(
+        localDev.id,
+        nextPontos,
+        (localDev as any)._versao
+      );
     } catch (e) {
-      alert("Erro ao salvar a nova situação do lote. Nada foi alterado — a bolinha mantém a cor atual.\n\n" + (e instanceof Error ? e.message : String(e)));
+      if (!(e instanceof ErroConflitoVersao)) {
+        alert("Erro ao salvar a nova situação do lote. Nada foi alterado — a bolinha mantém a cor atual.\n\n" + (e instanceof Error ? e.message : String(e)));
+      }
       setAlterandoStatus(false);
       return;
     }
     let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, novoStatus, { origem: "mapa", venda, removerVinculoAtivo: novoStatus === "disponivel", usuario: usuarioLogadoLabel() });
-    nextDev = { ...nextDev, mapaPontos: nextPontos } as Empreendimento;
+    // Adota a versão devolvida ANTES do persistDev: o upsert inteiro
+    // que ele dispara parte dela, sem autoconflito.
+    nextDev = { ...nextDev, mapaPontos: nextPontos, _versao: versaoDevolvida } as Empreendimento;
     persistDev(nextDev);
     // Sync com Gerenciador de Lotes
     if (onMarkerSaved) onMarkerSaved(ponto.quadra, ponto.lote, novoStatus, ponto.observacao || "");
@@ -33114,6 +33144,65 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
   );
 }
 
+// Aviso de conflito de versão (Etapa 1): outra tela gravou o mesmo
+// cadastro antes e a alteração desta tela NÃO foi salva. O botão
+// Recarregar busca o estado do servidor e a tela passa a mostrar ele.
+function ConflitoVersaoAviso() {
+  const [conflito, setConflito] = useState<{ empreendimentoId?: string } | null>(null);
+  const [recarregando, setRecarregando] = useState(false);
+  useEffect(() => {
+    const h = (e: Event) => {
+      const detalhe = (e as CustomEvent).detail || {};
+      setConflito({ empreendimentoId: detalhe.empreendimentoId });
+    };
+    window.addEventListener(EVENTO_CONFLITO_VERSAO, h);
+    return () => window.removeEventListener(EVENTO_CONFLITO_VERSAO, h);
+  }, []);
+  if (!conflito) return null;
+  const recarregar = async () => {
+    setRecarregando(true);
+    try {
+      if (conflito.empreendimentoId) {
+        await dbService.recarregarEmpreendimentoDoServidor(conflito.empreendimentoId);
+      }
+      setConflito(null);
+    } catch {
+      // Mantém o aviso: sem recarregar, a tela continua desatualizada.
+    } finally {
+      setRecarregando(false);
+    }
+  };
+  return (
+    <div className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 flex items-start gap-3 shadow-sm" role="alert">
+      <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold">
+          Este cadastro foi atualizado em outra tela. A sua alteração NÃO foi salva.
+        </p>
+        <p className="text-xs mt-0.5">
+          Recarregue para ver como o cadastro está agora e refazer a alteração, se ainda precisar.
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={recarregar}
+        disabled={recarregando}
+        className="shrink-0 rounded-xl bg-amber-600 px-3 py-2 text-xs font-black uppercase tracking-widest text-white disabled:opacity-50"
+      >
+        {recarregando ? "Recarregando…" : "Recarregar"}
+      </button>
+      <button
+        type="button"
+        aria-label="Fechar aviso"
+        onClick={() => setConflito(null)}
+        className="shrink-0 rounded-lg p-1 text-amber-700"
+      >
+        <X size={16} />
+      </button>
+    </div>
+  );
+}
+
 export default function App({ onLogout, isAdmin, userId, userEmail, userPermissions }: { onLogout?: () => void; isAdmin?: boolean; userId?: string; userEmail?: string; userPermissions?: Record<string, boolean> }) {
   // Página pública de reserva — sem login necessário
   const _reservaId = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('reserva');
@@ -33594,10 +33683,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // Salva só o ponto (o servidor mantém os demais campos do cadastro).
   const salvarPontoDoEmpreendimento = (d: Empreendimento, { lat, lng }: { lat: number; lng: number }) => {
     setDevelopments(prev => prev.map(p => p.id === d.id ? { ...p, lat, lng, coordsResolvidas: true } as any : p));
-    authFetch(`/api/empreendimentos/${d.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ ...d, lat, lng, coordsResolvidas: true, mapaImagemBase64: undefined, mapaImagemLeveBase64: undefined, mapaImagemHighResBase64: undefined, mapaImagemMedResBase64: undefined, mapaPdfOriginalBase64: undefined }),
-    }).catch(() => {});
+    // Pela fila do dbService (trava de versão): parte da versão
+    // adotada no cache, depois do salvamento que chamou isto.
+    dbService.upsertEmpreendimento({ ...d, lat, lng, coordsResolvidas: true } as any).catch(() => {});
   };
 
   const saveDev = (newDev: Empreendimento) => {
@@ -33610,7 +33698,12 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       : [...developments, devRecalculado];
     setDevelopments(updated);
     // Upsert atômico: salva apenas este empreendimento
-    const salvo = dbService.upsertEmpreendimento(devRecalculado).catch((e) => alert('Erro ao salvar empreendimento:\n' + JSON.stringify(e)));
+    const salvo = dbService.upsertEmpreendimento(devRecalculado).catch((e) => {
+      // Conflito de versão já mostra o ConflitoVersaoAviso.
+      if (!(e instanceof ErroConflitoVersao)) {
+        alert('Erro ao salvar empreendimento:\n' + (e instanceof Error ? e.message : JSON.stringify(e)));
+      }
+    });
 
     // Link curto ainda sem ponto: resolve depois de salvar. Sem leitura, fica
     // sem ponto — nunca mais grava o centro da cidade.
@@ -35356,6 +35449,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               offline mostra "Você está offline — mostrando os dados da
               última vez" e o aviso de salvamento bloqueado sem internet. */}
           <OfflineStatusBar />
+          <ConflitoVersaoAviso />
           {isOnline && offlineDraftCount > 0 && (
             <div className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-blue-800 flex items-start gap-3 shadow-sm">
               <Clock size={18} className="mt-0.5 shrink-0" />

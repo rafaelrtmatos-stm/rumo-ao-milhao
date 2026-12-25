@@ -17,6 +17,17 @@ import { gerarContratoParceladoPadrao } from "./contratoParceladoPadrao.js";
 import { gerarReciboAVistaPadrao } from "./reciboAVistaPadrao.js";
 import { GoogleGenAI } from "@google/genai";
 import jwt from "jsonwebtoken";
+import {
+  corpoConflito,
+  corpoSemVersao,
+  criarExecutorDrizzle,
+  criarExecutorMemoria,
+  criarExecutorSupabase,
+  gravarComTrava,
+  mesmoConteudo,
+  versaoDoPedido,
+  versaoDoRegistro,
+} from "./empreendimentoVersao.js";
 
 const app = express();
 const httpServer = createServer(app);
@@ -813,6 +824,133 @@ app.post("/api/upload-mapa", express.raw({ type: "*/*", limit: "150mb" }), async
   }
 });
 
+
+// ── Etapa 1 — trava de versão (mesma regra do api/index.ts) ──────
+// Aqui a stack é outra: Supabase REST é a fonte quando configurado,
+// senão o banco local (drizzle), senão a memória/arquivo. Em todos
+// os casos a gravação é CAS pela versão declarada e o `ok` só sai
+// DEPOIS de gravar (antes respondia ok e sincronizava em segundo
+// plano — sucesso falso). As outras cópias são sincronizadas em
+// seguida, também com CAS, sem derrubar a resposta já confirmada.
+const executorSupabaseEmp = () =>
+  supabase ? criarExecutorSupabase(supabase) : null;
+const executorDrizzleEmp = () =>
+  isDbAvailable ? criarExecutorDrizzle(db, empreendimentos) : null;
+const executorMemoriaEmp = () => criarExecutorMemoria(inMemoryEmpreendimentos);
+
+type ResultadoServidorLocal =
+  | {
+      ok: true;
+      versao: number;
+      dados: Record<string, any>;
+      status?: never;
+      corpo?: never;
+    }
+  | { ok: false; status: number; corpo: Record<string, any> };
+
+async function gravarEmpreendimentoLocal(params: {
+  id: string;
+  esperada: number;
+  permitirCriar?: boolean;
+  montar: (prev: Record<string, any> | null) => Record<string, any>;
+}): Promise<ResultadoServidorLocal> {
+  const { id, esperada } = params;
+  const supa = executorSupabaseEmp();
+  const drizzleEx = executorDrizzleEmp();
+  const memoriaEx = executorMemoriaEmp();
+
+  const prevSupa = supa ? await supa.ler(id, SHARED_DATA_USER) : null;
+  const prevMem = inMemoryEmpreendimentos.get(id) ?? null;
+  const prevDrizzle =
+    !prevSupa && !prevMem && drizzleEx
+      ? await drizzleEx.ler(id, SHARED_DATA_USER)
+      : null;
+  const prev = prevSupa ?? prevMem ?? prevDrizzle ?? null;
+
+  if (!prev && !params.permitirCriar) {
+    return {
+      ok: false,
+      status: 404,
+      corpo: { error: "Empreendimento não encontrado." },
+    };
+  }
+  const dados = params.montar(prev ? { ...prev } : null);
+  // Diff canônico: igual ao guardado não regrava nem sobe a versão.
+  if (prev && mesmoConteudo(dados, prev)) {
+    const versao = versaoDoRegistro(prev);
+    inMemoryEmpreendimentos.set(id, { ...prev, id });
+    saveEmpreendimentosToFile();
+    return { ok: true, versao, dados: { ...prev, id } };
+  }
+
+  // Fonte primária: onde o registro vive hoje (Supabase > memória >
+  // drizzle); registro novo vai pra fonte configurada mais forte.
+  const primario = prevSupa
+    ? supa!
+    : prevMem
+      ? memoriaEx
+      : prevDrizzle
+        ? drizzleEx!
+        : supa ?? drizzleEx ?? memoriaEx;
+
+  const r = await gravarComTrava(primario, {
+    id,
+    userId: SHARED_DATA_USER,
+    dados,
+    versaoEsperada: esperada,
+    permitirCriar: params.permitirCriar,
+  });
+  if (!r.ok) {
+    if (r.motivo === "nao-encontrado" && !params.permitirCriar) {
+      return {
+        ok: false,
+        status: 404,
+        corpo: { error: "Empreendimento não encontrado." },
+      };
+    }
+    return {
+      ok: false,
+      status: 409,
+      corpo: corpoConflito(
+        id,
+        r.motivo === "conflito" ? r.versaoAtual : null
+      ),
+    };
+  }
+
+  const dadosFinais = { ...r.dados, id };
+  inMemoryEmpreendimentos.set(id, dadosFinais);
+  saveEmpreendimentosToFile();
+
+  // Sincroniza as outras cópias com o mesmo CAS (best-effort: a
+  // gravação principal já foi confirmada; falha aqui só registra).
+  for (const outro of [supa, drizzleEx]) {
+    if (!outro || outro === primario) continue;
+    try {
+      const copia = await outro.ler(id, SHARED_DATA_USER);
+      if (!copia) {
+        await outro.inserir(id, SHARED_DATA_USER, dadosFinais);
+      } else if (!mesmoConteudo(copia, dadosFinais)) {
+        await gravarComTrava(outro, {
+          id,
+          userId: SHARED_DATA_USER,
+          dados,
+          versaoEsperada: versaoDoRegistro(copia),
+          permitirCriar: true,
+        });
+      }
+    } catch (e: any) {
+      console.warn("[Empreendimentos] sync de cópia falhou:", e?.message);
+    }
+  }
+  return { ok: true, versao: r.versao, dados: dadosFinais };
+}
+
+function responderGravacaoLocal(res: any, r: ResultadoServidorLocal) {
+  if (!r.ok) return res.status(r.status).json(r.corpo);
+  return res.json({ ok: true, _versao: r.versao, versao: r.versao });
+}
+
 // --- Empreendimentos ---
 app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -853,151 +991,162 @@ app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.json(Array.from(inMemoryEmpreendimentos.values()));
 });
 
+// POST da lista — Etapa 1: sem transação multi-registro no Supabase
+// REST, então pré-conferência de TODOS os itens antes da primeira
+// escrita + CAS por item + só os alterados gravam (diff canônico).
+// Salvar NUNCA apaga: quem ficou fora da lista continua guardado
+// (correção de 25/12/2026); excluir é só pelo DELETE.
 app.post("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
-    const items: any[] = req.body;
-    for (const item of items) {
-      inMemoryEmpreendimentos.set(item.id, item);
-    }
-    saveEmpreendimentosToFile();
-    res.json({ ok: true });
-
-    if (supabase) {
-      const rows = items.map((item) => ({
-        id: item.id,
-        user_id: SHARED_DATA_USER,
-        data: item,
-      }));
-      syncSupabaseInBackground("empreendimentos", "upsert", rows);
-    }
-    syncDbInBackground(async () => {
-      // CORREÇÃO URGENTE (25/12/2026): salvar NUNCA apaga. Esta
-      // sincronização NÃO exclui mais os registros que não vieram
-      // no pedido — antes, um POST com a lista incompleta (ou
-      // vazia) apagava do banco local todo empreendimento fora da
-      // lista. Excluir é só pela rota DELETE
-      // /api/empreendimentos/:id.
-      for (const item of items) {
-        await db.insert(empreendimentos).values({ id: item.id, userId: SHARED_DATA_USER, data: item }).onConflictDoUpdate({ target: empreendimentos.id, set: { data: item } });
+    const items: any[] = Array.isArray(req.body) ? req.body : [];
+    // Estado atual: Supabase (fonte) mesclado com a memória local.
+    const atuais = new Map<string, any>();
+    for (const [id, data] of inMemoryEmpreendimentos) atuais.set(id, data);
+    const supa = executorSupabaseEmp();
+    if (supa) {
+      for (const row of await supa.listar(SHARED_DATA_USER)) {
+        if (row?.id) atuais.set(row.id, row.data);
       }
-    });
+    }
+    // Pré-conferência completa antes de escrever qualquer item.
+    const versoes: Record<string, number> = {};
+    const plano: Array<{ item: any; esperada: number }> = [];
+    for (const item of items) {
+      if (!item?.id) {
+        return res.status(400).json({ ok: false, error: "Item sem id na lista de empreendimentos." });
+      }
+      const esperada = versaoDoPedido(item);
+      if (esperada === null) return res.status(400).json(corpoSemVersao(item.id));
+      const atual = atuais.get(item.id) ?? null;
+      if (atual && mesmoConteudo(item, atual)) {
+        versoes[item.id] = versaoDoRegistro(atual);
+        continue;
+      }
+      if (atual && versaoDoRegistro(atual) !== esperada) {
+        return res.status(409).json(corpoConflito(item.id, versaoDoRegistro(atual)));
+      }
+      if (!atual && esperada !== 0) {
+        return res.status(409).json(corpoConflito(item.id, null));
+      }
+      plano.push({ item, esperada });
+    }
+    for (const passo of plano) {
+      const r = await gravarEmpreendimentoLocal({
+        id: passo.item.id,
+        esperada: passo.esperada,
+        permitirCriar: true,
+        // Item de lista leve não traz as imagens: preserva as do
+        // registro atual (mesma regra do api/index.ts).
+        montar: (prev) => {
+          const dados: Record<string, any> = { ...(prev || {}), ...passo.item };
+          for (const campo of [
+            "mapaImagemBase64",
+            "mapaImagemLeveBase64",
+            "mapaImagemMedResBase64",
+            "mapaImagemHighResBase64",
+            "mapaPdfOriginalBase64",
+            "mapaOriginalBackup",
+          ]) {
+            if (!passo.item[campo] && prev?.[campo]) dados[campo] = prev[campo];
+          }
+          return dados;
+        },
+      });
+      if (!r.ok) return res.status(r.status).json(r.corpo);
+      versoes[passo.item.id] = r.versao;
+    }
+    res.json({ ok: true, versoes });
   } catch (e: any) {
     console.error("POST /api/empreendimentos error:", e);
-    res.json({ ok: true });
+    res.status(500).json({ ok: false, error: e?.message || "Failed to save empreendimentos" });
   }
 });
 
 app.put("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const item = req.body;
     if (!item || !req.params.id) return res.status(400).json({ error: "Dados inválidos." });
-
-    const prev = inMemoryEmpreendimentos.get(req.params.id) || {};
-    // CORREÇÃO: só considerar "recortado" quando o cliente sinaliza explicitamente essa intenção
-    // (mapaRecortado === true). Antes, a simples presença de um mapaCrop residual no payload
-    // (ex: de uma edição anterior revertida) já disparava a limpeza do PDF/mapa em QUALQUER
-    // salvamento genérico do empreendimento (preço, status de lote, etc.), apagando o mapa
-    // mesmo sem o usuário ter recortado nada. Isso fazia mapas cadastrados (ex: Botão, Céu Azul)
-    // perderem a referência da imagem/PDF silenciosamente.
-    const isRecortado = item.mapaRecortado === true;
-    const prevPontos = Array.isArray(prev.mapaPontos) ? prev.mapaPontos : [];
-    const itemPontos = Array.isArray(item.mapaPontos) ? item.mapaPontos : null;
-    const shouldKeepPrevPontos = prevPontos.length > 0 && (!itemPontos || (itemPontos.length === 0 && !item.forcarLimparPontos));
-
-    const dataToSave = {
-      ...prev,
-      ...item,
-      ...((!item.mapaImagemBase64 && prev.mapaImagemBase64) ? { mapaImagemBase64: prev.mapaImagemBase64 } : {}),
-      ...((!item.mapaImagemLeveBase64 && prev.mapaImagemLeveBase64) ? { mapaImagemLeveBase64: prev.mapaImagemLeveBase64 } : {}),
-      ...((!item.mapaImagemMedResBase64 && prev.mapaImagemMedResBase64) ? { mapaImagemMedResBase64: prev.mapaImagemMedResBase64 } : {}),
-      ...((!item.mapaImagemHighResBase64 && prev.mapaImagemHighResBase64) ? { mapaImagemHighResBase64: prev.mapaImagemHighResBase64 } : {}),
-      ...((!item.mapaPdfOriginalBase64 && prev.mapaPdfOriginalBase64) ? { mapaPdfOriginalBase64: prev.mapaPdfOriginalBase64 } : {}),
-      ...((!item.mapaImagemUrl && prev.mapaImagemUrl) ? { mapaImagemUrl: prev.mapaImagemUrl } : {}),
-      ...((!item.mapaPdfUrl && prev.mapaPdfUrl) ? { mapaPdfUrl: prev.mapaPdfUrl } : {}),
-      ...((!item.mapaPdfOriginalName && prev.mapaPdfOriginalName) ? { mapaPdfOriginalName: prev.mapaPdfOriginalName } : {}),
-      ...((!item.mapaPdfPagina && prev.mapaPdfPagina) ? { mapaPdfPagina: prev.mapaPdfPagina } : {}),
-      ...(shouldKeepPrevPontos ? { mapaPontos: prevPontos } : {}),
-      ...((!item.lotesInfo && prev.lotesInfo) ? { lotesInfo: prev.lotesInfo } : {}),
-    };
-    if (isRecortado) {
-      dataToSave.mapaRecortado = true;
-    }
-    inMemoryEmpreendimentos.set(req.params.id, dataToSave);
-    saveEmpreendimentosToFile();
-
-    res.json({ ok: true });
-
-    syncSupabaseInBackground("empreendimentos", "upsert", {
+    const esperada = versaoDoPedido(item);
+    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
+    const r = await gravarEmpreendimentoLocal({
       id: req.params.id,
-      user_id: SHARED_DATA_USER,
-      data: dataToSave,
+      esperada,
+      permitirCriar: true,
+      montar: (prevAtual) => {
+        const prev = prevAtual || {};
+        // CORREÇÃO: só considerar "recortado" quando o cliente sinaliza explicitamente essa intenção
+        // (mapaRecortado === true). Antes, a simples presença de um mapaCrop residual no payload
+        // (ex: de uma edição anterior revertida) já disparava a limpeza do PDF/mapa em QUALQUER
+        // salvamento genérico do empreendimento (preço, status de lote, etc.), apagando o mapa
+        // mesmo sem o usuário ter recortado nada. Isso fazia mapas cadastrados (ex: Botão, Céu Azul)
+        // perderem a referência da imagem/PDF silenciosamente.
+        const isRecortado = item.mapaRecortado === true;
+        const prevPontos = Array.isArray(prev.mapaPontos) ? prev.mapaPontos : [];
+        const itemPontos = Array.isArray(item.mapaPontos) ? item.mapaPontos : null;
+        const shouldKeepPrevPontos = prevPontos.length > 0 && (!itemPontos || (itemPontos.length === 0 && !item.forcarLimparPontos));
+        const dataToSave = {
+          ...prev,
+          ...item,
+          ...((!item.mapaImagemBase64 && prev.mapaImagemBase64) ? { mapaImagemBase64: prev.mapaImagemBase64 } : {}),
+          ...((!item.mapaImagemLeveBase64 && prev.mapaImagemLeveBase64) ? { mapaImagemLeveBase64: prev.mapaImagemLeveBase64 } : {}),
+          ...((!item.mapaImagemMedResBase64 && prev.mapaImagemMedResBase64) ? { mapaImagemMedResBase64: prev.mapaImagemMedResBase64 } : {}),
+          ...((!item.mapaImagemHighResBase64 && prev.mapaImagemHighResBase64) ? { mapaImagemHighResBase64: prev.mapaImagemHighResBase64 } : {}),
+          ...((!item.mapaPdfOriginalBase64 && prev.mapaPdfOriginalBase64) ? { mapaPdfOriginalBase64: prev.mapaPdfOriginalBase64 } : {}),
+          ...((!item.mapaImagemUrl && prev.mapaImagemUrl) ? { mapaImagemUrl: prev.mapaImagemUrl } : {}),
+          ...((!item.mapaPdfUrl && prev.mapaPdfUrl) ? { mapaPdfUrl: prev.mapaPdfUrl } : {}),
+          ...((!item.mapaPdfOriginalName && prev.mapaPdfOriginalName) ? { mapaPdfOriginalName: prev.mapaPdfOriginalName } : {}),
+          ...((!item.mapaPdfPagina && prev.mapaPdfPagina) ? { mapaPdfPagina: prev.mapaPdfPagina } : {}),
+          ...(shouldKeepPrevPontos ? { mapaPontos: prevPontos } : {}),
+          ...((!item.lotesInfo && prev.lotesInfo) ? { lotesInfo: prev.lotesInfo } : {}),
+        };
+        if (isRecortado) {
+          dataToSave.mapaRecortado = true;
+        }
+        return dataToSave;
+      },
     });
-    syncDbInBackground(async () => {
-      await db.insert(empreendimentos)
-        .values({ id: req.params.id, userId: SHARED_DATA_USER, data: dataToSave })
-        .onConflictDoUpdate({ target: empreendimentos.id, set: { data: dataToSave } });
-    });
+    responderGravacaoLocal(res, r);
   } catch (e: any) {
     console.error("PUT /api/empreendimentos/:id error:", e);
-    res.json({ ok: true });
+    res.status(500).json({ ok: false, error: e?.message || "Failed to upsert empreendimento" });
   }
 });
 
 app.put("/api/empreendimentos/:id/pontos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { mapaPontos } = req.body;
+    const { mapaPontos } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    let existing = inMemoryEmpreendimentos.get(req.params.id);
-    if (!existing && supabase) {
-      try {
-        const { data } = await supabase.from("empreendimentos").select("data").eq("id", req.params.id).maybeSingle();
-        if (data?.data) existing = data.data;
-      } catch {}
-    }
-    const updatedData = { ...(existing || {}), id: req.params.id, mapaPontos };
-    inMemoryEmpreendimentos.set(req.params.id, updatedData);
-    saveEmpreendimentosToFile();
-
-    res.json({ ok: true });
-
-    syncSupabaseInBackground("empreendimentos", "upsert", {
+    const esperada = versaoDoPedido(req.body);
+    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
+    const r = await gravarEmpreendimentoLocal({
       id: req.params.id,
-      user_id: SHARED_DATA_USER,
-      data: updatedData,
+      esperada,
+      montar: (prev) => ({ ...(prev || {}), id: req.params.id, mapaPontos }),
     });
-    syncDbInBackground(async () => {
-      await db.insert(empreendimentos).values({ id: req.params.id, userId: SHARED_DATA_USER, data: updatedData })
-        .onConflictDoUpdate({ target: empreendimentos.id, set: { data: updatedData } });
-    });
+    responderGravacaoLocal(res, r);
   } catch (e: any) {
-    res.json({ ok: true });
+    res.status(500).json({ ok: false, error: e?.message || "Failed to update mapaPontos" });
   }
 });
 
 app.put("/api/empreendimentos/:id/lotes", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { lotesInfo } = req.body;
+    const { lotesInfo } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    const existing = inMemoryEmpreendimentos.get(req.params.id) || {};
-    const updatedData = { ...existing, lotesInfo };
-    inMemoryEmpreendimentos.set(req.params.id, updatedData);
-    saveEmpreendimentosToFile();
-
-    res.json({ ok: true });
-
-    syncSupabaseInBackground("empreendimentos", "upsert", {
+    const esperada = versaoDoPedido(req.body);
+    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
+    const r = await gravarEmpreendimentoLocal({
       id: req.params.id,
-      user_id: SHARED_DATA_USER,
-      data: updatedData,
+      esperada,
+      montar: (prev) => ({ ...(prev || {}), lotesInfo }),
     });
-    syncDbInBackground(async () => {
-      await db.insert(empreendimentos).values({ id: req.params.id, userId: SHARED_DATA_USER, data: updatedData })
-        .onConflictDoUpdate({ target: empreendimentos.id, set: { data: updatedData } });
-    });
+    responderGravacaoLocal(res, r);
   } catch (e: any) {
-    res.json({ ok: true });
+    res.status(500).json({ ok: false, error: e?.message || "Failed to update lotesInfo" });
   }
 });
 
@@ -1018,62 +1167,61 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       mapaImagemNaturalWidth,
       mapaImagemNaturalHeight,
       mapaOriginalBackup,
-    } = req.body;
+    } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    const existing = inMemoryEmpreendimentos.get(req.params.id) || {};
-    // CORTE NÃO-DESTRUTIVO: este endpoint NÃO apaga mais os campos do PDF quando o
-    // mapa é recortado (antes zerava mapaPdfOriginalBase64/mapaPdfUrl/nome/página,
-    // destruindo o original). O estado pré-corte viaja em mapaOriginalBackup.
-    const updatedData = {
-      ...existing,
-      ...(mapaImagemUrl !== undefined ? { mapaImagemUrl } : {}),
-      ...(mapaPdfUrl !== undefined ? { mapaPdfUrl } : {}),
-      ...(mapaPdfOriginalBase64 !== undefined ? { mapaPdfOriginalBase64 } : {}),
-      ...(mapaPdfOriginalName !== undefined ? { mapaPdfOriginalName } : {}),
-      ...(mapaPdfPagina !== undefined ? { mapaPdfPagina } : {}),
-      ...(mapaImagemBase64 !== undefined ? { mapaImagemBase64: mapaImagemBase64 ?? null } : {}),
-      ...(mapaRecortado !== undefined ? { mapaRecortado } : {}),
-      ...(mapaCrop !== undefined ? { mapaCrop } : {}),
-      ...(mapaOrientacao !== undefined ? { mapaOrientacao } : {}),
-      ...(mapaMarkerReferenceWidth !== undefined ? { mapaMarkerReferenceWidth } : {}),
-      ...(mapaImagemNaturalWidth !== undefined ? { mapaImagemNaturalWidth } : {}),
-      ...(mapaImagemNaturalHeight !== undefined ? { mapaImagemNaturalHeight } : {}),
-      ...(mapaOriginalBackup !== undefined ? { mapaOriginalBackup } : {}),
-    };
-    inMemoryEmpreendimentos.set(req.params.id, updatedData);
-    saveEmpreendimentosToFile();
-
-    res.json({ ok: true });
-
-    syncSupabaseInBackground("empreendimentos", "upsert", {
+    const esperada = versaoDoPedido(req.body);
+    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
+    const r = await gravarEmpreendimentoLocal({
       id: req.params.id,
-      user_id: SHARED_DATA_USER,
-      data: updatedData,
+      esperada,
+      montar: (prev) => ({
+        ...(prev || {}),
+        // CORTE NÃO-DESTRUTIVO: este endpoint NÃO apaga mais os campos do PDF quando o
+        // mapa é recortado (antes zerava mapaPdfOriginalBase64/mapaPdfUrl/nome/página,
+        // destruindo o original). O estado pré-corte viaja em mapaOriginalBackup.
+        ...(mapaImagemUrl !== undefined ? { mapaImagemUrl } : {}),
+        ...(mapaPdfUrl !== undefined ? { mapaPdfUrl } : {}),
+        ...(mapaPdfOriginalBase64 !== undefined ? { mapaPdfOriginalBase64 } : {}),
+        ...(mapaPdfOriginalName !== undefined ? { mapaPdfOriginalName } : {}),
+        ...(mapaPdfPagina !== undefined ? { mapaPdfPagina } : {}),
+        ...(mapaImagemBase64 !== undefined ? { mapaImagemBase64: mapaImagemBase64 ?? null } : {}),
+        ...(mapaRecortado !== undefined ? { mapaRecortado } : {}),
+        ...(mapaCrop !== undefined ? { mapaCrop } : {}),
+        ...(mapaOrientacao !== undefined ? { mapaOrientacao } : {}),
+        ...(mapaMarkerReferenceWidth !== undefined ? { mapaMarkerReferenceWidth } : {}),
+        ...(mapaImagemNaturalWidth !== undefined ? { mapaImagemNaturalWidth } : {}),
+        ...(mapaImagemNaturalHeight !== undefined ? { mapaImagemNaturalHeight } : {}),
+        ...(mapaOriginalBackup !== undefined ? { mapaOriginalBackup } : {}),
+      }),
     });
-    syncDbInBackground(async () => {
-      await db.insert(empreendimentos).values({ id: req.params.id, userId: SHARED_DATA_USER, data: updatedData })
-        .onConflictDoUpdate({ target: empreendimentos.id, set: { data: updatedData } });
-    });
+    responderGravacaoLocal(res, r);
   } catch (e: any) {
-    res.json({ ok: true });
+    res.status(500).json({ ok: false, error: e?.message || "Failed to update mapa imagem" });
   }
 });
 
+// Excluir é só por aqui (salvar nunca apaga). O ok sai depois de
+// excluir das fontes configuradas.
 app.delete("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const { id } = req.params;
+    const supa = executorSupabaseEmp();
+    if (supa) await supa.excluir(id, SHARED_DATA_USER);
+    const drizzleEx = executorDrizzleEmp();
+    if (drizzleEx) {
+      try {
+        await drizzleEx.excluir(id, SHARED_DATA_USER);
+      } catch (e: any) {
+        console.warn("[Empreendimentos] delete no banco local falhou:", e?.message);
+      }
+    }
     inMemoryEmpreendimentos.delete(id);
     saveEmpreendimentosToFile();
-
     res.json({ ok: true });
-
-    syncSupabaseInBackground("empreendimentos", "delete", id);
-    syncDbInBackground(async () => {
-      await db.delete(empreendimentos).where(and(eq(empreendimentos.id, id), eq(empreendimentos.userId, SHARED_DATA_USER)));
-    });
   } catch (e: any) {
     console.error(e);
-    res.json({ ok: true });
+    res.status(500).json({ ok: false, error: e?.message || "Failed to delete empreendimento" });
   }
 });
 
