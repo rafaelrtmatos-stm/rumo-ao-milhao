@@ -64,15 +64,18 @@ export async function vencerReservas(
       .eq("user_id", userId)
       .in("estado", ["aguardando_confirmacao", "em_negociacao"]);
     if (error) throw new Error(error.message || String(error));
-    const vencidas = (Array.isArray(data) ? data : []).filter((m: any) => {
+    const venceu = (m: any) => {
       const fim = m.expira_em ? new Date(m.expira_em).getTime() : new Date(m.ocorrida_em).getTime() + prazoMs;
       return fim <= agora.getTime();
-    });
-    if (!vencidas.length) return r;
+    };
+    // As que ainda estão no prazo entram só pra sair da lista se o lote já
+    // foi vendido.
+    const abertas: any[] = Array.isArray(data) ? data : [];
+    if (!abertas.length) return r;
     const vermelhos = await vermelhosPorEmpreendimento(supabase, userId);
 
     const porEmp = new Map<string, any[]>();
-    for (const m of vencidas) {
+    for (const m of abertas) {
       const k = m.empreendimento_id || "";
       porEmp.set(k, [...(porEmp.get(k) || []), m]);
     }
@@ -98,6 +101,7 @@ export async function vencerReservas(
             final.set(m.id, { estado: "confirmada", motivo: "lote_vendido" });
             continue;
           }
+          if (!venceu(m)) continue;
           const pdf = vermelhos.get(normalizarTexto(nome));
           const vermelhoNoPdf =
             !!pdf && pdf.em > new Date(m.ocorrida_em).getTime() && pdf.chaves.has(chave);
