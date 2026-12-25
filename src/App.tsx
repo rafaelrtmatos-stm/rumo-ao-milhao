@@ -145,7 +145,7 @@ import PickLocationMap from "./components/PickLocationMap";
 import { lerLocalizacao, ehLinkGoogleMaps, linkDoPonto, aplicarLocalizacao } from "./lib/localizacao";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
-import { paesCadastroParaTilesX, paesCadastroParaTilesY } from "./lib/mapaPaesTiles";
+import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "./lib/mapaPaesTiles";
 import { formatarTamanhoLote } from "./lib/tamanhoLote";
 // (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
 import ReservaPublica from "./components/ReservaPublica";
@@ -8603,8 +8603,12 @@ const LotDashboard = ({
     // enquanto a camada principal carrega. Edição de mapa, aba Preços e mapas
     // só em PDF continuam no motor antigo (abaixo), sem mudança.
     const devIdStr = String((localDev as any).id ?? "");
+    // Só a 1ª etapa usa os recortes antigos do site. Pelo NOME, a "PAES DE
+    // CARVALHO 2ª ETAPA" caía aqui e abria o mapa antigo inteiro, com as
+    // bolinhas fora do lugar (Rafael, 25/12/2026).
     const isPaesMapa =
-      devIdStr === "1797304168748" || /paes de carvalho/i.test(String(localDev.nome || ""));
+      devIdStr === "1797304168748" ||
+      String(localDev.nome || "").trim().toUpperCase() === PAES_NOME_TILES;
     const imagemAltaMapa =
       (localDev as any).mapaImagemHighResBase64 ||
       (localDev as any).mapaImagemUrl ||
