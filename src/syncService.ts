@@ -113,7 +113,7 @@ export async function processSyncQueue(): Promise<{ synced: number; errors: numb
               try {
                 window.dispatchEvent(
                   new CustomEvent('rumo:versao-adotada', {
-                    detail: { empreendimentoId: item.entityId, versao: corpo._versao },
+                    detail: { empreendimentoId: item.entityId, de: (item.payload as any)?._versao, versao: corpo._versao },
                   })
                 );
               } catch {}

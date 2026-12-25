@@ -126,7 +126,7 @@ import {
   AppConfig,
   AppTheme,
 } from "./types";
-import { dbService, setCurrentUser, ErroConflitoVersao, EVENTO_CONFLITO_VERSAO } from "./dbService";
+import { dbService, setCurrentUser, ErroConflitoVersao, EVENTO_CONFLITO_VERSAO, EVENTO_VERSAO_GRAVADA } from "./dbService";
 import { juntarClientesDuplicados } from "./lib/juncaoClientes";
 import { authFetch } from "./lib/authFetch";
 import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
@@ -1605,6 +1605,19 @@ function addOrUpdateSoldLotFromSale(dev: Empreendimento, venda: Venda, vendas: V
     rua: venda.rua || "",
     removerVinculoAtivo: false,
   });
+}
+
+/** Mesmo cadastro, sem olhar versão, imagem, contadores e horários. */
+function mesmoCadastro(a: any, b: any): boolean {
+  const limpo = (d: any) =>
+    JSON.stringify([
+      (d.mapaPontos || []).map((p: any) => [p.quadra, p.lote, p.status, p.xPercent, p.yPercent, p.observacao || "", p.vendaId || ""]),
+      Object.entries(d.lotesInfo || {})
+        .map(([k, v]: any) => [k, v?.status || "", v?.rua || "", v?.observacao || "", v?.vendaId || "", v?.preco ?? null, v?.valor ?? null])
+        .sort((x, y) => (x[0] < y[0] ? -1 : 1)),
+      d.lotesPorQuadra, d.quadras, d.precosRegras, d.precosPadrao, d.coresPorPreco, d.nome, d.mapaImagemUrl, d.ruasPorQuadra, d.ruasFaixas,
+    ]);
+  return limpo(a) === limpo(b);
 }
 
 function getRuaSugerida(dev: Empreendimento, quadra: string, lote: string): string | null {
@@ -3365,7 +3378,7 @@ const LotDashboard = ({
     // partindo da versão adotada — sem autoconflito). Conflito de
     // versão reverte a tela pro estado do servidor.
     try {
-      await dbService.salvarMapaEmpreendimento(localDev.id, {
+      const versaoMapa = await dbService.salvarMapaEmpreendimento(localDev.id, {
         mapaImagemUrl: finalUrl,
         mapaImagemBase64: null,
         // Sem os nulls do PDF: os campos de origem são preservados no servidor
@@ -3383,7 +3396,7 @@ const LotDashboard = ({
       const versaoPontos = await dbService.salvarPontosEmpreendimento(
         localDev.id,
         updatedPoints,
-        (localDev as any)._versao
+        versaoMapa
       );
       latestDevRef.current = { ...nextDev, _versao: versaoPontos } as Empreendimento;
     } catch (apiErr) {
@@ -3433,7 +3446,7 @@ const LotDashboard = ({
     persistDev(restoredDev);
 
     try {
-      await dbService.salvarMapaEmpreendimento(localDev.id, {
+      const versaoMapa = await dbService.salvarMapaEmpreendimento(localDev.id, {
         mapaImagemUrl: restoredDev.mapaImagemUrl,
         mapaImagemBase64: backup.mapaImagemBase64 ?? "",
         mapaPdfUrl: backup.mapaPdfUrl ?? "",
@@ -3452,7 +3465,7 @@ const LotDashboard = ({
       const versaoPontos = await dbService.salvarPontosEmpreendimento(
         localDev.id,
         restoredPoints,
-        (localDev as any)._versao
+        versaoMapa
       );
       latestDevRef.current = { ...restoredDev, _versao: versaoPontos } as Empreendimento;
     } catch (apiErr) {
@@ -4592,7 +4605,19 @@ const LotDashboard = ({
   const isDraggingPanelRef = useRef(false);
   const rafPanelRef = useRef<number | null>(null);
 
+  const ultimoDevRef = useRef<Empreendimento | null>(null);
   useEffect(() => {
+    // Só o carimbo de versão mudou (gravação desta tela confirmada):
+    // atualiza o carimbo sem descartar o que está sendo editado.
+    const anterior: any = ultimoDevRef.current;
+    ultimoDevRef.current = dev;
+    if (
+      anterior && anterior !== dev && anterior._versao !== (dev as any)._versao &&
+      Object.keys({ ...anterior, ...dev }).every((k) => k === "_versao" || anterior[k] === (dev as any)[k])
+    ) {
+      setLocalDev((prev) => ({ ...prev, _versao: (dev as any)._versao } as Empreendimento));
+      return;
+    }
     setLocalDev(dev);
     const incomingMarkerSize = Number((dev as any).mapaMarkerSizePercent ?? 100);
     if (Number.isFinite(incomingMarkerSize)) setMarkerSizePercent(Math.max(40, Math.min(220, incomingMarkerSize)));
@@ -14964,6 +14989,19 @@ const EmpreendimentosSection = ({
   const [scriptMsg, setScriptMsg] = useState("");
   const [scriptAplicadoOk, setScriptAplicadoOk] = useState(false);
   const [bulkAvailDev, setBulkAvailDev] = useState<Empreendimento | null>(null);
+  // Cópias do cadastro abertas nesta tela (mapa, lista de lotes, em massa):
+  // quando a versão muda, recebem só o carimbo se o conteúdo já é o mesmo;
+  // se outra tela mudou algo, passam a mostrar o cadastro de agora.
+  useEffect(() => {
+    const emDia = (p: Empreendimento | null): Empreendimento | null => {
+      const agora: any = p && developments.find((d) => d.id === p.id);
+      if (!p || !agora || agora._versao === (p as any)._versao) return p;
+      return mesmoCadastro(p, agora) ? ({ ...p, _versao: agora._versao } as Empreendimento) : agora;
+    };
+    setSelectedDevForMap(emDia);
+    setLotRegDev(emDia);
+    setBulkAvailDev(emDia);
+  }, [developments]);
   const [bulkAvailTab, setBulkAvailTab] = useState<"marcarIndisponiveis" | "marcarDisponiveis">("marcarIndisponiveis");
   const [bulkSelectedQuadras, setBulkSelectedQuadras] = useState<string[]>([]);
   const [bulkLotesEspecificos, setBulkLotesEspecificos] = useState<Record<string, string>>({});
@@ -19582,7 +19620,7 @@ const VendasSection = ({
 }: {
   developments: Empreendimento[];
   sales?: Venda[];
-  onSaveVenda: (v: Venda, c: Cliente) => Venda;
+  onSaveVenda: (v: Venda, c: Cliente) => Promise<Venda | null>;
   onGoToContracts: (v: Venda) => void;
   onGerarContratoUnificado?: (
     prefill: ContractData,
@@ -20705,8 +20743,9 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       ? { ...cliente, documentos: [...((cliente as any).documentos || []), ...documentos] }
       : cliente;
 
-    const savedVenda = onSaveVenda(vendaComDocs as Venda, clienteComDocs);
+    const savedVenda = await onSaveVenda(vendaComDocs as Venda, clienteComDocs);
     setPendingMissingLotSale(null);
+    if (!savedVenda) return;
     setLastSavedVenda(savedVenda);
   };
 
@@ -20925,7 +20964,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
 
     // Salvar uma venda por lote
-    const salvarTodosOsLotes = () => {
+    const salvarTodosOsLotes = async () => {
       const clienteBase: Cliente = normalizarNomeObrigatorio({
         ...(clientData as Cliente),
         rg: rgCompradorLimpo,
@@ -20936,7 +20975,9 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       } as Cliente);
 
       let lastVenda: Venda | null = null;
-      pares.forEach(({ quadra, lote }, idx) => {
+      const salvos: string[] = [];
+      let faltou = "";
+      for (const [idx, { quadra, lote }] of pares.entries()) {
         const ts = Date.now() + idx * 2;
         const venda: Venda = {
           ...(saleData as Venda),
@@ -20952,9 +20993,15 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           numeroLote: lote,
           comprador2: hasSecondBuyer ? comprador2Limpo : undefined,
         };
-        const saved = onSaveVenda(venda, clienteBase);
+        const saved = await onSaveVenda(venda, clienteBase);
+        if (!saved) { faltou = `Q${quadra} L${lote}`; break; }
         lastVenda = saved;
-      });
+        salvos.push(`Q${quadra} L${lote}`);
+      }
+      setPendingSoldLotSale(null);
+      if (faltou && salvos.length > 0) {
+        alert(`Atenção: ${salvos.join(", ")} já ${salvos.length > 1 ? "foram salvos" : "foi salvo"}. Parou em ${faltou}. Refaça só os lotes que faltam.`);
+      }
       if (lastVenda) {
         setPendingMissingLotSale(null);
         setLastSavedVenda(lastVenda);
@@ -20973,8 +21020,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         );
         if (!confirmar) return;
       }
-      setPendingSoldLotSale(null);
-      salvarTodosOsLotes();
+      void salvarTodosOsLotes();
     };
 
     if (vendidos.length > 0) {
@@ -25959,7 +26005,7 @@ const ContratosSection = ({
   developments: Empreendimento[];
   initialVenda?: Venda | null;
   onUpdateStatus: (id: string, s: "pendente" | "pago" | "cancelado") => void;
-  onSaveVenda: (v: Venda, c: Cliente) => void;
+  onSaveVenda: (v: Venda, c: Cliente) => Promise<Venda | null>;
   onDeleteVenda: (id: string) => void;
   onUpdateVenda: (v: Venda) => void;
   vendedores?: Vendedor[];
@@ -26559,7 +26605,7 @@ const ContratosSection = ({
     setShowNovoContrato(true);
   };
 
-  const handleSalvarContrato = () => {
+  const handleSalvarContrato = async () => {
     let cliente: Cliente;
     if (clienteMode === "existente") {
       const found = clients.find((c) => c.id === clienteSelecionadoId);
@@ -26645,7 +26691,7 @@ const ContratosSection = ({
       formaPagamento: contratoData.formaPagamento,
       status: "pendente",
     };
-    onSaveVenda(venda, cliente);
+    if (!(await onSaveVenda(venda, cliente))) return;
     setShowNovoContrato(false);
     setContratoData(emptyContrato);
     setNovoCliente({ genero: "M", nacionalidade: "brasileiro", estadoCivil: "solteiro" });
@@ -29568,14 +29614,14 @@ VENDEDOR: ${vendedorLabel}`;
                   <Save size={17} /> Editar dados da venda (Nova Venda)
                 </button>
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     // Duplicar: cria cópia da venda e abre Nova Venda para editar a cópia
                     const v = preEditVenda;
                     setPreEditVenda(null);
                     const novoId = `venda-${Date.now()}`;
                     const novoContrato = `CONT-${Date.now()}`;
                     const copia: Venda = { ...v, id: novoId, numeroContrato: novoContrato };
-                    onSaveVenda(copia, clients.find(c => c.id === copia.clienteId) || { id: copia.clienteId, nome: copia.clienteNome, nacionalidade: "Brasileira", genero: "M", rg: "", cpf: "", estadoCivil: "solteiro", profissao: "", nascimento: "", cep: "", endereco: "", numero: "", bairro: "", cidade: "", estado: "", telefone1: "", dataCadastro: new Date().toISOString() });
+                    if (!(await onSaveVenda(copia, clients.find(c => c.id === copia.clienteId) || { id: copia.clienteId, nome: copia.clienteNome, nacionalidade: "Brasileira", genero: "M", rg: "", cpf: "", estadoCivil: "solteiro", profissao: "", nascimento: "", cep: "", endereco: "", numero: "", bairro: "", cidade: "", estado: "", telefone1: "", dataCadastro: new Date().toISOString() }))) return;
                     onEditVenda?.(copia);
                   }}
                   className="btn-secondary h-12 font-semibold flex items-center justify-center gap-2"
@@ -33681,6 +33727,21 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     } catch { return null; }
   };
 
+  // Gravação desta tela confirmada: o cadastro que está na tela passa a
+  // valer como a versão nova. Só o que partiu da versão gravada.
+  useEffect(() => {
+    const h = (e: Event) => {
+      const d = (e as CustomEvent).detail || {};
+      setDevelopments((prev) =>
+        prev.map((x) =>
+          x.id === d.empreendimentoId && ((x as any)._versao ?? 0) === d.de ? ({ ...x, _versao: d.para } as any) : x
+        )
+      );
+    };
+    window.addEventListener(EVENTO_VERSAO_GRAVADA, h);
+    return () => window.removeEventListener(EVENTO_VERSAO_GRAVADA, h);
+  }, []);
+
   // Salva só o ponto (o servidor mantém os demais campos do cadastro).
   const salvarPontoDoEmpreendimento = (d: Empreendimento, { lat, lng }: { lat: number; lng: number }) => {
     setDevelopments(prev => prev.map(p => p.id === d.id ? { ...p, lat, lng, coordsResolvidas: true } as any : p));
@@ -33710,8 +33771,12 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     // sem ponto — nunca mais grava o centro da cidade.
     if ((!devRecalculado.lat || !devRecalculado.lng) && getEmpreendimentoMapsUrl(devRecalculado)) {
       void Promise.resolve(salvo)
-        .then(() => resolverPontoDoEmpreendimento(devRecalculado))
-        .then((ponto) => { if (ponto) salvarPontoDoEmpreendimento(devRecalculado, ponto); });
+        .then(async (versao) => {
+          const ponto = await resolverPontoDoEmpreendimento(devRecalculado);
+          if (ponto && typeof versao === "number") {
+            salvarPontoDoEmpreendimento({ ...devRecalculado, _versao: versao } as any, ponto);
+          }
+        });
     }
   };
 
@@ -33721,7 +33786,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     dbService.deleteEmpreendimento(id).catch((e) => alert('Erro ao deletar empreendimento:\n' + JSON.stringify(e)));
   };
 
-  const saveSale = (newSale: Venda, newClient: Cliente) => {
+  // VENDA E LOTE JUNTOS: o servidor confere o lote como está agora e
+  // grava os dois, ou nenhum. Devolve null quando NÃO salvou — quem
+  // chamou mantém o formulário preenchido.
+  const salvandoVendaRef = useRef(false);
+  const saveSale = async (newSale: Venda, newClient: Cliente): Promise<Venda | null> => {
     if (!isLoaded) return newSale;
     if (!isOnline) {
       addOfflineVendaDraft({
@@ -33736,60 +33805,59 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       alert("Você está offline. A venda foi salva somente como rascunho local. Conclua quando a internet voltar e o lote for validado.");
       return { ...newSale, status: "rascunho" };
     }
-    let updatedClients = [...clients];
-    const existingClientIndex = clients.findIndex(
-      (c) => c.cpf === newClient.cpf,
-    );
-    if (existingClientIndex === -1) {
-      newClient = normalizarNomeObrigatorio({ ...newClient, estado: (newClient.estado || "").toUpperCase() });
-      updatedClients.push(newClient);
-      setClients(updatedClients);
-      // Upsert atômico: salva apenas este cliente sem tocar nos outros
-      dbService.upsertCliente(newClient).catch((e) => {
-        console.error('Erro ao salvar cliente:', e);
-        alert('Erro ao salvar cliente no banco. Verifique a conexão.\n' + String(e?.message || e));
-      });
-    } else {
-      const existingClient = clients[existingClientIndex];
-      const mergedClient: Cliente = normalizarNomeObrigatorio({
-        ...existingClient,
-        ...newClient,
-        estado: (newClient.estado || existingClient.estado || "").toUpperCase(),
-        id: existingClient.id,
-        dataCadastro: existingClient.dataCadastro || newClient.dataCadastro,
-        genero: (newClient.genero || existingClient.genero || "") as any,
-        estadoCivil: newClient.estadoCivil || existingClient.estadoCivil,
-      } as Cliente);
-      updatedClients = updatedClients.map((c, idx) => idx === existingClientIndex ? mergedClient : c);
-      setClients(updatedClients);
-      dbService.upsertCliente(mergedClient).catch((e) => {
-        console.error('Erro ao atualizar cliente:', e);
-        alert('Erro ao atualizar cliente no banco. Verifique a conexão.\n' + String(e?.message || e));
-      });
-      newSale.clienteId = mergedClient.id;
-      newSale.clienteNome = mergedClient.nome;
-    }
-
-    const updatedSales = [newSale, ...sales];
-    setSales(updatedSales);
-    // Upsert atômico: salva apenas esta venda sem sobrescrever as outras
-    dbService.upsertVenda(newSale).catch((e) => {
-      console.error('Erro ao salvar venda:', e);
-      alert('Erro ao salvar venda no banco. Verifique a conexão.\n' + String(e?.message || e));
-    });
-
-    const updatedDevs = developments.map((d) => {
-      if (d.id === newSale.empreendimentoId) {
-        return addOrUpdateSoldLotFromSale(d, newSale, updatedSales);
+    if (salvandoVendaRef.current) return null; // toque duplo no botão
+    salvandoVendaRef.current = true;
+    try {
+      const jaCadastrado = clients.find((c) => c.cpf === newClient.cpf);
+      const cliente: Cliente = jaCadastrado
+        ? normalizarNomeObrigatorio({
+            ...jaCadastrado,
+            ...newClient,
+            estado: (newClient.estado || jaCadastrado.estado || "").toUpperCase(),
+            id: jaCadastrado.id,
+            dataCadastro: jaCadastrado.dataCadastro || newClient.dataCadastro,
+            genero: (newClient.genero || jaCadastrado.genero || "") as any,
+            estadoCivil: newClient.estadoCivil || jaCadastrado.estadoCivil,
+          })
+        : normalizarNomeObrigatorio({ ...newClient, estado: (newClient.estado || "").toUpperCase() });
+      if (jaCadastrado) {
+        newSale.clienteId = cliente.id;
+        newSale.clienteNome = cliente.nome;
       }
-      return d;
-    });
-    setDevelopments(updatedDevs);
-    // Upsert atômico apenas do empreendimento afetado
-    const devAfetado = updatedDevs.find((d) => d.id === newSale.empreendimentoId);
-    if (devAfetado) dbService.upsertEmpreendimento(devAfetado).catch(console.error);
 
-    return newSale;
+      const dev = developments.find((d) => d.id === newSale.empreendimentoId);
+      const doLote = sales.filter(
+        (v) =>
+          v.id !== newSale.id && isVendaAtiva(v) && v.empreendimentoId === newSale.empreendimentoId &&
+          normalizeLotKeyPart(v.quadra) === normalizeLotKeyPart(newSale.quadra) &&
+          normalizeLotKeyPart(v.numeroLote) === normalizeLotKeyPart(newSale.numeroLote)
+      );
+      const r = await dbService.registrarVenda(newSale, {
+        conhecidas: doLote.map((v) => v.id),
+        situacaoVista: dev ? getLotStatusForSale(dev, newSale.quadra, newSale.numeroLote, sales).status : null,
+      });
+
+      setSales((prev) => [r.venda, ...prev.filter((v) => v.id !== r.venda.id)]);
+      if (r.empreendimento) {
+        const d = r.empreendimento;
+        setDevelopments((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...d } : x)));
+      }
+      setClients((prev) =>
+        prev.some((c) => c.id === cliente.id) ? prev.map((c) => (c.id === cliente.id ? cliente : c)) : [...prev, cliente]
+      );
+      dbService.upsertCliente(cliente).catch((e) => {
+        console.error('Erro ao salvar cliente:', e);
+        alert('A venda foi salva, mas o cadastro do cliente não. Verifique a conexão e salve o cliente de novo.\n' + String(e?.message || e));
+      });
+      return r.venda;
+    } catch (e: any) {
+      console.error('Venda não salva:', e);
+      alert('A venda NÃO foi salva.\n\n' + String(e?.message || e) + '\n\nO formulário continua preenchido.');
+      void dbService.atualizarDoServidor?.();
+      return null;
+    } finally {
+      salvandoVendaRef.current = false;
+    }
   };
 
   const persistEmpreendimentoAtualizado = (devAtualizado: Empreendimento) => {
@@ -33876,6 +33944,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
 
       finalConfig = { ...config, ...data.config, vendedores: data.config?.vendedores ?? config.vendedores };
     }
+
+    // Importar é uma troca pedida pelo usuário: parte da versão atual.
+    const versaoNaTela = new Map(developments.map((d) => [d.id, (d as any)._versao ?? 0]));
+    finalDevs = finalDevs.map((d) => ({ ...d, _versao: versaoNaTela.get(d.id) ?? 0 } as Empreendimento));
 
     await Promise.all([
       dbService.saveEmpreendimentos(finalDevs),
@@ -34016,7 +34088,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     if (devAtual === devAlvo) return;
     const novosDevs = developments.map((d) => (d.id === devAlvo.id ? devAtual : d));
     setDevelopments(novosDevs);
-    dbService.saveEmpreendimentos(novosDevs);
+    dbService.upsertEmpreendimento(devAtual).catch(console.error);
   };
 
   // UNIFICAÇÃO — VÍNCULO (decisão 1 do Rafael, 22/12/2026): o
@@ -34098,7 +34170,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     });
     if (!mudou) return;
     setDevelopments(novosDevs);
-    dbService.saveEmpreendimentos(novosDevs);
+    novosDevs.forEach((d, i) => {
+      if (d !== developments[i]) dbService.upsertEmpreendimento(d).catch(console.error);
+    });
   };
 
   // UNIFICAÇÃO — RESTAURAÇÃO: contrato restaurado da Lixeira
@@ -34295,7 +34369,23 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     }
   };
 
-  const deleteVenda = (id: string) => {
+  // Venda excluída e lote liberado juntos, no servidor. False = nada mudou.
+  const excluirVendaNoServidor = async (id: string, liberarLote: boolean): Promise<boolean> => {
+    try {
+      const r = await dbService.excluirVendaConfirmada(id, liberarLote);
+      if (r.empreendimento) {
+        const d = r.empreendimento;
+        setDevelopments((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...d } : x)));
+      }
+      return true;
+    } catch (e: any) {
+      console.error('Erro ao excluir venda:', e);
+      alert('A venda NÃO foi excluída.\n' + String(e?.message || e));
+      return false;
+    }
+  };
+
+  const deleteVenda = async (id: string) => {
     const venda = sales.find((s) => s.id === id);
     if (!venda) return;
 
@@ -34328,15 +34418,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       );
     }
 
-    const updated = sales.filter((s) => s.id !== id);
-
-    if (liberarLote && dev && venda.quadra && venda.numeroLote) {
-      updateLoteStatus(dev.id, venda.quadra, venda.numeroLote, "disponivel", {
-        venda,
-        origem: "exclusao_contrato",
-        vendasReferencia: updated,
-      });
-    }
+    if (!(await excluirVendaNoServidor(id, liberarLote))) return;
 
     // Mover para lixeira em vez de excluir permanentemente
     const agora = new Date();
@@ -34350,11 +34432,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     setVendasExcluidas(novaLixeira);
     saveLixeira(novaLixeira);
 
-    setSales(updated);
-    dbService.deleteVendaById(id).catch((e) => {
-      console.error('Erro ao excluir venda:', e);
-      alert('Erro ao excluir venda no banco.\n' + String(e?.message || e));
-    });
+    setSales((prev) => prev.filter((s) => s.id !== id));
   };
 
   // EXCLUIR VENDA PELO HISTÓRICO DE VENDAS (21/12/2026, pedido do
@@ -34364,25 +34442,12 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // DETERMINÍSTICA: o lote só volta a ficar disponível se a venda
   // excluída era ativa e nenhuma outra venda ativa continua
   // segurando o mesmo lote (caso de revenda/duplicidade confirmada).
-  const deleteVendaDoHistorico = (id: string) => {
+  const deleteVendaDoHistorico = async (id: string) => {
     const venda = sales.find((s) => s.id === id);
     if (!venda) return;
 
-    const dev = developments.find((d) => d.id === venda.empreendimentoId);
-    const updated = sales.filter((s) => s.id !== id);
-
-    const outraVendaAtiva =
-      dev && venda.quadra && venda.numeroLote
-        ? findVendaAtivaDoLote(updated, dev.id, venda.quadra, venda.numeroLote)
-        : undefined;
-
-    if (dev && venda.quadra && venda.numeroLote && isVendaAtiva(venda) && !outraVendaAtiva) {
-      updateLoteStatus(dev.id, venda.quadra, venda.numeroLote, "disponivel", {
-        venda,
-        origem: "exclusao_contrato",
-        vendasReferencia: updated,
-      });
-    }
+    // O servidor confere, com as vendas de agora, se o lote pode ser liberado.
+    if (!(await excluirVendaNoServidor(id, isVendaAtiva(venda)))) return;
 
     // Mover para lixeira em vez de excluir permanentemente
     const agora = new Date();
@@ -34396,24 +34461,24 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     setVendasExcluidas(novaLixeira);
     saveLixeira(novaLixeira);
 
-    setSales(updated);
-    dbService.deleteVendaById(id).catch((e) => {
-      console.error('Erro ao excluir venda:', e);
-      alert('Erro ao excluir venda no banco.\n' + String(e?.message || e));
-    });
+    setSales((prev) => prev.filter((s) => s.id !== id));
   };
 
-  const restoreVenda = (item: VendaExcluida) => {
-    // Restaurar: re-inserir no estado de sales e no backend
+  const restoreVenda = async (item: VendaExcluida) => {
+    // A venda volta junto com o lote; se ele já foi vendido, não restaura.
     const venda = item.venda;
-    setSales((prev) => {
-      if (prev.find((s) => s.id === venda.id)) return prev;
-      return [...prev, venda];
-    });
-    dbService.upsertVenda(venda).catch((e) => {
+    try {
+      const r = await dbService.registrarVenda(venda, { origem: "restauracao" });
+      setSales((prev) => (prev.find((s) => s.id === venda.id) ? prev : [...prev, r.venda]));
+      if (r.empreendimento) {
+        const d = r.empreendimento;
+        setDevelopments((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...d } : x)));
+      }
+    } catch (e: any) {
       console.error('Erro ao restaurar venda:', e);
-      alert('Erro ao restaurar venda no banco.\n' + String(e?.message || e));
-    });
+      alert('A venda NÃO foi restaurada.\n' + String(e?.message || e));
+      return;
+    }
     // Remover da lixeira
     const novaLixeira = vendasExcluidas.filter((e) => e.venda.id !== venda.id);
     setVendasExcluidas(novaLixeira);

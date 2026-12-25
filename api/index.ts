@@ -66,6 +66,7 @@ export function definirExecutorEmpreendimentosParaTeste(
 ) {
   executorEmpreendimentos = ex ?? criarExecutorDrizzle(db, empreendimentos);
 }
+import { registrarVendaComLote, excluirVendaComLote } from "../server/vendaComLote.js";
 import { salvarListaClientes, salvarListaVendas } from "../server/salvarLista.js";
 
 /** Cliente de Storage do Supabase (service role no servidor) adaptado
@@ -1313,6 +1314,86 @@ app.put("/api/conversas/:id", isAuthenticated, async (req: any, res) => {
 });
 
 // Delete individual de uma venda
+// VENDA E LOTE JUNTOS (25/12/2026): lê o cadastro e as vendas travados,
+// confere o lote como está AGORA e grava os dois na mesma transação.
+async function comEmpreendimentoTravado(
+  devId: string | undefined,
+  fn: (tx: any, dev: any | null, vendasDoDev: any[]) => Promise<any>,
+) {
+  return db.transaction(async (tx: any) => {
+    let dev: any = null;
+    let doDev: any[] = [];
+    if (devId) {
+      const r: any = await tx.execute(sql`select data from empreendimentos where id = ${devId} and user_id = ${SHARED_USER} for update`);
+      dev = r.rows?.[0]?.data ?? null;
+      const v: any = await tx.execute(sql`select data from vendas where user_id = ${SHARED_USER} and data->>'empreendimentoId' = ${devId}`);
+      doDev = v.rows.map((x: any) => x.data);
+    }
+    return fn(tx, dev, doDev);
+  });
+}
+async function gravarDevDaVenda(tx: any, dev: any, novo: any) {
+  const data = { ...novo, _versao: versaoDoRegistro(dev) + 1 };
+  await tx.update(empreendimentos).set({ data })
+    .where(and(eq(empreendimentos.id, dev.id), eq(empreendimentos.userId, SHARED_USER)));
+  return empreendimentoParaLista(data);
+}
+
+app.post("/api/vendas/registrar", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const { venda, conhecidas, situacaoVista, origem } = req.body || {};
+    if (!venda?.id) return res.status(400).json({ error: "Venda sem dados." });
+    const saida = await comEmpreendimentoTravado(venda.empreendimentoId, async (tx, dev, doDev) => {
+      const r = registrarVendaComLote({
+        venda, dev, vendas: doDev,
+        conhecidas: Array.isArray(conhecidas) ? conhecidas : [],
+        situacaoVista: situacaoVista || null,
+        origem: origem === "restauracao" ? "restauracao" : "venda",
+        usuario: getRequestUser(req)?.email || null,
+        agora: new Date().toISOString(),
+      });
+      if (r.ok === false) return { r };
+      await tx.insert(vendas).values({ id: venda.id, userId: SHARED_USER, data: r.venda })
+        .onConflictDoUpdate({ target: vendas.id, set: { data: r.venda } });
+      return { r, lista: r.dev ? await gravarDevDaVenda(tx, dev, r.dev) : null };
+    });
+    const { r } = saida;
+    if (r.ok === false) return res.status(r.status).json({ error: r.erro, codigo: r.codigo });
+    res.json({ ok: true, venda: r.venda, empreendimento: saida.lista });
+  } catch (e: any) {
+    console.error("[vendas/registrar]", e?.message || e);
+    res.status(500).json({ error: "Não consegui salvar a venda. Nada foi gravado." });
+  }
+});
+
+app.post("/api/vendas/:id/excluir", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const onde = and(eq(vendas.id, req.params.id), eq(vendas.userId, SHARED_USER));
+    const [previa] = await db.select().from(vendas).where(onde);
+    const devId = (previa?.data as any)?.empreendimentoId;
+    const saida = await comEmpreendimentoTravado(devId, async (tx, dev, doDev) => {
+      const venda = devId ? doDev.find((v) => v.id === req.params.id) ?? null : (previa?.data as any) ?? null;
+      const r = excluirVendaComLote({
+        venda, dev, vendas: doDev,
+        liberarLote: req.body?.liberarLote === true,
+        usuario: getRequestUser(req)?.email || null,
+        agora: new Date().toISOString(),
+      });
+      if (r.ok === false) return { r };
+      await tx.delete(vendas).where(onde);
+      return { r, lista: r.dev ? await gravarDevDaVenda(tx, dev, r.dev) : null };
+    });
+    const { r } = saida;
+    if (r.ok === false) return res.status(r.status).json({ error: r.erro, codigo: r.codigo });
+    res.json({ ok: true, empreendimento: saida.lista, liberou: r.liberou === true });
+  } catch (e: any) {
+    console.error("[vendas/excluir]", e?.message || e);
+    res.status(500).json({ error: "Não consegui excluir a venda. Nada foi alterado." });
+  }
+});
+
 app.delete("/api/vendas/:id", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {

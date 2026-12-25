@@ -27,7 +27,7 @@ const chaveDeInfo = (k: string): string => {
   const i = k.indexOf("-");
   return i < 0 ? normLote(k) : chaveLote(k.slice(0, i), k.slice(i + 1));
 };
-const ativa = (v: any) => !!v && v.status !== "cancelado" && v.status !== "rascunho";
+export const vendaAtiva = (v: any) => !!v && v.status !== "cancelado" && v.status !== "rascunho";
 
 export type SituacaoLote = "disponivel" | "reservado" | "indisponivel" | "vendido" | "inexistente";
 
@@ -69,7 +69,7 @@ const falha = (status: number, codigo: string, erro: string): ResultadoEdicao =>
 export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
   const { venda, dev, agora } = e;
   if (!venda) return falha(404, "sem_venda", "Venda não encontrada. Atualize a tela.");
-  if (!ativa(venda)) return falha(409, "inativa", "Esta venda está cancelada ou é rascunho.");
+  if (!vendaAtiva(venda)) return falha(409, "inativa", "Esta venda está cancelada ou é rascunho.");
   if (e.antes && chaveLote(e.antes.quadra, e.antes.numeroLote) !== chaveLote(venda.quadra, venda.numeroLote)) {
     return falha(409, "mudou", "Esta venda foi alterada em outro aparelho. Feche e abra a edição de novo.");
   }
@@ -103,7 +103,7 @@ export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
   const trocou = "quadra" in mudancas || "numeroLote" in mudancas;
 
   const outras = (e.vendas || []).filter(
-    (v) => v?.id !== venda.id && v?.empreendimentoId === venda.empreendimentoId && ativa(v),
+    (v) => v?.id !== venda.id && v?.empreendimentoId === venda.empreendimentoId && vendaAtiva(v),
   );
   const donaDe = (q: any, l: any) => outras.find((v) => chaveLote(v.quadra, v.numeroLote) === chaveLote(q, l));
 
@@ -147,7 +147,7 @@ export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
   return { ok: true, venda: novaVenda, dev: novoDev, trocou: true, liberou };
 }
 
-function mudarLote(
+export function mudarLote(
   dev: any,
   quadra: any,
   lote: any,
@@ -156,6 +156,7 @@ function mudarLote(
   vendaAntes: any,
   agora: string,
   usuario?: string | null,
+  origem = "edicao_venda",
 ): any {
   const alvo = chaveLote(quadra, lote);
   const sitAntes = situacaoDoLote(dev, quadra, lote);
@@ -170,7 +171,7 @@ function mudarLote(
         statusAnterior: info.status || "disponivel",
         novoStatus: novo,
         data: agora,
-        origem: "edicao_venda",
+        origem,
         usuario: usuario || null,
         vendaId: venda.id,
         clienteId: venda.clienteId || null,
