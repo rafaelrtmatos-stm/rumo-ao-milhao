@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  avisoTelefone, camposDoNumeroCurto, campoNaResposta, cepDoPara, dadosDoCampo, escolherCepDaRua,
+  NOME_CAMPO, nomeDaRuaParaBusca, normalizarRua, opcaoDeCep, pareceRgSolto, rotuloEndereco,
+  telefonesComNumeroAMais, type EnderecoCorreios, type OpcaoConversa,
+} from '../../lib/numerosConversa';
+import {
   ArrowLeft,
   Paperclip,
   ClipboardPaste,
@@ -137,6 +142,9 @@ type MsgConversa =
       texto: string;
       hora: string;
       candidatos?: Empreendimento[];
+      // Escolhas para tocar (25/12/2026): CEPs da rua, ou a qual
+      // campo pertence um número solto.
+      opcoes?: OpcaoConversa[];
       // Ajuste 22/12: sem NENHUM telefone, a resposta oferece
       // o botão "Enviar mesmo assim" — concluir sem o contato
       // é decisão dele, o sistema não bloqueia.
@@ -538,8 +546,16 @@ export function lerPedacosSoltos(
       if (solto.numero && quer('numero', 'numero')) out.numero = solto.numero;
     }
   }
+  // O pedaço anterior diz do que se trata um número curto ("287"
+  // logo depois do CEP ou da rua é o nº da casa).
+  let anterior = '';
   for (const p of pedacos) {
     let m: RegExpMatchArray | null;
+    const antes = anterior;
+    anterior = p;
+    const depoisDeEndereco = /^\d{2}\.?\d{3}-?\d{3}$/.test(antes) || RE_TIPO_LOGRADOURO.test(antes);
+    const depoisDeValor = /[A-Za-z]/.test(antes) && !/\d/.test(antes) && /valor|total|entrada|parcela|pix|cnpj|contrato|telefone|contato|cpf|cep/i.test(antes);
+    const jaEhValor = [jaLido.valorTotal, jaLido.entrada, jaLido.valorParcela].some((v) => Number(v) > 0 && Number(v) === Number(p));
     if ((m = p.match(/^(?:venc(?:e|imento)?\s*:?\s*)?(?:todo\s+)?dia\s+(\d{1,2})$/i)) && quer('vencimento', 'diaVencimento', 'dataVencimento')) {
       const dia = parseInt(m[1], 10);
       if (dia >= 1 && dia <= 31) out.diaVencimento = String(dia);
@@ -547,10 +563,26 @@ export function lerPedacosSoltos(
       out.numero = m[1];
     } else if (/^\d{2}\.?\d{3}-\d{3}$/.test(p) && quer('cep', 'cep')) {
       out.cep = p;
-    } else if (/^\d{8}$/.test(p) && !faltantesChaves.includes('rg') && quer('cep', 'cep')) {
-      // 8 dígitos sem traço também podem ser RG: só vira CEP
-      // quando o RG já foi coletado.
+    } else if (/^\d{8}$/.test(p) && quer('cep', 'cep') && !quer('rg', 'rg')) {
       out.cep = p;
+    } else if (/^\d{8}$/.test(p) && quer('cep', 'cep') && !out.__cepOuRg && !depoisDeValor && !jaEhValor) {
+      // 8 dígitos com CEP e RG faltando: quem decide é a consulta
+      // aos Correios, em enviarTexto (resolverCepOuRg).
+      out.__cepOuRg = p;
+    } else if (/^\d{1,5}$/.test(p) && depoisDeEndereco && quer('numero', 'numero')) {
+      out.numero = p;
+      if (antes === out.__cepOuRg) out.__numeroAposCep = true;
+    } else if ((pareceRgSolto(p) || (/^\d{8}$/.test(p) && !faltantesChaves.includes('cep'))) && !depoisDeValor && !jaEhValor && quer('rg', 'rg')) {
+      out.rg = p;
+      out.__notas = [`Anotei **${p}** como **RG** — se for outro dado, me diz qual.`];
+    } else if (/^\d{11}$/.test(p) && validateCPF(p) && p[2] !== '9' && quer('cpf', 'cpf')) {
+      out.cpf = p;
+    } else if (/^[1-9]\d9\d{8}$/.test(p) && !validateCPF(p) && quer('contato', 'telefone1')) {
+      // 11 números que não fecham como CPF e têm DDD + 9: celular.
+      out.telefone1 = p;
+    } else if (/^[1-9]\d9\d{7}$/.test(p) && quer('contato', 'telefone1')) {
+      out.telefone1 = p;
+      out.__avisos = [avisoTelefone(p)];
     } else if (/^(solteir[oa]|casad[oa]|divorciad[oa]|vi[uú]v[oa]|uni[aã]o est[aá]vel)$/i.test(p) && quer('estadoCivil', 'estadoCivil')) {
       out.estadoCivil = p;
     } else if (/^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/.test(p) && (/[.-]/.test(p) || !faltantesChaves.includes('contato')) && quer('cpf', 'cpf')) {
@@ -559,6 +591,33 @@ export function lerPedacosSoltos(
       out.telefone1 = p;
     }
   }
+  // "68038300 / 6741509": com o RG já achado, os 8 são o CEP.
+  if (out.__cepOuRg && out.rg) {
+    out.cep = out.__cepOuRg;
+    delete out.__cepOuRg;
+    delete out.__numeroAposCep;
+  }
+  return out;
+}
+
+// Telefone com número a mais não entra cortado e não some calado.
+function conferirTelefones(texto: string, out: Record<string, any>, faltantesChaves: string[]) {
+  if (!faltantesChaves.includes('contato')) return out;
+  const ruins = telefonesComNumeroAMais(texto);
+  if (!ruins.length) return out;
+  const cortado = (v: any) => {
+    const d = String(v ?? '').replace(/\D/g, '');
+    return !!d && ruins.some((r) => r.includes(d));
+  };
+  if (cortado(out.telefone2)) delete out.telefone2;
+  if (cortado(out.telefone1)) {
+    delete out.telefone1;
+    if (out.telefone2) {
+      out.telefone1 = out.telefone2;
+      delete out.telefone2;
+    }
+  }
+  out.__avisos = [...(out.__avisos || []), ...ruins.map(avisoTelefone)];
   return out;
 }
 
@@ -580,7 +639,7 @@ export function interpretarMensagemLivre(
     .filter((l) => /^[A-Za-zÀ-Ú][^:\n]{1,30}:/.test(l.trim())).length;
   if (linhasChave >= 2 || /cadastro do comprador/i.test(t)) {
     const ficha = parseFicha(t);
-    return { ...ficha, ...lerPedacosSoltos(t, ficha, faltantesChaves) };
+    return conferirTelefones(t, { ...ficha, ...lerPedacosSoltos(t, ficha, faltantesChaves) }, faltantesChaves);
   }
 
   const out: Record<string, any> = {};
@@ -736,6 +795,7 @@ export function interpretarMensagemLivre(
   }
 
   Object.assign(out, lerPedacosSoltos(t, out, faltantesChaves));
+  conferirTelefones(t, out, faltantesChaves);
 
   const temAlgo = Object.keys(out).some(
     (k) => k !== 'avista' && out[k] !== undefined && out[k] !== ''
@@ -751,7 +811,7 @@ export function interpretarMensagemLivre(
     // entrada) → NÃO chuta: devolve __ambiguo e a conversa
     // pergunta a qual campo pertence, nomeando as opções.
     const ehDinheiro = /^(?:R\$\s*)?(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+,\d{1,2})$/.test(t);
-    const ehInteiro = /^\d+$/.test(t);
+    const ehInteiro = /^\d{1,9}$/.test(t);
     const valorNumerico =
       parseFloat(t.replace(/R\$\s*/gi, '').replace(/\./g, '').replace(',', '.')) || 0;
     const faltaDinheiro = (['valorTotal', 'entrada'] as const).filter((c) => falta(c));
@@ -787,11 +847,21 @@ export function interpretarMensagemLivre(
     } else if (ehDinheiro) {
       // Dinheiro solto sem campo de dinheiro faltando: não
       // atribui a nada (e não vira nome de empreendimento).
+    } else if (soNumero && falta('numero') && !falta('endereco')) {
+      // Rua já coletada e só o número: é o nº da casa. Se também
+      // puder ser o plano ou o dia, pergunta em vez de chutar.
+      const campos = camposDoNumeroCurto(parseInt(t), faltantesChaves);
+      if (campos.length === 1) out.numero = t;
+      else out.__ambiguo = { valor: parseInt(t), valorTexto: t, campos };
     } else if (soNumero && falta('plano')) {
       // "180" sozinho, faltando o plano = quantidade de parcelas.
       out.numeroParcelas = parseInt(t);
     } else if (soNumero && falta('vencimento') && parseInt(t) <= 31) {
       out.diaVencimento = t;
+    } else if (/^\d{5}$/.test(t) && falta('rg')) {
+      // 5 números tanto podem ser RG antigo quanto valor (25500).
+      if (faltaDinheiro.length) out.__ambiguo = { valor: valorNumerico, valorTexto: t, campos: ['rg', ...faltaDinheiro] };
+      else out.rg = t;
     } else if (ehInteiro && faltaDinheiro.length === 1) {
       out[faltaDinheiro[0]] = valorNumerico;
     } else if (ehInteiro && faltaDinheiro.length >= 2) {
@@ -1550,6 +1620,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   // 22/12: faltam entrada E valor total e ele manda "600" —
   // o sistema pergunta em vez de chutar; a resposta dele com
   // o nome do campo resolve usando este valor guardado).
+  const ultimaBuscaCepRef = useRef('');
   const valorPendenteRef = useRef<{ valor: number; valorTexto: string; campos: string[] } | null>(
     rascunhoInicial?.valorPendente ?? null,
   );
@@ -1596,6 +1667,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     setContatoDispensado(false);
     setEscolhaFoto(false);
     valorPendenteRef.current = null;
+    ultimaBuscaCepRef.current = '';
     generoAnunciadoRef.current = false;
     generoManualRef.current = false;
   };
@@ -1752,25 +1824,68 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     !!String(d.endereco || '').trim() &&
     !!String(d.bairro || '').trim();
 
+  // 25/12/2026: a busca vai sem "rua/avenida" (a Maracanã dele é
+  // avenida), confere o bairro, e o que não for certeza vira opção
+  // para tocar. CEP geral da cidade nunca entra como CEP da rua.
   const comCepPesquisado = async (
     parsed: Record<string, any>,
     base: Record<string, any>
   ): Promise<Record<string, any>> => {
     const merged = mesclarDados(base, parsed);
-    if (!precisaCepPeloEndereco(merged)) return parsed;
+    if (!precisaCepPeloEndereco(merged) || parsed.__cepOuRg) return parsed;
+    const endereco = String(merged.endereco);
+    const bairro = String(merged.bairro);
+    const cidade = String(merged.cidade || 'Santarém');
+    // A mesma pergunta não se repete a cada mensagem.
+    const chave = [endereco, bairro, cidade].join('|').toLowerCase();
+    if (ultimaBuscaCepRef.current === chave) return parsed;
+    const rua = nomeDaRuaParaBusca(endereco);
+    if (rua.length < 3) return parsed;
     try {
-      const resultados = await fetchAddressByStreet(
-        String(merged.endereco),
-        String(merged.cidade || 'Santarém'),
-        String(merged.estado || 'PA')
-      );
-      if (Array.isArray(resultados) && resultados.length === 1 && resultados[0]?.cep) {
-        return { ...parsed, cep: resultados[0].cep, __cepViaEndereco: resultados[0].cep };
+      const resultados = await fetchAddressByStreet(rua, cidade, String(merged.estado || 'PA'));
+      ultimaBuscaCepRef.current = chave;
+      const { certo, opcoes } = escolherCepDaRua(resultados, endereco, bairro);
+      if (certo) {
+        return {
+          ...parsed,
+          cep: certo.cep,
+          __cepViaEndereco: certo.cep,
+        };
+      }
+      let lista = opcoes;
+      let nota = 'Achei a rua nos Correios. **Toque no endereço certo** que eu anoto o CEP:';
+      const geral = resultados.find((r) => r?.cep && !String(r.logradouro || '').trim());
+      if (!lista.length && geral) {
+        const emSantarem = normalizarRua(cidade) !== 'santarem'
+          ? await fetchAddressByStreet(rua, 'Santarém', 'PA').catch(() => [])
+          : [];
+        const outras = escolherCepDaRua(emSantarem, endereco, bairro);
+        lista = [...(outras.certo ? [outras.certo] : outras.opcoes), geral];
+        nota = `A cidade desta conversa está como **${geral.localidade}**, que tem um CEP só para a cidade toda. **Toque no endereço certo:**`;
+      }
+      if (lista.length) {
+        return { ...parsed, __notasFim: [nota], __opcoes: lista.map(opcaoDeCep) };
       }
     } catch {
       // ViaCEP indisponível: segue pedindo o CEP normalmente.
     }
     return parsed;
+  };
+
+  // Consulta o CEP que ele mandou, com teto de 4s. "naoExiste" só
+  // quando os Correios responderam que não existe.
+  const consultarCep = async (cep: string): Promise<EnderecoCorreios | 'naoExiste' | null> => {
+    try {
+      const corte = new AbortController();
+      const relogio = window.setTimeout(() => corte.abort(), 4000);
+      const r = await fetch(`https://viacep.com.br/ws/${cep}/json/`, { signal: corte.signal });
+      window.clearTimeout(relogio);
+      if (!r.ok) return null;
+      const d = await r.json();
+      return d?.erro ? 'naoExiste' : d;
+    } catch {
+      return null;
+    }
   };
 
   const empEnriquecerCep = (d: Record<string, any>) => {
@@ -1903,11 +2018,12 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         contatoDispensado,
         ehEmpreendimentoEspecial(nomeEmpFinal)
       );
-      const nomes = amb.campos.map((c: string) =>
-        c === 'valorTotal' ? 'valor total' : 'entrada'
-      );
+      const nomes = amb.campos.map((c: string) => NOME_CAMPO[c] || c);
+      const soDinheiro = amb.campos.every((c: string) => c === 'valorTotal' || c === 'entrada');
       const partes = [
-        `Esse valor — **${amb.valorTexto}** — é do **${nomes.join('** ou da **')}**? Me diz o nome do campo que eu anoto.`,
+        soDinheiro
+          ? `Esse valor — **${amb.valorTexto}** — é do **${nomes.join('** ou da **')}**? Me diz o nome do campo que eu anoto.`
+          : `Esse número — **${amb.valorTexto}** — é de qual campo? Toque no certo.`,
       ];
       if (faltamAmb.length === 1) {
         partes.push(`**Falta só 1 dado:** ${faltamAmb[0].rotulo}.`);
@@ -1922,6 +2038,10 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           tipo: 'texto',
           texto: partes.join('\n\n'),
           hora: horaAgora(),
+          opcoes: amb.campos.map((c: string) => ({
+            rotulo: `${amb.valorTexto} é ${NOME_CAMPO[c] || c}`,
+            dados: dadosDoCampo(c, amb.valor, amb.valorTexto),
+          })),
           oferecerSemContato: faltamAmb.some((f) => f.chave === 'contato') || undefined,
         },
       ]);
@@ -1930,7 +2050,11 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     valorPendenteRef.current = null;
     const cepViaEndereco = (novoParsed as any)?.__cepViaEndereco;
     const parsedLimpo = { ...novoParsed };
-    delete parsedLimpo.__cepViaEndereco;
+    const avisos: string[] = [...(parsedLimpo.__avisos || [])];
+    const notas: string[] = [...(parsedLimpo.__notas || [])];
+    const notasFim: string[] = [...(parsedLimpo.__notasFim || [])];
+    const opcoes: OpcaoConversa[] | undefined = parsedLimpo.__opcoes;
+    for (const k of ['__cepViaEndereco', '__avisos', '__notas', '__notasFim', '__opcoes', '__cepOuRg', '__numeroAposCep']) delete parsedLimpo[k];
     const merged = mesclarDados(dadosAnteriores, parsedLimpo);
     if (novoParsed.empreendimento && novoParsed.empreendimento !== dadosAnteriores.empreendimento) {
       escolhaDevId = null;
@@ -2040,7 +2164,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         autor: 'sistema',
         tipo: 'conclusao',
         hora: horaAgora(),
-        obs: [obsBase, notaCpfInvalido(dadosFinais.cpf), obsOutrasQuadras, notaGenero, obsGenero].filter(Boolean).join(' '),
+        obs: [obsBase, ...notas, ...avisos, notaCpfInvalido(dadosFinais.cpf), obsOutrasQuadras, notaGenero, obsGenero].filter(Boolean).join(' '),
         bloco: montarBlocoCadastro(dadosFinais, nomeFinal, vendedorNome),
         parsedFinal,
       });
@@ -2048,7 +2172,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       const partes: string[] = [];
       if (recebidos.length) {
         partes.push(`Recebi ✓ ${juntarLista(recebidos)}.`);
-      } else {
+      } else if (!avisos.length) {
         partes.push(
           'Não consegui identificar dados de cadastro nessa mensagem. Pode mandar no formato da ficha (NOME:, CPF:, ...) ou os dados soltos que tiver.'
         );
@@ -2056,6 +2180,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       if (cepViaEndereco) {
         partes.push(`CEP localizado pela rua: **${cepViaEndereco}** ✔`);
       }
+      partes.push(...notas, ...avisos);
       // No especial, a nota da derivação (que anuncia o
       // total do plano) não vale — quem fala é a regra.
       if (derivPlano.nota && !especial) {
@@ -2112,6 +2237,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           );
         }
       }
+      partes.push(...notasFim);
       novas.push({
         id: novoId(),
         autor: 'sistema',
@@ -2119,6 +2245,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         texto: partes.join('\n\n'),
         hora: horaAgora(),
         candidatos: status === 'ambiguo' ? sugestao?.candidatos : undefined,
+        opcoes,
         oferecerSemContato: faltam.some((f) => f.chave === 'contato') || undefined,
       });
     }
@@ -2181,16 +2308,11 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     // pra aquele campo.
     const pend = valorPendenteRef.current;
     if (pend) {
-      const tn = texto.toLowerCase();
-      const campo = tn.includes('total')
-        ? 'valorTotal'
-        : tn.includes('entrada')
-          ? 'entrada'
-          : null;
-      if (campo && pend.campos.includes(campo)) {
+      const campo = campoNaResposta(texto, pend.campos);
+      if (campo) {
         valorPendenteRef.current = null;
         responderSistema(() =>
-          processarNovosDados({ [campo]: pend.valor }, dados, devEscolhidoId)
+          processarNovosDados(dadosDoCampo(campo, pend.valor, pend.valorTexto), dados, devEscolhidoId)
         );
         return;
       }
@@ -2207,21 +2329,39 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId, texto));
       return;
     }
-    // CEP recém-informado e rua ou bairro faltando: consulta o
-    // CEP ANTES de responder, pra não pedir o que ele já resolve
-    // (25/12/2026). Demorou mais de 4s ou falhou: segue sem.
-    const comNovos = mesclarDados(dados, parsed);
-    const cepNovo = String(parsed.cep || '').replace(/\D/g, '');
-    if (cepNovo.length === 8 && (!comNovos.endereco || !comNovos.bairro)) {
+    // CEP recém-informado: consulta os Correios ANTES de responder
+    // e preenche rua, bairro e cidade. 8 números que tanto podem ser
+    // CEP quanto RG: se existem como CEP no Pará, é CEP; senão, RG.
+    const duvida = String(parsed.__cepOuRg || '');
+    const cepNovo = duvida || String(parsed.cep || '').replace(/\D/g, '');
+    if (cepNovo.length === 8) {
       setDigitando(true);
-      Promise.race([
-        fetchAddressByCEP(cepNovo).catch(() => null),
-        new Promise<null>((ok) => window.setTimeout(() => ok(null), 4000)),
-      ]).then((addr) => {
-        const m = mesclarEnderecoViaCep(comNovos, addr);
-        const final: Record<string, any> = { ...parsed };
-        for (const k of ['endereco', 'bairro', 'cidade', 'estado']) {
-          if (!comNovos[k] && m[k]) final[k] = m[k];
+      consultarCep(cepNovo).then((r) => {
+        const final: Record<string, any> = { ...parsed, __notas: [...(parsed.__notas || [])] };
+        const addr = r && r !== 'naoExiste' ? r : null;
+        if (duvida && !(addr ? addr.uf === 'PA' : r === null && cepDoPara(duvida))) {
+          final.rg = duvida;
+          if (final.__numeroAposCep) delete final.numero;
+          final.__notas.push(`Anotei **${duvida}** como **RG** — se for outro dado, me diz qual.`);
+        } else {
+          final.cep = `${cepNovo.slice(0, 5)}-${cepNovo.slice(5)}`;
+          if (addr) {
+            const atual = mesclarDados(dados, parsed);
+            const m = mesclarEnderecoViaCep(atual, addr);
+            for (const k of ['endereco', 'bairro', 'cidade', 'estado']) {
+              if (!atual[k] && m[k]) final[k] = m[k];
+            }
+            final.__notas.push(`CEP **${final.cep}** ✔ ${rotuloEndereco(addr)}`);
+            // O CEP define a cidade: a que veio de outro lugar (foto
+            // do documento, por exemplo) dá a vez, e ele é avisado.
+            if (atual.cidade && !parsed.cidade && addr.localidade && normalizarRua(atual.cidade) !== normalizarRua(addr.localidade)) {
+              final.cidade = addr.localidade;
+              final.estado = addr.uf;
+              final.__notas.push(`A cidade estava **${atual.cidade}**; pelo CEP é **${addr.localidade}**, troquei.`);
+            }
+          } else if (r === 'naoExiste') {
+            final.__avisos = [...(final.__avisos || []), `⚠️ Não achei o CEP **${final.cep}** nos Correios — confere se está certo?`];
+          }
         }
         responderSistema(() => processarNovosDados(final, dados, devEscolhidoId, texto));
       });
@@ -2237,6 +2377,18 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       return;
     }
     responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId, texto));
+  };
+
+  // Toque numa opção: vira mensagem dele e entra no cadastro.
+  const escolherOpcao = (op: OpcaoConversa) => {
+    if (digitando || processando) return;
+    valorPendenteRef.current = null;
+    envioRef.current = Date.now();
+    setMsgs((prev) => [
+      ...prev,
+      { id: novoId(), autor: 'eu', tipo: 'texto', texto: op.rotulo, hora: horaAgora() },
+    ]);
+    responderSistema(() => processarNovosDados(op.dados, dados, devEscolhidoId));
   };
 
   const escolherDev = (dev: Empreendimento) => {
@@ -2703,6 +2855,21 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                       >
                         {cand.nome}
                         {cand.cidade ? ` — ${cand.cidade}${cand.estado ? `/${cand.estado}` : ''}` : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {m.opcoes && m.opcoes.length > 0 && m.id === ultimaMsgId && (
+                  <div className="flex flex-col gap-1.5 mt-1.5">
+                    {m.opcoes.map((op) => (
+                      <button
+                        key={op.rotulo}
+                        type="button"
+                        onClick={() => escolherOpcao(op)}
+                        className="bg-white border font-semibold text-[14px] py-2.5 px-3 rounded-lg text-left shadow-sm transition-colors cursor-pointer"
+                        style={{ borderColor: '#00a884', color: '#075e54' }}
+                      >
+                        {op.rotulo}
                       </button>
                     ))}
                   </div>

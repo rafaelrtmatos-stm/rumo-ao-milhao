@@ -1,0 +1,41 @@
+import { interpretarMensagemLivre as ler } from '../contratos/components/CadastroConversa';
+import { escolherCepDaRua, campoNaResposta, cepDoPara } from './numerosConversa';
+let ok = 0, falhou = 0;
+const teste = (n: string, c: any, d?: any) => { if (c) { ok++; console.log('ok', n); } else { falhou++; console.log('FALHOU', n, JSON.stringify(d)); } };
+const T = 'nome rg cpf estadoCivil nascimento endereco numero bairro cep contato quadra lote empreendimento valorTotal entrada plano vencimento'.split(' ');
+const sem = (...x: string[]) => T.filter((k) => !x.includes(k));
+let r: any;
+r = ler('6741509', sem('cpf')); teste('RG sozinho', r.rg === '6741509' && !r.__ambiguo && r.__notas, r);
+r = ler('6.741.509', sem()); teste('RG com pontos', r.rg === '6.741.509' && !r.valorTotal, r);
+r = ler('25500', sem()); teste('5 numeros pergunta', r.__ambiguo?.campos.join() === 'rg,valorTotal,entrada', r);
+r = ler('25500', sem('rg')); teste('5 numeros com RG ja dado: igual antes', r.__ambiguo?.campos.join() === 'valorTotal,entrada', r);
+r = ler('25.500', sem()); teste('25.500 segue dinheiro', r.__ambiguo?.campos.join() === 'valorTotal,entrada' && !r.rg, r);
+r = ler('valor total 125000', sem()); teste('total nao vira RG', r.valorTotal === 125000 && !r.rg, r);
+r = ler('valor total\n125000', sem()); teste('total em linhas nao vira RG', !r.rg, r);
+r = ler('68038300', sem()); teste('8 numeros sem RG: consulta', r.__cepOuRg === '68038300' && !r.__ambiguo, r);
+r = ler('68038300\n287', sem()); teste('CEP + 287 sem RG', r.__cepOuRg && r.numero === '287', r);
+r = ler('68038300, 287', sem('rg')); teste('CEP, 287', r.cep === '68038300' && r.numero === '287', r);
+r = ler('6741509\n68038300\n287', sem()); teste('RG, CEP e numero em linhas', r.rg === '6741509' && r.cep === '68038300' && r.numero === '287', r);
+r = ler('68038300\n6741509', sem()); teste('CEP antes do RG', r.rg === '6741509' && r.cep === '68038300' && !r.__cepOuRg, r);
+r = ler('Casado,\nDia 25\n68038300\nNúmero 287', sem()); teste('03:11', r.estadoCivil && r.diaVencimento === '25' && r.__cepOuRg && r.numero === '287', r);
+r = ler('287', sem('endereco', 'cep')); teste('287 sozinho depois da rua', r.numero === '287' && !r.numeroParcelas, r);
+r = ler('180', sem('endereco')); teste('180 pergunta', r.__ambiguo?.campos.join() === 'numero,plano', r);
+r = ler('180', ['plano']); teste('180 so faltando plano', r.numeroParcelas === 180, r);
+r = ler('Casada, rua Maracanã , 287, Maracanã,\n939923302012, 93992112108,', sem('nome', 'rg', 'cpf')); teste('17:35', r.numero === '287' && r.bairro === 'Maracanã' && r.telefone1 === '93992112108' && r.__avisos?.length === 1, r);
+r = ler('939923302012', sem()); teste('telefone com numero a mais sozinho', !r.telefone1 && !r.__ambiguo && !r.rg && r.__avisos, r);
+r = ler('NOME: ANA\nCONTATO: 939923302012', sem()); teste('ficha nao corta telefone', !r.telefone1 && r.__avisos, r);
+r = ler('5593992112108', sem()); teste('com 55 segue valendo', r.telefone1 === '5593992112108' && !r.__avisos, r);
+r = ler('93992112108', sem()); teste('celular nao vira CPF', r.telefone1 === '93992112108' && !r.cpf, r);
+r = ler('52998224725', sem()); teste('CPF sem pontos', r.cpf === '52998224725', r);
+r = ler('Recebi de Ana 6741509', ['nome', 'quadra', 'lote', 'empreendimento', 'valorTotal', 'entrada']); teste('recibo nao ganha RG', !r.rg, r);
+const C = [
+  { cep: '68038-300', logradouro: 'Avenida Maracanã', bairro: 'Elcione Barbalho', localidade: 'Santarém', uf: 'PA' },
+  { cep: '68038-600', logradouro: 'Avenida Maracanã', bairro: 'Maracanã I', localidade: 'Santarém', uf: 'PA' },
+  { cep: '68038-090', logradouro: 'Rua Maracanazinho', bairro: 'Nova Vitória', localidade: 'Santarém', uf: 'PA' }];
+const G = { cep: '68200-000', logradouro: '', bairro: '', localidade: 'Alenquer', uf: 'PA' };
+let e = escolherCepDaRua(C, 'rua Maracanã', 'Maracanã'); teste('Maracana: duas opcoes, bairro certo primeiro', !e.certo && e.opcoes.map((x) => x.cep).join() === '68038-600,68038-300', e);
+e = escolherCepDaRua(C, 'Av. Maracana', 'Elcione Barbalho'); teste('tipo e bairro certos: entra', e.certo?.cep === '68038-300', e);
+e = escolherCepDaRua([G], 'rua Maracanã', 'Centro'); teste('CEP geral nunca e da rua', !e.certo && !e.opcoes.length, e);
+teste('resposta escrita', campoNaResposta('é o RG', ['rg', 'entrada']) === 'rg' && campoNaResposta('da casa', ['numero', 'plano']) === 'numero' && campoNaResposta('Maria', ['rg']) === null);
+teste('faixa do Para', cepDoPara('68038300') && !cepDoPara('01001000'));
+console.log(`${ok}/${ok + falhou}`); if (falhou) process.exit(1);
