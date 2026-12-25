@@ -1129,8 +1129,25 @@ app.put("/api/vendas/:id", isAuthenticated, async (req: any, res) => {
   try {
     const item = req.body;
     if (!item || !req.params.id) return res.status(400).json({ error: "Dados inválidos." });
-    await db.insert(vendas).values({ id: req.params.id, userId: SHARED_USER, data: item })
+    const gravar = (con: any) => con.insert(vendas).values({ id: req.params.id, userId: SHARED_USER, data: item })
       .onConflictDoUpdate({ target: vendas.id, set: { data: item } });
+    const [existe] = await db.select({ id: vendas.id }).from(vendas)
+      .where(and(eq(vendas.id, req.params.id), eq(vendas.userId, SHARED_USER)));
+    if (existe) {
+      await gravar(db);
+    } else {
+      // Venda NOVA por aqui só vem de aparelho com o aplicativo antigo
+      // aberto (o mapa que ele manda é recusado pela trava): marca o lote
+      // junto. Se outra venda já segura o lote, grava só a venda, como antes.
+      await comEmpreendimentoTravado(item.empreendimentoId, async (tx, dev, doDev) => {
+        const r = registrarVendaComLote({
+          venda: item, dev, vendas: doDev,
+          usuario: getRequestUser(req)?.email || null, agora: new Date().toISOString(),
+        });
+        await gravar(tx);
+        if (r.ok && r.dev) await gravarDevDaVenda(tx, dev, r.dev);
+      });
+    }
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to upsert venda" });
