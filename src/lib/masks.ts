@@ -1,3 +1,24 @@
+// ============================================================
+// CPF DA FOLHA DO RECIBO (24/12/2026 — defeito do recibo
+// avulso): a folha do ReciboModalPadrao lia o CPF SÓ do
+// cliente cadastrado (achado pelo clienteId da venda). O
+// recibo AVULSO monta uma venda SEM clienteId, com o CPF
+// digitado no formulário guardado em venda.clienteCpf — o
+// formulário mostrava o CPF e o recibo gerado saía "CPF: —"
+// (print do Rafael, 24/12 21:21). Regra única de resolução:
+// o CPF do cliente cadastrado MANDA; sem cliente (ou sem CPF
+// nele), vale o CPF carregado na própria venda/formulário;
+// sem nenhum dos dois, "" (a folha imprime "—").
+// ============================================================
+export const resolverCpfDoRecibo = (
+  cpfCliente?: string | null,
+  cpfVenda?: string | null,
+): string => {
+  const doCliente = String(cpfCliente || "").trim();
+  if (doCliente) return doCliente;
+  return String(cpfVenda || "").trim();
+};
+
 export const maskCPF = (value: string) => {
   return value
     .replace(/\D/g, '')

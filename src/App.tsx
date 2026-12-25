@@ -130,7 +130,7 @@ import { authFetch } from "./lib/authFetch";
 import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
 import { buildNomeArquivoContratoPadrao } from "./contratos/utils/pdfFileName";
 import { LOGO_RT_DATA_URL } from "./lib/logoRt";
-import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF, separarRgOrgao } from "./lib/masks";
+import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF, separarRgOrgao, resolverCpfDoRecibo } from "./lib/masks";
 import { geminiService } from "./geminiService";
 import BussolaInterativa from "./components/BussolaInterativa";
 import ClimaCard from "./components/ClimaCard";
@@ -25231,6 +25231,17 @@ const ReciboModalPadrao = ({
 
   const client = clients.find((c) => c.id === vendaAtual.clienteId) || null;
 
+  // CPF DA FOLHA (24/12/2026): a folha lia o CPF SÓ do cliente
+  // cadastrado (client, achado pelo clienteId da venda). O recibo
+  // AVULSO monta uma venda SEM clienteId, com o CPF digitado no
+  // formulário guardado em venda.clienteCpf — resultado: o
+  // formulário mostrava o CPF e o recibo gerado saía "CPF: —"
+  // (print do Rafael, 24/12 21:21, cliente Antonio Alex, Q41 L8).
+  // Regra: o cliente cadastrado manda; sem cliente (ou sem CPF
+  // nele), vale o CPF carregado na própria venda. Vale pros dois
+  // caminhos que abrem este modal (avulso e recibo da venda).
+  const cpfRecibo = resolverCpfDoRecibo(client?.cpf, (vendaAtual as any).clienteCpf);
+
   const persistir = (patch: Partial<Venda>) => {
     const nova = { ...vendaAtual, ...patch } as Venda;
     setVendaAtual(nova);
@@ -25427,6 +25438,11 @@ const ReciboModalPadrao = ({
     if (!parsed || !parsed.__recibo) return;
     const patch: Record<string, any> = {};
     if (parsed.clienteNome) patch.clienteNome = parsed.clienteNome;
+    // CPF da conversa também entra na venda (24/12/2026): sem
+    // isto, concluir a conversa JÁ dentro do modal do recibo
+    // deixava a folha sem CPF — a folha lê venda.clienteCpf
+    // (cpfRecibo) quando não há cliente cadastrado (avulso).
+    if (parsed.clienteCpf) patch.clienteCpf = parsed.clienteCpf;
     const valorConv = Number(parsed.valor) || 0;
     if (valorConv > 0) {
       if (vendaAtual.quantidadeParcelas === 0) {
@@ -25701,7 +25717,7 @@ const ReciboModalPadrao = ({
                         <div>
                           <p style={{fontSize:'19px',color:'#5a5a5a'}}>Recebido de</p>
                           <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{vendaAtual.clienteNome}</p>
-                          <p style={{fontSize:'20px',color:'#333333',marginTop:'2px'}}>CPF: {client?.cpf || '—'}</p>
+                          <p style={{fontSize:'20px',color:'#333333',marginTop:'2px'}}>CPF: {cpfRecibo || '—'}</p>
                         </div>
                       </div>
                       {/* Referente ao imóvel */}
@@ -25834,7 +25850,7 @@ const ReciboModalPadrao = ({
                       Recebemos de{" "}
                       <span className="font-bold uppercase underline underline-offset-4">{vendaAtual.clienteNome}</span>
                       , inscrito(a) no CPF nº{" "}
-                      <span className="font-bold">{client?.cpf || "___.___.___-__"}</span>
+                      <span className="font-bold">{cpfRecibo || "___.___.___-__"}</span>
                       , a importância supra de{" "}
                       <span className="font-bold italic">
                         ({new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
@@ -35203,7 +35219,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                     value={reciboAvulsoData.lote}
                     onChange={e => setReciboAvulsoData(p => ({...p, lote: e.target.value}))}/>
                 </div>
-                {/* Quadras e lotes adicionais no avulso */}
+                {/* Quadras e lotes adicionais no avulso.
+                    Botão (24/12/2026, pedido do Rafael): UM
+                    sinal de mais só (o ícone) e texto de
+                    adicionar mais lote — antes o texto repetia
+                    o sinal e dizia Quadra (dois sinais na tela). */}
                 <div className="col-span-2">
                   <div className="flex items-center justify-between mb-2">
                     <label className="label mb-0">Quadras/Lotes adicionais</label>
@@ -35211,7 +35231,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                       onClick={() => setAvulsoLotesAdicionais(prev => [...prev, {quadra:'', lotes:''}])}
                       className="text-xs font-black text-primary-main flex items-center gap-1 px-2 py-1 rounded-lg bg-primary-main/10 hover:bg-primary-main hover:text-white transition-all">
                       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                      + Quadra
+                      Adicionar mais lote
                     </button>
                   </div>
                   {avulsoLotesAdicionais.map((lot, idx) => (
