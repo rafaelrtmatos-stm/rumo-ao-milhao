@@ -767,6 +767,26 @@ export async function forcSync(): Promise<{ synced: number; errors: number }> {
   return processSyncQueue();
 }
 
+/**
+ * Puxar para atualizar (25/12/2026): busca as novidades no servidor, relê o
+ * aparelho e avisa a tela. Só LÊ — não grava nada no servidor. Lança erro se
+ * o servidor não respondeu, para a tela nunca dizer "Atualizado" à toa.
+ */
+async function atualizarAgora(): Promise<AppConfig | null> {
+  const { pullFromServer, horaUltimoPullOk } = await import('./syncService');
+  const antes = horaUltimoPullOk();
+  await pullFromServer();
+  if (horaUltimoPullOk() <= antes) throw new Error('Não consegui atualizar agora. Tente de novo.');
+  const ler = async (t: any) =>
+    (await t.filter((r: any) => r.syncStatus !== 'deleted').toArray()).map((r: any) => r.data);
+  const [devs, clientes, vendas] = await Promise.all([ler(db.empreendimentos), ler(db.clientes), ler(db.vendas)]);
+  if (devs.length) notificarDevs(devs);
+  if (clientes.length) notificarClientes(clientes);
+  if (vendas.length) notificarVendas(vendas);
+  const cfg = (await db.config.get('main'))?.data;
+  return cfg ? normalizarConfigPix(cfg) : null;
+}
+
 export async function getDbStatus(): Promise<{
   supabase?: { configured: boolean; ok: boolean; error: string | null; isQuotaExceeded: boolean };
   counts?: { empreendimentos: number; vendas: number; clientes: number };
@@ -806,4 +826,5 @@ export const dbService = {
   migrateFromLocalStorage,
   getDbStatus,
   forcSync,
+  atualizarAgora,
 };

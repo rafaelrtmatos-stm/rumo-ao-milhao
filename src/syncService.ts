@@ -153,6 +153,12 @@ async function markSynced(entity: string, id: string) {
 
 let pullEmAndamento: Promise<void> | null = null;
 
+// Hora do último pull que REALMENTE falou com o servidor e terminou. O pull
+// engole os próprios erros; o "puxar para atualizar" precisa saber se deu
+// certo para não dizer "Atualizado" à toa.
+let ultimoPullOk = 0;
+export const horaUltimoPullOk = () => ultimoPullOk;
+
 export function pullFromServer(): Promise<void> {
   if (pullEmAndamento) return pullEmAndamento;
   pullEmAndamento = pullFromServerInterno().finally(() => {
@@ -334,6 +340,7 @@ async function pullDelta(fp: ImpressoesSync): Promise<boolean> {
   }
 
   novas.em = Date.now();
+  ultimoPullOk = novas.em;
   gravarImpressoes(novas);
   return true;
 }
@@ -402,6 +409,7 @@ export async function pullFromServerCompleto(): Promise<void> {
       const config: AppConfig = await cfgRes.json();
       await db.config.put({ id: 'main', data: config, syncStatus: 'synced', updatedAt: now });
     }
+    if (empsRes.ok && clsRes.ok && vendasRes.ok) ultimoPullOk = Date.now();
   } catch (err) {
     console.warn('[sync] pullFromServer erro de rede:', err);
   }

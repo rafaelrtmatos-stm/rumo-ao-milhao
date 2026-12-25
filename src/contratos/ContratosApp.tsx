@@ -207,6 +207,26 @@ function MainApp({ prefillContract, prefillNonce, onPrefillConsumed, prefillOrig
     })();
   }, []);
 
+  // PUXAR PARA ATUALIZAR (25/12/2026): relê a lista sem mostrar o
+  // "carregando". Com o formulário aberto o gesto fica desligado
+  // (classe no body), pra não mexer no que está sendo preenchido.
+  useEffect(() => {
+    const aoPuxar = (e: Event) => {
+      (e as CustomEvent).detail?.esperar(
+        fetchContracts().then((data) => {
+          setContracts((Array.isArray(data) ? data : []).map(normalizarContrato));
+          setLoadError(null);
+        })
+      );
+    };
+    window.addEventListener('ra1m-atualizar', aoPuxar);
+    return () => window.removeEventListener('ra1m-atualizar', aoPuxar);
+  }, []);
+  useEffect(() => {
+    document.body.classList.toggle('sem-puxar-atualizar', currentView === 'form');
+    return () => document.body.classList.remove('sem-puxar-atualizar');
+  }, [currentView]);
+
   // JUNÇÃO (fase 2) — consome o pré-preenchimento vindo de uma
   // venda do Rumo: abre o formulário com os dados da venda. O
   // contrato NÃO é criado aqui — só quando o usuário salvar no

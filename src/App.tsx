@@ -133,6 +133,8 @@ import { LOGO_RT_DATA_URL } from "./lib/logoRt";
 import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF, separarRgOrgao, resolverCpfDoRecibo } from "./lib/masks";
 import { FormasPagamentoRecibo } from './components/FormasPagamentoRecibo';
 import { FormaPagaRecibo, formasReciboFecham, lerFormasRecibo } from './lib/formasPagamentoRecibo';
+import { PuxarParaAtualizar } from './components/PuxarParaAtualizar';
+import { EVENTO_ATUALIZAR, camposDeTexto, haVersaoNova, telaAceitaPuxar } from './lib/atualizarApp';
 import { geminiService } from "./geminiService";
 import BussolaInterativa from "./components/BussolaInterativa";
 import ClimaCard from "./components/ClimaCard";
@@ -34838,8 +34840,34 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     return titles[section];
   };
 
+  // PUXAR PARA ATUALIZAR (pedido do Rafael, 25/12/2026): arrastar a tela
+  // para baixo busca as novidades sem sair de onde está. Se há versão nova
+  // publicada, o mesmo gesto recarrega o app — menos com algo digitado.
+  const atualizarPuxando = async (): Promise<string> => {
+    if (!navigator.onLine) throw new Error('Sem internet. Mantive os dados que já estavam na tela.');
+    const limite = new Promise<never>((_, rej) =>
+      setTimeout(() => rej(new Error('A internet está lenta. Tente de novo.')), 25000)
+    );
+    const extras: Promise<unknown>[] = [];
+    window.dispatchEvent(new CustomEvent(EVENTO_ATUALIZAR, { detail: { esperar: (p: Promise<unknown>) => extras.push(p) } }));
+    const [versaoNova, cfg] = await Promise.race([
+      Promise.all([haVersaoNova(), dbService.atualizarAgora(), ...extras]),
+      limite,
+    ]);
+    if (cfg) setConfig(cfg);
+    if (versaoNova) {
+      const main = document.querySelector('.app-main');
+      if (main && camposDeTexto(main).some((c) => c.value.trim())) return 'Atualizado. Feche e abra para a versão nova';
+      try { localStorage.setItem('lastSection', section); } catch {}
+      window.location.reload();
+      return 'Abrindo a versão nova…';
+    }
+    return 'Atualizado';
+  };
+
   return (
     <div className="min-h-screen bg-surface-bg flex w-full max-w-full overflow-x-hidden">
+      <PuxarParaAtualizar ativo={isLoaded && telaAceitaPuxar(section)} onAtualizar={atualizarPuxando} />
       {/* BANNER MODO OFFLINE */}
       {showOfflineBanner && (
         <div style={{ position:'fixed', top:0, left:0, right:0, zIndex:99999, background:'linear-gradient(90deg,#92400e,#b45309)', color:'white', padding:'7px 16px', display:'flex', alignItems:'center', justifyContent:'space-between', fontSize:12, fontWeight:700, boxShadow:'0 2px 12px rgba(0,0,0,0.3)' }}>

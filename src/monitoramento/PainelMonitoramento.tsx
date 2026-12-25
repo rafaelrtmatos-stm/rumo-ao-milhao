@@ -540,8 +540,15 @@ export function PainelMonitoramento({
     };
     document.addEventListener("visibilitychange", aoVoltarVisivel);
     window.addEventListener("focus", aoFocar);
+    // Puxar a tela para baixo também recarrega o painel.
+    const aoPuxar = (e: Event) => {
+      setAgora(Date.now());
+      (e as CustomEvent).detail?.esperar(carregar());
+    };
+    window.addEventListener("ra1m-atualizar", aoPuxar);
     return () => {
       clearInterval(t);
+      window.removeEventListener("ra1m-atualizar", aoPuxar);
       document.removeEventListener("visibilitychange", aoVoltarVisivel);
       window.removeEventListener("focus", aoFocar);
     };
