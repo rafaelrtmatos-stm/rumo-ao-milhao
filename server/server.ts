@@ -1149,14 +1149,8 @@ app.post("/api/clientes", isAuthenticated, async (req: any, res) => {
       syncSupabaseInBackground("clientes", "upsert", rows);
     }
     syncDbInBackground(async () => {
-      const existing = await db.select({ id: clientes.id }).from(clientes).where(eq(clientes.userId, SHARED_DATA_USER));
-      const existingIds = new Set(existing.map((e: any) => e.id));
-      const newIds = new Set(items.map((e: any) => e.id));
-      for (const id of existingIds) {
-        if (!newIds.has(id)) {
-          await db.delete(clientes).where(and(eq(clientes.id, id as string), eq(clientes.userId, SHARED_DATA_USER)));
-        }
-      }
+      // SALVAR NUNCA APAGA: sem laço de exclusão por ausência da lista;
+      // excluir é só pelo DELETE individual. Ver server/salvarLista.ts.
       for (const item of items) {
         await db.insert(clientes).values({ id: item.id, userId: SHARED_DATA_USER, data: item }).onConflictDoUpdate({ target: clientes.id, set: { data: item } });
       }
@@ -1264,14 +1258,8 @@ app.post("/api/vendas", isAuthenticated, async (req: any, res) => {
       syncSupabaseInBackground("vendas", "upsert", rows);
     }
     syncDbInBackground(async () => {
-      const existing = await db.select({ id: vendas.id }).from(vendas).where(eq(vendas.userId, SHARED_DATA_USER));
-      const existingIds = new Set(existing.map((e: any) => e.id));
-      const newIds = new Set(items.map((e: any) => e.id));
-      for (const id of existingIds) {
-        if (!newIds.has(id)) {
-          await db.delete(vendas).where(and(eq(vendas.id, id as string), eq(vendas.userId, SHARED_DATA_USER)));
-        }
-      }
+      // SALVAR NUNCA APAGA: sem laço de exclusão por ausência da lista;
+      // excluir é só pelo DELETE individual. Ver server/salvarLista.ts.
       for (const item of items) {
         await db.insert(vendas).values({ id: item.id, userId: SHARED_DATA_USER, data: item }).onConflictDoUpdate({ target: vendas.id, set: { data: item } });
       }

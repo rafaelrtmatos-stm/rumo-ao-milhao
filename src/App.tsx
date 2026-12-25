@@ -127,6 +127,7 @@ import {
   AppTheme,
 } from "./types";
 import { dbService, setCurrentUser } from "./dbService";
+import { juntarClientesDuplicados } from "./lib/juncaoClientes";
 import { authFetch } from "./lib/authFetch";
 import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
 import { buildNomeArquivoContratoPadrao } from "./contratos/utils/pdfFileName";
@@ -34121,24 +34122,39 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     setEditingVendaEntry(null);
   };
 
-  const handleMergeClients = (masterId: string, duplicateIds: string[]) => {
+  const handleMergeClients = async (masterId: string, duplicateIds: string[]) => {
     const updatedSales = sales.map((s) =>
       duplicateIds.includes(s.clienteId)
         ? { ...s, clienteId: masterId, clienteNome: clients.find(c => c.id === masterId)?.nome || s.clienteNome }
         : s
     );
-    setSales(updatedSales);
-    // Upsert apenas das vendas que tiveram clienteId alterado
-    updatedSales
-      .filter((s) => {
-        const orig = sales.find((o) => o.id === s.id);
-        return orig && orig.clienteId !== s.clienteId;
-      })
-      .forEach((s) => dbService.upsertVenda(s).catch(console.error));
-    // Remove clientes duplicados via bulk save (operação de limpeza intencional)
-    const updatedClients = clients.filter((c) => !duplicateIds.includes(c.id));
-    setClients(updatedClients);
-    dbService.saveClientes(updatedClients).catch(console.error);
+    // Só as vendas que tiveram clienteId alterado são transferidas.
+    const vendasTransferidas = updatedSales.filter((s) => {
+      const orig = sales.find((o) => o.id === s.id);
+      return orig && orig.clienteId !== s.clienteId;
+    });
+    try {
+      // Ordem segura: grava as vendas no cadastro principal (confirmado
+      // pelo servidor) e SÓ DEPOIS exclui cada duplicado individualmente
+      // pelo DELETE. Salvar a lista sem os duplicados não remove mais
+      // ninguém (salvar nunca apaga) — e não deve.
+      const { excluidos, falhasExclusao } = await juntarClientesDuplicados({
+        vendasTransferidas,
+        duplicateIds,
+        gravarVendaTransferida: (v) => dbService.upsertVendaConfirmada(v),
+        excluirCliente: (id) => dbService.deleteClienteConfirmado(id),
+      });
+      setSales(updatedSales);
+      setClients(clients.filter((c) => !excluidos.includes(c.id)));
+      if (falhasExclusao.length > 0) {
+        window.alert('As vendas foram transferidas para o cadastro principal, mas não consegui excluir todos os cadastros duplicados. Tente juntar de novo.');
+      }
+    } catch (err) {
+      // Transferência não confirmada: nenhum duplicado foi excluído e a
+      // tela continua como estava.
+      console.error('[junção de clientes] transferência falhou, nada excluído:', err);
+      window.alert('Não consegui transferir as vendas para o cadastro principal. Nenhum cadastro duplicado foi excluído.');
+    }
   };
 
   const handleDeleteCliente = async (id: string) => {
