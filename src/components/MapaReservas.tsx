@@ -1,0 +1,377 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Link2, Minus, Pencil, Plus, X } from "lucide-react";
+import { authFetch } from "../lib/authFetch";
+import {
+  chaveReserva,
+  statusOficial,
+  vendidoNoOficial,
+  type MapaReservas,
+  type MudancaMapaReservas,
+} from "../../server/mapaReservas";
+import type { Empreendimento } from "../types";
+
+// MAPA DE RESERVAS (pedido do Rafael, 25/12/2026): segundo mapa, só para
+// o site. O oficial não muda. Página do site de cada empreendimento que
+// já sabe mostrar o mapa de reservas:
+const SITE = "https://www.rafaeltavarescorretor.com.br";
+export const PAGINA_DO_MAPA: Record<string, string> = {
+  "1798049392345": "/mapa-paes-2-etapa/",
+};
+export const linkDoMapa = (devId: string): string | null =>
+  PAGINA_DO_MAPA[devId] ? SITE + PAGINA_DO_MAPA[devId] : null;
+
+const VAZIO = { ligado: false, lotes: {} as MapaReservas["lotes"] };
+
+export function useMapasReserva() {
+  const [mapas, setMapas] = useState<Record<string, MapaReservas>>({});
+  const [estado, setEstado] = useState<"carregando" | "ok" | "erro">("carregando");
+  const carregar = useCallback(async () => {
+    try {
+      const r = await authFetch("/api/mapas-reserva");
+      if (!r.ok) throw new Error();
+      const lista: MapaReservas[] = await r.json();
+      setMapas(Object.fromEntries(lista.map((m) => [m.empreendimentoId, m])));
+      setEstado("ok");
+    } catch {
+      setEstado("erro");
+    }
+  }, []);
+  useEffect(() => {
+    carregar();
+    window.addEventListener("focus", carregar);
+    return () => window.removeEventListener("focus", carregar);
+  }, [carregar]);
+  const mudar = useCallback(async (devId: string, m: MudancaMapaReservas): Promise<string[]> => {
+    const r = await authFetch(`/api/mapas-reserva/${encodeURIComponent(devId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(m),
+    }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    if (!r?.ok) throw new Error(j.error || "Sem conexão. Confira a internet e tente de novo.");
+    setMapas((a) => ({ ...a, [devId]: j.mapa }));
+    return j.recusados || [];
+  }, []);
+  return { mapas, estado, mudar };
+}
+export type ControleMapas = ReturnType<typeof useMapasReserva>;
+
+/** Azuis que o cliente vê: escolhidos e não vendidos no oficial. */
+export function contarMapa(dev: Empreendimento, lotes: MapaReservas["lotes"]) {
+  const oficial = statusOficial(dev);
+  let livres = 0, reservados = 0, vendidos = 0;
+  for (const [k, s] of Object.entries(lotes)) {
+    if (vendidoNoOficial(oficial.get(k))) vendidos++;
+    else if (s === "reservado") reservados++;
+    else livres++;
+  }
+  return { livres, reservados, vendidos };
+}
+
+const lotesTxt = (n: number) => `${n} lote${n === 1 ? "" : "s"}`;
+
+function BotaoLink({ devId }: { devId: string }) {
+  const [copiado, setCopiado] = useState(false);
+  const link = linkDoMapa(devId);
+  if (!link) return null;
+  const copiar = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = link;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopiado(true);
+    setTimeout(() => setCopiado(false), 2200);
+  };
+  return (
+    <button onClick={copiar} className="h-11 px-3 rounded-xl bg-white border border-slate-200 text-slate-700 text-[13px] font-bold flex items-center justify-center gap-1.5 active:scale-95 whitespace-nowrap">
+      {copiado ? <Check size={16} className="text-emerald-600" /> : <Link2 size={16} />}
+      {copiado ? "Copiado" : "Copiar link"}
+    </button>
+  );
+}
+
+function Chave({ ligado, disabled, onClick }: { ligado: boolean; disabled: boolean; onClick: () => void }) {
+  return (
+    <button
+      role="switch"
+      aria-checked={ligado}
+      aria-label="Mapa de reservas no site"
+      disabled={disabled}
+      onClick={onClick}
+      className="h-11 w-16 shrink-0 flex items-center justify-center disabled:opacity-40"
+    >
+      <span className={`w-14 h-8 rounded-full p-1 transition-colors ${ligado ? "bg-blue-600" : "bg-slate-300"}`}>
+        <span className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${ligado ? "translate-x-6" : ""}`} />
+      </span>
+    </button>
+  );
+}
+
+/** Faixa no cartão do empreendimento: ligar/desligar, copiar link, editar. */
+export const FaixaMapaReservas: React.FC<{
+  dev: Empreendimento;
+  ctl: ControleMapas;
+  podeEditar: boolean;
+  onEditar: () => void;
+}> = ({ dev, ctl, podeEditar, onEditar }) => {
+  const [ocupado, setOcupado] = useState(false);
+  const [erro, setErro] = useState("");
+  if (!((dev as any).mapaPontos || []).length) return null;
+  const m = ctl.mapas[dev.id] || VAZIO;
+  const { livres, reservados } = contarMapa(dev, m.lotes);
+  const temPagina = !!linkDoMapa(dev.id);
+  const alternar = async () => {
+    setErro("");
+    if (!m.ligado && livres === 0) return setErro("Escolha os lotes antes de ligar: sem nenhum azul, o site mostraria tudo vermelho.");
+    setOcupado(true);
+    try {
+      await ctl.mudar(dev.id, { ligado: !m.ligado });
+    } catch (e: any) {
+      setErro(e.message);
+    }
+    setOcupado(false);
+  };
+  return (
+    <div className="px-5 pb-3">
+      <div className={`rounded-2xl border p-3 ${m.ligado ? "bg-blue-50 border-blue-200" : "bg-slate-50 border-slate-200"}`}>
+        <div className="flex items-center gap-2">
+          <div className="flex-1 min-w-0">
+            <p className="text-[15px] font-bold text-slate-800">Mapa de reservas</p>
+            <p className="text-[13px] text-slate-500 leading-snug">
+              {ctl.estado === "erro"
+                ? "Não consegui carregar."
+                : !temPagina
+                  ? "O site deste empreendimento ainda não está pronto."
+                  : m.ligado
+                    ? `Ligado. O site mostra ${lotesTxt(livres)}${reservados ? ` e ${reservados} reservado${reservados === 1 ? "" : "s"}` : ""}.`
+                    : "Desligado. O site mostra o oficial."}
+            </p>
+          </div>
+          <Chave ligado={m.ligado} disabled={!podeEditar || !temPagina || ocupado || ctl.estado !== "ok"} onClick={alternar} />
+        </div>
+        <div className="flex gap-2 mt-2 [&>*]:flex-1">
+          <BotaoLink devId={dev.id} />
+          {podeEditar && (
+            <button onClick={onEditar} disabled={ctl.estado !== "ok"} className="h-11 px-3 rounded-xl bg-white border border-slate-200 text-slate-700 text-[13px] font-bold flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-40">
+              <Pencil size={15} /> Editar
+            </button>
+          )}
+        </div>
+        {erro && <p role="alert" className="text-[13px] text-red-700 mt-2">{erro}</p>}
+      </div>
+    </div>
+  );
+};
+
+/** Tela cheia: toca na bolinha para pôr ou tirar do mapa de reservas. */
+export const EditorMapaReservas: React.FC<{
+  dev: Empreendimento;
+  ctl: ControleMapas;
+  onFechar: () => void;
+}> = ({ dev, ctl, onFechar }) => {
+  const salvo = ctl.mapas[dev.id] || VAZIO;
+  const [mud, setMud] = useState<Record<string, boolean>>({}); // true = pôr, false = tirar
+  const [aviso, setAviso] = useState("Toque na bolinha para reservar ou tirar o lote.");
+  const [salvando, setSalvando] = useState(false);
+  const [sair, setSair] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [alt, setAlt] = useState(0);
+  const areaRef = useRef<HTMLDivElement>(null);
+  const toque = useRef<{ x: number; y: number } | null>(null);
+
+  const d = dev as any;
+  const pontos = useMemo(
+    () =>
+      ((d.mapaPontos || []) as any[])
+        .map((p) => ({ k: chaveReserva(p.quadra, p.lote), q: p.quadra, l: p.lote, x: Number(p.xPercent), y: Number(p.yPercent) }))
+        .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y)),
+    [d.mapaPontos],
+  );
+  const oficial = useMemo(() => statusOficial(dev), [dev]);
+  const W = Number(d.mapaImagemNaturalWidth) || 1600;
+  const H = Number(d.mapaImagemNaturalHeight) || 1000;
+  // Recorte = caixa das bolinhas, como no site.
+  const cx = useMemo(() => {
+    const xs = pontos.map((p) => p.x), ys = pontos.map((p) => p.y);
+    const f = (a: number[]) => {
+      const mn = Math.min(...a), mx = Math.max(...a), m = Math.max((mx - mn) * 0.03, 1);
+      return [Math.max(0, mn - m), Math.min(100, mx + m)];
+    };
+    const [x0, x1] = f(xs), [y0, y1] = f(ys);
+    return { x0, x1, y0, y1 };
+  }, [pontos]);
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const medir = () => setAlt(el.clientHeight);
+    medir();
+    const ro = new ResizeObserver(medir);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // Zoom 1 = a altura da tela cabe a faixa toda; ele arrasta para o lado.
+  const boxH = Math.max(1, alt * zoom);
+  const boxW = (boxH * ((cx.x1 - cx.x0) * W)) / ((cx.y1 - cx.y0) * H);
+  const px = (p: { x: number; y: number }) => ({
+    x: ((p.x - cx.x0) / (cx.x1 - cx.x0)) * boxW,
+    y: ((p.y - cx.y0) / (cx.y1 - cx.y0)) * boxH,
+  });
+  const bola = Math.max(8, ((Number(d.mapaMarkerSizePercent) || 51) / 100) * 15 * (boxH / 600));
+
+  // Abre com o primeiro lote escolhido à vista; o zoom mantém o centro.
+  const centro = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el || !alt || !pontos.length) return;
+    if (!centro.current) {
+      const p = pontos.find((q) => salvo.lotes[q.k]) || pontos[0];
+      const c = px(p);
+      centro.current = { x: c.x / boxW, y: c.y / boxH };
+    }
+    el.scrollTo(centro.current.x * boxW - el.clientWidth / 2, centro.current.y * boxH - el.clientHeight / 2);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoom, alt]);
+  const mudarZoom = (n: number) => {
+    const el = areaRef.current;
+    if (el) centro.current = { x: (el.scrollLeft + el.clientWidth / 2) / boxW, y: (el.scrollTop + el.clientHeight / 2) / boxH };
+    setZoom(Math.min(4, Math.max(1, zoom + n)));
+  };
+
+  const situacao = (k: string): "vendido" | "azul" | "amarelo" | "fora" => {
+    if (vendidoNoOficial(oficial.get(k))) return "vendido";
+    if (k in mud) return mud[k] ? "azul" : "fora";
+    return salvo.lotes[k] === "reservado" ? "amarelo" : salvo.lotes[k] ? "azul" : "fora";
+  };
+  const COR = { vendido: "#ef4444", fora: "#ef4444", azul: "#3b82f6", amarelo: "#eab308" };
+
+  const tocar = (ev: React.PointerEvent) => {
+    const i = toque.current;
+    toque.current = null;
+    if (!i || Math.hypot(ev.clientX - i.x, ev.clientY - i.y) > 8) return;
+    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = ev.clientX - r.left, y = ev.clientY - r.top;
+    let melhor: (typeof pontos)[number] | null = null, dist = 26;
+    for (const p of pontos) {
+      const c = px(p), dd = Math.hypot(c.x - x, c.y - y);
+      if (dd < dist) { dist = dd; melhor = p; }
+    }
+    if (!melhor) return;
+    const nome = `Quadra ${melhor.q} Lote ${melhor.l}`;
+    const s = situacao(melhor.k);
+    if (s === "vendido") return setAviso(`${nome} está vendido no mapa oficial.`);
+    if (s === "amarelo" ) {
+      setMud({ ...mud, [melhor.k]: false });
+      return setAviso(`${nome} foi reservado por um cliente no site. Ao salvar, ele sai do mapa de reservas.`);
+    }
+    const vaiPor = s === "fora";
+    const n = { ...mud };
+    if (vaiPor === (salvo.lotes[melhor.k] === "livre")) delete n[melhor.k];
+    else n[melhor.k] = vaiPor;
+    setMud(n);
+    setAviso(vaiPor ? `${nome} reservado: aparece disponível no site.` : `${nome} tirado: aparece vendido no site.`);
+  };
+
+  const qtd = Object.keys(mud).length;
+  const azuis = pontos.filter((p) => situacao(p.k) === "azul").length;
+  const salvar = async () => {
+    setSalvando(true);
+    try {
+      const recusados = await ctl.mudar(dev.id, {
+        adicionar: Object.keys(mud).filter((k) => mud[k]),
+        remover: Object.keys(mud).filter((k) => !mud[k]),
+      });
+      setMud({});
+      if (recusados.length) setAviso(`Salvo. Ficaram de fora, já vendidos no oficial: ${recusados.map((k) => "Q" + k.replace("-", " L")).join(", ")}.`);
+      else { setAviso("Salvo."); if (sair) onFechar(); }
+    } catch (e: any) {
+      setAviso(e.message);
+    }
+    setSalvando(false);
+    setSair(false);
+  };
+
+  return (
+    <div className="fixed inset-0 z-[150] bg-white flex flex-col" style={{ height: "100dvh" }} role="dialog" aria-modal="true" aria-label="Editar mapa de reservas">
+      <div className="bg-[#1a4a1a] text-white px-3 pb-3 flex items-center gap-2 shrink-0" style={{ paddingTop: "calc(env(safe-area-inset-top) + 12px)" }}>
+        <button onClick={() => (qtd ? setSair(true) : onFechar())} aria-label="Fechar" className="w-11 h-11 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+          <X size={20} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <p className="font-bold text-[16px] leading-tight">Mapa de reservas</p>
+          <p className="text-[13px] text-white/85 truncate">{dev.nome}</p>
+        </div>
+        <span className="text-[14px] font-bold whitespace-nowrap">{azuis} azu{azuis === 1 ? "l" : "is"}</span>
+      </div>
+      <p role="status" className="px-4 py-2 text-[14px] text-blue-900 bg-blue-50 border-b border-blue-100 shrink-0 min-h-[44px] flex items-center">{aviso}</p>
+      <div className="flex-1 min-h-0 relative">
+        <div ref={areaRef} className="absolute inset-0 overflow-auto bg-slate-200">
+          <div
+            className="relative overflow-hidden cursor-pointer select-none"
+            style={{ width: boxW, height: boxH }}
+            onPointerDown={(e) => { toque.current = { x: e.clientX, y: e.clientY }; }}
+            onPointerCancel={() => { toque.current = null; }}
+            onPointerUp={tocar}
+          >
+            {d.mapaImagemUrl && (
+              <img
+                src={d.mapaImagemUrl}
+                alt=""
+                draggable={false}
+                className="absolute max-w-none pointer-events-none"
+                style={{
+                  maxWidth: "none",
+                  maxHeight: "none",
+                  width: boxW / ((cx.x1 - cx.x0) / 100),
+                  height: boxH / ((cx.y1 - cx.y0) / 100),
+                  left: -(cx.x0 / (cx.x1 - cx.x0)) * boxW,
+                  top: -(cx.y0 / (cx.y1 - cx.y0)) * boxH,
+                }}
+              />
+            )}
+            {pontos.map((p) => {
+              const c = px(p), s = situacao(p.k), t = s === "azul" || s === "amarelo" ? bola * 1.35 : bola;
+              return (
+                <span
+                  key={p.k + p.x}
+                  data-lote={p.k}
+                  data-situacao={s}
+                  className="absolute rounded-full border-white pointer-events-none"
+                  style={{ left: c.x - t / 2, top: c.y - t / 2, width: t, height: t, background: COR[s], borderWidth: Math.max(1, t * 0.12), boxShadow: p.k in mud ? "0 0 0 3px #111827" : undefined }}
+                />
+              );
+            })}
+          </div>
+        </div>
+        <div className="absolute right-3 bottom-3 flex flex-col gap-2">
+          <button onClick={() => mudarZoom(0.5)} aria-label="Aproximar" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center text-slate-800"><Plus size={22} /></button>
+          <button onClick={() => mudarZoom(-0.5)} disabled={zoom <= 1} aria-label="Afastar" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center text-slate-800 disabled:opacity-40"><Minus size={22} /></button>
+        </div>
+      </div>
+      <div className="px-4 pt-3 border-t border-slate-200 shrink-0" style={{ paddingBottom: "max(0.9rem, env(safe-area-inset-bottom))" }}>
+        <div className="flex gap-4 text-[13px] text-slate-600 mb-2.5 flex-wrap">
+          {[["#3b82f6", "Disponível no site"], ["#eab308", "Reservado por cliente"], ["#ef4444", "Vendido no site"]].map(([c, t]) => (
+            <span key={t} className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-full" style={{ background: c }} />{t}</span>
+          ))}
+        </div>
+        {sair ? (
+          <div>
+            <p className="text-[14px] text-slate-700 mb-2">Você tem {qtd} mudança{qtd === 1 ? "" : "s"} sem salvar.</p>
+            <div className="flex gap-2">
+              <button onClick={onFechar} className="flex-1 h-12 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm">Sair sem salvar</button>
+              <button onClick={salvar} disabled={salvando} className="flex-1 h-12 rounded-2xl bg-primary-main text-white font-bold text-sm">Salvar e sair</button>
+            </div>
+          </div>
+        ) : (
+          <button onClick={salvar} disabled={!qtd || salvando} className="w-full h-12 rounded-2xl bg-primary-main text-white font-bold text-sm disabled:opacity-40">
+            {salvando ? "Salvando…" : qtd ? `Salvar ${qtd} mudança${qtd === 1 ? "" : "s"}` : "Nada para salvar"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};

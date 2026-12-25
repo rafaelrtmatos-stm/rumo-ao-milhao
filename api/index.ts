@@ -38,6 +38,7 @@ import {
 import { montarMapaVersoes } from "../server/syncVersoes.js";
 import { supabase } from "../server/supabase.js";
 import { aplicarEdicaoVenda } from "../server/edicaoVenda.js";
+import { aplicarMudanca } from "../server/mapaReservas.js";
 import { limparConversaRecebida, TIPOS_CONVERSA, LIMITE_CONVERSAS } from "../server/conversasCadastro.js";
 import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
 
@@ -1138,6 +1139,53 @@ app.post("/api/vendas/:id/editar", isAuthenticated, async (req: any, res) => {
   } catch (e: any) {
     console.error("[vendas/editar]", e?.message || e);
     res.status(500).json({ error: "Não consegui salvar a edição. Nada foi alterado." });
+  }
+});
+
+// MAPA DE RESERVAS: tabela própria, só mudanças — nunca grava no
+// empreendimento (o mapa oficial fica como está).
+const paraTelaMapaReservas = (x: any) => ({
+  empreendimentoId: x.empreendimento_id,
+  ligado: !!x.ligado,
+  lotes: x.lotes || {},
+});
+app.get("/api/mapas-reserva", isAuthenticated, async (_req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const r: any = await db.execute(sql`select empreendimento_id, ligado, lotes from mapas_reserva`);
+    res.json(r.rows.map(paraTelaMapaReservas));
+  } catch (e: any) {
+    res.status(500).json({ error: "Não consegui carregar os mapas de reservas." });
+  }
+});
+app.patch("/api/mapas-reserva/:id", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    // Muda o que o cliente vê no site: mesma permissão de editar mapas.
+    const eu: any = await localUsersService.findById(getUserId(req)).catch(() => null);
+    if (!eu?.is_admin && eu?.permissions?.editar_mapas !== true) {
+      return res.status(403).json({ error: "Sua conta não tem permissão para editar mapas." });
+    }
+    const id = String(req.params.id);
+    const saida = await db.transaction(async (tx) => {
+      const [dev] = await tx.select().from(empreendimentos)
+        .where(and(eq(empreendimentos.id, id), eq(empreendimentos.userId, SHARED_USER)));
+      if (!dev) return null;
+      await tx.execute(sql`insert into mapas_reserva (empreendimento_id) values (${id}) on conflict do nothing`);
+      const r: any = await tx.execute(sql`select ligado, lotes from mapas_reserva where empreendimento_id = ${id} for update`);
+      const novo = aplicarMudanca(r.rows[0], req.body || {}, dev.data);
+      const g: any = await tx.execute(
+        sql`update mapas_reserva set ligado = ${novo.ligado}, lotes = ${JSON.stringify(novo.lotes)}::jsonb,
+              versao = versao + 1, atualizado_em = now(), atualizado_por = ${getRequestUser(req)?.email || null}
+            where empreendimento_id = ${id} returning empreendimento_id, ligado, lotes`
+      );
+      return { mapa: paraTelaMapaReservas(g.rows[0]), recusados: novo.recusados };
+    });
+    if (!saida) return res.status(404).json({ error: "Empreendimento não encontrado." });
+    res.json(saida);
+  } catch (e: any) {
+    console.error("[mapas-reserva]", e?.message || e);
+    res.status(500).json({ error: "Não consegui salvar. Nada foi alterado." });
   }
 });
 

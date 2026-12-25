@@ -2,6 +2,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import * as schema from "../shared/schema.js";
 import { SQL_TABELA_CONVERSAS } from "./conversasCadastro.js";
+import { SQL_TABELA_MAPAS_RESERVA } from "./mapaReservas.js";
 const { Pool } = pg;
 
 const rawDbUrl = process.env.DATABASE_URL;
@@ -91,6 +92,9 @@ export async function initDatabaseTables() {
       // Tabela do histórico de conversas: falha aqui não derruba o resto.
       await client.query(SQL_TABELA_CONVERSAS).catch((e: any) =>
         console.error("[DB] conversas_cadastro:", e?.message || e)
+      );
+      await client.query(SQL_TABELA_MAPAS_RESERVA).catch((e: any) =>
+        console.error("[DB] mapas_reserva:", e?.message || e)
       );
       console.log("[DB] PostgreSQL tables ready.");
     } finally {

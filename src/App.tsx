@@ -172,6 +172,7 @@ import {
 } from "./contratos/utils/vendaPrefill";
 import { fetchSavedParties } from "./contratos/utils/savedPartiesRepository";
 import { CadastroConversa } from "./contratos/components/CadastroConversa";
+import { EditorMapaReservas, FaixaMapaReservas, useMapasReserva } from "./components/MapaReservas";
 import { EditarVendaModal, type RespostaEdicao } from "./components/EditarVendaModal";
 import { sugerirGeneroPorNome } from "./contratos/utils/generoNome";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
@@ -14684,6 +14685,10 @@ const EmpreendimentosSection = ({
     nome: "", endereco: "", cidade: "", estado: "Pará", totalLotes: 0,
     descricao: "", comunidade: "", mapaLocalizacaoUrl: "", quadras: "", ruas: "", ruasPorQuadra: {}, ruasFaixas: [], lotesPorQuadra: {},
   } as any;
+  // Mapa de reservas (só do site): fica fora do cadastro do empreendimento.
+  const mapasReserva = useMapasReserva();
+  const [editarReservasId, setEditarReservasId] = useState<string | null>(null);
+  const devReservas = editarReservasId ? developments.find((d) => d.id === editarReservasId) : undefined;
   const [isAdding, setIsAdding] = useState(false);
   const [editingDev, setEditingDev] = useState<Empreendimento | null>(null);
   const [formData, setFormData] = useState<Partial<Empreendimento>>(emptyForm);
@@ -16195,6 +16200,10 @@ const EmpreendimentosSection = ({
         <button onClick={() => setDevViewMode('lista')} className={`p-2 rounded-xl text-xs font-bold border transition-all ${devViewMode==='lista' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-400 border-slate-200 hover:border-slate-400'}`} title="Lista">☰</button>
       </div>
 
+      {devReservas && (
+        <EditorMapaReservas dev={devReservas} ctl={mapasReserva} onFechar={() => setEditarReservasId(null)} />
+      )}
+
       {/* MODO LISTA — card compacto de uma linha */}
       {devViewMode === 'lista' && (
         <div className="flex flex-col gap-1.5">
@@ -16236,6 +16245,12 @@ const EmpreendimentosSection = ({
                     className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-900 text-white rounded-xl text-[10px] font-black uppercase whitespace-nowrap hover:bg-primary-main transition-colors">
                     <MapPin size={11} /><span>Mapa</span>
                   </button>
+                  {canEditMap && ((dev as any).mapaPontos || []).length > 0 && (
+                    <button onClick={() => setEditarReservasId(dev.id)} title="Mapa de reservas"
+                      className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap ${mapasReserva.mapas[dev.id]?.ligado ? "bg-blue-600 text-white" : "bg-blue-50 text-blue-700"}`}>
+                      <Pencil size={11} /><span>Reservas</span>
+                    </button>
+                  )}
                   {temMaps && (
                     <button onClick={() => abrirLocalizacaoGoogleMaps(dev)}
                       className="flex items-center gap-1 px-2 py-1.5 bg-emerald-50 text-emerald-700 rounded-xl text-[10px] font-black uppercase whitespace-nowrap hover:bg-emerald-600 hover:text-white transition-colors">
@@ -16382,6 +16397,13 @@ const EmpreendimentosSection = ({
                 Ver Mapa
               </button>
             </div>
+
+            <FaixaMapaReservas
+              dev={dev}
+              ctl={mapasReserva}
+              podeEditar={canEditMap}
+              onEditar={() => setEditarReservasId(dev.id)}
+            />
 
             {/* AÇÕES SECUNDÁRIAS */}
             {tipoVisualizacao === "lite" ? (
