@@ -498,6 +498,58 @@ export function pareceEnderecoSolto(texto: string): boolean {
   return /^[A-Za-zÀ-Ú][A-Za-zÀ-Ú ]+?\s+\d{2,6}$/.test(t);
 }
 
+// ── VÁRIOS DADOS NUMA MENSAGEM SÓ (correção 25/12/2026) ──────
+// Print do Rafael: "Casado, / Dia 25 / 68038300 / Número 287"
+// só coletava o estado civil. Cada pedaço (linha, ou trecho
+// entre vírgulas) é lido sozinho e só preenche o que AINDA
+// falta — nunca sobrescreve o que a leitura da mensagem inteira
+// já trouxe. Só entram pedaços inequívocos: pedaço que não casa
+// com nenhum padrão é ignorado, nada é chutado.
+export function lerPedacosSoltos(
+  texto: string,
+  jaLido: Record<string, any>,
+  faltantesChaves: string[]
+): Record<string, any> {
+  const out: Record<string, any> = {};
+  const quer = (chave: string, ...campos: string[]) =>
+    faltantesChaves.includes(chave) &&
+    campos.every((c) => !String(jaLido[c] ?? '').trim() && !String(out[c] ?? '').trim());
+  // Linha inteira primeiro (rua com vírgula), depois os trechos.
+  const linhas = String(texto || '').split(/\r?\n/).map((l) => l.trim().replace(/[,;.]+$/, '').trim()).filter(Boolean);
+  const pedacos = linhas.flatMap((l) => l.split(/[,;]/).map((x) => x.trim()).filter(Boolean));
+  if (linhas.length > 1) {
+    for (const l of linhas) {
+      if (l.includes(':') || !quer('endereco', 'endereco')) continue;
+      const solto = extrairEnderecoSolto(l);
+      if (!solto) continue;
+      out.endereco = solto.endereco;
+      if (solto.numero && quer('numero', 'numero')) out.numero = solto.numero;
+    }
+  }
+  for (const p of pedacos) {
+    let m: RegExpMatchArray | null;
+    if ((m = p.match(/^(?:venc(?:e|imento)?\s*:?\s*)?(?:todo\s+)?dia\s+(\d{1,2})$/i)) && quer('vencimento', 'diaVencimento', 'dataVencimento')) {
+      const dia = parseInt(m[1], 10);
+      if (dia >= 1 && dia <= 31) out.diaVencimento = String(dia);
+    } else if ((m = p.match(/^(?:n[úu]mero|num\.?|n[º°o]\.?|n\.)\s*:?\s*(\d{1,6}|s\/n)$/i)) && quer('numero', 'numero')) {
+      out.numero = m[1];
+    } else if (/^\d{2}\.?\d{3}-\d{3}$/.test(p) && quer('cep', 'cep')) {
+      out.cep = p;
+    } else if (/^\d{8}$/.test(p) && !faltantesChaves.includes('rg') && quer('cep', 'cep')) {
+      // 8 dígitos sem traço também podem ser RG: só vira CEP
+      // quando o RG já foi coletado.
+      out.cep = p;
+    } else if (/^(solteir[oa]|casad[oa]|divorciad[oa]|vi[uú]v[oa]|uni[aã]o est[aá]vel)$/i.test(p) && quer('estadoCivil', 'estadoCivil')) {
+      out.estadoCivil = p;
+    } else if (/^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/.test(p) && (/[.-]/.test(p) || !faltantesChaves.includes('contato')) && quer('cpf', 'cpf')) {
+      out.cpf = p;
+    } else if (/^(?:\+?55\s?)?\(?\d{2}\)?\s?9\d{4}[-\s]?\d{4}$/.test(p) && (/[()\s+-]/.test(p) || !faltantesChaves.includes('cpf')) && quer('contato', 'telefone1')) {
+      out.telefone1 = p;
+    }
+  }
+  return out;
+}
+
 // Interpretação do texto livre curto — as MESMAS regras
 // nomeadas do antigo Cadastro por Conversa (interpretarTexto
 // Chat), adaptadas: em vez de responder ao "campo atual", o
@@ -515,7 +567,8 @@ export function interpretarMensagemLivre(
     .split(/\r?\n/)
     .filter((l) => /^[A-Za-zÀ-Ú][^:\n]{1,30}:/.test(l.trim())).length;
   if (linhasChave >= 2 || /cadastro do comprador/i.test(t)) {
-    return parseFicha(t);
+    const ficha = parseFicha(t);
+    return { ...ficha, ...lerPedacosSoltos(t, ficha, faltantesChaves) };
   }
 
   const out: Record<string, any> = {};
@@ -669,6 +722,8 @@ export function interpretarMensagemLivre(
       out.bairro = mEnd[3].replace(/[,\s]+$/, '').trim();
     }
   }
+
+  Object.assign(out, lerPedacosSoltos(t, out, faltantesChaves));
 
   const temAlgo = Object.keys(out).some(
     (k) => k !== 'avista' && out[k] !== undefined && out[k] !== ''
@@ -2052,6 +2107,26 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     const parsed = interpretarMensagemLivre(texto, faltamChaves);
     if ((parsed as any).__ambiguo) {
       responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId, texto));
+      return;
+    }
+    // CEP recém-informado e rua ou bairro faltando: consulta o
+    // CEP ANTES de responder, pra não pedir o que ele já resolve
+    // (25/12/2026). Demorou mais de 4s ou falhou: segue sem.
+    const comNovos = mesclarDados(dados, parsed);
+    const cepNovo = String(parsed.cep || '').replace(/\D/g, '');
+    if (cepNovo.length === 8 && (!comNovos.endereco || !comNovos.bairro)) {
+      setDigitando(true);
+      Promise.race([
+        fetchAddressByCEP(cepNovo).catch(() => null),
+        new Promise<null>((ok) => window.setTimeout(() => ok(null), 4000)),
+      ]).then((addr) => {
+        const m = mesclarEnderecoViaCep(comNovos, addr);
+        const final: Record<string, any> = { ...parsed };
+        for (const k of ['endereco', 'bairro', 'cidade', 'estado']) {
+          if (!comNovos[k] && m[k]) final[k] = m[k];
+        }
+        responderSistema(() => processarNovosDados(final, dados, devEscolhidoId, texto));
+      });
       return;
     }
     // CEP pelo endereço: a pesquisa entra antes da resposta

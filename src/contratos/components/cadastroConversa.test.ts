@@ -212,5 +212,25 @@ teste(
   );
 }
 
+// ── Vários dados numa mensagem só (print de 25/12/2026, 03:11) ──
+{
+  const FALTA = ["estadoCivil", "endereco", "numero", "bairro", "cep", "contato", "empreendimento", "valorTotal", "vencimento"];
+  const le = (t: string, f = FALTA) => interpretarMensagemLivre(t, f);
+  const print = le("Casado,\nDia 25\n68038300\nNúmero 287");
+  teste("print: os quatro dados entram", /casado/i.test(print.estadoCivil || "") && print.diaVencimento === "25" && print.cep === "68038300" && print.numero === "287" && !print.empreendimento, JSON.stringify(print));
+  const linha = le("casada, todo dia 5, 68038-300, nº 12");
+  teste("mesma coisa numa linha só", linha.diaVencimento === "5" && linha.cep === "68038-300" && linha.numero === "12", JSON.stringify(linha));
+  const rua = le("Rua Joana Darc, 354\nSolteiro\n(93) 99211-2108\nBom dia");
+  teste("rua, telefone e saudação", /joana darc/i.test(rua.endereco || "") && rua.numero === "354" && /99211/.test(rua.telefone1 || "") && !rua.empreendimento, JSON.stringify(rua));
+  const rg = le("Casado\n68038300", [...FALTA, "rg"]);
+  teste("8 dígitos com RG faltando: não chuta CEP", !rg.cep, JSON.stringify(rg));
+  const ja = le("Dia 25\nNúmero 10", ["cep"]);
+  teste("não mexe no que já foi coletado", !ja.diaVencimento && !ja.numero, JSON.stringify(ja));
+  const inval = le("Dia 45\nCasado");
+  teste("dia que não existe é ignorado", !inval.diaVencimento, JSON.stringify(inval));
+  const ficha = le("CEP: 68038-300\nBAIRRO: Centro\nCasado\nDia 10");
+  teste("ficha com linhas sem rótulo", /casado/i.test(ficha.estadoCivil || "") && ficha.diaVencimento === "10" && ficha.bairro === "Centro", JSON.stringify(ficha));
+}
+
 console.log(`\n${total - falhas}/${total} testes passaram.`);
 if (falhas > 0) process.exit(1);
