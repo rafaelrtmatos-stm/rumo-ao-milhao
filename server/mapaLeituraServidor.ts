@@ -89,7 +89,7 @@ import { gabaritoDoMapa } from "./gabaritosMapa.js";
 const require = createRequire(import.meta.url);
 
 /** Sobe quando o leitor muda: mapa que falhou no leitor antigo é relido. */
-export const VERSAO_LEITOR_MAPA = 3;
+export const VERSAO_LEITOR_MAPA = 4;
 
 // ── 1) Retângulo da imagem principal (PURO) ─────────────────
 
