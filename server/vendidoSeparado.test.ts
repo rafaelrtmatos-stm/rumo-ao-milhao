@@ -17,5 +17,13 @@ ok(!lotes(roda(m("1", "Ivo", "12:49", "Lote 13 Quadra 12"), m("2", "Rui", "12:50
 ok(!lotes(roda(m("1", "Ivo", "12:49", "Lote 13 Quadra 12"), m("2", "Ivo", "13:30", "Vendido")), "2"), "muito tempo depois não junta");
 ok(!lotes(roda(m("1", "Ivo", "12:49", "Lote 13 Quadra 12 tem?"), m("2", "Ivo", "12:50", "Vendido")), "2"), "pergunta não junta");
 ok(!lotes(roda(m("1", "Ivo", "12:49", "Lote 13 Quadra 12"), m("2", "Ivo", "12:50", "Tá vendido")), "2"), "aviso de vendido não junta");
+const so = roda(m("1", "Sol", "13:02", "Quadra 9 \n Lote 20"));
+ok(lotes(so, "1") === "9-20" && so.marcacoes.find((x) => x.mensagemId === "1")?.tipo === "marcacao", "só quadra e lote: reserva", so);
+for (const t of ["Quadra 9 lote 20 está livre?", "Quadra 9 lote 20 tá livre", "Alguém tem o contato do dono da quadra 9 lote 20", "Lote 20 quadra 9 cliente vai mandar os dados"]) ok(!lotes(roda(m("1", "Sol", "13:02", t)), "1"), `não marca: ${t}`);
+ok(!lotes(roda({ ...m("1", "Sol", "13:02", "Quadra 9 lote 20"), citadaId: "zz" }), "1"), "resposta a outra mensagem não marca");
+ok(!lotes(processarMensagens([m("1", "Sol", "13:02", "Quadra 9 lote 20")], CONFIG_PADRAO, ctx) as any, "1"), "sem saber o mapa, não chuta");
+ok(processarMensagens([m("1", "Sol", "13:02", "Quadra 9 lote 20")], CONFIG_PADRAO, ctx).revisao.some((x) => x.mensagemId === "1"), "sem saber o mapa, pergunta para ele");
+const du = s.marcacoes.filter((x) => x.estado === "aguardando_confirmacao" && x.chave === "12-13");
+ok(du.length >= 1 && du.every((x) => x.corretorNome === "Ivo") && du.some((x) => x.tipo === "venda"), "lotes e depois vendido: vira venda", du);
 console.log(falhas ? `${falhas} FALHA(S)` : "TUDO OK");
 process.exit(falhas ? 1 : 0);

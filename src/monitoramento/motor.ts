@@ -1352,11 +1352,13 @@ export function processarMensagens(
       if (
         c.tipo === "incompleta" &&
         c.lotes.length > 0 &&
-        nomeCitado &&
-        "nome" in nomeCitado &&
+        // Sem o nome também vale ("Quadra 9 Lote 20", caso real do dia
+        // 26/12/2026): o mapa sai da conversa, abaixo. Resposta a outra
+        // mensagem, não: pode ser só alguém dizendo qual lote é.
+        (nomeCitado ? "nome" in nomeCitado : !msg.citadaId) &&
         !msg.texto.includes("?")
       ) {
-        const doNome = palavrasSignificativas(normalizarTexto(nomeCitado.nome));
+        const doNome = nomeCitado && "nome" in nomeCitado ? palavrasSignificativas(normalizarTexto(nomeCitado.nome)) : [];
         const sobra = tn
           .split(/[^A-Z]+/)
           .filter(
