@@ -1,0 +1,14 @@
+import { gerarPixPayload, normalizarChavePix } from "./pix.js";
+let falhas = 0;
+const ok = (c: unknown, nome: string, x?: unknown) => { if (c) console.log("ok", nome); else { falhas++; console.error("FALHOU", nome, x ?? ""); } };
+const p = gerarPixPayload({ chavePix: "11.222.333/0001-81", nomeBeneficiario: "Imobiliária São José", cidadeBeneficiario: "Santarém", valor: 0, descricao: "" });
+ok(p.includes("0114112223330001815204"), "CNPJ só com números", p);
+ok(/^[\x20-\x7e]+$/.test(p) && p.includes("6008SANTAREM") && p.includes("IMOBILIARIA SAO JOSE"), "sem acento");
+ok(!p.includes("5303986540"), "sem valor: quem paga digita");
+ok(gerarPixPayload({ chavePix: "a@b.co", nomeBeneficiario: "X", cidadeBeneficiario: "Y", valor: 1500.5, descricao: "Q1" }).includes("54071500.50"), "com valor");
+ok(gerarPixPayload({ chavePix: "123e4567-e12b-12d1-a456-426655440000", nomeBeneficiario: "Fulano de Tal", cidadeBeneficiario: "BRASILIA", valor: 0, descricao: "" }).length > 100, "chave aleatória");
+ok(normalizarChavePix("(93) 99999-0000") === "+5593999990000" && normalizarChavePix("529.982.247-25") === "52998224725" && normalizarChavePix("X@Y.COM") === "x@y.com" && normalizarChavePix("+55 93 99999-0000") === "+5593999990000", "celular, CPF e e-mail");
+const l = gerarPixPayload({ chavePix: "11222333000181", nomeBeneficiario: "N".repeat(40), cidadeBeneficiario: "C".repeat(30), valor: 9, descricao: "D".repeat(90) });
+ok(Number(l.slice(8, 10)) <= 99 && l.slice(10 + Number(l.slice(8, 10)), 14 + Number(l.slice(8, 10))) === "5204", "textos longos cabem");
+console.log(falhas ? `${falhas} FALHA(S)` : "TUDO OK");
+process.exit(falhas ? 1 : 0);

@@ -129,6 +129,7 @@ import {
 import { dbService, setCurrentUser, ErroConflitoVersao, EVENTO_CONFLITO_VERSAO, EVENTO_VERSAO_GRAVADA } from "./dbService";
 import { juntarClientesDuplicados } from "./lib/juncaoClientes";
 import { authFetch } from "./lib/authFetch";
+import { gerarPixPayload } from "./lib/pix";
 import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
 import { buildNomeArquivoContratoPadrao } from "./contratos/utils/pdfFileName";
 import { LOGO_RT_DATA_URL } from "./lib/logoRt";
@@ -14545,34 +14546,6 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
 
 
 // fix-sales-scope
-// ── PIX BR CODE GENERATOR ──
-function gerarPixPayload(params: {
-  chavePix: string;
-  nomeBeneficiario: string;
-  cidadeBeneficiario: string;
-  valor: number;
-  descricao: string;
-  txid?: string;
-}): string {
-  const { chavePix, nomeBeneficiario, cidadeBeneficiario, valor, descricao, txid = '***' } = params;
-  const nome = nomeBeneficiario.substring(0, 25).toUpperCase();
-  const cidade = cidadeBeneficiario.substring(0, 15).toUpperCase();
-  const valorStr = valor.toFixed(2);
-  const desc = descricao.substring(0, 50).replace(/[^a-zA-Z0-9 ]/g, '');
-  function pixCampo(id: string, val: string): string {
-    return id + String(val.length).padStart(2, '0') + val;
-  }
-  const mai = pixCampo('00', 'BR.GOV.BCB.PIX') + pixCampo('01', chavePix) + (desc ? pixCampo('02', desc) : '');
-  const payload = pixCampo('00', '01') + pixCampo('26', mai) + pixCampo('52', '0000') + pixCampo('53', '986') + pixCampo('54', valorStr) + pixCampo('58', 'BR') + pixCampo('59', nome) + pixCampo('60', cidade) + pixCampo('62', pixCampo('05', txid));
-  const semCRC = payload + '6304';
-  let crc = 0xFFFF;
-  for (let i = 0; i < semCRC.length; i++) {
-    crc ^= semCRC.charCodeAt(i) << 8;
-    for (let j = 0; j < 8; j++) { crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1); }
-  }
-  return semCRC + (crc & 0xFFFF).toString(16).toUpperCase().padStart(4, '0');
-}
-
 interface FaixaLoteIntervalo {
   id: string;
   quadra: string;
@@ -33192,7 +33165,7 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
       const payload = gerarPixPayload({
         chavePix, nomeBeneficiario: nomeBeneficiario || descPix,
         cidadeBeneficiario: cidadeBeneficiario || 'SANTAREM',
-        valor: 0.01, descricao: descPix,
+        valor: 0, descricao: descPix,
       });
       QRCode.toDataURL(payload, { width: 480, margin: 2 }).then(setQrSrc);
     });
@@ -34628,7 +34601,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         chavePix: (config as any).chavePix,
         nomeBeneficiario: (config as any).nomeBeneficiario || descPix,
         cidadeBeneficiario: (config as any).cidadeBeneficiario || 'SANTAREM',
-        valor: 0.01,
+        valor: 0,
         descricao: descPix,
         txid: '***',
       });
@@ -34637,7 +34610,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         setPixCarregando(false);
       });
     });
-  }, [(config as any).chavePix]);
+  }, [(config as any).chavePix, (config as any).nomeBeneficiario, (config as any).cidadeBeneficiario, (config as any).nomeFantasia]);
 
   const renderSection = () => {
     switch (section) {
