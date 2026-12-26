@@ -20,8 +20,14 @@ export interface LinhaMapa {
   documento: any;
 }
 
+/** Não achar o empreendimento é passageiro (cadastro em dúvida, 26/12/2026):
+ *  tenta de novo de 10 em 10 minutos. */
+const tentarDeNovo = (d: any, agora: number) =>
+  /não encontrado no cadastro/.test(d?.erroLeitura || "") &&
+  agora - (+new Date(d.tentadoEm || 0) || 0) >= 10 * 60_000;
+
 /** Puro: qual mapa precisa ser lido agora (o mais antigo na fila). */
-export function escolherMapaPendente(linhas: LinhaMapa[]): LinhaMapa | null {
+export function escolherMapaPendente(linhas: LinhaMapa[], agora = Date.now()): LinhaMapa | null {
   const maisNovo = new Map<string, LinhaMapa>();
   for (const l of linhas) {
     const d = l.documento;
@@ -35,7 +41,7 @@ export function escolherMapaPendente(linhas: LinhaMapa[]): LinhaMapa | null {
       l.documento.arquivoSalvo === true &&
       l.documento.storagePath &&
       // Lido ou já recusado por ESTE leitor: não insiste.
-      Number(l.documento.leitorVersao || 0) < VERSAO_LEITOR_MAPA
+      (Number(l.documento.leitorVersao || 0) < VERSAO_LEITOR_MAPA || tentarDeNovo(l.documento, agora))
   );
   fila.sort((a, b) => +new Date(a.recebida_em) - +new Date(b.recebida_em));
   return fila[0] || null;
@@ -58,7 +64,7 @@ export async function lerMapaPendente(
     .order("recebida_em", { ascending: false })
     .limit(200);
   if (error || !Array.isArray(data)) return null;
-  const alvo = escolherMapaPendente((data as LinhaMapa[]).filter((l) => !gruposFora.some((g) => l.id.startsWith(`${g}:`))));
+  const alvo = escolherMapaPendente((data as LinhaMapa[]).filter((l) => !gruposFora.some((g) => l.id.startsWith(`${g}:`))), agora.getTime());
   if (!alvo) return null;
   const r = await processarMapaVersaoServidor(supabase, userId, alvo.id, {
     ...deps,

@@ -3,7 +3,7 @@
 import type { Bola } from "./MapaToque";
 
 export interface CorretorTela { id: string; nome: string; cor: string; nomes?: string[]; jids?: string[]; antigos?: string[]; dono?: boolean }
-export interface LoteTela { emp: string; k: string; q: string; l: string; c: string; s: "vendido" | "possivel" | "contando" | "vencida"; em: string; fonte: string; grupo: string }
+export interface LoteTela { emp: string; k: string; q: string; l: string; c: string; s: "vendido" | "possivel" | "contando" | "vencida"; em: string; fonte: string; grupo: string; pdf?: boolean }
 export interface HorarioTela { id: string; emp: string; q: string; l: string; c: string; em: string; fim: string; s: "contando" | "vendido" | "possivel" | "vencida" | "outro"; grupo: string; msg: string; texto: string }
 export interface PendenciaTela {
   id: string; ids: string[]; t: "dup" | "pos" | "msg"; titulo: string; mapa: string; detalhe: string;
@@ -17,6 +17,8 @@ export interface CentralTela {
   admin: boolean; agora: string;
   corretores: CorretorTela[]; lotes: LoteTela[]; horarios: HorarioTela[]; pendencias: PendenciaTela[]; historico: HistoricoTela[];
   empreendimentos: { id: string; nome: string }[];
+  /** Mapas que já tiveram um PDF lido. */
+  comPdf?: string[];
   mapas: { id: string; emp: string; nome: string; em: string; arquivo: string; grupo: string; vermelhos: number; erro: string }[];
   grupos: GrupoTela[]; ajustes: AjustesTela; prazoHoras: number; avisoMin: number;
 }
@@ -133,4 +135,21 @@ export function contarPontos(ps: Record<string, PontoCorretor>) {
     }
   }
   return { porC, sem, livre, reservado };
+}
+
+/** Bolinha do mapa principal (26/12/2026): inteira na cor do corretor
+ *  enquanto o PDF não confirma; confirmou, metade cor dele, metade
+ *  vermelha. null = fica a cor de sempre. Só em mapa que recebe PDF. */
+export function bolaDoMapaPrincipal(d: CentralTela | null, dev: any, ponto: any): Bola | null {
+  if (!d || !(d.comPdf || []).includes(String(dev?.id))) return null;
+  const k = `${parte(ponto?.quadra)}-${parte(ponto?.lote)}`;
+  const l = d.lotes.find((x) => x.emp === String(dev.id) && x.k === k);
+  if (!l?.c) return null;
+  const s = STATUS(ponto?.status), ocupado = /^(vendid|indisponiv|bloquead|reservad)/.test(s);
+  // Venceu e ele liberou: azul. Marcado sem dúvida, mesmo que a bolinha
+  // ainda não tenha virado: já é de alguém.
+  if (!ocupado && l.s !== "contando") return null;
+  if (l.s === "possivel") return { cor: VERMELHO };
+  const cor = d.corretores.find((c) => c.id === l.c)?.cor || CINZA;
+  return l.pdf ? { cor, metade: VERMELHO } : { cor };
 }

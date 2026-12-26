@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { acharBolinhas, fotoDoPdf, lerPeloEncaixe, lerPeloGabarito, nomeDeArquivoNaoEMapa, type Foto } from "./mapaBolinhas.js";
 import { gabaritoDoMapa } from "./gabaritosMapa.js";
 import { escolherMapaPendente, lerMapaPendente } from "./monitoramentoMapasPendentes.js";
+import { reservaVencidaVendeu } from "./mapaLeituraServidor.js";
 import { mapaDeDiaPosteriorMs } from "../src/monitoramento/reservas.js";
 
 let falhas = 0;
@@ -144,6 +145,10 @@ ok(nomeDeArquivoNaoEMapa("Preço - Paes de Carvalho (1).pdf") && nomeDeArquivoNa
 const d = (id: string, em: string, nomeArquivo: string, extra = {}) => ({ id, recebida_em: em, documento: { empreendimento: "Paes", nomeArquivo, arquivoSalvo: true, storagePath: "x", ...extra } });
 ok(escolherMapaPendente([d("a", "2026-12-24T11:00:00Z", "mapa1.pdf"), d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { status: "substituido" }), d("c", "2026-12-24T17:03:00Z", "Preço.pdf")])?.id === "b", "tabela de preço não tira o mapa da fila");
 ok(escolherMapaPendente([d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 99 })]) === null, "mapa já lido não repete");
+const rv = (p: any, v: string[], g: string[] = []) => reservaVencidaVendeu(p, "7-2", new Set(v), new Set(g)), R = { status: "reservado" };
+ok(rv(R, ["7-2"]) && !rv(R, []) && !rv(R, ["7-2"], ["7-2"]) && !rv({ ...R, contratoReservaId: "c" }, ["7-2"]) && !rv({ status: "disponivel" }, ["7-2"]), "reserva vencida e vermelha vira vendida; no prazo, guardada ou com contrato, não");
+const semCad = (tentadoEm: string) => [d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 99, tentadoEm, erroLeitura: 'empreendimento "PAES" não encontrado no cadastro' })];
+ok(escolherMapaPendente(semCad("2026-12-24T15:52:00Z"), Date.parse("2026-12-24T16:10:00Z"))?.id === "b" && escolherMapaPendente(semCad("2026-12-24T16:05:00Z"), Date.parse("2026-12-24T16:10:00Z")) === null, "cadastro não achado: tenta de novo depois de 10 minutos");
 ok(!mapaDeDiaPosteriorMs(Date.parse("2026-12-23T20:00:00Z"), Date.parse("2026-12-24T01:30:00Z")) && mapaDeDiaPosteriorMs(Date.parse("2026-12-24T01:30:00Z"), Date.parse("2026-12-24T11:00:00Z")), "dia seguinte pelo horário de Santarém");
 
 // Com o PDF real na mão, confere o caminho inteiro no banco simulado.
@@ -159,8 +164,8 @@ async function comPdfReal(caminho: string) {
   const EM = "2026-12-24T15:52:00.000Z", U = "u1", NOME = "PAES DE CARVALHO";
   const st = new Map<string, any>(gab.map((p) => [`${p.quadra}-${p.lote}`, { quadra: p.quadra, lote: p.lote, status: "disponivel", atualizadoEm: "2026-12-23T18:00:00Z", historico: [] as any[] }]));
   const k = (l: any) => `${l.quadra}-${l.lote}`;
-  const [resOutro, resDele, soltoDepois] = verm.map(k), vendidoLivre = k(livres[0]), resAzul = k(livres[1]);
-  st.get(resOutro)!.status = st.get(resDele)!.status = st.get(resAzul)!.status = "reservado";
+  const [resOutro, resDele, soltoDepois, venceuVerm, venceuGuardado] = verm.map(k), vendidoLivre = k(livres[0]), resAzul = k(livres[1]);
+  st.get(resOutro)!.status = st.get(resDele)!.status = st.get(resAzul)!.status = st.get(venceuVerm)!.status = st.get(venceuGuardado)!.status = "reservado";
   st.get(vendidoLivre)!.status = "vendido";
   st.get(soltoDepois)!.atualizadoEm = "2026-12-24T20:00:00Z";
   supa.tabelas.empreendimentos.set("1", { id: "1", user_id: "shared", data: { nome: NOME, mapaPontos: [{ quadra: "1", lote: "1", status: "vendido" }] } });
@@ -175,11 +180,17 @@ async function comPdfReal(caminho: string) {
   };
   marca("m1", resOutro, "2026-12-23T18:00:00Z", false);
   marca("m2", resDele, "2026-12-23T18:00:00Z", true);
+  for (const [id, c] of [["m3", venceuVerm], ["m4", venceuGuardado]]) {
+    marca(id, c, "2026-12-22T18:00:00Z", false);
+    Object.assign(supa.tabelas.mon_marcacoes.get(id), { estado: "liberada", data: { encerradaPor: "prazo_vencido" } });
+  }
+  supa.tabelas.mapas_reserva = new Map([["r", { id: "r", empreendimento_id: "1798049392345", lotes: { [venceuGuardado]: "livre" } }]]);
   const r = await lerMapaPendente(supa, U, { agora: () => new Date("2026-12-24T16:00:00Z") });
   const cad = supa.tabelas.empreendimentos.get("1798049392345").data, s = (c: string) => cad.mapaPontos.find((p: any) => k(p) === c).status;
   ok(!!r?.ok && r.lidos === 434, "lê os 434 lotes do PDF real", r);
-  ok(verm.filter((l) => ![resOutro, resDele, soltoDepois].includes(k(l))).every((l) => s(k(l)) === "vendido"), "vermelho no PDF vira vendido");
+  ok(verm.filter((l) => ![resOutro, resDele, soltoDepois, venceuGuardado].includes(k(l))).every((l) => s(k(l)) === "vendido"), "vermelho no PDF vira vendido");
   ok(s(resOutro) === "vendido", "reserva de ontem, vermelha hoje: confirmada");
+  ok(s(venceuVerm) === "vendido" && s(venceuGuardado) === "reservado", "venceu e está vermelho: vendido, menos o que ele guardou");
   ok(s(resDele) === "reservado", "reserva do Rafael dentro do prazo continua amarela");
   ok(s(soltoDepois) === "disponivel", "o que mudou depois do PDF vale mais que ele");
   ok(s(vendidoLivre) === "vendido" && [...supa.tabelas.mon_alertas.values()].some((a: any) => a.tipo === "mapa_divergente" && a.evidencias.lotes.includes(vendidoLivre)), "vendido nunca volta a livre, só avisa");

@@ -362,6 +362,8 @@ export function identificarEmpreendimentoNoTexto(
     const distintiva = info.sig.some(
       (p) =>
         !/^\d+$/.test(p) &&
+        // "Bom dia" não é o Bom Sossego (caso real, 26/12/2026).
+        !/^(BOM|BOA|BONS|BOAS)$/.test(p) &&
         contagem.get(p) === 1 &&
         (opcoes?.distintivaExata ? palavrasTexto.includes(p) : presentes(p))
     );
@@ -1229,6 +1231,11 @@ function lotesExistem(
   return itens.every((i) => chaves.has(`${parteComparavel(i.quadra)}|${parteComparavel(i.lote)}`));
 }
 
+const PRAZO_VENDIDO_SEPARADO_MS = 5 * 60_000;
+/** Mensagem que só diz "Vendido": completa a anterior do mesmo corretor. */
+export const soDizVendido = (texto: string) =>
+  /^VENDID[OA]S?$/.test(normalizarTexto(texto || "").replace(/[^A-Z ]/g, " ").trim());
+
 const PRAZO_NOME_DO_CORRETOR_MS = 12 * 3600_000;
 const PRAZO_NOME_DO_GRUPO_MS = 3 * 3600_000;
 
@@ -1266,7 +1273,11 @@ export function processarMensagens(
         (m.estado === "aguardando_confirmacao" || m.estado === "vencida_a_confirmar")
     );
 
-  for (const msg of ordenadas) {
+  /** Lotes numa mensagem e "Vendido" na seguinte, do mesmo corretor: é uma
+   *  marcação só (caso real do Ivanilson, 26/12/2026). */
+  const lotesSoltos = new Map<string, { texto: string; em: number }>();
+  for (const original of ordenadas) {
+    let msg = original;
     if (idsVistos.has(msg.id)) {
       ignoradasDuplicadas++;
       continue;
@@ -1285,7 +1296,20 @@ export function processarMensagens(
       continue;
     }
 
+    const chaveSolta = `${msg.grupoId}|${quem(msg)}`;
+    const solta = lotesSoltos.get(chaveSolta);
+    lotesSoltos.delete(chaveSolta);
+    if (
+      solta &&
+      soDizVendido(msg.texto) &&
+      new Date(msg.dataHora).getTime() - solta.em <= PRAZO_VENDIDO_SEPARADO_MS
+    ) {
+      msg = { ...msg, texto: `${solta.texto}\n${msg.texto}` };
+    }
     let c = classificarMensagem(msg.texto);
+    if (c.tipo === "incompleta" && c.lotes.length > 0 && !msg.texto.includes("?")) {
+      lotesSoltos.set(chaveSolta, { texto: msg.texto, em: new Date(msg.dataHora).getTime() });
+    }
     const dataHora = new Date(msg.dataHora);
     const corretorNome = msg.remetenteNome || "Corretor não identificado";
     const conferir = (motivo: ItemRevisao["motivo"], candidatos?: string[]) =>

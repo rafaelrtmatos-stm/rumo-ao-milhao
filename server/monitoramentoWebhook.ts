@@ -132,6 +132,7 @@ import { createHmac, timingSafeEqual } from "crypto";
 import {
   classificarMensagem,
   processarMensagens,
+  soDizVendido,
   CONFIG_PADRAO,
   VINCULO_MULTI,
   expandirItensDaMarcacao,
@@ -178,7 +179,7 @@ import {
 } from "./monitoramentoDescida.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
 import { nomeDeArquivoNaoEMapa } from "./mapaBolinhas.js";
-import { montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type AjustesMonitor, type Decisao, type PendenciaCentral } from "./monitoramentoCentral.js";
+import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type AjustesMonitor, type Decisao, type PendenciaCentral } from "./monitoramentoCentral.js";
 import { nomeDoCorretor, tituloMapa } from "../src/monitoramento/marcarTexto.js";
 import { rankingDeCorretores, reservasDeAgora, type MarcacaoResumo } from "../src/monitoramento/resumoSimples.js";
 import { vencerReservas } from "./monitoramentoVencimento.js";
@@ -3503,6 +3504,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // das últimas 48h gravadas no banco.
       const historicoGrupo =
         /\d/.test(m.texto || "") && /\b(L(OTES?|TS?)?|Q(UADRAS?|D)?)[\b\s.\d]/i.test(m.texto || "")
+          || soDizVendido(m.texto || "")
           ? await historicoComBanco(m.grupoJid, grupo.mensagens)
           : grupo.mensagens;
       const processamento = processarMensagens(
@@ -8678,7 +8680,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const agora = new Date();
     const desde = (dias: number) => new Date(agora.getTime() - dias * 86_400_000).toISOString();
     try {
-      const [linhas, cfg, marc, vendas, docs, revis, reservas, selecao, gruposNomes, estado] = await Promise.all([
+      const [linhas, cfg, marc, vendas, docs, revis, reservas, selecao, gruposNomes, estado, minhas] = await Promise.all([
         linhasComPontos(supabase),
         lerConfigCompartilhada(),
         supabase.from("mon_marcacoes")
@@ -8695,11 +8697,16 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         lerSelecaoGrupos().catch(() => null),
         supabase.from("mon_grupos").select("grupo_jid, nome").eq("user_id", dono),
         lerPainelEstado(),
+        supabase.from("mon_mensagens").select("remetente_jid").eq("user_id", dono).eq("resultado->>deMim", "true").like("grupo_jid", "%@g.us").order("recebida_em", { ascending: false }).limit(100),
       ]);
       if (marc.error || vendas.error) return res.status(502).json({ error: "Não consegui ler as marcações." });
       const ajustes = normalizarAjustes(cfg?.[CHAVE_AJUSTES_MONITOR]);
       const decisoes: Record<string, Decisao> = cfg?.[CHAVE_DECISOES] && typeof cfg[CHAVE_DECISOES] === "object" ? cfg[CHAVE_DECISOES] : {};
-      const listaCorretores = normalizarCorretores(cfg?.[CHAVE_CORRETORES]);
+      const listaCorretores = comODono(
+        normalizarCorretores(cfg?.[CHAVE_CORRETORES]),
+        [...(marc.data || []).map((m: any) => ({ nome: m.corretor_nome || "", jid: m.corretor_jid })), ...(vendas.data || []).map((v: any) => ({ nome: v.vendedor || "" }))],
+        [...new Set(((minhas.data || []) as any[]).map((m) => m.remetente_jid).filter((j) => /@lid$/.test(j || "")))] as string[]
+      );
       const mapasPdf = ((docs.data || []) as any[]).filter((d) => d.apagada !== "true" && d.arquivo && !nomeDeArquivoNaoEMapa(d.arquivo));
       const c = montarCentral({
         marcacoes: (marc.data || []) as MarcacaoBanco[],

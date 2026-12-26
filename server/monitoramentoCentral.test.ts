@@ -1,6 +1,6 @@
-import { montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type EntradaCentral } from "./monitoramentoCentral.js";
+import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type EntradaCentral } from "./monitoramentoCentral.js";
 import { extrairLotes, leituraIncerta, classificarMensagem } from "../src/monitoramento/motor.js";
-import { FILTRO_INICIAL, faixaDoPeriodo, juntarLotes, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
+import { bolaDoMapaPrincipal, FILTRO_INICIAL, faixaDoPeriodo, juntarLotes, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
 
 let falhas = 0;
 const ok = (c: unknown, nome: string) => { if (c) console.log("ok", nome); else { falhas++; console.error("FALHOU", nome); } };
@@ -53,6 +53,19 @@ ok(juntarLotes(["10", "2", "1", "3", "7", "8"]) === "1 a 3, 7, 8, 10", "junta lo
 const pts = pontosPorCorretor(linhas[0].data && { id: "A2", ...linhas[0].data }, c.lotes, true, true);
 ok(pts["1-3"].tipo === "semCorretor" && pts["1-4"].tipo === "vencida" && pontosPorCorretor({ id: "A2", ...linhas[0].data }, c.lotes, false, true)["1-4"].tipo === "livre", "bolinhas do mapa");
 ok(normalizarCorretores([{ id: "a", nome: "A", cor: "red" }, { id: "a", nome: "B" }, { nome: "x" }]).length === 1, "corretores sem repetir");
+// Cores no mapa principal
+{
+  const jid = "Ana Silva@lid";
+  const lista = comODono([], [{ nome: "Ana Silva Corretora", jid }, { nome: "Ana Silva Matos" }, { nome: "Ana Matos (Administrador)" }, { nome: "Ana Souza", jid: "s@lid" }], [jid]);
+  ok(lista.length === 1 && lista[0].nomes!.length === 3 && lista[0].cor === "#6b7280", "ela com três nomes é uma pessoa só, em cinza");
+  const cc = montarCentral({ ...base, corretores: comODono(base.corretores.map(({ cor, ...x }) => x), [{ nome: "Ana Silva", jid }], [jid]), vermelhosPdf: [{ empreendimento: "VILA TESTE 2ª ETAPA", em: "2026-01-08T12:00:00Z", lotes: ["1-1", "1-3"] }] });
+  const t: any = { ...tela, ...cc }, dev = { id: "A2", ...linhas[0].data }, b = (l: string) => bolaDoMapaPrincipal(t, dev, dev.mapaPontos.find((x) => x.lote === l));
+  ok(b("1")?.cor === "#6b7280" && b("1")?.metade, "dela e confirmado no PDF: metade cinza, metade vermelha");
+  ok(b("6")?.cor === "#6b7280" && !b("6")?.metade, "venda dela sem PDF: cinza inteira");
+  ok(b("5") && b("5")!.cor !== "#6b7280" && !b("5")!.metade, "reserva de outro: inteira na cor dele");
+  ok(b("4") === null && b("3") === null, "livre e vendido sem corretor ficam como sempre");
+  ok(bolaDoMapaPrincipal({ ...t, comPdf: [] }, dev, dev.mapaPontos[0]) === null, "mapa sem PDF não muda");
+}
 // Leitor
 const L = (t: string) => extrairLotes(t).map((x) => `${x.quadra}-${x.lote}`).join(" ");
 ok(L("Vendi 10 da 2") === "2-10" && classificarMensagem("Vendi 10 da 2").tipo === "venda", "vendi 10 da 2");

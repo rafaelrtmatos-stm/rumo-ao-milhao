@@ -23,6 +23,8 @@ export interface PontoMapaLeaflet {
   x: number; // 0..100 (% sobre a largura da imagem)
   y: number; // 0..100 (% sobre a altura da imagem)
   fill: string;
+  /** Metade direita em outra cor (corretor + vendido). */
+  metade?: string;
   stroke: string;
   opacity?: number; // 0..1 (ex.: filtro do modo Simples)
   destaque?: boolean; // anel tracejado (duplicidade / foco)
@@ -369,7 +371,7 @@ export default function MapaLeafletViewer({
     // parte do peso ao abrir a tela cheia e a aba de preços.
     let sig = `${mapEpoch}|${dims.w}x${dims.h}|${raioFracaoLargura}|${pontos.length}|`;
     for (const p of pontos) {
-      sig += `${p.id}:${p.x.toFixed(2)},${p.y.toFixed(2)},${p.fill},${p.opacity == null ? 1 : p.opacity},${p.destaque ? 1 : 0};`;
+      sig += `${p.id}:${p.x.toFixed(2)},${p.y.toFixed(2)},${p.fill}${p.metade || ""},${p.opacity == null ? 1 : p.opacity},${p.destaque ? 1 : 0};`;
     }
     if (sig === pontosSigRef.current) return;
     pontosSigRef.current = sig;
@@ -411,6 +413,18 @@ export default function MapaLeafletViewer({
         if (onSelectRef.current) onSelectRef.current(p);
       });
       interno.addTo(layer);
+      if (p.metade) {
+        const r = raioUnidades * 0.8;
+        const arco = Array.from({ length: 13 }, (_, i) => {
+          const a = -Math.PI / 2 + (Math.PI * i) / 12;
+          return L.latLng(ll.lat + r * Math.sin(a), ll.lng + r * Math.cos(a));
+        });
+        const meia = L.polygon(arco, { renderer, stroke: false, fillColor: p.metade, fillOpacity: op, smoothFactor: 0 });
+        meia.on("click", () => {
+          if (onSelectRef.current) onSelectRef.current(p);
+        });
+        meia.addTo(layer);
+      }
       if (p.destaque) {
         L.circle(ll, {
           renderer,

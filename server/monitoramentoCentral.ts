@@ -12,7 +12,7 @@
 // ============================================================
 import { encontrarEmpreendimento, statusNormalizado, type LinhaEmpreendimento } from "./cadastroMapaPontos.js";
 import { chaveDoLote, type MarcacaoBanco } from "./marcarLote.js";
-import { coresDosCorretores } from "../src/monitoramento/coresCorretor.js";
+import { COR_DO_DONO, coresDosCorretores } from "../src/monitoramento/coresCorretor.js";
 import { nomeCurto, nomeDoCorretor } from "../src/monitoramento/marcarTexto.js";
 import { extrairLotes, extrairLotesSemQuadra, normalizarTexto } from "../src/monitoramento/motor.js";
 
@@ -43,6 +43,8 @@ export interface LoteCentral {
   em: string;
   fonte: "grupo" | "sistema" | "voce";
   grupo: string;
+  /** Vermelho no último mapa em PDF lido. */
+  pdf: boolean;
 }
 export interface HorarioCentral {
   id: string;
@@ -75,6 +77,24 @@ export interface PendenciaCentral {
 
 const ABERTA = new Set(["aguardando_confirmacao", "em_negociacao"]);
 const comparavel = (n: string) => normalizarTexto(nomeDoCorretor(String(n || "").replace(/\(.*?\)/g, " "))).replace(/[^A-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+
+/** Ele aparece com nomes diferentes (no grupo, nas vendas, como
+ *  administrador): junta tudo numa pessoa só, em cinza. */
+export function comODono(config: CorretorConfig[], pessoas: { nome: string; jid?: string | null }[], jidsDono: string[]): CorretorConfig[] {
+  const marcado = config.find((c) => c.dono);
+  if (marcado) return config.map((c) => (c === marcado && !c.cor ? { ...c, cor: COR_DO_DONO } : c));
+  const nomeGrupo = pessoas.find((p) => p.jid && jidsDono.includes(p.jid))?.nome;
+  if (!nomeGrupo) return config;
+  const partes = comparavel(nomeGrupo).split(" ").filter(Boolean);
+  const nomes = [...new Set(pessoas.map((p) => p.nome).filter((n) => {
+    if (!n) return false;
+    const ps = comparavel(n).split(" ");
+    return comparavel(n) === partes.join(" ") || (partes.length > 1 && partes.every((x) => ps.includes(x))) || (/\(administrador\)/i.test(n) && ps[0] === partes[0]);
+  }))];
+  const ja = config.find((c) => (c.jids || []).some((j) => jidsDono.includes(j)) || [c.nome, ...(c.nomes || [])].some((n) => nomes.some((x) => comparavel(x) === comparavel(n))));
+  if (ja) return config.map((c) => (c === ja ? { ...c, cor: c.cor || COR_DO_DONO, nomes: [...(c.nomes || []), ...nomes], jids: [...new Set([...(c.jids || []), ...jidsDono])] } : c));
+  return [{ id: `n:${partes.join(" ")}`, nome: nomeCurto(nomeDoCorretor(nomeGrupo)), cor: COR_DO_DONO, nomes, jids: jidsDono }, ...config];
+}
 
 /** Junta nomes e contatos da mesma pessoa. A Configuração manda; quem não
  *  está nela entra pelo contato, ou pelo nome. */
@@ -132,7 +152,8 @@ export function montarCentral(e: EntradaCentral) {
   const prazoMs = (e.prazoHoras || 24) * 3600_000;
   const agora = e.agora.getTime();
   const { lista: corretores, achar } = identificarCorretores(
-    [...e.marcacoes.map((m) => ({ nome: m.corretor_nome || "", jid: m.corretor_jid })), ...e.vendas.map((v) => ({ nome: v.vendedor }))],
+    // Do primeiro que marcou ao mais novo: a cor de cada um não troca.
+    [...[...e.marcacoes].sort((a, b) => +new Date(a.ocorrida_em) - +new Date(b.ocorrida_em)).map((m) => ({ nome: m.corretor_nome || "", jid: m.corretor_jid })), ...e.vendas.map((v) => ({ nome: v.vendedor }))],
     e.corretores
   );
   const nomeC = (id: string) => corretores.find((c) => c.id === id)?.nome || "Sem nome";
@@ -234,7 +255,7 @@ export function montarCentral(e: EntradaCentral) {
     const st = status.get(x.emp)?.get(x.k) || "";
     const vermelho = ["vendido", "indisponivel", "bloqueado"].includes(st) || (st === "reservado" && noPdf.has(chave));
     const venda = vendaDe.get(chave);
-    const por = (c: string, s: SituacaoCentral, em: string, fonte: LoteCentral["fonte"], grupo = ""): LoteCentral => ({ emp: x.emp, k: x.k, q: x.q, l: x.l, c, s, em, fonte, grupo });
+    const por = (c: string, s: SituacaoCentral, em: string, fonte: LoteCentral["fonte"], grupo = ""): LoteCentral => ({ emp: x.emp, k: x.k, q: x.q, l: x.l, c, s, em, fonte, grupo, pdf: noPdf.has(chave) });
     const a = x.marcas[0];
     const grupoDe = (m?: Marca) => String(m?.m.data?.grupoJid || String(m?.m.mensagem_id || "").split(":")[0] || "");
     // Outro corretor marcou enquanto a reserva do primeiro valia.
@@ -340,7 +361,7 @@ export function montarCentral(e: EntradaCentral) {
     const ks = [...(status.get(l.id)?.keys() || [])];
     return ks.length > 0 && ks.every((k) => canon(l.id, k) !== l.id);
   }).map((l) => l.id);
-  return { corretores, lotes, horarios, pendencias: pend, absorvidos };
+  return { corretores, lotes, horarios, pendencias: pend, absorvidos, comPdf: [...lidos] };
 }
 
 // ── Ajustes da aba Configuração ─────────────────────────────────

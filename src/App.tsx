@@ -155,6 +155,8 @@ import { formatarTamanhoLote } from "./lib/tamanhoLote";
 // (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
 import ReservaPublica from "./components/ReservaPublica";
 import { CropMapModal } from "./components/CropMapModal";
+import { bolaDoMapaPrincipal } from "./monitoramento/centralTela";
+import { LegendaCorretores, useDonosDosLotes } from "./components/DonosDosLotes";
 import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from "./components/MapaLeafletViewer";
 // ABERTURA RÁPIDA: Monitoramento carrega sob demanda (chunk separado) —
 // o pacote inicial não precisa dele para abrir a primeira tela.
@@ -3207,6 +3209,7 @@ const LotDashboard = ({
   onViewContract,
   onSaveDev,
   canEditMap = false,
+  coresPorCorretor = false,
   onMarkerSaved,
 }: {
   dev: Empreendimento;
@@ -3217,6 +3220,8 @@ const LotDashboard = ({
   onViewContract: (v: Venda) => void;
   onSaveDev: (d: Empreendimento) => void;
   canEditMap?: boolean;
+  /** Só para o ADM: cada corretor com a cor dele no mapa. */
+  coresPorCorretor?: boolean;
   onMarkerSaved?: (quadra: string, lote: string, status: MapaLoteStatus, observacao: string) => void;
 }) => {
   const [localDev, setLocalDev] = useState<Empreendimento>(() => {
@@ -4080,6 +4085,7 @@ const LotDashboard = ({
   // API do motor Leaflet do mapa (visualização). Quando presente, os botões
   // externos legados de zoom/encaixe delegam para o Leaflet.
   const leafletApiRef = useRef<MapaLeafletApi | null>(null);
+  const central = useDonosDosLotes(coresPorCorretor);
   // Cache dos pontos do Leaflet: recomputar o array a cada render do painel
   // criava uma identidade nova sempre, e o viewer redesenhava TODAS as
   // bolinhas canvas (1.272 na Bela Vista) a cada render — inclusive nos
@@ -8716,7 +8722,7 @@ const LotDashboard = ({
       }
       const cacheKeyLeaflet = `${devIdStr}|${isPaesMapa ? 1 : 0}|${tipoVisualizacao}|${liteStatusFiltro}|${coresTabela.disponivel}|${coresTabela.reservado}|${coresTabela.indisponivel}`;
       const cacheLeaflet = pontosLeafletCacheRef.current;
-      const pontosLeaflet: PontoMapaLeaflet[] = (cacheLeaflet && cacheLeaflet.key === cacheKeyLeaflet && cacheLeaflet.mapaPontosRef === mapaPontos && cacheLeaflet.salesRef === sales)
+      const pontosLeaflet: PontoMapaLeaflet[] = (cacheLeaflet && cacheLeaflet.key === cacheKeyLeaflet && cacheLeaflet.mapaPontosRef === mapaPontos && cacheLeaflet.salesRef === sales && (cacheLeaflet as any).centralRef === central)
         ? cacheLeaflet.pontos
         : mapaPontos
         .filter(
@@ -8734,6 +8740,7 @@ const LotDashboard = ({
             ponto.status === "bloqueado" ||
             !!venda;
           const isReservado = !isVendido && ponto.status === "reservado";
+          const doCorretor = bolaDoMapaPrincipal(central, localDev, ponto);
           // Paes: a camada é de TILES, cuja imagem tem origem/escala
           // diferentes da webp onde as coordenadas do cadastro foram
           // marcadas — sem a conversão afim (a mesma do site oficial), a
@@ -8747,7 +8754,10 @@ const LotDashboard = ({
             y: isPaesMapa
               ? paesCadastroParaTilesY(Number(ponto.yPercent))
               : Number(ponto.yPercent),
-            fill: isVendido
+            metade: doCorretor?.metade,
+            fill: doCorretor
+              ? doCorretor.cor
+              : isVendido
               ? coresTabela.indisponivel
               : isReservado
                 ? coresTabela.reservado
@@ -8761,11 +8771,12 @@ const LotDashboard = ({
           };
         });
       if (!cacheLeaflet || cacheLeaflet.pontos !== pontosLeaflet) {
-        pontosLeafletCacheRef.current = { key: cacheKeyLeaflet, mapaPontosRef: mapaPontos, salesRef: sales, pontos: pontosLeaflet };
+        pontosLeafletCacheRef.current = { key: cacheKeyLeaflet, mapaPontosRef: mapaPontos, salesRef: sales, centralRef: central, pontos: pontosLeaflet } as any;
       }
       return (
         <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
           {barraBolinhasMapa}
+          {mostrarBolinhasMapa && <LegendaCorretores central={central} dev={localDev} />}
           <MapaLeafletViewer
             key={devIdStr}
             imageUrl={isPaesMapa ? undefined : imagemAltaMapa}
@@ -16624,6 +16635,7 @@ const EmpreendimentosSection = ({
               setSelectedDevForMap(updatedDev);
             }}
             canEditMap={canEditMap}
+            coresPorCorretor={isAdmin}
             onMarkerSaved={(quadra, lote, status, observacao) => {
               // Sincronizar Gerenciador de Lotes com o marcador criado/editado no mapa
               setLotRegDev(selectedDevForMap);

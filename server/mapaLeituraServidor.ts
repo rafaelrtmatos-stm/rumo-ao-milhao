@@ -501,7 +501,7 @@ async function registrarFalhaLeitura(
       await supabase
         .from("mon_mensagens")
         .update({
-          documento: { ...doc, erroLeitura: motivo, leitorVersao: VERSAO_LEITOR_MAPA },
+          documento: { ...doc, erroLeitura: motivo, tentadoEm: agoraISO, leitorVersao: VERSAO_LEITOR_MAPA },
         })
         .eq("id", linhaId);
     } catch {
@@ -765,6 +765,9 @@ export async function processarMapaVersaoServidor(
     const abertas: any[] = Array.isArray(marcacoes) ? marcacoes : [];
     const idsDoRafael = await idsEnviadosPelaConta(supabase, abertas);
 
+    const vencidas = await lotesComReservaVencida(supabase, userId, nomeEmpreendimento);
+    const guardados = await lotesGuardados(supabase, emp.id);
+
     // Decide tudo sobre o cadastro mais novo, grava com a trava e SÓ
     // depois mexe nas marcações. Outra tela gravou no meio → relê e refaz.
     let transicoes: Array<{
@@ -908,7 +911,12 @@ export async function processarMapaVersaoServidor(
           if (!ponto) continue;
           const s = statusNormalizado(ponto.status) || "disponivel";
           const mexidoDepois = new Date(ponto.atualizadoEm || 0).getTime() > mapaEmMs;
-          if (l.statusFinal === "vendido" && s === "disponivel" && !mexidoDepois) {
+          // Reserva que venceu e está vermelha no PDF: vendeu (26/12/2026).
+          // Menos a que ele guardou no Mapa de reservas ou tem contrato.
+          const venceu =
+            reservaVencidaVendeu(ponto, l.chave, vencidas, guardados) &&
+            !abertas.some((m: any) => chaveLote(m.quadra, m.lote) === l.chave);
+          if (l.statusFinal === "vendido" && (s === "disponivel" || venceu) && !mexidoDepois) {
             mudarBolinha(ponto, "vendido", {
               origem: "monitoramento_mapa",
               mapaMensagemId: linhaId,
@@ -988,6 +996,7 @@ export async function processarMapaVersaoServidor(
       status: "processado",
     };
     delete docSucesso.erroLeitura;
+    delete docSucesso.tentadoEm;
     delete docSucesso.substituidoEm;
     delete docSucesso.substituidoPor;
     const { error: erroMsg } = await supabase
@@ -1022,6 +1031,40 @@ export async function processarMapaVersaoServidor(
   } catch (e: any) {
     // ── j) qualquer exceção vira falha registrada ───────────
     return falhar(e?.message || String(e));
+  }
+}
+
+/** Puro: reserva vencida pode virar vendida pelo vermelho do PDF? */
+export function reservaVencidaVendeu(ponto: any, chave: string, vencidas: Set<string>, guardados: Set<string>): boolean {
+  return statusNormalizado(ponto?.status) === "reservado" && vencidas.has(chave) && !guardados.has(chave) && !ponto.contratoReservaId && !ponto.vendaId;
+}
+
+/** Lotes com reserva do grupo que passou do prazo. */
+async function lotesComReservaVencida(supabase: any, userId: string, empreendimento: string): Promise<Set<string>> {
+  try {
+    const { data } = await supabase
+      .from("mon_marcacoes")
+      .select("quadra, lote, data")
+      .eq("user_id", userId)
+      .eq("empreendimento_id", empreendimento)
+      .eq("estado", "liberada");
+    return new Set(
+      (data || [])
+        .filter((m: any) => m.data?.encerradaPor === "prazo_vencido")
+        .map((m: any) => chaveLote(m.quadra, m.lote))
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/** Lotes que ele separou para si no Mapa de reservas. */
+async function lotesGuardados(supabase: any, empreendimentoId: string): Promise<Set<string>> {
+  try {
+    const { data } = await supabase.from("mapas_reserva").select("lotes").eq("empreendimento_id", empreendimentoId);
+    return new Set((data || []).flatMap((r: any) => Object.keys(r.lotes || {}).filter((k) => r.lotes[k] === "livre")));
+  } catch {
+    return new Set();
   }
 }
 
