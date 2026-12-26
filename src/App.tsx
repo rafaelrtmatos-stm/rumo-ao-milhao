@@ -180,7 +180,7 @@ import {
 import { fetchSavedParties } from "./contratos/utils/savedPartiesRepository";
 import { CadastroConversa } from "./contratos/components/CadastroConversa";
 import { GeoCorretorDentro, type DestinoGeo } from "./components/GeoCorretorDentro";
-import { EditorMapaReservas, FaixaMapaReservas, useMapasReserva } from "./components/MapaReservas";
+import { EditorMapaReservas, FaixaMapaReservas, etapaCerta, useMapasReserva } from "./components/MapaReservas";
 import { EditarVendaModal, type RespostaEdicao } from "./components/EditarVendaModal";
 import { sugerirGeneroPorNome } from "./contratos/utils/generoNome";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
@@ -16511,6 +16511,8 @@ const EmpreendimentosSection = ({
                 ctl={mapasReserva}
                 podeEditar
                 onEditar={() => setEditarReservasId(dev.id)}
+                outraEtapa={etapaCerta(dev, developments)}
+                onOutraEtapa={() => setEditarReservasId(etapaCerta(dev, developments)?.id || dev.id)}
               />
             )}
 

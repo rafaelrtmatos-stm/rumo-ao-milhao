@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Link2, Minus, Pencil, Plus, X } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
+import { RESPIRO_TOPO_IOS, ehAppInstaladoIos } from "../whatsapp/areaSegura";
 import {
   chaveReserva,
   statusOficial,
@@ -68,6 +69,14 @@ export function contarMapa(dev: Empreendimento, lotes: MapaReservas["lotes"]) {
   return { livres, reservados, vendidos };
 }
 
+// Os lotes da 1ª etapa do Paes estão todos também na 2ª, e é nela que ele
+// reserva e que o link do site aponta. Abrir a 1ª por engano parecia defeito ("não grava",
+// 26/12/2026). Aqui o cartão e a tela levam para a etapa certa.
+const VAI_PARA: Record<string, string> = { "1797304168748": "1798049392345" };
+export const etapaCerta = (dev: Empreendimento, devs: Empreendimento[]): Empreendimento | null => {
+  return devs.find((d) => d.id === VAI_PARA[dev.id]) || null;
+};
+
 const lotesTxt = (n: number) => `${n} lote${n === 1 ? "" : "s"}`;
 
 function BotaoLink({ devId }: { devId: string }) {
@@ -119,10 +128,25 @@ export const FaixaMapaReservas: React.FC<{
   ctl: ControleMapas;
   podeEditar: boolean;
   onEditar: () => void;
-}> = ({ dev, ctl, podeEditar, onEditar }) => {
+  outraEtapa?: Empreendimento | null;
+  onOutraEtapa?: () => void;
+}> = ({ dev, ctl, podeEditar, onEditar, outraEtapa, onOutraEtapa }) => {
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState("");
   if (!((dev as any).mapaPontos || []).length) return null;
+  if (outraEtapa) {
+    return (
+      <div className="px-5 pb-3">
+        <div className="rounded-2xl border p-3 bg-amber-50 border-amber-200">
+          <p className="text-[15px] font-bold text-slate-800">Mapa de reservas</p>
+          <p className="text-[13px] text-slate-700 leading-snug">Este é o cadastro da 1ª etapa. As suas reservas e o link do site ficam em <b>{outraEtapa.nome}</b>.</p>
+          <button onClick={onOutraEtapa} disabled={ctl.estado !== "ok"} className="mt-2 w-full h-11 px-3 rounded-xl bg-primary-main text-white text-[14px] font-bold flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-40">
+            <Pencil size={15} /> Abrir as reservas da 2ª Etapa
+          </button>
+        </div>
+      </div>
+    );
+  }
   const m = ctl.mapas[dev.id] || VAZIO;
   const { livres, reservados } = contarMapa(dev, m.lotes);
   const temPagina = !!linkDoMapa(dev.id);
@@ -182,6 +206,7 @@ export const EditorMapaReservas: React.FC<{
   const [sair, setSair] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [alt, setAlt] = useState(0);
+  const [larg, setLarg] = useState(0);
   const areaRef = useRef<HTMLDivElement>(null);
   const toque = useRef<{ x: number; y: number } | null>(null);
 
@@ -209,20 +234,23 @@ export const EditorMapaReservas: React.FC<{
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
-    const medir = () => setAlt(el.clientHeight);
+    const medir = () => { setAlt(el.clientHeight); setLarg(el.clientWidth); };
     medir();
     const ro = new ResizeObserver(medir);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
   // Zoom 1 = a altura da tela cabe a faixa toda; ele arrasta para o lado.
+  // Afastando até o fim, o mapa inteiro cabe na largura (26/12/2026).
+  const largura1 = (Math.max(1, alt) * ((cx.x1 - cx.x0) * W)) / ((cx.y1 - cx.y0) * H);
+  const zoomMin = larg && alt ? Math.min(1, larg / largura1) : 1;
   const boxH = Math.max(1, alt * zoom);
   const boxW = (boxH * ((cx.x1 - cx.x0) * W)) / ((cx.y1 - cx.y0) * H);
   const px = (p: { x: number; y: number }) => ({
     x: ((p.x - cx.x0) / (cx.x1 - cx.x0)) * boxW,
     y: ((p.y - cx.y0) / (cx.y1 - cx.y0)) * boxH,
   });
-  const bola = Math.max(8, ((Number(d.mapaMarkerSizePercent) || 51) / 100) * 15 * (boxH / 600));
+  const bola = Math.max(zoom < 0.5 ? 5 : 8, ((Number(d.mapaMarkerSizePercent) || 51) / 100) * 15 * (boxH / 600));
 
   // Abre com o primeiro lote escolhido à vista; o zoom mantém o centro.
   const centro = useRef<{ x: number; y: number } | null>(null);
@@ -240,7 +268,9 @@ export const EditorMapaReservas: React.FC<{
   const mudarZoom = (n: number) => {
     const el = areaRef.current;
     if (el) centro.current = { x: (el.scrollLeft + el.clientWidth / 2) / boxW, y: (el.scrollTop + el.clientHeight / 2) / boxH };
-    setZoom(Math.min(4, Math.max(1, zoom + n)));
+    // De 1 para cima soma; abaixo disso, multiplica, senão o passo é grande.
+    const novo = n > 0 ? (zoom < 1 ? Math.min(1, zoom * 1.8) : zoom + n) : zoom <= 1 ? zoom / 1.8 : Math.max(1, zoom + n);
+    setZoom(Math.min(4, Math.max(zoomMin, novo)));
   };
 
   // Cores DESTA tela (Rafael, 25/12/2026): amarelo = reservei (no site sai
@@ -262,6 +292,13 @@ export const EditorMapaReservas: React.FC<{
     if (!i || Math.hypot(ev.clientX - i.x, ev.clientY - i.y) > 8) return;
     const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
     const x = ev.clientX - r.left, y = ev.clientY - r.top;
+    if (zoom < 0.6) {
+      // De longe os lotes ficam menores que o dedo: aproxima ali em vez
+      // de arriscar marcar o vizinho.
+      centro.current = { x: x / boxW, y: y / boxH };
+      setZoom(1);
+      return setAviso("Aproximei para você escolher o lote certo. Agora toque nele.");
+    }
     let melhor: (typeof pontos)[number] | null = null, dist = 26;
     for (const p of pontos) {
       const c = px(p), dd = Math.hypot(c.x - x, c.y - y);
@@ -324,7 +361,7 @@ export const EditorMapaReservas: React.FC<{
 
   return (
     <div className="fixed inset-0 z-[150] bg-white flex flex-col" style={{ height: "100dvh" }} role="dialog" aria-modal="true" aria-label="Editar mapa de reservas">
-      <div className="bg-[#1a4a1a] text-white px-3 pb-3 flex items-center gap-2 shrink-0" style={{ paddingTop: "calc(env(safe-area-inset-top) + 12px)" }}>
+      <div className="bg-[#1a4a1a] text-white px-3 pb-3 flex items-center gap-2 shrink-0" style={{ paddingTop: `calc(env(safe-area-inset-top, 0px) + ${ehAppInstaladoIos() ? RESPIRO_TOPO_IOS + 6 : 12}px)` }}>
         <button onClick={() => (qtd ? setSair(true) : onFechar())} aria-label="Fechar" className="w-11 h-11 rounded-full bg-white/15 flex items-center justify-center shrink-0">
           <X size={20} />
         </button>
@@ -336,9 +373,9 @@ export const EditorMapaReservas: React.FC<{
       </div>
       <p role="status" className="px-4 py-2 text-[14px] text-blue-900 bg-blue-50 border-b border-blue-100 shrink-0 min-h-[44px] flex items-center">{aviso}</p>
       <div className="flex-1 min-h-0 relative">
-        <div ref={areaRef} className="absolute inset-0 overflow-auto bg-slate-200">
+        <div ref={areaRef} className="absolute inset-0 overflow-auto bg-slate-200 flex">
           <div
-            className="relative overflow-hidden cursor-pointer select-none"
+            className="relative overflow-hidden cursor-pointer select-none shrink-0 m-auto"
             style={{ width: boxW, height: boxH }}
             onPointerDown={(e) => { toque.current = { x: e.clientX, y: e.clientY }; }}
             onPointerCancel={() => { toque.current = null; }}
@@ -374,9 +411,15 @@ export const EditorMapaReservas: React.FC<{
             })}
           </div>
         </div>
-        <div className="absolute right-3 bottom-3 flex flex-col gap-2">
+        <div className="absolute right-3 bottom-3 flex flex-col gap-2 items-end">
+          {zoomMin < 0.999 && (
+            <button onClick={() => { const longe = zoom > zoomMin + 0.001; const el = areaRef.current; if (el && !longe) centro.current = { x: (el.scrollLeft + el.clientWidth / 2) / boxW, y: 0.5 }; setZoom(longe ? zoomMin : 1); }}
+              className="h-12 px-4 rounded-full bg-white shadow-lg text-slate-800 text-[14px] font-bold">
+              {zoom > zoomMin + 0.001 ? "Ver mapa inteiro" : "Aproximar"}
+            </button>
+          )}
           <button onClick={() => mudarZoom(0.5)} aria-label="Aproximar" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center text-slate-800"><Plus size={22} /></button>
-          <button onClick={() => mudarZoom(-0.5)} disabled={zoom <= 1} aria-label="Afastar" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center text-slate-800 disabled:opacity-40"><Minus size={22} /></button>
+          <button onClick={() => mudarZoom(-0.5)} disabled={zoom <= zoomMin + 0.001} aria-label="Afastar" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center text-slate-800 disabled:opacity-40"><Minus size={22} /></button>
         </div>
       </div>
       <div className="px-4 pt-3 border-t border-slate-200 shrink-0" style={{ paddingBottom: "max(0.9rem, env(safe-area-inset-bottom))" }}>

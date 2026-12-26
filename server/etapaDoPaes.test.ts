@@ -1,0 +1,12 @@
+import { encontrarEmpreendimento as acha } from "./cadastroMapaPontos";
+let f = 0; const t = (n: string, c: boolean) => { console.log(c ? "ok" : "FALHOU", n); if (!c) f++; };
+const pts = (q: string, a: number, b: number, s: string) => Array.from({ length: b - a + 1 }, (_, i) => ({ quadra: q, lote: String(a + i), status: s }));
+const um = (p: any[]) => ({ id: "1a", data: { nome: "PAES DE CARVALHO", mapaPontos: p } }) as any;
+const dois = { id: "2a", data: { nome: "PAES DE CARVALHO 2ª ETAPA", mapaPontos: [...pts("15", 1, 24, "disponivel"), ...pts("37", 1, 20, "disponivel")] } } as any;
+const vend = pts("15", 1, 24, "vendido");
+t("1a toda vendida: 2a", acha([um(vend), dois], "PAES DE CARVALHO")?.id === "2a");
+t("1a com 2 reservados (26/12): continua 2a", acha([um([...vend.slice(0, 22), ...pts("15", 23, 24, "reservado")]), dois], "PAES DE CARVALHO")?.id === "2a");
+t("texto diz 1a etapa: 1a", acha([um(vend), dois], "PAES DE CARVALHO", "Q15 L2 1ª etapa vendido")?.id === "1a");
+t("etapas com lotes diferentes e abertas: ninguem", acha([um(pts("1", 1, 9, "disponivel")), dois], "PAES DE CARVALHO") === null);
+t("1a sem mapa nao decide sozinha", acha([um([]), dois], "PAES DE CARVALHO")?.id === "2a");
+if (f) process.exit(1);

@@ -68,7 +68,26 @@ export function encontrarEmpreendimento(
     if (/\b(1|I|PRIMEIRA)\s*[\u00AA\u00BA\u00B0A]?\s*ETAPA/.test(normalizarTexto(texto))) {
       return etapas.find((l) => normalizarTexto(l.data.nome) === alvo) || null;
     }
-    const abertas = etapas.filter((l) =>
+    // Etapa cujos lotes estão TODOS dentro de outra também sai: a 1ª do
+    // Paes está inteira na 2ª. Só "toda vendida" não bastava: em
+    // 26/12/2026 dois lotes da 1ª viraram reservado, a dúvida voltou e o
+    // grupo parou de descer para o mapa.
+    const lotesDe = (l: LinhaEmpreendimento) =>
+      new Set<string>(
+        (Array.isArray(l.data.mapaPontos) ? l.data.mapaPontos : []).map(
+          (p: any) => `${normalizarTexto(p?.quadra)}-${normalizarTexto(p?.lote)}`
+        )
+      );
+    const conjuntos = etapas.map((l) => ({ l, k: lotesDe(l) }));
+    const completas = conjuntos
+      .filter(({ l, k }) =>
+        !conjuntos.some(
+          (o) => o.l !== l && k.size > 0 && o.k.size > k.size && [...k].every((x) => o.k.has(x))
+        )
+      )
+      .map(({ l }) => l);
+    if (completas.length === 1 && completas[0].data.mapaPontos?.length) return completas[0];
+    const abertas = completas.filter((l) =>
       (Array.isArray(l.data.mapaPontos) ? l.data.mapaPontos : []).some(
         (p: any) => {
           const s = statusNormalizado(p?.status) || "disponivel";
