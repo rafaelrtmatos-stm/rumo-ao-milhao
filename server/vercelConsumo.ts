@@ -1,5 +1,5 @@
 // ============================================================
-// PAINEL DE CONSUMO DA VERCEL (Configurações → Integrações,
+// PAINEL DE CONSUMO DA VERCEL (Configurações → Integrações → Consumo,
 // SOMENTE admin) — leitura REAL do uso da conta da Vercel onde
 // o Rumo está hospedado, obedecendo ao CICLO DO RAFAEL (início
 // num dia do mês, fechamento na véspera do ciclo seguinte;
@@ -175,7 +175,7 @@ export function explicarRecusaVercel(status: number, detalhe = ""): string {
   if (status === 401) return `O token da Vercel venceu ou está errado. Crie outro na Vercel e troque o VERCEL_API_TOKEN.${fim}`;
   if (status === 429 || status >= 500) return `A Vercel está fora do ar ou ocupada agora. Tente de novo em alguns minutos.${fim}`;
   if (status === 0) return `A Vercel não respondeu a tempo. Tente de novo.${fim}`;
-  return `A Vercel não liberou o consumo desta conta (HTTP ${status}). O consumo por aqui é só para conta com time em plano pago; no plano grátis, veja em vercel.com, na aba Usage.${fim}`;
+  return `A Vercel não liberou o consumo desta conta para o sistema (HTTP ${status}). Pode ser o plano grátis ou um token sem permissão.${fim}`;
 }
 
 async function lerCobrancasVercel(

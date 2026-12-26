@@ -75,7 +75,6 @@ import {
   Users,
   Video,
   X,
-  UserPlus,
   Star,
 } from "lucide-react";
 import { separarLinks } from "./links";
@@ -444,7 +443,7 @@ function previaTexto(u?: UltimaMsg, ehGrupo = false): string {
       ? `${prefixo}${ROTULO_MIDIA[u.tipoMidia]} · ${u.texto}`
       : `${prefixo}${ROTULO_MIDIA[u.tipoMidia]}`;
   }
-  return `${prefixo}${u.texto || ""}`;
+  return `${prefixo}${u.texto || "Mensagem"}`;
 }
 function IconeMidia({ tipo, size = 14 }: { tipo: string; size?: number }) {
   if (tipo === "imagem") return <ImageIcon size={size} />;
@@ -2017,6 +2016,7 @@ function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
       setMsg(j?.mensagem || "Desconectado.");
+      window.dispatchEvent(new Event("whatsapp-desconectou"));
       setConfirmando(false);
     } catch (e: any) {
       setMsg(e?.message || "Falha ao desconectar.");
@@ -2750,6 +2750,12 @@ export default function WhatsappApp({
     abrir();
     window.addEventListener("whatsapp-abrir", abrir);
     return () => window.removeEventListener("whatsapp-abrir", abrir);
+  }, []);
+  // Botão + do topo do sistema.
+  useEffect(() => {
+    const nova = () => { setNovoNumero(""); setErroNova(""); setNovaAberta(true); };
+    window.addEventListener("whatsapp-nova", nova);
+    return () => window.removeEventListener("whatsapp-nova", nova);
   }, []);
   const conversarCom = async (participante: string, nome: string) => {
     const erro = await abrirContato({ participante, nome, grupo: selJid });
@@ -3607,17 +3613,6 @@ export default function WhatsappApp({
                 )}
               </div>
             </div>
-
-            {souAdmin && (
-              <button
-                type="button"
-                onClick={() => { setNovoNumero(busca.replace(/[^\d+]/g, "").length >= 8 ? busca : ""); setErroNova(""); setNovaAberta(true); }}
-                className="flex items-center gap-3 px-4 min-h-[52px] shrink-0 text-left text-[15px] font-semibold hover:bg-[#f5f6f6]"
-                style={{ color: "#075e54", borderBottom: "1px solid #e9edef" }}
-              >
-                <UserPlus size={20} className="shrink-0" /> Nova conversa
-              </button>
-            )}
 
             {/* Sem seletor dentro da lista: Conversas × Grupos
                 agora são as pílulas do TOPO da aba (revisão

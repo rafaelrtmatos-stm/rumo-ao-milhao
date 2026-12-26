@@ -51,6 +51,8 @@ export interface SeloStatusConexao {
 
 interface ConexaoPayload {
   ok: boolean;
+  /** Segundos que faltam para poder pedir o QR depois de desconectar. */
+  aguarde?: number;
   configurada: boolean;
   acessivel: boolean;
   conectado: boolean;
@@ -140,6 +142,18 @@ export function ConexaoWhatsappLive({
   const [gerandoQr, setGerandoQr] = useState(false);
   const [erroQr, setErroQr] = useState("");
   const pollingRef = useRef<number | null>(null);
+  // Contador depois de desconectar (26/12/2026): 1 minuto até o próximo QR.
+  const [liberaEm, setLiberaEm] = useState(0);
+  const [, bater] = useState(0);
+  const falta = Math.max(0, Math.ceil((liberaEm - Date.now()) / 1000));
+  useEffect(() => {
+    if (!liberaEm) return;
+    const t = window.setInterval(() => {
+      bater((n) => n + 1);
+      if (Date.now() >= liberaEm) setLiberaEm(0);
+    }, 500);
+    return () => window.clearInterval(t);
+  }, [liberaEm]);
 
   const carregar = useCallback(async (): Promise<ConexaoPayload | null> => {
     try {
@@ -147,6 +161,7 @@ export function ConexaoWhatsappLive({
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = (await r.json()) as ConexaoPayload;
       setDados(j);
+      setLiberaEm(j.aguarde ? Date.now() + j.aguarde * 1000 : 0);
       onStatus?.(seloDoEstado(j));
       return j;
     } catch {
@@ -169,7 +184,10 @@ export function ConexaoWhatsappLive({
 
   useEffect(() => {
     carregar();
+    const caiu = () => { setQr(null); carregar(); };
+    window.addEventListener("whatsapp-desconectou", caiu);
     return () => {
+      window.removeEventListener("whatsapp-desconectou", caiu);
       if (pollingRef.current) window.clearInterval(pollingRef.current);
     };
   }, [carregar]);
@@ -187,6 +205,11 @@ export function ConexaoWhatsappLive({
     try {
       const r = await authFetch("/api/monitoramento/conexao/qr", { method: "POST" });
       const j = await r.json().catch(() => null);
+      if (r.status === 429 && j?.aguarde) {
+        setLiberaEm(Date.now() + j.aguarde * 1000);
+        setGerandoQr(false);
+        return;
+      }
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
       if (j?.conectado) {
         setQr(null);
@@ -312,11 +335,17 @@ export function ConexaoWhatsappLive({
         seu celular — em modo <strong>somente leitura</strong>: o monitor não envia, não
         responde e não apaga nada.
       </p>
+      {!qr && falta > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4 text-center" role="timer" aria-label="Tempo para reconectar">
+          <p className="text-[40px] leading-none font-bold text-slate-900 tabular-nums">{falta}</p>
+          <p className="text-[15px] text-slate-700 mt-2">Aguarde para conectar de novo. O WhatsApp precisa desse tempo para soltar o número.</p>
+        </div>
+      )}
       {!qr && (
         <button
           type="button"
           onClick={gerarQr}
-          disabled={gerandoQr}
+          disabled={gerandoQr || falta > 0}
           className="w-full py-2.5 rounded-xl bg-primary-main text-primary-contrast text-sm font-black uppercase tracking-wide active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-60"
         >
           <QrCode size={16} /> {gerandoQr ? "Gerando o QR Code…" : "Conectar WhatsApp — mostrar QR Code"}

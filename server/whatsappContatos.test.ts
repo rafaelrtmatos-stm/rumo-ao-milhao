@@ -116,7 +116,7 @@ const linha = (n: string, q: any, u: any, id = "p1") => JSON.stringify({ Service
 const v = agregarCobrancasVercel([linha("Edge Requests", 10, "Requests"), linha("Edge Requests", 5, "Requests"), linha("Fast Data Transfer", 2, "GB"), linha("Edge Requests", 99, "Requests", "p2"), linha("Pro", null, null), ""].join("\n"), "p1")!;
 teste("consumo soma só o projeto", v.valores.cdn_requests === 15 && v.valores.fast_data_transfer === 2e9, JSON.stringify(v));
 teste("sem consumo não inventa zero", agregarCobrancasVercel("") === null);
-teste("recusa diz o motivo", /plano pago/.test(explicarRecusaVercel(404)) && /token/.test(explicarRecusaVercel(401)));
+teste("recusa diz o motivo", /plano grátis/.test(explicarRecusaVercel(404)) && /token/.test(explicarRecusaVercel(401)));
 
 console.log(`\n${total - falhas}/${total}`);
 process.exit(falhas ? 1 : 0);

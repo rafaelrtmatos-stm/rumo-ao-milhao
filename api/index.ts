@@ -21,6 +21,7 @@ import { createContratosRouter, handleAssinarOgPage } from "../server/contratosA
 import { createMonitoramentoRouter } from "../server/monitoramentoWebhook.js";
 import { createAgenteRouter } from "../server/agenteRouter.js";
 import { createVercelConsumoRouter } from "../server/vercelConsumo.js";
+import { createConsumoPainelRouter } from "../server/consumoPainel.js";
 import {
   CAMPOS_IMAGEM_DEV,
   CAMPOS_PESADOS_CLIENTE,
@@ -3326,6 +3327,7 @@ const resolverUsuarioAdmin = (req: any) => {
 app.use("/api", createMonitoramentoRouter(resolverUsuarioAdmin));
 app.use("/api", createAgenteRouter(resolverUsuarioAdmin));
 app.use("/api", createVercelConsumoRouter(resolverUsuarioAdmin));
+app.use("/api", createConsumoPainelRouter(resolverUsuarioAdmin));
 
 // Página pública de assinatura: injeta o nome do cliente no título
 // (prévia do WhatsApp). Na Vercel, o vercel.json manda /assinar/*

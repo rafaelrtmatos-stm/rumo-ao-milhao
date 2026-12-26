@@ -12,6 +12,7 @@ import { createContratosRouter, handleAssinarOgPage } from "./contratosApi.js";
 import { createMonitoramentoRouter } from "./monitoramentoWebhook.js";
 import { createAgenteRouter } from "./agenteRouter.js";
 import { createVercelConsumoRouter } from "./vercelConsumo.js";
+import { createConsumoPainelRouter } from "./consumoPainel.js";
 import { supabase } from "./supabase.js";
 import { gerarContratoParceladoPadrao } from "./contratoParceladoPadrao.js";
 import { gerarReciboAVistaPadrao } from "./reciboAVistaPadrao.js";
@@ -748,6 +749,7 @@ const resolverUsuarioAdmin = (req: any) => {
 app.use("/api", createMonitoramentoRouter(resolverUsuarioAdmin));
 app.use("/api", createAgenteRouter(resolverUsuarioAdmin));
 app.use("/api", createVercelConsumoRouter(resolverUsuarioAdmin));
+app.use("/api", createConsumoPainelRouter(resolverUsuarioAdmin));
 
 // Página pública de assinatura com o nome do cliente no título
 // (prévia do WhatsApp). Em dev (Vite) a página é servida pelo

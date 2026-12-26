@@ -2293,8 +2293,44 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   router.get("/monitoramento/conexao", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
     const estado = await estadoConexaoEvolution();
-    res.json({ ok: true, ...estado, geradoEm: new Date().toISOString() });
+    const aguarde = estado.conectado ? 0 : await faltaParaReconectar();
+    res.json({ ok: true, ...estado, ...(aguarde ? { aguarde } : {}), geradoEm: new Date().toISOString() });
   });
+
+  // Depois de desconectar, 1 minuto até o próximo QR (26/12/2026).
+  const CHAVE_DESCONECTOU = "monitoramentoDesconectouEm";
+  let desconectouMemoria = "";
+  async function faltaParaReconectar(): Promise<number> {
+    const salvo = (await lerConfigCompartilhada().catch(() => null))?.[CHAVE_DESCONECTOU];
+    const em = Math.max(Date.parse(String(salvo || "")) || 0, Date.parse(desconectouMemoria) || 0);
+    return Math.max(0, Math.min(60, Math.ceil((em + 60_000 - Date.now()) / 1000)));
+  }
+  /** Pede o histórico completo ao WhatsApp. Só vale na leitura do QR,
+   *  por isso é ligado antes dele; as outras opções ficam como estão. */
+  async function ligarHistoricoCompleto(): Promise<boolean> {
+    const base = evolutionBase();
+    if (!base) return false;
+    const inst = encodeURIComponent(base.instancia);
+    try {
+      const a = await evolutionFetch(`/settings/find/${inst}`);
+      if (!a.ok) return false;
+      const s = a.json?.settings || a.json || {};
+      if (s.syncFullHistory === true) return true;
+      const r = await evolutionPost(`/settings/set/${inst}`, {
+        rejectCall: s.rejectCall === true,
+        ...(s.msgCall ? { msgCall: s.msgCall } : {}),
+        groupsIgnore: s.groupsIgnore === true,
+        alwaysOnline: s.alwaysOnline === true,
+        readMessages: s.readMessages === true,
+        readStatus: s.readStatus === true,
+        ...(s.wavoipToken ? { wavoipToken: s.wavoipToken } : {}),
+        syncFullHistory: true,
+      }, 10_000);
+      return r.ok;
+    } catch {
+      return false;
+    }
+  }
 
   router.post("/monitoramento/conexao/qr", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
@@ -2315,6 +2351,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     if (estado.conectado) {
       return res.json({ ok: true, conectado: true, numero: estado.numero });
     }
+    const aguarde = await faltaParaReconectar();
+    if (aguarde) {
+      return res.status(429).json({ aguarde, error: `Aguarde ${aguarde} segundos para conectar de novo.` });
+    }
+    await ligarHistoricoCompleto();
     try {
       const r = await evolutionFetch(
         `/instance/connect/${encodeURIComponent(base.instancia)}`
@@ -4115,6 +4156,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     },
   });
 
+  /** Reação solta e aviso do WhatsApp sem texto não servem de prévia. */
+  const temOQueMostrar = (r: RegistroMensagem) =>
+    !!r.texto || !["outro", "reacao"].includes(r.tipoMidia);
+
   /** Mensagens recentes + a última de cada conversa de cliente que
    *  ficou fora do recorte: nenhuma conversa some da lista. */
   async function lerRegistrosDaLista(): Promise<RegistroMensagem[] | null> {
@@ -4125,7 +4170,29 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         new Set(recentes.map((r) => r.jid))
       );
       const supabase = clienteServicoSupabase();
-      if (!ids.length || !supabase) return recentes;
+      if (!supabase) return recentes;
+      // Grupo parado também fica fora do recorte (26/12/2026): traz as
+      // últimas dele, senão a lista diz "Sem mensagens ainda".
+      const dono = await resolverUsuarioDonoMonitoramento();
+      const grupos = (await lerAceitesWhatsapp().catch(() => aceitesMemoria)).grupos;
+      const uteis = new Set(recentes.filter(temOQueMostrar).map((r) => r.jid));
+      const dosGrupos = await Promise.all(
+        grupos.filter((j) => !uteis.has(j)).map(async (j) => {
+          const { data } = await supabase
+            .from("mon_mensagens")
+            .select(
+              "id, grupo_jid, mensagem_id, remetente_jid, remetente_nome, texto_original, tipo_midia, recebida_em, resultado, documento"
+            )
+            .eq("user_id", dono)
+            .eq("grupo_jid", j)
+            .order("recebida_em", { ascending: false })
+            .limit(30);
+          return (data || []).map(registroDeLinhaDb);
+        })
+      );
+      const jaTem = new Set(recentes.map((r) => r.chave));
+      recentes.push(...dosGrupos.flat().filter((r) => !jaTem.has(r.chave)));
+      if (!ids.length) return recentes;
       const lotes: string[][] = [];
       for (let i = 0; i < ids.length; i += 80) lotes.push(ids.slice(i, i + 80));
       const extras = await Promise.all(
@@ -5600,6 +5667,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     // 17/11 no Realiza Monte Alegre com o grupo ativo hoje.
     let ultima: RegistroMensagem | undefined;
     for (const r of minhas) {
+      if (temOQueMostrar(r) && (!ultima || r.em >= ultima.em)) ultima = r;
+    }
+    for (const r of ultima ? [] : minhas) {
       if (!ultima || r.em >= ultima.em) ultima = r;
     }
     const visto = vistos[jid] || "";
@@ -5886,7 +5956,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     // Tracinho da última mensagem minha de cada conversa.
     const ultimas = new Map<string, RegistroMensagem>();
     for (const r of registros) {
-      if (r.em > (ultimas.get(r.jid)?.em || "")) ultimas.set(r.jid, r);
+      if (temOQueMostrar(r) && r.em > (ultimas.get(r.jid)?.em || "")) ultimas.set(r.jid, r);
     }
     const entregas = await extras.entregas(
       [...ultimas.values()].filter((r) => r.deMim && r.tipoMidia !== "apagada").map((r) => ({
@@ -8305,6 +8375,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
     await new Promise((r) => setTimeout(r, 1200));
     const estado = await estadoConexaoEvolution();
+    if (!estado.conectado) {
+      desconectouMemoria = new Date().toISOString();
+      await gravarChaveConfigCompartilhada(CHAVE_DESCONECTOU, desconectouMemoria).catch(() => false);
+    }
     return res.json({
       ok: true,
       conectado: estado.conectado,

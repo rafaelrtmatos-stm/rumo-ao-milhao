@@ -143,7 +143,7 @@ import BussolaInterativa from "./components/BussolaInterativa";
 import ClimaCard from "./components/ClimaCard";
 import SolOeste from "./components/SolOeste";
 import MapaGlobalDashboard, { MapaGlobalHandle } from "./components/MapaGlobalDashboard";
-import ConsumoVercelCard from "./components/ConsumoVercelCard";
+import ConsumoPainel from "./components/ConsumoPainel";
 import PickLocationMap from "./components/PickLocationMap";
 import { lerLocalizacao, ehLinkGoogleMaps, linkDoPonto, aplicarLocalizacao } from "./lib/localizacao";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
@@ -2476,12 +2476,14 @@ const Header = ({
   forceDesktop,
   onGoDashboard,
   onOpenConfig,
+  onNovaConversa,
 }: {
   title: string;
   toggleSidebar: () => void;
   forceDesktop: boolean;
   onGoDashboard?: () => void;
   onOpenConfig?: () => void;
+  onNovaConversa?: () => void;
 }) => (
   <header className={`app-header h-20 lg:h-24 bg-surface-card/80 backdrop-blur-md border-b border-border-subtle flex items-center px-6 lg:px-10 fixed top-0 right-0 z-40 ${forceDesktop ? "left-72" : "left-0 lg:left-72"}`}>
     <button
@@ -2505,6 +2507,12 @@ const Header = ({
       )}
       <span className="truncate">{title}</span>
     </h2>
+    {onNovaConversa && (
+      // WhatsApp: nova conversa no canto, como no próprio WhatsApp (26/12/2026).
+      <button type="button" onClick={onNovaConversa} aria-label="Nova conversa" title="Nova conversa" className="ml-auto mr-2 shrink-0 w-11 h-11 rounded-full text-white flex items-center justify-center active:scale-95 transition-transform" style={{ backgroundColor: "#00a884" }}>
+        <Plus size={25} strokeWidth={2.4} />
+      </button>
+    )}
     {onOpenConfig && (
       // Configurações no CANTO superior (padrão universal) — correção do
       // Rafael em 21/12/2026 13:45: "configurações padrão é sempre nos
@@ -2518,7 +2526,7 @@ const Header = ({
         onClick={onOpenConfig}
         aria-label="Abrir Configurações"
         title="Configurações"
-        className="ml-auto shrink-0 w-11 h-11 rounded-2xl bg-primary-main/10 text-primary-main flex items-center justify-center shadow-sm transition-all duration-150 cursor-pointer hover:bg-primary-main/15 hover:shadow-md active:scale-95 active:bg-primary-main/20 active:shadow-inner focus:outline-none focus:ring-2 focus:ring-primary-main/30"
+        className={`${onNovaConversa ? "" : "ml-auto "}shrink-0 w-11 h-11 rounded-2xl bg-primary-main/10 text-primary-main flex items-center justify-center shadow-sm transition-all duration-150 cursor-pointer hover:bg-primary-main/15 hover:shadow-md active:scale-95 active:bg-primary-main/20 active:shadow-inner focus:outline-none focus:ring-2 focus:ring-primary-main/30`}
       >
         <Settings size={22} className="stroke-[2.2]" />
       </button>
@@ -30819,9 +30827,7 @@ const ConfigSection = ({
         <UsuariosSection isAdmin={isAdmin} userId={userId} userEmail={userEmail} />
       ) : abaConfig === "integracoes" && isAdmin ? (
         <div className="space-y-8">
-          <div className="card-premium">
-            <ConsumoVercelCard />
-          </div>
+          <ConsumoPainel />
           {/* CONEXÃO DO WHATSAPP (revisão 24/12/2026): a tela de
               pareamento (QR, status, desconectar) saiu da aba
               WhatsApp e mora aqui — o botão leva pra aba já aberta
@@ -35573,6 +35579,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           toggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
           forceDesktop={forceDesktop}
           onGoDashboard={() => setSection("dashboard")}
+          onNovaConversa={section === "whatsapp" && isAdmin ? () => window.dispatchEvent(new Event("whatsapp-nova")) : undefined}
           onOpenConfig={() => {
             setSection("config");
             try { localStorage.setItem('lastSection', 'config'); } catch {}
