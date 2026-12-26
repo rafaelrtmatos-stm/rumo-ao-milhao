@@ -44,11 +44,13 @@ export function situacaoDoLote(dev: any, quadra: any, lote: any): SituacaoLote {
 export interface EntradaEdicao {
   venda: any;
   dev: any | null;
-  /** Vendas do mesmo empreendimento, lidas do banco agora. */
+  /** Troca de empreendimento (26/12/2026): o de destino, lido do banco. */
+  devNovo?: any | null;
+  /** Vendas dos empreendimentos envolvidos, lidas do banco agora. */
   vendas: any[];
   patch: Record<string, any>;
   /** Lote que a tela mostrava ao abrir a edição. */
-  antes?: { quadra?: string; numeroLote?: string };
+  antes?: { quadra?: string; numeroLote?: string; empreendimentoId?: string };
   /** Ele viu o aviso de lote reservado/fora da oferta e confirmou. */
   confirmarOcupado?: boolean;
   usuario?: string | null;
@@ -56,7 +58,7 @@ export interface EntradaEdicao {
 }
 
 export type ResultadoEdicao =
-  | { ok: true; venda: any; dev: any | null; trocou: boolean; liberou: boolean }
+  | { ok: true; venda: any; dev: any | null; devNovo?: any | null; trocou: boolean; liberou: boolean }
   | { ok: false; status: number; codigo: string; erro: string };
 
 const falha = (status: number, codigo: string, erro: string): ResultadoEdicao => ({
@@ -70,7 +72,11 @@ export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
   const { venda, dev, agora } = e;
   if (!venda) return falha(404, "sem_venda", "Venda não encontrada. Atualize a tela.");
   if (!vendaAtiva(venda)) return falha(409, "inativa", "Esta venda está cancelada ou é rascunho.");
-  if (e.antes && chaveLote(e.antes.quadra, e.antes.numeroLote) !== chaveLote(venda.quadra, venda.numeroLote)) {
+  if (
+    e.antes &&
+    (chaveLote(e.antes.quadra, e.antes.numeroLote) !== chaveLote(venda.quadra, venda.numeroLote) ||
+      (e.antes.empreendimentoId && e.antes.empreendimentoId !== venda.empreendimentoId))
+  ) {
     return falha(409, "mudou", "Esta venda foi alterada em outro aparelho. Feche e abra a edição de novo.");
   }
 
@@ -94,32 +100,45 @@ export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
           : String(venda[campo] ?? "").trim() === valor;
     if (!igual) mudancas[campo] = valor;
   }
+  const idNovo = String(e.patch?.empreendimentoId || "").trim();
+  const mudouEmp = !!idNovo && idNovo !== venda.empreendimentoId;
+  if (mudouEmp) {
+    if (!e.devNovo || String(e.devNovo.id) !== idNovo) return falha(404, "sem_empreendimento", "Empreendimento não encontrado.");
+    mudancas.empreendimentoId = idNovo;
+    mudancas.empreendimentoNome = e.devNovo.nome || "";
+    // A rua é do lote: a do empreendimento antigo não vale mais.
+    if (venda.rua) mudancas.rua = "";
+  }
   if ("clienteNome" in mudancas && !mudancas.clienteNome) return falha(400, "nome", "Informe o nome do cliente.");
   if (Object.keys(mudancas).length === 0) return falha(400, "nada", "Nada foi alterado.");
 
   const quadra = mudancas.quadra ?? venda.quadra;
   const lote = mudancas.numeroLote ?? venda.numeroLote;
   if (!quadra || !lote) return falha(400, "lote", "Informe a quadra e o lote.");
-  const trocou = "quadra" in mudancas || "numeroLote" in mudancas;
+  const trocou = mudouEmp || "quadra" in mudancas || "numeroLote" in mudancas;
+  const destino = mudouEmp ? e.devNovo : dev;
 
   const outras = (e.vendas || []).filter(
-    (v) => v?.id !== venda.id && v?.empreendimentoId === venda.empreendimentoId && vendaAtiva(v),
+    (v) => v?.id !== venda.id && vendaAtiva(v),
   );
-  const donaDe = (q: any, l: any) => outras.find((v) => chaveLote(v.quadra, v.numeroLote) === chaveLote(q, l));
+  const donaDe = (emp: any, q: any, l: any) =>
+    outras.find((v) => v.empreendimentoId === emp && chaveLote(v.quadra, v.numeroLote) === chaveLote(q, l));
 
   if (trocou) {
-    if (!dev) return falha(404, "sem_empreendimento", "Empreendimento não encontrado.");
-    const outra = donaDe(quadra, lote);
+    if (!destino) return falha(404, "sem_empreendimento", "Empreendimento não encontrado.");
+    const outra = donaDe(mudouEmp ? idNovo : venda.empreendimentoId, quadra, lote);
     if (outra) {
       return falha(409, "vendido", `Quadra ${quadra} Lote ${lote} já está vendido para ${outra.clienteNome || "outro cliente"}.`);
     }
-    const sit = situacaoDoLote(dev, quadra, lote);
-    if (sit === "inexistente") return falha(400, "inexistente", `Quadra ${quadra} Lote ${lote} não existe neste empreendimento.`);
+    const sit = situacaoDoLote(destino, quadra, lote);
+    if (sit === "inexistente" && !(mudouEmp && semMapaDeLotes(destino))) return falha(400, "inexistente", `Quadra ${quadra} Lote ${lote} não existe neste empreendimento.`);
     if (sit !== "disponivel" && !e.confirmarOcupado) {
       return falha(
         409,
         "ocupado",
-        sit === "reservado"
+        sit === "inexistente"
+          ? `Quadra ${quadra} Lote ${lote} ainda não está cadastrado em ${destino.nome || "outro empreendimento"}. Ao confirmar, ele é incluído.`
+          : sit === "reservado"
           ? `Quadra ${quadra} Lote ${lote} está reservado.`
           : `Quadra ${quadra} Lote ${lote} está fora da oferta (vermelho no mapa), sem venda cadastrada aqui.`,
       );
@@ -140,12 +159,41 @@ export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
   if (!trocou) return { ok: true, venda: novaVenda, dev: null, trocou: false, liberou: false };
 
   // Lote antigo só é liberado se nenhuma outra venda ativa o segura.
-  const liberou = !donaDe(venda.quadra, venda.numeroLote);
+  const liberou = !donaDe(venda.empreendimentoId, venda.quadra, venda.numeroLote) && !!dev;
   let novoDev = dev;
   if (liberou) novoDev = mudarLote(novoDev, venda.quadra, venda.numeroLote, "disponivel", novaVenda, venda, agora, e.usuario);
+  if (mudouEmp) {
+    const falta = situacaoDoLote(e.devNovo, quadra, lote) === "inexistente";
+    const base = falta ? incluirLote(e.devNovo, quadra, lote) : e.devNovo;
+    if (falta && typeof base.totalLotes === "number") base.totalLotes += 1;
+    const devNovo = mudarLote(base, quadra, lote, "vendido", novaVenda, venda, agora, e.usuario);
+    return { ok: true, venda: novaVenda, dev: liberou ? novoDev : null, devNovo, trocou: true, liberou };
+  }
   novoDev = mudarLote(novoDev, quadra, lote, "vendido", novaVenda, venda, agora, e.usuario);
   return { ok: true, venda: novaVenda, dev: novoDev, trocou: true, liberou };
 }
+
+/** Lote que ainda não existe no cadastro (o usuário confirmou na tela):
+ *  entra na lista da quadra sem mexer nos outros lotes dela. */
+export function incluirLote(dev: any, quadra: any, lote: any): any {
+  const q = String(quadra).trim();
+  const l = normLote(lote);
+  const porQuadra: Record<string, any> = { ...(dev.lotesPorQuadra || {}) };
+  const chave = Object.keys(porQuadra).find((k) => normLote(k) === normLote(q)) ?? q;
+  const atual = porQuadra[chave];
+  if (atual && typeof atual === "object") {
+    const lista = String(atual.especificos || "").split(",").map((x) => x.trim()).filter(Boolean);
+    porQuadra[chave] = { ...atual, especificos: [...lista, l].join(",") };
+  } else {
+    porQuadra[chave] = [...String(atual || "").split(",").map((x) => x.trim()).filter(Boolean), l].join(",");
+  }
+  const quadras = String(dev.quadras || "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!quadras.some((x) => normLote(x) === normLote(q))) quadras.push(q);
+  return { ...dev, lotesPorQuadra: porQuadra, quadras: quadras.join(", ") };
+}
+
+/** Empreendimento sem bolinhas: o lote pode não estar cadastrado ainda. */
+export const semMapaDeLotes = (dev: any): boolean => !(Array.isArray(dev?.mapaPontos) && dev.mapaPontos.length);
 
 export function mudarLote(
   dev: any,

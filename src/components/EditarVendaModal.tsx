@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { X } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
-import { chaveLote, situacaoDoLote } from "../../server/edicaoVenda";
+import { chaveLote, semMapaDeLotes, situacaoDoLote } from "../../server/edicaoVenda";
 import type { Cliente, Empreendimento, Venda } from "../types";
 
 // EDITAR VENDA pelo Histórico de Vendas (pedido do Rafael,
@@ -12,6 +12,8 @@ export interface RespostaEdicao {
   venda: Venda;
   cliente: Cliente | null;
   empreendimento: Empreendimento | null;
+  /** Só quando a venda mudou de empreendimento. */
+  empreendimentoNovo?: Empreendimento | null;
   trocou: boolean;
   liberou: boolean;
 }
@@ -29,7 +31,7 @@ const mostrar = (v: any) =>
 const brl = (v: number) => (v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 type Form = Record<
-  "clienteNome" | "quadra" | "numeroLote" | "valorLote" | "valorEntrada" | "quantidadeParcelas" | "valorParcela" | "dataVencimento",
+  "empreendimentoId" | "clienteNome" | "quadra" | "numeroLote" | "valorLote" | "valorEntrada" | "quantidadeParcelas" | "valorParcela" | "dataVencimento",
   string
 >;
 const NUMEROS = ["valorLote", "valorEntrada", "quantidadeParcelas", "valorParcela"];
@@ -38,13 +40,15 @@ export const EditarVendaModal: React.FC<{
   venda: Venda;
   nomeCliente: string;
   dev?: Empreendimento;
+  devs: Empreendimento[];
   vendas: Venda[];
   isOnline: boolean;
   onFechar: () => void;
   onSalva: (r: RespostaEdicao) => void;
   onNovoRecibo: (v: Venda) => void;
-}> = ({ venda, nomeCliente, dev, vendas, isOnline, onFechar, onSalva, onNovoRecibo }) => {
+}> = ({ venda, nomeCliente, dev: devAtual, devs, vendas, isOnline, onFechar, onSalva, onNovoRecibo }) => {
   const [inicial] = useState<Form>(() => ({
+    empreendimentoId: String(venda.empreendimentoId || ""),
     clienteNome: nomeCliente,
     quadra: String(venda.quadra || ""),
     numeroLote: String(venda.numeroLote || ""),
@@ -62,14 +66,17 @@ export const EditarVendaModal: React.FC<{
   const [avisoServidor, setAvisoServidor] = useState("");
   const [resposta, setResposta] = useState<RespostaEdicao | null>(null);
 
-  const trocou = chaveLote(f.quadra, f.numeroLote) !== chaveLote(venda.quadra, venda.numeroLote);
-  const doDev = vendas.filter(
-    (v) => v.id !== venda.id && v.empreendimentoId === venda.empreendimentoId && v.status !== "cancelado" && v.status !== "rascunho",
+  const mudouEmp = f.empreendimentoId !== inicial.empreendimentoId;
+  const dev = mudouEmp ? devs.find((d) => d.id === f.empreendimentoId) : devAtual;
+  const nomeAntigo = venda.empreendimentoNome || devAtual?.nome || "empreendimento anterior";
+  const trocou = mudouEmp || chaveLote(f.quadra, f.numeroLote) !== chaveLote(venda.quadra, venda.numeroLote);
+  const ativas = vendas.filter(
+    (v) => v.id !== venda.id && v.status !== "cancelado" && v.status !== "rascunho",
   );
-  const donaDe = (q: string, l: string) => doDev.find((v) => chaveLote(v.quadra, v.numeroLote) === chaveLote(q, l));
-  const outra = trocou ? donaDe(f.quadra, f.numeroLote) : undefined;
+  const donaDe = (emp: string, q: string, l: string) => ativas.find((v) => v.empreendimentoId === emp && chaveLote(v.quadra, v.numeroLote) === chaveLote(q, l));
+  const outra = trocou ? donaDe(f.empreendimentoId, f.quadra, f.numeroLote) : undefined;
   const sit = trocou && f.quadra.trim() && f.numeroLote.trim() ? situacaoDoLote(dev, f.quadra, f.numeroLote) : null;
-  const antigoContinua = trocou && !!donaDe(venda.quadra, venda.numeroLote);
+  const antigoContinua = trocou && !!donaDe(venda.empreendimentoId, venda.quadra, venda.numeroLote);
   const nomeLote = (q: string, l: string) => `Quadra ${q} Lote ${l}`;
 
   const aviso: { cor: string; texto: string; trava?: boolean } | null = !trocou
@@ -78,8 +85,10 @@ export const EditarVendaModal: React.FC<{
       ? { cor: "red", texto: "Informe a quadra e o lote.", trava: true }
       : outra
         ? { cor: "red", texto: `${nomeLote(f.quadra, f.numeroLote)} já está vendido para ${outra.clienteNome || "outro cliente"}.`, trava: true }
+        : sit === "inexistente" && mudouEmp && dev && semMapaDeLotes(dev)
+          ? { cor: "amber", texto: `${nomeLote(f.quadra, f.numeroLote)} ainda não está cadastrado em ${dev.nome}. Ao confirmar, ele é incluído.` }
         : sit === "inexistente"
-          ? { cor: "red", texto: `${nomeLote(f.quadra, f.numeroLote)} não existe neste empreendimento.`, trava: true }
+          ? { cor: "red", texto: `${nomeLote(f.quadra, f.numeroLote)} não existe em ${dev?.nome || "outro empreendimento"}. Corrija a quadra e o lote.`, trava: true }
           : sit === "disponivel"
             ? { cor: "green", texto: `${nomeLote(f.quadra, f.numeroLote)} está livre.` }
             : sit === "reservado"
@@ -121,7 +130,7 @@ export const EditarVendaModal: React.FC<{
         method: "POST",
         body: JSON.stringify({
           patch: mudancas(),
-          antes: { quadra: venda.quadra, numeroLote: venda.numeroLote },
+          antes: { quadra: venda.quadra, numeroLote: venda.numeroLote, empreendimentoId: venda.empreendimentoId },
           confirmarOcupado: aviso?.cor === "amber" || !!avisoServidor,
         }),
       });
@@ -172,7 +181,7 @@ export const EditarVendaModal: React.FC<{
             <p className="text-white font-bold truncate">
               {etapa === "editar" ? "Editar venda" : etapa === "confirmar" ? "Confirmar alterações" : "Venda atualizada"}
             </p>
-            <p className="text-white/80 text-xs truncate">{venda.empreendimentoNome || dev?.nome}</p>
+            <p className="text-white/80 text-xs truncate">{resposta?.venda.empreendimentoNome || nomeAntigo}</p>
           </div>
           <button onClick={onFechar} disabled={salvando} className="w-11 h-11 shrink-0 flex items-center justify-center rounded-full bg-white/15 text-white" aria-label="Fechar">
             <X size={20} />
@@ -187,6 +196,22 @@ export const EditarVendaModal: React.FC<{
                 {f.clienteNome.trim() !== inicial.clienteNome.trim() && (
                   <p className="col-span-2 -mt-1.5 text-[13px] text-slate-500">
                     Corrige o nome deste cliente. Se for outro comprador, exclua esta venda e lance uma nova.
+                  </p>
+                )}
+                <label className="block text-[13px] font-semibold text-slate-500 col-span-2">
+                  Empreendimento
+                  <select
+                    value={f.empreendimentoId}
+                    onChange={(e) => setF({ ...f, empreendimentoId: e.target.value })}
+                    className="mt-1 w-full h-12 px-3 rounded-xl border border-slate-200 bg-white text-[16px] font-medium text-slate-800 outline-none focus:ring-2 focus:ring-primary-main/30"
+                  >
+                    {!devs.some((d) => d.id === inicial.empreendimentoId) && <option value={inicial.empreendimentoId}>{nomeAntigo}</option>}
+                    {[...devs].sort((a, b) => a.nome.localeCompare(b.nome, "pt", { numeric: true })).map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
+                  </select>
+                </label>
+                {mudouEmp && (
+                  <p className="col-span-2 -mt-1.5 text-[13px] text-slate-500">
+                    Confira a quadra, o lote e os valores: eles continuam os de antes.
                   </p>
                 )}
                 {campo("quadra", "Quadra")}
@@ -213,12 +238,12 @@ export const EditarVendaModal: React.FC<{
                 caixa(
                   "amber",
                   <>
-                    <strong>Troca de lote</strong>
+                    <strong>{mudouEmp ? "Troca de empreendimento" : "Troca de lote"}</strong>
                     <br />
-                    Sai: {nomeLote(venda.quadra, venda.numeroLote)},{" "}
+                    Sai: {mudouEmp ? `${nomeAntigo}, ` : ""}{nomeLote(venda.quadra, venda.numeroLote)},{" "}
                     {antigoContinua ? "que continua vendido por causa de outra venda" : "que volta a ficar livre"}
                     <br />
-                    Entra: {nomeLote(f.quadra, f.numeroLote)}, que fica vendido
+                    Entra: {mudouEmp ? `${dev?.nome}, ` : ""}{nomeLote(f.quadra, f.numeroLote)}, que fica vendido
                   </>,
                 )}
               {aviso?.cor === "amber" && caixa("red", aviso.texto)}
@@ -232,7 +257,7 @@ export const EditarVendaModal: React.FC<{
               {caixa(
                 "green",
                 resposta.trocou
-                  ? `Agora é ${nomeLote(resposta.venda.quadra, resposta.venda.numeroLote)}. ${nomeLote(venda.quadra, venda.numeroLote)} ${resposta.liberou ? "voltou a ficar livre." : "continua vendido por causa de outra venda."}`
+                  ? `Agora é ${mudouEmp ? `${resposta.venda.empreendimentoNome}, ` : ""}${nomeLote(resposta.venda.quadra, resposta.venda.numeroLote)}. ${nomeLote(venda.quadra, venda.numeroLote)} ${resposta.liberou ? "voltou a ficar livre." : "continua vendido por causa de outra venda."}`
                   : "Alterações salvas.",
               )}
               {venda.numeroRecibo && (

@@ -1174,14 +1174,21 @@ app.post("/api/vendas/:id/editar", isAuthenticated, async (req: any, res) => {
       const [previa] = await db.select().from(vendas)
         .where(and(eq(vendas.id, req.params.id), eq(vendas.userId, SHARED_USER)));
       const devId = (previa?.data as any)?.empreendimentoId;
-      const dev = devId ? await ler("empreendimentos", devId) : null;
+      const novoId = typeof patch?.empreendimentoId === "string" && patch.empreendimentoId !== devId ? patch.empreendimentoId : null;
+      // Dois empreendimentos: sempre na mesma ordem, para uma edição não
+      // travar a outra.
+      const lidos: Record<string, any> = {};
+      for (const id of [devId, novoId].filter(Boolean).sort()) lidos[id] = await ler("empreendimentos", id);
+      const dev = devId ? lidos[devId] : null;
+      const devNovo = novoId ? lidos[novoId] : null;
       const venda = await ler("vendas", req.params.id);
       const linhas: any = devId
-        ? await tx.execute(sql`select data from vendas where user_id = ${SHARED_USER} and data->>'empreendimentoId' = ${devId}`)
+        ? await tx.execute(sql`select data from vendas where user_id = ${SHARED_USER} and (data->>'empreendimentoId' = ${devId} or data->>'empreendimentoId' = ${novoId || devId})`)
         : { rows: [] };
       const r = aplicarEdicaoVenda({
         venda,
         dev,
+        devNovo,
         vendas: linhas.rows.map((x: any) => x.data),
         patch: patch || {},
         antes,
@@ -1198,6 +1205,11 @@ app.post("/api/vendas/:id/editar", isAuthenticated, async (req: any, res) => {
         r.dev = { ...r.dev, _versao: versaoDoRegistro(dev) + 1 };
         await tx.update(empreendimentos).set({ data: r.dev })
           .where(and(eq(empreendimentos.id, devId), eq(empreendimentos.userId, SHARED_USER)));
+      }
+      if (r.devNovo && novoId) {
+        r.devNovo = { ...r.devNovo, _versao: versaoDoRegistro(devNovo) + 1 };
+        await tx.update(empreendimentos).set({ data: r.devNovo })
+          .where(and(eq(empreendimentos.id, novoId), eq(empreendimentos.userId, SHARED_USER)));
       }
       // Correção do nome vale também no cadastro do cliente (é dele que
       // saem o contrato e o cadastro); os demais dados não mudam.
@@ -1219,6 +1231,7 @@ app.post("/api/vendas/:id/editar", isAuthenticated, async (req: any, res) => {
       venda: r.venda,
       cliente: saida.cliente ? clienteParaLista(saida.cliente) : null,
       empreendimento: r.dev ? empreendimentoParaLista(r.dev) : null,
+      empreendimentoNovo: r.devNovo ? empreendimentoParaLista(r.devNovo) : null,
       trocou: r.trocou,
       liberou: r.liberou,
     });

@@ -34548,11 +34548,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       const c = r.cliente;
       setClients((prev) => prev.map((x) => (x.id === c.id ? { ...x, ...c } : x)));
     }
-    if (r.empreendimento) {
-      const d = r.empreendimento;
-      setDevelopments((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...d } : x)));
+    for (const d of [r.empreendimento, r.empreendimentoNovo]) {
+      if (d) setDevelopments((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...d } : x)));
     }
     dbService.guardarDoServidor(r).catch(console.error);
+    if (r.empreendimentoNovo) dbService.guardarDoServidor({ ...r, empreendimento: r.empreendimentoNovo }).catch(console.error);
   };
 
   // Recibo novo depois da edição: número novo; o antigo fica anotado.
@@ -35499,6 +35499,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           venda={editarVenda}
           nomeCliente={editarVenda.clienteNome || clients.find((c) => c.id === editarVenda.clienteId)?.nome || ""}
           dev={developments.find((d) => d.id === editarVenda.empreendimentoId)}
+          devs={developments}
           vendas={sales}
           isOnline={isOnline}
           onFechar={() => setEditarVenda(null)}

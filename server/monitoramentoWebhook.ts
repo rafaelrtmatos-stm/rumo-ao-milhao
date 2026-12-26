@@ -122,6 +122,7 @@
 // está configurado, com o diagnóstico da persistência.
 // ============================================================
 
+import { tirarReservaDoOutro } from "./reservaDeOutro.js";
 import { chaveDoLote, empreendimentoDoArquivo, nomeDaMarcacao, situacaoDosLotes, type MarcacaoBanco } from "./marcarLote.js";
 import { numeroDoContato } from "./numeroContato.js";
 import { criarWhatsappExtras, extrairLigacoes, extrairRecibos, type Entrega } from "./whatsappExtras.js";
@@ -2085,6 +2086,7 @@ async function aplicarDescidaMon(linhaId: string): Promise<void> {
       aplicarDescidaDaMensagem(supabase, userId, linhaId)
     );
     for (const e of r.erros) registrarFalhaPersistencia("descida", e);
+    await tirarReservaDoOutro(supabase, userId, linhaId).catch((e) => registrarFalhaPersistencia("mapa_reservas", e));
   } catch (e) {
     registrarFalhaPersistencia("descida", e);
   }

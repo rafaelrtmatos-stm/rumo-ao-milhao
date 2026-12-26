@@ -51,6 +51,25 @@ t("número inválido", (aplicarEdicaoVenda({ ...base, patch: { valorLote: "x" } 
 r = aplicarEdicaoVenda({ ...base, patch: { valorEntrada: 2000, status: "cancelado", id: "zzz" } });
 t("só valor: mapa não é tocado e campo estranho é ignorado", r.ok && r.dev === null && r.venda.status === "pendente" && r.venda.id === "v1");
 t("cancelada não edita", (aplicarEdicaoVenda({ ...base, venda: { ...venda, status: "cancelado" }, patch: { valorLote: 1 } }) as any).codigo === "inativa");
+{
+  const outro = { id: "d2", nome: "OUTRO LUGAR", lotesDisponiveis: 1, lotesVendidos: 0, lotesInfo: {}, mapaPontos: [{ quadra: "1", lote: "5", status: "disponivel" }, { quadra: "1", lote: "6", status: "reservado" }] };
+  const pe = { empreendimentoId: "d2", quadra: "1", numeroLote: "5" }, e2 = { ...base, venda: { ...venda, rua: "Rua A" }, devNovo: outro };
+  let x: any = aplicarEdicaoVenda({ ...e2, patch: pe });
+  t("troca o empreendimento", x.ok && x.venda.empreendimentoId === "d2" && x.venda.empreendimentoNome === "OUTRO LUGAR" && x.venda.rua === "" && x.liberou, x);
+  t("lote sai de um e entra no outro", situacaoDoLote(x.dev, 37, 2) === "disponivel" && situacaoDoLote(x.devNovo, 1, 5) === "indisponivel" && x.devNovo.lotesVendidos === 1);
+  t("guarda o que era antes", x.venda.historicoEdicoes[0].antes.empreendimentoId === venda.empreendimentoId);
+  t("lote que não existe no outro", (aplicarEdicaoVenda({ ...e2, patch: { empreendimentoId: "d2" } }) as any).codigo === "inexistente");
+  t("reservado no outro pede confirmação", (aplicarEdicaoVenda({ ...e2, patch: { ...pe, numeroLote: "6" } }) as any).codigo === "ocupado");
+  t("vendido no outro trava", (aplicarEdicaoVenda({ ...e2, vendas: [venda, { ...v2, empreendimentoId: "d2", quadra: "1", numeroLote: "05" }], patch: pe }) as any).codigo === "vendido");
+  x = aplicarEdicaoVenda({ ...e2, vendas: [venda, v2], patch: pe });
+  t("outra venda segura o lote antigo", x.ok && !x.liberou && x.dev === null && x.devNovo);
+  const semMapa = { id: "d2", nome: "SEM MAPA", totalLotes: 0 };
+  t("sem mapa: pede confirmação", (aplicarEdicaoVenda({ ...e2, devNovo: semMapa, patch: pe }) as any).codigo === "ocupado");
+  x = aplicarEdicaoVenda({ ...e2, devNovo: semMapa, patch: pe, confirmarOcupado: true });
+  t("sem mapa: inclui o lote", x.ok && x.devNovo.quadras === "1" && x.devNovo.totalLotes === 1 && situacaoDoLote(x.devNovo, 1, 5) === "vendido" && !("quadras" in semMapa), x);
+  t("empreendimento que não existe", (aplicarEdicaoVenda({ ...e2, devNovo: null, patch: pe }) as any).codigo === "sem_empreendimento");
+  t("empreendimento mudou em outro aparelho", (aplicarEdicaoVenda({ ...e2, antes: { quadra: "37", numeroLote: "2", empreendimentoId: "zz" }, patch: pe }) as any).codigo === "mudou");
+}
 t("chave", chaveLote("07", "19a") === "7-19A");
 
 t("valores BR", lerValorBR("30.500,00") === 30500 && lerValorBR("30.500") === 30500 && lerValorBR("R$ 138,89") === 138.89 && lerValorBR("400") === 400);

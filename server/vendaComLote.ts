@@ -6,7 +6,7 @@
 // transação: ou gravam os dois, ou nenhum. O mapa que estava aberto
 // no aparelho nunca é enviado.
 // ─────────────────────────────────────────────────────────────
-import { chaveLote, mudarLote, normLote, situacaoDoLote, vendaAtiva } from "./edicaoVenda.js";
+import { incluirLote, chaveLote, mudarLote, normLote, situacaoDoLote, vendaAtiva } from "./edicaoVenda.js";
 
 export type ResultadoVendaLote =
   | { ok: true; venda: any; dev: any | null; liberou?: boolean }
@@ -22,25 +22,6 @@ const donas = (vendas: any[], venda: any) =>
       vendaAtiva(v) &&
       chaveLote(v.quadra, v.numeroLote) === chaveLote(venda.quadra, venda.numeroLote),
   );
-
-/** Lote que ainda não existe no cadastro (o usuário confirmou na tela):
- *  entra na lista da quadra sem mexer nos outros lotes dela. */
-function incluirLote(dev: any, quadra: any, lote: any): any {
-  const q = String(quadra).trim();
-  const l = normLote(lote);
-  const porQuadra: Record<string, any> = { ...(dev.lotesPorQuadra || {}) };
-  const chave = Object.keys(porQuadra).find((k) => normLote(k) === normLote(q)) ?? q;
-  const atual = porQuadra[chave];
-  if (atual && typeof atual === "object") {
-    const lista = String(atual.especificos || "").split(",").map((x) => x.trim()).filter(Boolean);
-    porQuadra[chave] = { ...atual, especificos: [...lista, l].join(",") };
-  } else {
-    porQuadra[chave] = [...String(atual || "").split(",").map((x) => x.trim()).filter(Boolean), l].join(",");
-  }
-  const quadras = String(dev.quadras || "").split(",").map((x) => x.trim()).filter(Boolean);
-  if (!quadras.some((x) => normLote(x) === normLote(q))) quadras.push(q);
-  return { ...dev, lotesPorQuadra: porQuadra, quadras: quadras.join(", ") };
-}
 
 export function registrarVendaComLote(e: {
   venda: any;
