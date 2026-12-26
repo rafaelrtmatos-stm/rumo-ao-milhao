@@ -302,6 +302,7 @@ body.app-mapa-fs-ativo .app-fab {
    flutuante "+" (FAB de Nova Venda) não aparece sobre a aba.
    A classe mora no <body> só enquanto o não-admin está na aba
    (WhatsappApp adiciona/remove); admin não é afetado. */
+body.wa-transmissao .app-fab,
 body.wa-usuario-comum .app-fab {
   visibility: hidden !important;
 }

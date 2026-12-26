@@ -43,7 +43,8 @@ function entre(texto: string, a: string, b?: string): string {
 const barra = entre(aba, "barra da aba (revisão 24/12/2026", '{vista === "conexao"');
 ok(barra.includes('botaoVista("conversas", "Conversas")'), "1a. pílula Conversas no topo");
 ok(barra.includes('botaoVista("grupos", "Grupos")'), "1b. pílula Grupos no topo");
-ok(!barra.includes("souAdmin"), "1c. as duas pílulas NÃO são gated por admin");
+ok(!/souAdmin && botaoVista\("(conversas|grupos)"/.test(barra), "1c. as duas pílulas NÃO são gated por admin");
+ok(barra.includes('souAdmin && botaoVista("transmissao", "Transmissão")') && barra.split("souAdmin").length === 2, "1c2. só a Transmissão é do administrador");
 ok(!/botaoVista\(\s*"conexao"/.test(aba), "1d. nenhuma pílula leva à Conexão");
 
 // ── 2) A vista Grupos é a lista filtrada (sem seletor interno) ─

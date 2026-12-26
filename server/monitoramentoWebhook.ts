@@ -125,6 +125,7 @@
 import { tirarReservaDoOutro } from "./reservaDeOutro.js";
 import { chaveDoLote, empreendimentoDoArquivo, nomeDaMarcacao, situacaoDosLotes, type MarcacaoBanco } from "./marcarLote.js";
 import { numeroDoContato } from "./numeroContato.js";
+import { criarTransmissao } from "./transmissao.js";
 import { criarWhatsappExtras, extrairLigacoes, extrairRecibos, type Entrega } from "./whatsappExtras.js";
 import { criarIndiceContatos, SUFIXO_CLIENTE } from "./indiceContatos.js";
 import { emFila, fotoValida, fotosDasListas, fotosParaBuscar, jidDoParticipante, numeroParaWhatsapp } from "./whatsappContatos.js";
@@ -9791,45 +9792,30 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return texto;
   }
 
-  // ── POST /whatsapp/transcrever ────────────────────────────────
-  router.post("/whatsapp/transcrever", async (req: any, res: any) => {
-    const u = exigirUsuario(req, res);
-    if (!u) return;
-    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
-    const mensagemId =
-      typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
-    if (!jid || !mensagemId) {
-      return res.status(400).json({ error: "Envie { jid, mensagemId }." });
-    }
-    const bloqueio = await checarAcessoMidia(u, jid);
-    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+  /** Passa um áudio para texto e grava junto da mensagem: abrir de
+   *  novo NÃO retranscreve. Serve a conversa e a Transmissão. */
+  async function transcreverMensagem(
+    jid: string,
+    mensagemId: string
+  ): Promise<{ texto: string; gravada: boolean }> {
     const linha = await buscarLinhaMensagem(jid, mensagemId).catch(() => null);
-    const gravada =
+    const jaTem =
       typeof linha?.resultado?.transcricao?.texto === "string"
         ? linha.resultado.transcricao.texto
         : "";
-    if (gravada) {
-      return res.json({ ok: true, texto: gravada, gravada: true });
-    }
+    if (jaTem) return { texto: jaTem, gravada: true };
     if (linha && linha.tipo_midia && linha.tipo_midia !== "audio") {
-      return res.status(400).json({ error: "Esta mensagem não é um áudio." });
+      throw new ErroTranscricaoMon(400, "Esta mensagem não é um áudio.");
     }
     const midia = await obterBytesMidia(jid, mensagemId).catch(() => null);
     if (!midia) {
-      return res.status(502).json({
-        error: "Não consegui baixar o áudio do WhatsApp agora — tente de novo em instantes.",
-      });
+      throw new ErroTranscricaoMon(
+        502,
+        "Não consegui baixar o áudio do WhatsApp agora — tente de novo em instantes."
+      );
     }
-    let texto: string;
-    try {
-      texto = await transcreverAudioGroqMon(midia.buffer, midia.contentType);
-    } catch (e: any) {
-      const status = e instanceof ErroTranscricaoMon ? e.status : 502;
-      return res.status(status).json({ error: String(e?.message || e) });
-    }
-    // Grava junto da mensagem: abrir a conversa de novo NÃO
-    // retranscreve (a leitura das mensagens já devolve o texto).
-    let salvou = false;
+    const texto = await transcreverAudioGroqMon(midia.buffer, midia.contentType);
+    let gravada = false;
     const supabase = clienteServicoSupabase();
     const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
     if (supabase && dono && linha) {
@@ -9846,9 +9832,37 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         .update({ resultado: novoResultado })
         .eq("user_id", dono)
         .eq("id", `${jid}:${mensagemId}`);
-      salvou = !error;
+      gravada = !error;
     }
-    return res.json({ ok: true, texto, gravada: salvou });
+    return { texto, gravada };
+  }
+
+  // ── POST /whatsapp/transcrever ────────────────────────────────
+  router.post("/whatsapp/transcrever", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
+    const mensagemId =
+      typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
+    if (!jid || !mensagemId) {
+      return res.status(400).json({ error: "Envie { jid, mensagemId }." });
+    }
+    const bloqueio = await checarAcessoMidia(u, jid);
+    if (bloqueio) return res.status(bloqueio.status).json({ error: bloqueio.error });
+    try {
+      return res.json({ ok: true, ...(await transcreverMensagem(jid, mensagemId)) });
+    } catch (e: any) {
+      const status = e instanceof ErroTranscricaoMon ? e.status : 502;
+      return res.status(status).json({ error: String(e?.message || e) });
+    }
+  });
+
+  // ── Aba Transmissão (só administrador; não envia nada) ────────
+  criarTransmissao(router, {
+    exigirAdmin,
+    dono: resolverUsuarioDonoMonitoramento,
+    nomes: () => indiceContatos.nomes(),
+    transcrever: async (jid, id) => (await transcreverMensagem(jid, id)).texto,
   });
 
   return router;

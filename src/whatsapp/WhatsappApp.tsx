@@ -122,6 +122,8 @@ import {
   alvoDaAbertura,
   contarAposPosicao,
 } from "./posicaoLeitura";
+// Só o administrador abre, e só então o navegador baixa.
+const Transmissao = React.lazy(() => import("./Transmissao"));
 
 // FRENTE 3 (rodada recibo 22/12/2026): "é celular" pela MESMA
 // fronteira das classes max-md/md do Tailwind (768px) — o
@@ -2210,7 +2212,7 @@ export default function WhatsappApp({
   // "conexao" — ela segue existindo aqui dentro, só sem pílula.
   // Nenhum caminho de pareamento se perde: Configurações e a
   // faixa "WhatsApp não conectado" da lista levam pra ela.
-  const [vista, setVista] = useState<"conversas" | "grupos" | "conexao">(
+  const [vista, setVista] = useState<"conversas" | "grupos" | "transmissao" | "conexao">(
     () => {
       try {
         if (localStorage.getItem("whatsappAbrirConexao") === "1") {
@@ -4845,6 +4847,7 @@ export default function WhatsappApp({
       <div className="flex items-center gap-2 mb-3 flex-wrap">
         {botaoVista("conversas", "Conversas")}
         {botaoVista("grupos", "Grupos")}
+        {souAdmin && botaoVista("transmissao", "Transmissão")}
       </div>
 
       {vista === "conexao" && souAdmin && (
@@ -4859,7 +4862,18 @@ export default function WhatsappApp({
         </div>
       )}
 
-      {(vista !== "conexao" || !souAdmin) &&
+      {vista === "transmissao" && souAdmin && (
+        <React.Suspense fallback={<div className="py-10 text-center text-[15px] text-[#54656f]">Abrindo…</div>}>
+          <Transmissao
+            onAbrirConversa={(jid) => {
+              setVista("conversas");
+              abrirConversa(jid);
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {((vista !== "conexao" && vista !== "transmissao") || !souAdmin) &&
         (ehMobile && selJid
           ? createPortal(quadroConversas, document.body)
           : quadroConversas)}

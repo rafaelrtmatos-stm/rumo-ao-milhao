@@ -42,6 +42,7 @@
     "leaflet": "^1.9.4",
     "lucide-react": "^0.546.0",
     "mammoth": "^1.13.1",
+    "mediabunny": "^1.66.8",
     "memoizee": "^0.4.17",
     "motion": "^12.23.24",
     "openid-client": "^6.8.4",
