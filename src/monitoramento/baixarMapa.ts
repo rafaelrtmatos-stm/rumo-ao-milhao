@@ -17,7 +17,9 @@ export interface PedidoMapa {
   so: string;
 }
 
-const F = "Inter,system-ui,sans-serif", W = 900, Z = 2.7;
+const F = "Inter,system-ui,sans-serif", MARGEM = 27;
+/** Celular não abre desenho maior que uns 16 milhões de pontos. */
+const MAX_PONTOS = 16_000_000;
 const ROTULO: Partial<Record<TipoPonto, string>> = { vendido: "vendeu", possivel: "possível venda", contando: "reservando", vencida: "reserva vencida" };
 const ETIQUETA: Record<string, [string, string, string]> = {
   vendido: ["Vendido", "#fde2e2", "#b01217"], vencida: ["Reserva vencida", "#fff0bf", "#7a4b00"],
@@ -42,7 +44,22 @@ async function imagemDoMapa(url: string): Promise<HTMLImageElement> {
   }
 }
 
-export async function folhaDoMapa(p: PedidoMapa): Promise<HTMLCanvasElement> {
+interface Folha {
+  largura: number;
+  /** Altura de cada página. */
+  altura: number;
+  paginas: number;
+  /** Pontos por unidade da folha que aproveitam toda a imagem do mapa. */
+  escala: number;
+  /** Desenha a faixa que começa em `topo` (em pontos do arquivo). */
+  desenhar: (escala: number, pagina: number, topo: number, alturaPx: number) => HTMLCanvasElement;
+}
+
+/** Mapa mais largo que alto = paisagem; quadrado ou mais alto = retrato. */
+export const ehPaisagem = (largura: number, altura: number) => largura > altura;
+
+/** `solta` = uma folha só, do tamanho do conteúdo (imagem). */
+export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> {
   const cliente = p.forma === "cliente", so = cliente ? "" : p.so;
   const cor = (id: string) => p.corretores.find((c) => c.id === id)?.cor || "#64748b";
   const nome = (id: string) => p.corretores.find((c) => c.id === id)?.nome || "Sem nome";
@@ -53,14 +70,21 @@ export async function folhaDoMapa(p: PedidoMapa): Promise<HTMLCanvasElement> {
   const grupoCliente = (t?: TipoPonto) => (t === "livre" || t === "vencida" ? "livre" : t === "contando" || t === "reservado" ? "reservado" : "vendido");
   const X0 = Math.max(0, Math.min(...pts.map((q) => q.X)) - 24), X1 = Math.min(1000, Math.max(...pts.map((q) => q.X)) + 24);
   const Y0 = Math.max(0, Math.min(...pts.map((q) => q.Y)) - 24), Y1 = Math.min(alturaImg, Math.max(...pts.map((q) => q.Y)) + 24);
-  const k = 846 / (X1 - X0), MH = (Y1 - Y0) * k;
   const ds = pts.map((a) => Math.min(...pts.filter((b) => b !== a).map((b) => Math.hypot(a.X - b.X, a.Y - b.Y)))).filter((d) => Number.isFinite(d) && d > 0).sort((a, b) => a - b);
-  const R0 = Math.max(1.2, Math.min(9, (ds[Math.floor(ds.length / 3)] || 8) * 0.42)) * k;
+  const R0 = Math.max(1.2, Math.min(9, (ds[Math.floor(ds.length / 3)] || 8) * 0.42));
+  const paisagem = ehPaisagem(img.naturalWidth, img.naturalHeight);
+  const W = paisagem ? 1273 : 900, H = solta ? Infinity : paisagem ? 900 : 1273;
+  const CW = W - 2 * MARGEM, COLUNAS = paisagem ? 3 : 2;
   const agora = quandoCurto(new Date().toISOString());
   const ano = new Date().getFullYear();
 
-  let x!: CanvasRenderingContext2D, y = 0;
+  // Desenha a sequência inteira; só pinta o que é da página pedida.
+  let x!: CanvasRenderingContext2D, y = 0, pg = 0, alvo = 0, k = 1;
+  // Fim da página e espaço guardado embaixo do mapa para uma lista curta.
+  let FIM = Infinity, guardar = 0, depoisDoMapa = 0;
+  const virar = () => { pg++; y = 48; };
   const bola = (X: number, Y: number, R: number, b: Bola, alfa = 1) => {
+    if (pg !== alvo) return;
     x.globalAlpha = alfa;
     const disco = (r: number, c: string) => { x.beginPath(); x.arc(X, Y, r, 0, 7); x.fillStyle = c; x.fill(); };
     if (b.marca === "contando") { disco(R * 1.42, "#0f172a"); disco(R * 1.2, "#fff"); } else disco(R, "#fff");
@@ -77,15 +101,15 @@ export async function folhaDoMapa(p: PedidoMapa): Promise<HTMLCanvasElement> {
     }
     x.globalAlpha = 1;
   };
-  const t = (z: string, X: number, Y: number, w: number, s: number, c = "#141a22") => { x.font = `${w} ${s}px ${F}`; x.fillStyle = c; x.fillText(z, X, Y); return X + x.measureText(z).width; };
-  const caixa = (X: number, Y: number, w: number, h: number, r: number, c: string) => { x.beginPath(); x.roundRect(X, Y, w, h, r); x.fillStyle = c; x.fill(); };
-  const linha = (X: number, Y: number, w: number, c = "#dee2e8") => { x.fillStyle = c; x.fillRect(X, Y, w, 0.9); };
+  const t = (z: string, X: number, Y: number, w: number, s: number, c = "#141a22") => { x.font = `${w} ${s}px ${F}`; x.fillStyle = c; if (pg === alvo) x.fillText(z, X, Y); return X + x.measureText(z).width; };
+  const caixa = (X: number, Y: number, w: number, h: number, r: number, c: string) => { if (pg !== alvo) return; x.beginPath(); x.roundRect(X, Y, w, h, r); x.fillStyle = c; x.fill(); };
+  const linha = (X: number, Y: number, w: number, c = "#dee2e8") => { if (pg !== alvo) return; x.fillStyle = c; x.fillRect(X, Y, w, 0.9); };
   const corrido = (ps: [string, boolean][], X: number, Y: number, w: number, h: number) => {
     let a = X;
     for (const [z, neg] of ps) {
       x.font = `${neg ? 700 : 400} 12px ${F}`;
       const l = x.measureText(z).width;
-      if (a > X && a + l > X + w) { a = X; Y += h; }
+      if (a > X && a + l > X + w) { a = X; Y += h; if (Y > FIM) { virar(); Y = y; } }
       t(z, a, Y, neg ? 700 : 400, 12); a += l;
     }
     return Y;
@@ -93,7 +117,7 @@ export async function folhaDoMapa(p: PedidoMapa): Promise<HTMLCanvasElement> {
   const bolaDe = (q: PontoCorretor): Bola => (cliente ? { cor: CORES_CLIENTE[grupoCliente(q.tipo)] } : bolaDoPonto(q, cor));
 
   const pintar = () => {
-    y = 48;
+    pg = 0; y = 48;
     t(cliente ? `${p.titulo}: lotes disponíveis` : so ? `${p.titulo}: ${nome(so)}` : `${p.titulo}: reservas e vendas`, 27, y, 800, 25);
     y += 21;
     t(`Atualizado em ${agora.slice(0, 5)}/${ano}${agora.slice(5)}. ${cliente ? "Consulte a disponibilidade antes de fechar." : `${p.vencidas ? "Com" : "Sem"} reservas vencidas.`}`, 27, y, 400, 12.5, "#56616f");
@@ -116,24 +140,33 @@ export async function folhaDoMapa(p: PedidoMapa): Promise<HTMLCanvasElement> {
     for (const l of [...n.values()].sort((a, b) => a.o - b.o)) {
       x.font = `700 11px ${F}`;
       const w = Math.max(x.measureText(l.rotulo).width, 60) + 40;
-      if (X + w > 884) { X = 27; y += 33; }
+      if (X + w > W - 16) { X = 27; y += 33; }
       bola(X + 9, y + 3, 8, l.b);
       t(l.rotulo, X + 23, y, 700, 11); t(`${l.n} ${l.n > 1 ? "lotes" : "lote"}`, X + 23, y + 13, 400, 11);
       X += w;
     }
     y += 26;
-    x.save(); x.beginPath(); x.roundRect(27, y, 846, MH, 7); x.clip();
-    const e = img.naturalWidth / 1000;
-    x.drawImage(img, X0 * e, Y0 * e, (X1 - X0) * e, (Y1 - Y0) * e, 27, y, 846, MH);
-    for (const q of pts) {
-      const s = p.pontos[q.k];
-      if (s) bola(27 + (q.X - X0) * k, y + (q.Y - Y0) * k, R0, bolaDe(s), so && s.c !== so ? 0.12 : 1);
-    }
-    x.restore(); y += MH + 7;
     const reais = (v: unknown) => Number(v).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
     const precos = ((p.dev?.precosRegras || []) as any[]).filter((r) => /^#[0-9a-f]{6}$/i.test(r?.cor || "") && Number(r?.entrada) > 0 && Number(r?.parcela) > 0 && Number(r?.parcelas) > 0).slice(0, 4);
+    // O mapa ocupa a largura toda, ou o que couber na página.
+    const cabe = FIM - guardar - y - (precos.length ? 43 : 0);
+    k = Math.min(CW / (X1 - X0), cabe / (Y1 - Y0));
+    const MW = (X1 - X0) * k, MH = (Y1 - Y0) * k, MX = MARGEM + (CW - MW) / 2;
+    if (p.forma === "mapa" && !solta) y += (cabe - MH) / 2;
+    if (pg === alvo) {
+      x.save(); x.beginPath(); x.roundRect(MX, y, MW, MH, 7); x.clip();
+      const e = img.naturalWidth / 1000;
+      x.drawImage(img, X0 * e, Y0 * e, (X1 - X0) * e, (Y1 - Y0) * e, MX, y, MW, MH);
+      for (const q of pts) {
+        const s = p.pontos[q.k];
+        if (s) bola(MX + (q.X - X0) * k, y + (q.Y - Y0) * k, R0 * k, bolaDe(s), so && s.c !== so ? 0.12 : 1);
+      }
+      x.restore();
+    }
+    y += MH + 7;
+    depoisDoMapa = y;
     if (precos.length) {
-      const w = (846 - 7.5 * (precos.length - 1)) / precos.length;
+      const w = (CW - 7.5 * (precos.length - 1)) / precos.length;
       precos.forEach((r, i) => {
         const q = 27 + i * (w + 7.5), tam = precos.length > 3 ? 11 : 13.5;
         caixa(q, y, w, 28, 5, r.cor);
@@ -143,8 +176,10 @@ export async function folhaDoMapa(p: PedidoMapa): Promise<HTMLCanvasElement> {
     }
     if (p.forma === "mapa") { y += 12; return; }
     if (cliente) {
-      y += 22; t("Lotes livres", 27, y, 750, 17); y += 22;
-      y = corrido(porQuadra(pts.filter((q) => grupoCliente(p.pontos[q.k]?.tipo) === "livre").map((q) => ({ q: q.quadra, l: q.lote }))).flatMap(([q, l]) => [[`${q} `, true], [`${l}     `, false]] as [string, boolean][]), 27, y, 846, 21) + 14;
+      if (y + 60 > FIM) virar();
+      else y += 22;
+      t("Lotes livres", 27, y, 750, 17); y += 22;
+      y = corrido(porQuadra(pts.filter((q) => grupoCliente(p.pontos[q.k]?.tipo) === "livre").map((q) => ({ q: q.quadra, l: q.lote }))).flatMap(([q, l]) => [[`${q} `, true], [`${l}     `, false]] as [string, boolean][]), 27, y, CW, 21) + 14;
       return;
     }
     // Tabelas por corretor: uma linha por mensagem e quadra.
@@ -159,69 +194,116 @@ export async function folhaDoMapa(p: PedidoMapa): Promise<HTMLCanvasElement> {
       const o = linhas.get(ch) || { c: h.c, s: q.tipo, q: h.q, l: [], em: h.em, fim: h.fim };
       o.l.push(h.l); linhas.set(ch, o);
     }
-    const col = [y + 18, y + 18];
-    for (const c of p.corretores.filter((c) => [...linhas.values()].some((l) => l.c === c.id))) {
-      const i = col[0] <= col[1] ? 0 : 1, q = i ? 461 : 27;
-      let Y = col[i];
-      t(c.nome, q, Y, 750, 17); Y += 19;
-      ["Lotes", "Marcou", "Vence", "Situação"].forEach((z, j) => t(z, q + [22, 120, 214, 302][j], Y, 650, 10, "#56616f"));
-      Y += 7;
-      for (const z of [...linhas.values()].filter((l) => l.c === c.id).sort((a, b) => ORDEM[a.s] - ORDEM[b.s] || +new Date(b.em) - +new Date(a.em))) {
-        linha(q, Y, 412);
-        const B = Y + 16.5;
-        bola(q + 9, Y + 12.5, z.s === "contando" ? 5.4 : 7, bolaDoPonto({ tipo: z.s as TipoPonto, c: c.id }, cor));
-        t(` ${porQuadra(z.l.map((l) => ({ q: z.q, l })))[0][1]}`, t(`Q${z.q}`, q + 22, B, 700, 12), B, 400, 12);
-        t(quandoCurto(z.em), q + 120, B, 400, 12); t(quandoCurto(z.fim), q + 214, B, 400, 12);
+    const blocos = p.corretores.map((c) => ({ c, l: [...linhas.values()].filter((l) => l.c === c.id).sort((a, b) => ORDEM[a.s] - ORDEM[b.s] || +new Date(b.em) - +new Date(a.em)) })).filter((b) => b.l.length);
+    const VAO = 22, CL = (CW - VAO * (COLUNAS - 1)) / COLUNAS, CX = paisagem ? [22, 108, 194, 280] : [22, 120, 214, 302];
+    const tamanho = blocos.reduce((s, b) => s + 48 + b.l.length * 24.5, 0);
+    // Não cabe embaixo do mapa: a lista começa na página seguinte.
+    if (blocos.length && y + 18 + tamanho / COLUNAS + 60 > FIM) virar();
+    else y += 18;
+    let topo = y, coluna = 0, Y = y, fundo = y, meta = topo + tamanho / COLUNAS + 40;
+    const proxima = () => {
+      if (++coluna < COLUNAS) { Y = topo; return; }
+      virar(); coluna = 0; topo = Y = fundo = y; meta = FIM;
+    };
+    for (const b of blocos) {
+      const cabeca = (cont: boolean) => {
+        const q = MARGEM + coluna * (CL + VAO);
+        t(`${b.c.nome}${cont ? " (continua)" : ""}`, q, Y, 750, 17); Y += 19;
+        ["Lotes", "Marcou", "Vence", "Situação"].forEach((z, j) => t(z, q + CX[j], Y, 650, 10, "#56616f"));
+        Y += 7;
+      };
+      const limite = () => (coluna < COLUNAS - 1 ? Math.min(meta, FIM) : FIM);
+      if (Y > topo && Y + 26 + Math.min(b.l.length, 3) * 24.5 > limite()) proxima();
+      cabeca(false);
+      for (const z of b.l) {
+        if (Y + 24.5 > limite()) { proxima(); cabeca(true); }
+        const q = MARGEM + coluna * (CL + VAO), B = Y + 16.5;
+        linha(q, Y, CL);
+        bola(q + 9, Y + 12.5, z.s === "contando" ? 5.4 : 7, bolaDoPonto({ tipo: z.s as TipoPonto, c: b.c.id }, cor));
+        t(` ${porQuadra(z.l.map((l) => ({ q: z.q, l })))[0][1]}`, t(`Q${z.q}`, q + CX[0], B, 700, 12), B, 400, 12);
+        t(quandoCurto(z.em), q + CX[1], B, 400, 12); t(quandoCurto(z.fim), q + CX[2], B, 400, 12);
         const G = ETIQUETA[z.s];
         x.font = `700 10.5px ${F}`;
-        caixa(q + 302, Y + 4.5, x.measureText(G[0]).width + 12, 17, 4, G[1]);
-        t(G[0], q + 308, B, 700, 10.5, G[2]);
-        Y += 24.5;
+        caixa(q + CX[3], Y + 4.5, x.measureText(G[0]).width + 12, 17, 4, G[1]);
+        t(G[0], q + CX[3] + 6, B, 700, 10.5, G[2]);
+        Y += 24.5; fundo = Math.max(fundo, Y);
       }
-      col[i] = Y + 22;
+      Y += 22;
     }
-    y = Math.max(...col);
+    y = fundo + (blocos.length ? 22 : 0);
     const resto = p.corretores.filter((c) => !so || c.id === so).flatMap((c) =>
       (["vendido", "possivel", "vencida", "contando"] as TipoPonto[]).map((s) => ({ c, s, l: pts.filter((q) => p.pontos[q.k]?.c === c.id && p.pontos[q.k].tipo === s && !usados.has(q.k)) }))).filter((r) => r.l.length);
     if (resto.length) {
-      linha(27, y - 8, 846, "#141a22"); y += 12;
+      if (y + 50 > FIM) virar();
+      else { linha(27, y - 8, CW, "#141a22"); y += 12; }
       t(linhas.size ? "Vendas cadastradas no sistema" : "Por corretor", 27, y, 700, 13); y += 20;
-      for (const r of resto) y = corrido([[`${r.c.nome} ${ROTULO[r.s]}, ${r.l.length} ${r.l.length > 1 ? "lotes" : "lote"}:  `, true], ...porQuadra(r.l.map((q) => ({ q: q.quadra, l: q.lote }))).flatMap(([q, l]) => [[`${q} `, true], [`${l}    `, false]] as [string, boolean][])], 27, y, 846, 20) + 21;
+      for (const r of resto) y = corrido([[`${r.c.nome} ${ROTULO[r.s]}, ${r.l.length} ${r.l.length > 1 ? "lotes" : "lote"}:  `, true], ...porQuadra(r.l.map((q) => ({ q: q.quadra, l: q.lote }))).flatMap(([q, l]) => [[`${q} `, true], [`${l}    `, false]] as [string, boolean][])], 27, y, CW, 20) + 21;
     }
     y += 4;
   };
 
-  // Primeira passada só mede a altura.
+  // Primeira passada só mede: páginas e altura.
   x = document.createElement("canvas").getContext("2d")!;
+  alvo = -1;
   pintar();
-  const altura = p.forma === "mapa" ? y : Math.max(y + 14, W * 1.4142);
-  const cv = document.createElement("canvas");
-  const z = Math.min(Z, 14000 / altura);
-  cv.width = Math.round(W * z); cv.height = Math.ceil(altura * z);
-  x = cv.getContext("2d")!;
-  x.fillStyle = "#fff"; x.fillRect(0, 0, cv.width, cv.height); x.scale(z, z);
+  // Lista curta fica embaixo do mapa; comprida vai para a outra página.
+  const lista = p.forma === "mapa" ? 0 : y - depoisDoMapa + 70;
+  FIM = H - MARGEM;
+  if (!solta && lista > 82 && lista <= H * 0.3) guardar = lista;
   pintar();
-  return cv;
+  const paginas = pg + 1, altura = solta ? y + 14 : H;
+  // Nunca abaixo de 6 (letra e bolinha nítidas) nem além do que a imagem tem.
+  const escala = Math.min(9, Math.max(6, img.naturalWidth / 1000 / k));
+  return {
+    largura: W, altura, paginas, escala,
+    desenhar: (z, pagina, topo, alturaPx) => {
+      const cv = document.createElement("canvas");
+      cv.width = Math.round(W * z); cv.height = alturaPx;
+      x = cv.getContext("2d")!;
+      x.fillStyle = "#fff"; x.fillRect(0, 0, cv.width, cv.height);
+      x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high";
+      x.setTransform(z, 0, 0, z, 0, -topo);
+      alvo = pagina;
+      pintar();
+      return cv;
+    },
+  };
 }
 
 export async function baixarMapa(p: PedidoMapa, tipo: "pdf" | "png"): Promise<void> {
   await (document as any).fonts?.load?.(`700 14px Inter`).catch(() => undefined);
-  const cv = await folhaDoMapa(p);
+  const f = await folhaDoMapa(p, tipo === "png");
   const nomeC = p.corretores.find((c) => c.id === p.so)?.nome;
   const arquivo = `Mapa ${p.titulo}${p.forma === "cliente" ? " - lotes livres" : nomeC ? ` - ${nomeC}` : ""}`.replace(/[^\p{L}\p{N} ._-]/gu, "").replace(/\s+/g, " ");
   if (tipo === "pdf") {
     const { jsPDF } = await import("jspdf");
-    const largura = 210, alt = (210 * cv.height) / cv.width;
-    const doc = new jsPDF({ unit: "mm", format: [largura, alt], orientation: alt >= largura ? "portrait" : "landscape", compress: true });
-    doc.addImage(cv.toDataURL("image/jpeg", 0.9), "JPEG", 0, 0, largura, alt);
+    // Em faixas: cada uma cabe na memória do celular e o arquivo sai na
+    // resolução cheia do mapa.
+    const deitado = f.largura > f.altura, larg = deitado ? 297 : 210;
+    const larguraPx = Math.round(f.largura * f.escala), total = Math.ceil(f.altura * f.escala), mm = larg / larguraPx;
+    const doc = new jsPDF({ unit: "mm", format: "a4", orientation: deitado ? "landscape" : "portrait", compress: true });
+    const passo = Math.floor(14_000_000 / larguraPx);
+    for (let pagina = 0; pagina < f.paginas; pagina++) {
+      if (pagina) doc.addPage();
+      for (let topo = 0; topo < total; topo += passo) {
+        // Sobra de 24 pontos por baixo da faixa seguinte: sem risco na emenda.
+        const h = Math.min(passo + 24, total - topo);
+        const cv = f.desenhar(f.escala, pagina, topo, h);
+        doc.addImage(cv.toDataURL("image/jpeg", 0.92), "JPEG", 0, topo * mm, larg, h * mm);
+        cv.width = cv.height = 0;
+        await new Promise((ok) => setTimeout(ok));
+      }
+    }
     doc.save(`${arquivo}.pdf`);
     return;
   }
-  const b = await new Promise<Blob | null>((ok) => cv.toBlob(ok, "image/png"));
+  const z = Math.min(f.escala, Math.sqrt(MAX_PONTOS / (f.largura * f.altura)));
+  const cv = f.desenhar(z, 0, 0, Math.floor(f.altura * z));
+  const b = await new Promise<Blob | null>((ok) => cv.toBlob(ok, "image/jpeg", 0.95));
   if (!b) throw new Error("Não consegui montar a imagem.");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(b);
-  a.download = `${arquivo}.png`;
+  a.download = `${arquivo}.jpg`;
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 }
