@@ -162,3 +162,31 @@ self.addEventListener('message', event => {
     });
   }
 });
+
+// ── AVISO DE LIGAÇÃO (26/12/2026) ─────────────────────────────────────────────
+// Chega com o sistema fechado. Com ele aberto na frente, o cartão da tela já
+// avisa (no iPhone a notificação aparece sempre: o sistema dele exige).
+self.addEventListener('push', event => {
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch { /* aviso sem texto */ }
+  event.waitUntil((async () => {
+    const janelas = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const iphone = /iPhone|iPad|iPod/i.test(self.navigator.userAgent || '');
+    if (d.tag !== 'teste' && !iphone && janelas.some(c => c.focused)) return;
+    await self.registration.showNotification(d.titulo || 'Rumo ao Milhão', {
+      body: d.corpo || '', icon: '/icon-192x192.png', badge: '/icon-192x192.png', tag: d.tag,
+      requireInteraction: d.tag !== 'teste', vibrate: [500, 250, 500, 250, 500], data: { jid: d.jid || '' },
+    });
+  })());
+});
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const jid = event.notification.data?.jid || '';
+  event.waitUntil((async () => {
+    const janelas = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const c = janelas.find(x => x.visibilityState === 'visible') || janelas[0];
+    if (!c) return self.clients.openWindow(jid ? `/#conversa=${encodeURIComponent(jid)}` : '/');
+    if (jid) c.postMessage({ type: 'ABRIR_CONVERSA', jid });
+    return c.focus();
+  })());
+});

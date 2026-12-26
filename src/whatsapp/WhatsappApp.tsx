@@ -76,8 +76,12 @@ import {
   Video,
   X,
   UserPlus,
+  Star,
 } from "lucide-react";
 import { separarLinks } from "./links";
+import { DadosMensagem, MenuMensagem, TelaGrupo, Tracinho, useSegurar, type AcaoMensagem } from "./pecasConversa";
+import { BARRAS, desenharOnda, jaOuviu, marcarOuvido, ondaPronta } from "./onda";
+import { avisosLigados, avisosPossiveis, desligarAvisos, ehIphone, ligarAvisos, naTelaDeInicio } from "./avisosLigacao";
 import { createPortal } from "react-dom";
 import { ConexaoWhatsappLive } from "../monitoramento/ConexaoWhatsapp";
 import { authFetch } from "../lib/authFetch";
@@ -158,6 +162,7 @@ interface UltimaMsg {
   /** Quem mandou a última mensagem (grupo): a prévia mostra
    *  "Max: ..." igual ao WhatsApp (23/12/2026). */
   autor?: string;
+  entrega?: "enviada" | "entregue" | "lida";
 }
 interface ConversaItem {
   tipo: "grupo" | "cliente";
@@ -186,7 +191,7 @@ interface ListaResp {
   clientes: ConversaItem[];
   pendentesAceite: Array<{ jid: string; nome: string }>;
 }
-interface MensagemItem {
+export interface MensagemItem {
   id: string;
   autor?: string;
   /** Quem escreveu no grupo: abre a conversa com a pessoa. */
@@ -198,6 +203,10 @@ interface MensagemItem {
   citadaId?: string;
   citada?: { id: string; autor?: string; texto: string };
   editada?: boolean;
+  /** Tracinho das minhas: enviada, entregue ou lida. */
+  entrega?: "enviada" | "entregue" | "lida";
+  /** O que era antes de eu apagar para todos (só administrador). */
+  tipoAntes?: string;
   /** Transcrição do áudio já gravada no servidor (Frente 4). */
   transcricao?: string;
   /** Nome do arquivo de um documento (Frente 4). */
@@ -413,7 +422,7 @@ function rotuloDia(iso: string): string {
     .toUpperCase();
 }
 
-const ROTULO_MIDIA: Record<string, string> = {
+export const ROTULO_MIDIA: Record<string, string> = {
   imagem: "Foto",
   video: "Vídeo",
   audio: "Áudio",
@@ -455,7 +464,7 @@ const FUNDO_CONVERSA: React.CSSProperties = {
 };
 
 // ── Avatar (foto ou iniciais coloridas) ────────────────────────
-function Avatar({
+export function Avatar({
   nome,
   fotoUrl,
   size = 48,
@@ -570,7 +579,7 @@ function guardarBytesMidia(jid: string, mensagemId: string, url: string) {
     .finally(() => guardandoMidia.delete(chave));
 }
 
-function useMidiaUrl(jid: string | null, mensagemId: string | null) {
+export function useMidiaUrl(jid: string | null, mensagemId: string | null) {
   const [url, setUrl] = useState<string | null>(null);
   const [erro, setErro] = useState(false);
   useEffect(() => {
@@ -1279,11 +1288,13 @@ function BolhaAudio({
   jid,
   msg,
   minha,
+  fotoUrl,
   onPedirTranscricao,
 }: {
   jid: string;
   msg: MensagemItem;
   minha: boolean;
+  fotoUrl?: string | null;
   onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
 }) {
   const { url, erro } = useMidiaUrl(jid, msg.id);
@@ -1295,7 +1306,28 @@ function BolhaAudio({
   const [transcrevendo, setTranscrevendo] = useState(false);
   const [erroTranscricao, setErroTranscricao] = useState("");
   const transcricao = transcricaoLocal ?? msg.transcricao ?? "";
-  const progresso = duracao > 0 ? Math.min(100, (atual / duracao) * 100) : 0;
+  const progresso = duracao > 0 ? Math.min(1, atual / duracao) : 0;
+  const [ouvido, setOuvido] = useState(() => minha || jaOuviu(msg.id, msg.em));
+  const [onda, setOnda] = useState<number[] | undefined>(() => ondaPronta(msg.id));
+  // O desenho do som sai dos bytes já guardados no aparelho: não baixa de novo.
+  useEffect(() => {
+    if (!url || onda) return;
+    let vivo = true;
+    let vezes = 0;
+    let t: ReturnType<typeof setTimeout>;
+    const tentar = async () => {
+      const uid = usuarioIdDoToken();
+      const bytes = uid ? await lerMidiaPreload(uid, jid, msg.id).catch(() => null) : null;
+      if (!vivo) return;
+      if (bytes) {
+        const b = await desenharOnda(msg.id, bytes);
+        if (vivo && b) setOnda(b);
+      } else if (++vezes < 4) t = setTimeout(tentar, 2500);
+    };
+    void tentar();
+    return () => { vivo = false; clearTimeout(t); };
+  }, [url, jid, msg.id]);
+  const cor = ouvido ? "#1296d4" : "#12b76a";
 
   const alternar = () => {
     const el = audioRef.current;
@@ -1319,58 +1351,70 @@ function BolhaAudio({
   };
 
   return (
-    <div className="min-w-[210px] max-w-[280px] pb-1">
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={alternar}
-          disabled={!url}
-          className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-white disabled:opacity-50"
-          style={{ backgroundColor: minha ? "#00a884" : "#8696a0" }}
-          aria-label={tocando ? "Pausar áudio" : "Ouvir áudio"}
-        >
-          {!url && !erro ? (
-            <Loader2 size={18} className="animate-spin" />
-          ) : tocando ? (
-            <Pause size={18} />
-          ) : (
-            <Play size={18} className="ml-0.5" />
-          )}
-        </button>
-        <div className="flex-1 min-w-0">
-          <div
-            className="h-1.5 rounded-full overflow-hidden"
-            style={{ backgroundColor: "rgba(0,0,0,0.14)" }}
-            onClick={(e) => {
-              const el = audioRef.current;
-              if (!el || !duracao) return;
-              const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
-              const fracao = (e.clientX - rect.left) / rect.width;
-              el.currentTime = Math.max(0, Math.min(duracao, fracao * duracao));
-            }}
+    <div className="w-[272px] max-w-full pb-3">
+      <div className={`flex items-center gap-2 pt-1 ${minha ? "flex-row-reverse" : ""}`}>
+        <div className={`flex-1 min-w-0 flex items-center gap-1.5`}>
+          <button
+            type="button"
+            onClick={alternar}
+            disabled={!url}
+            className="w-10 h-11 flex items-center justify-center shrink-0 disabled:opacity-50"
+            style={{ color: "#54656f" }}
+            aria-label={tocando ? "Pausar áudio" : "Ouvir áudio"}
           >
+            {!url && !erro ? (
+              <Loader2 size={20} className="animate-spin" />
+            ) : tocando ? (
+              <Pause size={26} fill="currentColor" />
+            ) : (
+              <Play size={26} fill="currentColor" />
+            )}
+          </button>
+          <div className="flex-1 min-w-0">
             <div
-              className="h-full rounded-full"
-              style={{
-                width: `${progresso}%`,
-                backgroundColor: minha ? "#00a884" : "#53bdeb",
+              className="relative h-8 flex items-center justify-between cursor-pointer"
+              onClick={(e) => {
+                const el = audioRef.current;
+                if (!el || !duracao) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                el.currentTime = Math.max(0, Math.min(duracao, ((e.clientX - rect.left) / rect.width) * duracao));
               }}
-            />
-          </div>
-          <div className="text-[11px] mt-0.5" style={{ color: "#667781" }}>
-            {erro
-              ? "Áudio indisponível"
-              : `${fmtTempoAudio(atual)} / ${fmtTempoAudio(duracao)}`}
+            >
+              {Array.from({ length: BARRAS }, (_, i) => (
+                <span
+                  key={i}
+                  className="rounded-full"
+                  style={{ width: 2.5, height: Math.round(4 + (onda?.[i] ?? 0) * 24), backgroundColor: i / BARRAS < progresso ? cor : "#aab4b9" }}
+                />
+              ))}
+              <span className="absolute w-3 h-3 rounded-full -ml-1.5" style={{ left: `${progresso * 100}%`, backgroundColor: cor }} />
+            </div>
+            <div className="text-[11.5px] leading-none" style={{ color: "#667781" }}>
+              {erro ? "Áudio indisponível" : fmtTempoAudio(tocando || atual > 0 ? atual : duracao)}
+            </div>
           </div>
         </div>
-        <Mic size={17} style={{ color: "#8696a0" }} className="shrink-0" />
+        <div className="relative shrink-0">
+          <Avatar nome={msg.autor || (minha ? "Você" : "?")} fotoUrl={fotoUrl} size={50} />
+          <Mic
+            size={21}
+            fill="currentColor"
+            className={`absolute -bottom-1 ${minha ? "-right-1.5" : "-left-1.5"}`}
+            style={{ color: cor, filter: `drop-shadow(0 0 1.5px ${minha ? "#d9fdd3" : "#fff"}) drop-shadow(0 0 1.5px ${minha ? "#d9fdd3" : "#fff"})` }}
+            aria-label={ouvido ? "Ouvido" : "Ainda não ouvido"}
+          />
+        </div>
       </div>
       {url && (
         <audio
           ref={audioRef}
           src={url}
           preload="metadata"
-          onPlay={() => setTocando(true)}
+          onPlay={() => {
+            setTocando(true);
+            setOuvido(true);
+            if (!minha) marcarOuvido(msg.id);
+          }}
           onPause={() => setTocando(false)}
           onEnded={() => {
             setTocando(false);
@@ -1434,12 +1478,14 @@ function ConteudoMidia({
   jid,
   msg,
   minha,
+  fotoAudio,
   onAbrirMidia,
   onPedirTranscricao,
 }: {
   jid: string | null;
   msg: MensagemItem;
   minha: boolean;
+  fotoAudio?: string | null;
   onAbrirMidia?: (dados: MidiaAberta) => void;
   onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
 }) {
@@ -1464,7 +1510,7 @@ function ConteudoMidia({
 
   if (msg.tipoMidia === "audio") {
     return jid ? (
-      <BolhaAudio jid={jid} msg={msg} minha={minha} onPedirTranscricao={onPedirTranscricao} />
+      <BolhaAudio jid={jid} msg={msg} minha={minha} fotoUrl={fotoAudio} onPedirTranscricao={onPedirTranscricao} />
     ) : null;
   }
   if (erro) {
@@ -1587,14 +1633,12 @@ function Bolha({
   primeiraDoBloco,
   destaque,
   onMenu,
-  menuAberto,
-  onAcao,
   onAbrirMidia,
   onPedirTranscricao,
-  onReagir,
   onAutor,
-  semMenu,
   fixada,
+  favorita,
+  fotoAudio,
 }: {
   msg: MensagemItem;
   ehGrupo: boolean;
@@ -1605,27 +1649,14 @@ function Bolha({
   /** Deep link do painel do Monitoramento: a mensagem alvo pisca. */
   destaque?: boolean;
   onMenu: (id: string | null) => void;
-  menuAberto: boolean;
-  onAcao: (
-    acao:
-      | "responder"
-      | "editar"
-      | "apagar"
-      | "encaminhar"
-      | "fixar"
-      | "salvar-figurinha",
-    msg: MensagemItem
-  ) => void;
   onAbrirMidia?: (dados: MidiaAberta) => void;
   onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
-  /** Reagir (emoji) ou remover a minha reação (emoji ""). */
-  onReagir?: (msg: MensagemItem, emoji: string) => void;
   /** Toque no nome de quem escreveu (só administrador). */
   onAutor?: (msg: MensagemItem) => void;
-  /** Conversa individual: só texto, sem menu da mensagem. */
-  semMenu?: boolean;
   /** Esta mensagem é a fixada da conversa. */
   fixada?: boolean;
+  favorita?: boolean;
+  fotoAudio?: string | null;
 }) {
   const minha = msg.deMim;
   const apagada = msg.tipoMidia === "apagada";
@@ -1640,7 +1671,10 @@ function Bolha({
       msg.tipoMidia === "audio" ||
       msg.tipoMidia === "documento" ||
       msg.tipoMidia === "figurinha");
-  const minhaReacao = (msg.reacoes || []).find((r) => r.deMim)?.emoji;
+  // Apagada por mim: só eu ainda vejo o que era.
+  const vista: MensagemItem = apagada && msg.tipoAntes ? { ...msg, tipoMidia: msg.tipoAntes } : msg;
+  const guardada = apagada && (!!msg.texto || (!!msg.tipoAntes && msg.tipoAntes !== "texto"));
+  const segurar = useSegurar(() => { if (!apagada) onMenu(msg.id); });
   return (
     <div
       data-mid={msg.id}
@@ -1664,8 +1698,10 @@ function Bolha({
           />
         )}
         <div
-          className="relative rounded-lg px-2 pt-1.5 pb-1 shadow-sm"
+          className="relative rounded-lg px-2 pt-1.5 pb-1 shadow-sm max-md:select-none"
+          {...segurar}
           style={{
+            WebkitTouchCallout: "none",
             backgroundColor: minha ? "#d9fdd3" : "#ffffff",
             color: "#111b21",
             boxShadow: destaque
@@ -1718,13 +1754,21 @@ function Bolha({
               </div>
             </div>
           )}
+          {guardada && (
+            <div className="pb-1 mb-1 border-b border-black/10">
+              {vista.tipoMidia !== "texto" && vista.tipoMidia !== "apagada" && (
+                <ConteudoMidia jid={jid ?? null} msg={vista} minha={minha} fotoAudio={fotoAudio} onAbrirMidia={onAbrirMidia} />
+              )}
+              {msg.texto && <div className="text-[14.2px] leading-[19px] whitespace-pre-wrap break-words"><TextoComLinks texto={msg.texto} /></div>}
+            </div>
+          )}
           {apagada ? (
             <div
-              className="flex items-center gap-1.5 italic text-[14px] pr-8 pb-1"
+              className="flex items-center gap-1.5 italic text-[14px] pr-12 pb-1"
               style={{ color: "#8696a0" }}
             >
               <Ban size={15} />
-              <span>Mensagem apagada</span>
+              <span>{minha ? "Você apagou para todos." : "Mensagem apagada"}{guardada ? " Só você vê." : ""}</span>
             </div>
           ) : (
             <>
@@ -1733,6 +1777,7 @@ function Bolha({
                   jid={jid ?? null}
                   msg={msg}
                   minha={minha}
+                  fotoAudio={fotoAudio}
                   onAbrirMidia={onAbrirMidia}
                   onPedirTranscricao={onPedirTranscricao}
                 />
@@ -1794,21 +1839,20 @@ function Bolha({
             className="absolute bottom-1 right-2 flex items-center gap-1"
             style={{ color: "#667781" }}
           >
+            {favorita && !apagada && <Star size={12} fill="currentColor" aria-label="Favorita" />}
             {msg.editada && !apagada && (
               <span className="text-[11px]">editada</span>
             )}
             <span className="text-[11px] leading-none">{horaCurta(msg.em)}</span>
-            {minha && !apagada && (
-              <CheckCheck size={16} style={{ color: "#53bdeb" }} />
-            )}
+            {minha && !apagada && <Tracinho entrega={msg.entrega} />}
           </div>
           {/* botão do menu da mensagem */}
-          {!apagada && !semMenu && (
+          {!apagada && (
             <button
               type="button"
               aria-label="Opções da mensagem"
-              onClick={() => onMenu(menuAberto ? null : msg.id)}
-              className="absolute top-0.5 right-0.5 rounded-full p-0.5 opacity-70 hover:opacity-100"
+              onClick={() => onMenu(msg.id)}
+              className="absolute top-0.5 right-0.5 rounded-full p-0.5 opacity-70 hover:opacity-100 max-md:hidden"
               style={{
                 color: "#54656f",
                 backgroundColor: minha ? "#d9fdd3" : "#ffffff",
@@ -1816,89 +1860,6 @@ function Bolha({
             >
               <ChevronDown size={16} />
             </button>
-          )}
-          {menuAberto && (
-            <div
-              className="absolute top-6 right-1 z-30 w-48 rounded-md py-1.5 shadow-lg"
-              style={{ backgroundColor: "#ffffff", color: "#111b21" }}
-            >
-              {onReagir && (
-                <div className="flex items-center justify-between px-2.5 pb-1.5 pt-0.5 border-b border-[#e9edef]">
-                  {["👍", "❤️", "😂", "😮", "😢", "🙏"].map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      aria-label={`Reagir com ${emoji}`}
-                      title={
-                        minhaReacao === emoji
-                          ? "Toque de novo pra tirar a reação"
-                          : `Reagir com ${emoji}`
-                      }
-                      className="text-[19px] leading-none p-1 rounded-full hover:bg-[#f0f2f5]"
-                      style={
-                        minhaReacao === emoji
-                          ? { backgroundColor: "#d9fdd3" }
-                          : undefined
-                      }
-                      onClick={() =>
-                        onReagir(msg, minhaReacao === emoji ? "" : emoji)
-                      }
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <button
-                type="button"
-                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
-                onClick={() => onAcao("responder", msg)}
-              >
-                <Reply size={15} /> Responder
-              </button>
-              <button
-                type="button"
-                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
-                onClick={() => onAcao("encaminhar", msg)}
-              >
-                <Forward size={15} /> Encaminhar
-              </button>
-              <button
-                type="button"
-                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
-                onClick={() => onAcao("fixar", msg)}
-              >
-                <Pin size={15} /> {fixada ? "Desafixar mensagem" : "Fixar mensagem"}
-              </button>
-              {msg.tipoMidia === "figurinha" && (
-                <button
-                  type="button"
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
-                  onClick={() => onAcao("salvar-figurinha", msg)}
-                >
-                  <Sticker size={15} /> Salvar figurinha
-                </button>
-              )}
-              {minha && (
-                <>
-                  <button
-                    type="button"
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
-                    onClick={() => onAcao("editar", msg)}
-                  >
-                    <Pencil size={15} /> Editar
-                  </button>
-                  <button
-                    type="button"
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13.5px] hover:bg-[#f0f2f5]"
-                    style={{ color: "#ea0038" }}
-                    onClick={() => onAcao("apagar", msg)}
-                  >
-                    <Trash2 size={15} /> Apagar para todos
-                  </button>
-                </>
-              )}
-            </div>
           )}
         </div>
       </div>
@@ -1913,138 +1874,129 @@ function Bolha({
 // conversas de clientes — um chat por chamada (a função do
 // servidor tem limite de tempo), em laço até concluir, com o
 // resumo por conversa no fim. Rodar de novo não duplica nada.
-interface ResumoImportacao {
-  nome: string;
-  importadas: number;
-  jaExistiam: number;
-  vazioNaEvolution: boolean;
-  erro?: string;
-}
+interface AlvoImportacao { jid: string; codigo?: string }
 function SecaoImportarHistorico() {
   const [rodando, setRodando] = useState(false);
-  const [progresso, setProgresso] = useState("");
-  const [resumo, setResumo] = useState<ResumoImportacao[] | null>(null);
-  const importar = async () => {
+  const [feito, setFeito] = useState<number | null>(null);
+  const [ate, setAte] = useState("");
+  const [falhas, setFalhas] = useState<AlvoImportacao[]>([]);
+  const [erro, setErro] = useState("");
+  const pedirImportacao = async (corpo: Record<string, unknown>) => {
+    const r = await authFetch("/api/whatsapp/importar-historico", { method: "POST", body: JSON.stringify(corpo) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j?.error || "Não consegui importar agora.");
+    return j;
+  };
+  const importar = async (so?: AlvoImportacao[]) => {
     setRodando(true);
-    setResumo(null);
-    setProgresso("Buscando as conversas na Evolution…");
-    const resultados: ResumoImportacao[] = [];
+    setErro("");
+    setFalhas([]);
+    setFeito(0);
+    if (!so) setAte("");
     try {
-      const r0 = await authFetch("/api/whatsapp/importar-historico", {
-        method: "POST",
-        body: JSON.stringify({ listar: true }),
-      });
-      const j0 = await r0.json().catch(() => ({}));
-      if (!r0.ok) throw new Error(j0?.error || `HTTP ${r0.status}`);
-      const alvos: { jid: string; nome: string; tipo: string; codigo?: string }[] =
-        j0?.alvos || [];
-      if (!alvos.length) {
-        setProgresso(
-          "Nenhuma conversa pra importar: nenhum grupo aceito/selecionado e nenhum chat de cliente na Evolution."
-        );
-        setResumo([]);
-        return;
-      }
+      const alvos: AlvoImportacao[] = so || (await pedirImportacao({ listar: true })).alvos || [];
+      const ruins: AlvoImportacao[] = [];
       let proximo = 0;
-      // Três conversas por vez: são centenas de clientes.
-      const trabalhar = async () => { while (proximo < alvos.length) {
-        const i = proximo++;
-        const alvo = alvos[i];
-        setProgresso(
-          `Importando ${i + 1} de ${alvos.length}: ${alvo.nome}… Deixe esta tela aberta.`
-        );
-        let importadas = 0;
-        let jaExistiam = 0;
-        let vazio = false;
-        try {
-          // Um chat pode ter mais mensagens que o limite de uma
-          // chamada: continua chamando enquanto o servidor disser
-          // que restaram (no máximo 6 voltas por chat).
-          for (let volta = 0; volta < 6; volta++) {
-            const r = await authFetch("/api/whatsapp/importar-historico", {
-              method: "POST",
-              body: JSON.stringify({ jid: alvo.jid, codigo: alvo.codigo }),
-            });
-            const j = await r.json().catch(() => ({}));
-            if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
-            importadas += Number(j?.importadas) || 0;
-            jaExistiam += Number(j?.jaExistiam) || 0;
-            vazio = j?.vazioNaEvolution === true;
-            if (!j?.restaram) break;
+      let prontos = 0;
+      // Três conversas por vez: são centenas.
+      const trabalhar = async () => {
+        while (proximo < alvos.length) {
+          const alvo = alvos[proximo++];
+          try {
+            // Conversa grande vem em pedaços (no máximo 6 por conversa).
+            for (let volta = 0; volta < 6; volta++) {
+              const j = await pedirImportacao({ jid: alvo.jid, codigo: alvo.codigo });
+              if (j.maisAntiga) setAte((a) => (!a || j.maisAntiga < a ? j.maisAntiga : a));
+              if (!j.restaram) break;
+            }
+          } catch {
+            ruins.push(alvo);
           }
-          // Cliente sem novidade não vira linha: seriam centenas.
-          if (alvo.tipo === "grupo" || importadas) resultados.push({
-            nome: alvo.nome,
-            importadas,
-            jaExistiam,
-            vazioNaEvolution: vazio,
-          });
-        } catch (e: any) {
-          resultados.push({
-            nome: alvo.nome,
-            importadas,
-            jaExistiam,
-            vazioNaEvolution: false,
-            erro: e?.message || "falha",
-          });
+          setFeito(Math.floor((++prontos / alvos.length) * 100));
         }
-        setResumo([...resultados]);
-      } };
+      };
       await Promise.all([trabalhar(), trabalhar(), trabalhar()]);
-      const total = resultados.reduce((s, x) => s + x.importadas, 0);
-      setProgresso(
-        `Conferi ${alvos.filter((a) => a.tipo === "grupo").length} grupos e ${alvos.filter((a) => a.tipo !== "grupo").length} conversas de clientes. ` +
-          (total
-            ? `${total} mensagens antigas trazidas; já aparecem nas conversas.`
-            : "Não há nada mais antigo guardado para trazer: tudo o que existe já está aqui.")
-      );
+      setFeito(100);
+      setFalhas(ruins);
     } catch (e: any) {
-      setProgresso(e?.message || "Falha ao importar o histórico.");
+      setFeito(null);
+      setErro(e?.message || "Não consegui importar agora.");
     } finally {
       setRodando(false);
     }
   };
   return (
     <section className="rounded-md border border-black/10 bg-white p-4">
-      <div className="font-semibold text-[15px] flex items-center gap-2">
-        <History size={16} /> Importar histórico
-      </div>
-      <p className="text-[13.5px] text-[#54656f] mt-1 leading-relaxed">
-        Traz as conversas antigas que a Evolution guardou (de antes
-        da conexão e do que o sistema não gravou) pros grupos
-        aceitos e pras conversas de clientes. É só leitura: nada
-        vira marcação nem ranking. Pode rodar de novo quando
-        quiser — o que já está aqui não duplica. E nem precisa
-        deste botão no dia a dia: abrindo uma conversa na aba, o
-        sistema puxa o passado dela sozinho, um pedaço por vez.
-        Este botão é o "trazer tudo agora".
-      </p>
+      <div className="font-semibold text-[17px]">Importar histórico</div>
       <button
         type="button"
         disabled={rodando}
-        onClick={importar}
-        className="mt-3 rounded-full px-4 py-2 text-[13.5px] font-semibold text-white disabled:opacity-60"
-        style={{ backgroundColor: "#00a884" }}
+        onClick={() => void importar()}
+        className="mt-3 w-full rounded-full min-h-[48px] text-[15px] font-semibold"
+        style={rodando ? { backgroundColor: "#e9edef", color: "#54656f" } : { backgroundColor: "#00a884", color: "#fff" }}
       >
         {rodando ? "Importando…" : "Importar histórico"}
       </button>
-      {progresso && (
-        <p className="text-[13px] mt-2 text-[#3b4a54]">{progresso}</p>
+      {feito !== null && (
+        <>
+          <div className="flex items-baseline justify-between mt-4 mb-2">
+            <span className="text-[26px] font-bold leading-none">{feito}%</span>
+            <span className="text-[14px] text-[#54656f]">{rodando ? "Deixe esta tela aberta" : "Concluído"}</span>
+          </div>
+          <div role="progressbar" aria-label="Importação" aria-valuenow={feito} aria-valuemin={0} aria-valuemax={100} className="h-3 rounded-full overflow-hidden" style={{ backgroundColor: "#e3e8e5" }}>
+            <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${feito}%`, backgroundColor: "#00a884" }} />
+          </div>
+          {ate && (
+            <div className="text-[15px] mt-3">
+              Importado até <b>{new Date(ate).toLocaleDateString("pt-BR", { timeZone: "America/Santarem" })}</b>
+            </div>
+          )}
+        </>
       )}
-      {resumo && resumo.length > 0 && (
-        <ul className="mt-2 space-y-1">
-          {resumo.map((x, i) => (
-            <li key={i} className="text-[13px] text-[#3b4a54]">
-              <strong>{x.nome}:</strong>{" "}
-              {x.erro
-                ? `falhou (${x.erro})`
-                : x.vazioNaEvolution
-                  ? "a Evolution não tem mensagens guardadas deste chat"
-                  : `${x.importadas} importadas${x.jaExistiam ? `, ${x.jaExistiam} já estavam aqui` : ""}`}
-            </li>
-          ))}
-        </ul>
+      {falhas.length > 0 && !rodando && (
+        <button type="button" onClick={() => void importar(falhas)} className="mt-2 min-h-[44px] text-left text-[14.5px] font-semibold text-[#b3261e]">
+          {falhas.length === 1 ? "1 conversa falhou." : `${falhas.length} conversas falharam.`} Toque para tentar de novo.
+        </button>
       )}
+      {erro && <p className="text-[14.5px] mt-3 text-[#b3261e]" role="alert">{erro}</p>}
+    </section>
+  );
+}
+
+// ── Aviso de ligação neste aparelho (26/12/2026) ───────────────
+function SecaoAvisoLigacao() {
+  const [ligado, setLigado] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const [msg, setMsg] = useState("");
+  const pode = avisosPossiveis();
+  useEffect(() => { void avisosLigados().then(setLigado).catch(() => {}); }, []);
+  const mudar = async () => {
+    setOcupado(true);
+    setMsg("");
+    try {
+      if (ligado) { await desligarAvisos(); setLigado(false); }
+      else {
+        const chegou = await ligarAvisos();
+        setLigado(true);
+        setMsg(chegou ? "Ligado. Mandei um aviso de teste para este aparelho." : "Ligado, mas o aviso de teste não saiu. Desligue e ligue de novo.");
+      }
+    } catch (e: any) { setMsg(e?.message || "Não consegui agora. Tente de novo."); }
+    finally { setOcupado(false); }
+  };
+  return (
+    <section className="rounded-md border border-black/10 bg-white p-4">
+      <div className="font-semibold text-[17px]">Aviso de ligação</div>
+      <p className="text-[14.5px] text-[#54656f] mt-1 leading-relaxed">
+        {!pode && ehIphone() && !naTelaDeInicio()
+          ? "No iPhone, abra o sistema pelo ícone da Tela de Início para ligar o aviso."
+          : !pode ? "Este navegador não recebe avisos com o sistema fechado." : "Avisa neste aparelho quando alguém ligar no WhatsApp, mesmo com o sistema fechado."}
+      </p>
+      {pode && (
+        <button type="button" disabled={ocupado} onClick={() => void mudar()} className="mt-3 w-full rounded-full min-h-[48px] text-[15px] font-semibold disabled:opacity-60" style={ligado ? { backgroundColor: "#e9edef", color: "#3b4a54" } : { backgroundColor: "#00a884", color: "#fff" }}>
+          {ocupado ? "Um momento…" : ligado ? "Desligar neste aparelho" : "Ligar neste aparelho"}
+        </button>
+      )}
+      {msg && <p className="text-[14px] mt-2 text-[#3b4a54]" role="status">{msg}</p>}
     </section>
   );
 }
@@ -2075,6 +2027,7 @@ function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
   return (
     <div className="max-w-2xl space-y-4">
       <ConexaoWhatsappLive />
+      {isAdmin && <SecaoAvisoLigacao />}
       {isAdmin && <SecaoImportarHistorico />}
       {isAdmin && (
         <section className="rounded-md border border-black/10 bg-white p-4">
@@ -2128,13 +2081,14 @@ function PainelConexao({ isAdmin }: { isAdmin: boolean }) {
 // ── Conversa completa (23/12/2026): tipos das rotas novas ────
 interface FixadosResp {
   conversas: string[];
+  favoritas?: Record<string, string[]>;
   mensagens: Record<
     string,
     { mensagemId: string; texto: string; autor?: string; em: string }
   >;
 }
 /** Texto da mensagem com os endereços clicáveis. */
-function TextoComLinks({ texto }: { texto: string }) {
+export function TextoComLinks({ texto }: { texto: string }) {
   return (
     <>
       {separarLinks(texto).map((p, i) =>
@@ -2148,13 +2102,6 @@ function TextoComLinks({ texto }: { texto: string }) {
       )}
     </>
   );
-}
-interface ParticipanteItem {
-  jid: string;
-  numero: string;
-  nome?: string;
-  admin: boolean;
-  fotoUrl: string | null;
 }
 interface FigurinhaItem {
   id: string;
@@ -2321,11 +2268,9 @@ export default function WhatsappApp({
   });
   const [encaminharMsg, setEncaminharMsg] = useState<MensagemItem | null>(null);
   const [encaminhando, setEncaminhando] = useState(false);
-  const [participantesAberto, setParticipantesAberto] = useState(false);
-  const [participantes, setParticipantes] = useState<ParticipanteItem[] | null>(
-    null
-  );
-  const [participantesErro, setParticipantesErro] = useState("");
+  const [grupoAberto, setGrupoAberto] = useState(false);
+  const [dadosDe, setDadosDe] = useState<MensagemItem | null>(null);
+  const [fotosAudio, setFotosAudio] = useState<{ jid: string; minha: string | null; fotos: Record<string, string> } | null>(null);
   const [anexoAberto, setAnexoAberto] = useState(false);
   const [figurinhasAberto, setFigurinhasAberto] = useState(false);
   const [figurinhas, setFigurinhas] = useState<FigurinhaItem[]>([]);
@@ -2784,7 +2729,7 @@ export default function WhatsappApp({
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j?.jid) throw new Error(j?.error || "Não consegui abrir a conversa. Tente de novo.");
       setNovaAberta(false);
-      setParticipantesAberto(false);
+      setGrupoAberto(false);
       abrirConversa(j.jid);
       return "";
     } catch (e: any) {
@@ -2795,9 +2740,20 @@ export default function WhatsappApp({
       setAbrindoContato(false);
     }
   };
+  // Aberta pelo aviso de ligação.
+  useEffect(() => {
+    const abrir = () => {
+      let jid = "";
+      try { jid = localStorage.getItem("whatsappAbrirJid") || ""; localStorage.removeItem("whatsappAbrirJid"); } catch {}
+      if (jid) { setVista("conversas"); setGrupoAberto(false); setDadosDe(null); abrirConversa(jid); }
+    };
+    abrir();
+    window.addEventListener("whatsapp-abrir", abrir);
+    return () => window.removeEventListener("whatsapp-abrir", abrir);
+  }, []);
   const conversarCom = async (participante: string, nome: string) => {
     const erro = await abrirContato({ participante, nome, grupo: selJid });
-    if (erro && !participantesAberto) setErroEnvio(erro);
+    if (erro && !grupoAberto) setErroEnvio(erro);
   };
 
   const abrirConversa = (jid: string) => {
@@ -3043,11 +2999,10 @@ export default function WhatsappApp({
     [conversasOrdenadas, selJid]
   );
 
-  const podeEnviar =
-    conversa?.tipo === "grupo" && conversa.possoResponder && !editando;
-  // Conversa individual: o administrador escreve texto.
-  const podeEscrever =
-    podeEnviar || (conversa?.tipo === "cliente" && conversa.possoResponder);
+  const podeEnviar = !!conversa?.possoResponder && !editando;
+  const podeEscrever = podeEnviar;
+  // Lote só existe em grupo.
+  const podeLote = podeEnviar && conversa?.tipo === "grupo";
 
   const enviar = async (confirmadoVendido = false) => {
     const txt = texto.trim();
@@ -3142,13 +3097,7 @@ export default function WhatsappApp({
   };
 
   const acaoMensagem = (
-    acao:
-      | "responder"
-      | "editar"
-      | "apagar"
-      | "encaminhar"
-      | "fixar"
-      | "salvar-figurinha",
+    acao: AcaoMensagem,
     msg: MensagemItem
   ) => {
     setMenuMsgId(null);
@@ -3167,6 +3116,13 @@ export default function WhatsappApp({
       void alternarFixarMensagem(msg);
     } else if (acao === "salvar-figurinha") {
       void salvarFigurinha(msg);
+    } else if (acao === "copiar") {
+      void navigator.clipboard.writeText(msg.texto).then(() => setHistAutoAviso("Mensagem copiada."), () => setErroEnvio("Não consegui copiar."));
+    } else if (acao === "dados") {
+      setDadosDe(msg);
+    } else if (acao === "favoritar") {
+      const ja = (fixados.favoritas?.[selJid!] || []).includes(msg.id);
+      void postFixado({ tipo: "favorita", jid: selJid, mensagemId: msg.id, fixar: !ja }).catch((e: any) => setErroEnvio(e?.message || "Não consegui favoritar."));
     } else {
       setConfirmarApagar(msg);
     }
@@ -3499,27 +3455,36 @@ export default function WhatsappApp({
     }
   };
 
-  // ── Participantes do grupo (com foto) ────────────────────────
-  const abrirParticipantes = async () => {
-    if (!selJid) return;
-    setErroNova("");
-    setParticipantesAberto(true);
-    setParticipantes(null);
-    setParticipantesErro("");
-    try {
-      const r = await authFetch(
-        `/api/whatsapp/grupos/${encodeURIComponent(selJid)}/participantes`
-      );
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
-      setParticipantes((j.participantes || []) as ParticipanteItem[]);
-    } catch (e: any) {
-      setParticipantesErro(
-        e?.message || "Não foi possível carregar os participantes."
-      );
-    }
+  const abrirGrupo = () => { setErroNova(""); setGrupoAberto(true); };
+
+  // Foto de quem mandou áudio: busca uma vez por conversa e quando chega áudio novo.
+  const audiosNaTela = conversa && conversa.jid === selJid ? conversa.mensagens.filter((m) => m.tipoMidia === "audio").length : 0;
+  useEffect(() => {
+    if (!selJid || !audiosNaTela) return;
+    const jid = selJid;
+    let vivo = true;
+    void authFetch(`/api/whatsapp/conversas/${encodeURIComponent(jid)}/fotos-audio`)
+      .then(async (r) => { const j = await r.json(); if (vivo && r.ok) setFotosAudio({ jid, minha: j.minha, fotos: j.fotos || {} }); })
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, [selJid, audiosNaTela]);
+  const fotoDoAudio = (m: MensagemItem) => {
+    const f = fotosAudio?.jid === selJid ? fotosAudio : null;
+    if (m.deMim) return f?.minha || null;
+    return conversa?.tipo === "grupo" ? f?.fotos[m.id] || null : conversa?.fotoUrl || null;
   };
 
+  // Acabei de enviar: olha logo se chegou e se leram.
+  const ultimaMinha = conversa && conversa.jid === selJid ? conversa.mensagens[conversa.mensagens.length - 1] : undefined;
+  const esperando = ultimaMinha?.deMim && ultimaMinha.entrega !== "lida" && Date.now() - new Date(ultimaMinha.em).getTime() < 60_000 ? ultimaMinha.id : "";
+  useEffect(() => {
+    if (!esperando || !selJid) return;
+    const jid = selJid;
+    const ts = [4000, 12000].map((ms) => setTimeout(() => { if (selJidRef.current === jid) void carregarConversa(jid, { silencioso: true }); }, ms));
+    return () => ts.forEach(clearTimeout);
+  }, [esperando, selJid, carregarConversa]);
+
+  const menuMsg = menuMsgId && conversa ? conversa.mensagens.find((m) => m.id === menuMsgId) || null : null;
   const conectado = lista?.conexao.conectado === true;
 
   const botaoVista = (v: typeof vista, rotulo: React.ReactNode) => (
@@ -3764,13 +3729,7 @@ export default function WhatsappApp({
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5">
-                        {c.ultima?.deMim && (
-                          <CheckCheck
-                            size={17}
-                            className="shrink-0"
-                            style={{ color: "#53bdeb" }}
-                          />
-                        )}
+                        {c.ultima?.deMim && <Tracinho entrega={c.ultima.entrega} size={17} />}
                         {c.ultima &&
                           c.ultima.tipoMidia !== "texto" &&
                           ROTULO_MIDIA[c.ultima.tipoMidia] && (
@@ -3863,7 +3822,7 @@ export default function WhatsappApp({
                     size={40}
                     grupo={conversa?.tipo === "grupo"}
                   />
-                  <div className="flex-1 min-w-0">
+                  <div className={`flex-1 min-w-0 ${conversa?.tipo === "grupo" ? "cursor-pointer" : ""}`} onClick={conversa?.tipo === "grupo" ? abrirGrupo : undefined}>
                     <div className="text-[15.5px] font-medium truncate leading-tight">
                       {conversa?.nome || selItem?.nome || "Conversa"}
                     </div>
@@ -3888,11 +3847,11 @@ export default function WhatsappApp({
                   {conversa?.tipo === "grupo" && (
                     <button
                       type="button"
-                      onClick={() => void abrirParticipantes()}
+                      onClick={abrirGrupo}
                       className="rounded-full p-2 hover:bg-black/5 shrink-0"
                       style={{ color: "#54656f" }}
-                      title="Ver participantes do grupo (com foto)"
-                      aria-label="Participantes do grupo"
+                      title="Dados do grupo"
+                      aria-label="Dados do grupo"
                     >
                       <Users size={20} />
                     </button>
@@ -4043,12 +4002,10 @@ export default function WhatsappApp({
                                 }
                               : null
                           }
-                          menuAberto={menuMsgId === m.id}
                           onMenu={setMenuMsgId}
-                          onAcao={acaoMensagem}
-                          onReagir={(mm, emoji) => void reagir(mm, emoji)}
+                          favorita={(fixados.favoritas?.[selJid!] || []).includes(m.id)}
+                          fotoAudio={m.tipoMidia === "audio" || m.tipoAntes === "audio" ? fotoDoAudio(m) : null}
                           onAutor={souAdmin ? (mm) => void conversarCom(mm.autorJid || "", mm.autor || "") : undefined}
-                          semMenu={conversa.tipo === "cliente"}
                           fixada={
                             fixados.mensagens[selJid!]?.mensagemId === m.id
                           }
@@ -4160,7 +4117,7 @@ export default function WhatsappApp({
                 {/* ETIQUETA NOVA (rodada Monitoramento completo):
                     seletor visual de lotes + digitação com
                     gramática + prévia obrigatória */}
-                {loteAberto && podeEnviar && (
+                {loteAberto && podeLote && (
                   <div
                     className="mx-2 sm:mx-3 mt-1 rounded-t-lg px-3 py-2.5 shrink-0 max-h-[46vh] overflow-y-auto"
                     style={{ backgroundColor: "#f0f2f5" }}
@@ -4331,7 +4288,7 @@ export default function WhatsappApp({
                   </div>
                 )}
                 {/* PRÉVIA obrigatória da etiqueta */}
-                {etqItens.length > 0 && podeEnviar && (
+                {etqItens.length > 0 && podeLote && (
                   <div
                     className="mx-2 sm:mx-3 mt-1 rounded-lg px-3 py-2 shrink-0"
                     style={{ backgroundColor: "#d9fdd3" }}
@@ -4508,7 +4465,7 @@ export default function WhatsappApp({
                       <Sticker size={22} />
                     </button>
                   )}
-                  {podeEnviar && (
+                  {podeLote && (
                     <button
                       type="button"
                       title="Marcar lotes deste empreendimento (confere no cadastro se já vendeu)"
@@ -4703,12 +4660,10 @@ export default function WhatsappApp({
             )}
 
             {/* visualizador de mídia embutido (Frente 4) */}
-            {midiaAberta && (
-              <VisualizadorMidia
-                dados={midiaAberta}
-                onFechar={() => setMidiaAberta(null)}
-              />
-            )}
+            {midiaAberta && (() => {
+              const v = <VisualizadorMidia dados={midiaAberta} onFechar={() => setMidiaAberta(null)} />;
+              return grupoAberto ? createPortal(<div className="fixed inset-0 z-[270]">{v}</div>, document.body) : v;
+            })()}
 
             {/* encaminhar pra outro grupo */}
             {encaminharMsg && (
@@ -4723,11 +4678,10 @@ export default function WhatsappApp({
                       "Mensagem"}”
                   </p>
                   <p className="text-[12.5px] text-[#8696a0] mt-1">
-                    Escolha o grupo de destino (o conteúdo é reenviado,
-                    igual ao CRM):
+                    Escolha para quem mandar:
                   </p>
                   <div className="overflow-y-auto mt-2 -mx-1 px-1">
-                    {(lista?.grupos || [])
+                    {[...(lista?.grupos || []), ...(souAdmin ? lista?.clientes || [] : [])]
                       .filter((g) => g.jid !== selJid)
                       .map((g) => (
                         <button
@@ -4737,11 +4691,11 @@ export default function WhatsappApp({
                           onClick={() => void encaminharPara(g.jid)}
                           className="w-full flex items-center gap-3 px-2 py-2 rounded-lg text-left hover:bg-[#f0f2f5] disabled:opacity-50"
                         >
-                          <Avatar nome={g.nome} fotoUrl={g.fotoUrl} size={38} grupo />
+                          <Avatar nome={g.nome} fotoUrl={g.fotoUrl} size={38} grupo={g.tipo === "grupo"} />
                           <span className="flex-1 truncate text-[14px]">{g.nome}</span>
                         </button>
                       ))}
-                    {(lista?.grupos || []).filter((g) => g.jid !== selJid)
+                    {!souAdmin && (lista?.grupos || []).filter((g) => g.jid !== selJid)
                       .length === 0 && (
                       <p className="text-[13px] text-[#8696a0] py-2">
                         Nenhum outro grupo aceito pra encaminhar.
@@ -4760,76 +4714,6 @@ export default function WhatsappApp({
               </div>
             )}
 
-            {/* participantes do grupo, com foto */}
-            {participantesAberto && (
-              <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/45 p-4">
-                <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-xl max-h-[80vh] flex flex-col">
-                  <div className="flex items-center gap-2">
-                    <div className="text-[16px] font-semibold flex-1">
-                      Participantes
-                      {participantes ? ` (${participantes.length})` : ""}
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="Fechar participantes"
-                      className="rounded-full p-1 hover:bg-black/5"
-                      style={{ color: "#54656f" }}
-                      onClick={() => setParticipantesAberto(false)}
-                    >
-                      <X size={18} />
-                    </button>
-                  </div>
-                  {erroNova && !novaAberta && (
-                    <p className="text-[13.5px] text-[#b3261e] mt-3 leading-relaxed" role="alert">{erroNova}</p>
-                  )}
-                  {participantesErro ? (
-                    <p className="text-[13.5px] text-[#b3261e] mt-3 leading-relaxed">
-                      {participantesErro}
-                    </p>
-                  ) : !participantes ? (
-                    <p className="flex items-center gap-2 text-[13.5px] text-[#54656f] mt-3">
-                      <Loader2 size={15} className="animate-spin" /> Carregando
-                      os participantes e as fotos…
-                    </p>
-                  ) : (
-                    <div className="overflow-y-auto mt-2 -mx-1 px-1">
-                      {participantes.map((p) => (
-                        <div
-                          key={p.jid}
-                          className="flex items-center gap-3 px-2 py-2"
-                        >
-                          <Avatar
-                            nome={p.nome || p.numero || "?"}
-                            fotoUrl={p.fotoUrl}
-                            size={40}
-                          />
-                          <div className="flex-1 min-w-0">
-                            <div className="text-[14px] font-medium truncate">
-                              {p.nome || p.numero || "Sem nome"}
-                            </div>
-                            <div className="text-[12px] text-[#667781]">
-                              {[p.nome || !p.numero ? p.numero || "número oculto" : "", p.admin ? "admin do grupo" : ""].filter(Boolean).join(" · ")}
-                            </div>
-                          </div>
-                          {souAdmin && (
-                            <button
-                              type="button"
-                              disabled={abrindoContato}
-                              onClick={() => void conversarCom(p.jid, p.nome || "")}
-                              className="rounded-full px-3.5 min-h-[40px] text-[13px] font-semibold text-white shrink-0 disabled:opacity-60"
-                              style={{ backgroundColor: "#00a884" }}
-                            >
-                              Conversar
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
             {/* confirmar apagar */}
             {confirmarApagar && (
               <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/45 p-4">
@@ -4838,8 +4722,8 @@ export default function WhatsappApp({
                     Apagar mensagem para todos?
                   </div>
                   <p className="text-[13.8px] text-[#3b4a54] mt-2 leading-relaxed">
-                    A mensagem some do WhatsApp do grupo e aqui vira
-                    “mensagem apagada” — igual ao WhatsApp.
+                    Ela some para as outras pessoas. Aqui, só você continua
+                    vendo o que era.
                   </p>
                   <div className="flex gap-2 mt-4">
                     <button
@@ -4872,6 +4756,38 @@ export default function WhatsappApp({
       style={{ fontFamily: "'Segoe UI','Helvetica Neue',Arial,sans-serif" }}
       className="text-[#111b21]"
     >
+      {menuMsg && selJid && (
+        <MenuMensagem
+          msg={menuMsg}
+          fixada={fixados.mensagens[selJid]?.mensagemId === menuMsg.id}
+          favorita={(fixados.favoritas?.[selJid] || []).includes(menuMsg.id)}
+          podeAgir={!!conversa?.possoResponder}
+          onAcao={acaoMensagem}
+          onReagir={(m, emoji) => void reagir(m, emoji)}
+          onFechar={() => setMenuMsgId(null)}
+        />
+      )}
+      {dadosDe && selJid && <DadosMensagem jid={selJid} msg={dadosDe} onVoltar={() => setDadosDe(null)} />}
+      {grupoAberto && selJid && conversa?.tipo === "grupo" && (
+        <TelaGrupo
+          jid={selJid}
+          nome={conversa.nome}
+          fotoUrl={conversa.fotoUrl}
+          participantes={conversa.participantes}
+          souAdmin={souAdmin}
+          erroContato={erroNova}
+          onConversar={(jid, nome) => void conversarCom(jid, nome)}
+          onIr={(id) => {
+            if (!conversa.mensagens.some((m) => m.id === id)) return false;
+            setGrupoAberto(false);
+            setTimeout(() => setDestaqueMsgId(id), 60);
+            return true;
+          }}
+          onAbrirMidia={setMidiaAberta}
+          onMudou={() => { void carregarConversa(selJid, { silencioso: true }); void carregarLista(true); }}
+          onVoltar={() => setGrupoAberto(false)}
+        />
+      )}
       {novaAberta && createPortal(
         <div className="fixed inset-0 z-[260] flex items-start sm:items-center justify-center bg-black/45 p-4 pt-[max(4rem,env(safe-area-inset-top))]" onClick={() => setNovaAberta(false)}>
           <form

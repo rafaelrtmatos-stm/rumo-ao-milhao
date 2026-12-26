@@ -124,6 +124,7 @@
 
 import { chaveDoLote, empreendimentoDoArquivo, nomeDaMarcacao, situacaoDosLotes, type MarcacaoBanco } from "./marcarLote.js";
 import { numeroDoContato } from "./numeroContato.js";
+import { criarWhatsappExtras, extrairLigacoes, extrairRecibos, type Entrega } from "./whatsappExtras.js";
 import { criarIndiceContatos, SUFIXO_CLIENTE } from "./indiceContatos.js";
 import { emFila, fotoValida, fotosDasListas, fotosParaBuscar, jidDoParticipante, numeroParaWhatsapp } from "./whatsappContatos.js";
 import { Router } from "express";
@@ -3164,6 +3165,14 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       return res.json({ ok: true, ignorado: "evento_nao_monitorado", evento });
     }
     const apagadas = extrairApagadasEvolution(req.body);
+    // Recibos e ligações (26/12/2026): não são mensagem — gravam e saem.
+    const recibos = apagadas.length ? [] : extrairRecibos(req.body);
+    if (recibos.length) await extras.gravarRecibos(recibos).catch(() => {});
+    const ligacoes = extrairLigacoes(req.body);
+    if (ligacoes.length) await extras.tratarLigacoes(ligacoes).catch(() => {});
+    if (recibos.length || ligacoes.length) {
+      return res.json({ ok: true, recibos: recibos.length, ligacoes: ligacoes.length });
+    }
     if (evento && evento !== "messages.upsert" && apagadas.length === 0) {
       const nome = String(evento).slice(0, 40);
       eventosNaoUsados[nome] = (eventosNaoUsados[nome] || 0) + 1;
@@ -3894,6 +3903,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     citadaInfo?: { id: string; autor?: string; texto: string };
     /** Mensagem editada depois de enviada (selo "editada"). */
     editada?: boolean;
+    /** Tipo que a mensagem tinha antes de ser apagada. */
+    tipoAntes?: string;
     /** Reações na mensagem (23/12/2026): uma por pessoa; deMim =
      *  reação da própria conta conectada. No banco mora em
      *  resultado.reacoes ({ [remetenteJid|"conta"]: {emoji, nome,
@@ -4049,6 +4060,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             }
           : undefined,
       editada: r.resultado?.editada === true,
+      ...(typeof r.resultado?.tipoAntes === "string" ? { tipoAntes: r.resultado.tipoAntes } : {}),
     };
   }
 
@@ -5001,6 +5013,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       texto?: string;
       tipoMidia?: string;
       resultadoPatch: Record<string, unknown>;
+      /** Apagada: guarda o tipo que a mensagem tinha. */
+      guardarTipo?: boolean;
     }
   ): Promise<void> {
     const supabase = clienteServicoSupabase();
@@ -5009,7 +5023,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     try {
       const { data } = await supabase
         .from("mon_mensagens")
-        .select("id, resultado")
+        .select("id, resultado, tipo_midia")
         .eq("user_id", userId)
         .eq("grupo_jid", jid)
         .eq("mensagem_id", mensagemId)
@@ -5017,7 +5031,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const row = (data || [])[0] as any;
       if (!row) return;
       const upd: Record<string, unknown> = {
-        resultado: { ...((row.resultado as any) || {}), ...patch.resultadoPatch },
+        resultado: {
+          ...((row.resultado as any) || {}),
+          ...(patch.guardarTipo && row.tipo_midia && row.tipo_midia !== "apagada" ? { tipoAntes: row.tipo_midia } : {}),
+          ...patch.resultadoPatch,
+        },
       };
       if (typeof patch.texto === "string") upd.texto_original = patch.texto;
       if (typeof patch.tipoMidia === "string") upd.tipo_midia = patch.tipoMidia;
@@ -5234,6 +5252,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       await atualizarRegistroMensagem(jid, alvoId, {
         tipoMidia: "apagada",
         resultadoPatch: { apagada: true },
+        guardarTipo: true,
       });
       return !!alvo;
     }
@@ -5250,6 +5269,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       await atualizarRegistroMensagem(jid, alvoId, {
         tipoMidia: "apagada",
         resultadoPatch: { apagada: true },
+        guardarTipo: true,
       });
       return !!alvo;
     }
@@ -5267,7 +5287,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     try {
       const { data } = await supabase
         .from("mon_mensagens")
-        .select("id, resultado")
+        .select("id, resultado, tipo_midia")
         .eq("user_id", userId)
         .eq("grupo_jid", jid)
         .eq("mensagem_id", alvoId)
@@ -5285,8 +5305,13 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         "nomeArquivo",
         "mimeType",
         "editada",
+        "tipoAntes",
+        "apagadaPorId",
       ]) {
         if (antigo[k] !== undefined) preservado[k] = antigo[k];
+      }
+      if (row.tipo_midia && row.tipo_midia !== "apagada") {
+        preservado.tipoAntes = row.tipo_midia;
       }
       const tinhaMarcacao =
         antigo.tipo === "venda" ||
@@ -5320,7 +5345,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             },
             ...preservado,
           }
-        : { ...antigo, apagada: true };
+        : { ...antigo, ...preservado, apagada: true };
       await supabase
         .from("mon_mensagens")
         .update({ tipo_midia: "apagada", resultado: novoResultado })
@@ -5858,6 +5883,18 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         return f;
       };
     }
+    // Tracinho da última mensagem minha de cada conversa.
+    const ultimas = new Map<string, RegistroMensagem>();
+    for (const r of registros) {
+      if (r.em > (ultimas.get(r.jid)?.em || "")) ultimas.set(r.jid, r);
+    }
+    const entregas = await extras.entregas(
+      [...ultimas.values()].filter((r) => r.deMim && r.tipoMidia !== "apagada").map((r) => ({
+        id: r.mensagemId, em: r.em,
+        pessoas: r.jid.endsWith("@g.us") ? Math.max(1, (infos.get(r.jid)?.participantes || 100_000) - 1) : 1,
+      }))
+    );
+    if (u.isAdmin) await extras.garantirEventos().catch(() => {});
     const grupos = await Promise.all(
       aceites.grupos
         .filter((jid) => podeVerConversaAba(u, aceites, jid))
@@ -5882,10 +5919,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             possoResponder: podeResponderEm(u, responder, jid),
             ultima: ultima
               ? {
-                  texto: ultima.texto,
+                  texto: ultima.tipoMidia === "apagada" ? "" : ultima.texto,
                   tipoMidia: ultima.tipoMidia,
                   em: ultima.em,
                   deMim: ultima.deMim,
+                  ...(entregas.get(ultima.mensagemId) ? { entrega: entregas.get(ultima.mensagemId) } : {}),
                   // Autor da última mensagem: a prévia do grupo
                   // mostra "Max: ..." igual ao WhatsApp (23/12/2026).
                   ...(ultima.remetenteNome
@@ -5926,10 +5964,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             possoResponder: u.isAdmin,
             ultima: ultima
               ? {
-                  texto: ultima.texto,
+                  texto: ultima.tipoMidia === "apagada" ? "" : ultima.texto,
                   tipoMidia: ultima.tipoMidia,
                   em: ultima.em,
                   deMim: ultima.deMim,
+                  ...(entregas.get(ultima.mensagemId) ? { entrega: entregas.get(ultima.mensagemId) } : {}),
                 }
               : undefined,
             em: ultima?.em,
@@ -6037,12 +6076,22 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         });
       }
       const registros = await lerRegistrosDaConversa(jid, limite);
+      const pessoas = ehGrupo
+        ? Math.max(1, ((await lerCacheGruposWa().catch(() => null))?.grupos.find((g) => g.jid === jid)?.participantes || 100_000) - 1)
+        : 1;
+      const entregas: Map<string, Entrega> = await extras.entregas(
+        registros.filter((r) => r.deMim && r.tipoMidia !== "apagada").map((r) => ({ id: r.mensagemId, em: r.em, pessoas }))
+      );
       const mensagens = registros.map((r) => ({
         id: r.mensagemId,
         autor: r.remetenteNome,
         ...(u.isAdmin && ehGrupo && !r.deMim && r.remetenteJid ? { autorJid: r.remetenteJid } : {}),
-        texto: r.texto,
+        // Apagada: o texto só vai para o administrador, e só das que
+        // saíram do número dele.
+        texto: r.tipoMidia === "apagada" && !(u.isAdmin && r.deMim) ? "" : r.texto,
         tipoMidia: r.tipoMidia,
+        ...(r.tipoMidia === "apagada" && u.isAdmin && r.deMim && r.tipoAntes ? { tipoAntes: r.tipoAntes } : {}),
+        ...(entregas.get(r.mensagemId) ? { entrega: entregas.get(r.mensagemId) } : {}),
         em: r.em,
         deMim: r.deMim,
         ...(r.citadaId ? { citadaId: r.citadaId } : {}),
@@ -6181,6 +6230,38 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         : {}),
     });
     return res.status(r.status).json(r.body);
+  });
+
+  // ── Recibos, ligação, avisos e tela do grupo ────────────────
+  const extras = criarWhatsappExtras(router, {
+    exigirUsuario,
+    exigirAdmin,
+    async podeVer(u, jid) {
+      const aceites = await lerAceitesWhatsapp().catch(() => aceitesMemoria);
+      if (jid.endsWith("@g.us") && !aceites.grupos.includes(jid)) return { status: 404, error: "Este grupo não está na sua lista." };
+      return podeVerConversaAba(u, aceites, jid) ? null : { status: 403, error: "Esta conversa não foi liberada pra você pelo administrador." };
+    },
+    base: evolutionBase,
+    get: evolutionFetch,
+    post: evolutionPost,
+    registros: lerRegistrosDaConversa,
+    nomes: () => indiceContatos.nomes(),
+    async numeroConectado() {
+      const c = await estadoConexaoEvolution();
+      return (c.numero || c.numeroPareado || "").replace(/\D/g, "");
+    },
+    foto: fotoDoChat,
+    fotosParticipantes: () => lerFotosParticipantes(),
+    guardarFotos(f) {
+      fotosParticipantesMemoria = f;
+      void gravarChaveConfigCompartilhada(CHAVE_FOTOS_PARTICIPANTES, f).catch(() => false);
+    },
+    esquecerGrupos() {
+      fotoCache.clear();
+      if (cacheGruposWaMemoria) cacheGruposWaMemoria = { ...cacheGruposWaMemoria, atualizadoEm: new Date(0).toISOString() };
+      cacheGruposWaLeitura = null;
+    },
+    dono: resolverUsuarioDonoMonitoramento,
   });
 
   // ── Nova conversa: pelo número ou por alguém do grupo (só admin) ──
@@ -6371,10 +6452,15 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   }
 
   // ── Editar/apagar mensagem minha (mecanismo do CRM) ─────────
+  const ehConversa = (jid: string) => jid.endsWith("@g.us") || jid.endsWith(SUFIXO_CLIENTE);
   async function checarAcaoNaConversa(
     u: UsuarioResolvidoMon,
     jid: string
   ): Promise<{ status: number; error: string } | null> {
+    // Conversa individual: só o administrador mexe.
+    if (jid.endsWith(SUFIXO_CLIENTE)) {
+      return u.isAdmin ? null : { status: 403, error: "Só o administrador escreve em conversa individual. Nada foi feito." };
+    }
     const aceites = await lerAceitesWhatsapp().catch(() => aceitesMemoria);
     if (!aceites.grupos.includes(jid)) {
       return {
@@ -6437,10 +6523,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
     const novoTexto =
       typeof req.body?.texto === "string" ? req.body.texto.trim() : "";
-    if (!jid.endsWith("@g.us")) {
+    if (!ehConversa(jid)) {
       return res
         .status(400)
-        .json({ error: "Editar mensagem é só em grupos, nesta aba." });
+        .json({ error: "Conversa inválida." });
     }
     if (!mensagemId) {
       return res.status(400).json({ error: "Faltou o id da mensagem." });
@@ -6502,6 +6588,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const g = gruposEstado.get(jid);
     const mem = g?.mensagens.find((m) => m.id === mensagemId);
     if (mem) mem.texto = novoTexto;
+    const memCliente = clientesEstado.get(jid)?.mensagens.find((m) => m.mensagemId === mensagemId);
+    if (memCliente) memCliente.texto = novoTexto;
     editadasPorMensagem.set(`${jid}:${mensagemId}`, true);
     await atualizarRegistroMensagem(jid, mensagemId, {
       texto: novoTexto,
@@ -6516,10 +6604,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
     const mensagemId =
       typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
-    if (!jid.endsWith("@g.us")) {
+    if (!ehConversa(jid)) {
       return res
         .status(400)
-        .json({ error: "Apagar mensagem é só em grupos, nesta aba." });
+        .json({ error: "Conversa inválida." });
     }
     if (!mensagemId) {
       return res.status(400).json({ error: "Faltou o id da mensagem." });
@@ -6569,9 +6657,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const g = gruposEstado.get(jid);
     const mem = g?.mensagens.find((m) => m.id === mensagemId);
     if (mem) mem.apagada = true;
+    const memCliente = clientesEstado.get(jid)?.mensagens.find((m) => m.mensagemId === mensagemId);
+    if (memCliente) memCliente.tipoMidia = "apagada";
     await atualizarRegistroMensagem(jid, mensagemId, {
       tipoMidia: "apagada",
       resultadoPatch: { tipo: "apagada", apagadaPorId: u.id },
+      guardarTipo: true,
     });
     return res.json({ ok: true, mensagem: "Mensagem apagada para todos." });
   });
@@ -6663,8 +6754,17 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   ): Promise<void> {
     const euRow = await localUsersService.findById(u.id).catch(() => null);
     const meuNome = euRow?.profile?.nome || u.email || "Você";
-    const grupo = estadoDoGrupo(args.jid);
-    if (!grupo.ids.has(args.mensagemId)) {
+    const individual = args.jid.endsWith(SUFIXO_CLIENTE);
+    if (individual) {
+      const conv = clientesEstado.get(args.jid) || { mensagens: [], ids: new Set<string>() };
+      clientesEstado.set(args.jid, conv);
+      if (!conv.ids.has(args.mensagemId)) {
+        conv.ids.add(args.mensagemId);
+        conv.mensagens.push({ mensagemId: args.mensagemId, remetenteNome: meuNome, texto: args.texto, tipoMidia: args.tipoMidia, dataHora: new Date(), deMim: true });
+      }
+    }
+    const grupo = individual ? null : estadoDoGrupo(args.jid);
+    if (grupo && !grupo.ids.has(args.mensagemId)) {
       grupo.ids.add(args.mensagemId);
       grupo.mensagens.push({
         id: args.mensagemId,
@@ -6693,7 +6793,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       recebidaEm: new Date(),
       deMim: true,
       resultado: {
-        tipo: "resposta_manual",
+        tipo: individual ? "conversa_cliente" : "resposta_manual",
         autorId: u.id,
         ...(args.nomeArquivo ? { nomeArquivo: args.nomeArquivo } : {}),
         ...(args.citadaInfo
@@ -6790,9 +6890,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       typeof req.body?.nomeArquivo === "string" && req.body.nomeArquivo
         ? req.body.nomeArquivo
         : "arquivo";
-    if (!jid.endsWith("@g.us")) {
+    if (!ehConversa(jid)) {
       return res.status(400).json({
-        error: "O envio é só para GRUPOS. Conversas de clientes são somente leitura nesta aba.",
+        error: "Conversa inválida.",
       });
     }
     const bloqueio = await checarAcaoNaConversa(u, jid);
@@ -6830,9 +6930,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       | "figurinha";
     const storagePath =
       typeof req.body?.storagePath === "string" ? req.body.storagePath : "";
-    if (!jid.endsWith("@g.us")) {
+    if (!ehConversa(jid)) {
       return res.status(400).json({
-        error: "O envio é só para GRUPOS. Conversas de clientes são somente leitura nesta aba.",
+        error: "Conversa inválida.",
       });
     }
     if (!["imagem", "video", "documento", "audio", "figurinha"].includes(tipo)) {
@@ -6900,7 +7000,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return res.json({
       ok: true,
       mensagemId,
-      mensagem: "Arquivo enviado ao grupo.",
+      mensagem: "Arquivo enviado.",
     });
   });
 
@@ -6979,9 +7079,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         .status(400)
         .json({ error: "Envie { deJid, mensagemId, paraJid }." });
     }
-    if (!paraJid.endsWith("@g.us")) {
+    if (!ehConversa(paraJid)) {
       return res.status(400).json({
-        error: "Só dá pra encaminhar pra GRUPOS nesta aba.",
+        error: "Conversa inválida.",
       });
     }
     // Origem: precisa poder VER a conversa de origem.
@@ -7263,6 +7363,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   const LIMITE_CONVERSAS_FIXADAS = 3;
   interface FixadosUsuario {
     conversas: string[];
+    /** Mensagens favoritas (estrela), por conversa. */
+    favoritas?: Record<string, string[]>;
     mensagens: Record<
       string,
       { mensagemId: string; texto: string; autor?: string; em: string }
@@ -7283,6 +7385,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             v.mensagens && typeof v.mensagens === "object"
               ? v.mensagens
               : {},
+          favoritas: v.favoritas && typeof v.favoritas === "object" ? v.favoritas : {},
         };
       }
     }
@@ -7305,7 +7408,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const tipo = String(req.body?.tipo || "");
     const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
     const fixar = req.body?.fixar !== false;
-    if (!jid || (tipo !== "conversa" && tipo !== "mensagem")) {
+    if (!jid || (tipo !== "conversa" && tipo !== "mensagem" && tipo !== "favorita")) {
       return res.status(400).json({ error: "Envie { tipo, jid, fixar }." });
     }
     // Só fixa conversa que o usuário pode VER.
@@ -7318,7 +7421,13 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
     const todos = await lerTodosFixados();
     const meus: FixadosUsuario = todos[u.id] || { conversas: [], mensagens: {} };
-    if (tipo === "conversa") {
+    if (tipo === "favorita") {
+      const id = typeof req.body?.mensagemId === "string" ? req.body.mensagemId : "";
+      if (!id) return res.status(400).json({ error: "Falta a mensagem." });
+      const outras = (meus.favoritas?.[jid] || []).filter((x) => x !== id);
+      meus.favoritas = { ...meus.favoritas, [jid]: fixar ? [...outras, id].slice(-300) : outras };
+      if (!meus.favoritas[jid].length) delete meus.favoritas[jid];
+    } else if (tipo === "conversa") {
       if (fixar) {
         if (!meus.conversas.includes(jid)) {
           if (meus.conversas.length >= LIMITE_CONVERSAS_FIXADAS) {
@@ -7435,7 +7544,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
     const figurinhaId =
       typeof req.body?.figurinhaId === "string" ? req.body.figurinhaId : "";
-    if (!jid.endsWith("@g.us") || !figurinhaId) {
+    if (!ehConversa(jid) || !figurinhaId) {
       return res.status(400).json({ error: "Envie { jid, figurinhaId }." });
     }
     const bloqueio = await checarAcaoNaConversa(u, jid);
@@ -7723,6 +7832,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     encontradas: number;
     restaram: boolean;
     vazioNaEvolution: boolean;
+    maisAntiga: string | null;
   }> {
     const base = evolutionBase();
     if (!base) throw new Error("evolution_nao_configurada");
@@ -7742,6 +7852,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     let importadas = 0;
     let jaExistiam = 0;
     let encontradas = 0;
+    let maisAntiga = null as Date | null;
     let restaram = false;
     const vistosNestaVolta = new Set<string>();
     for (const chave of codigo ? [jid, codigo] : [jid])
@@ -7769,6 +7880,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         if (vistosNestaVolta.has(m.mensagemId)) continue;
         vistosNestaVolta.add(m.mensagemId);
         encontradas++;
+        if (!maisAntiga || m.dataHora < maisAntiga) maisAntiga = m.dataHora;
         if (existentes.has(m.mensagemId)) {
           jaExistiam++;
           continue;
@@ -7806,6 +7918,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       encontradas,
       restaram,
       vazioNaEvolution: encontradas === 0,
+      maisAntiga: maisAntiga ? maisAntiga.toISOString() : null,
     };
   }
 
