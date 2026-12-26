@@ -107,7 +107,7 @@ export async function folhaDoMapa(p: PedidoMapa): Promise<HTMLCanvasElement> {
       const chave = cliente ? g : `${q.c}|${g}`;
       const o = n.get(chave) || {
         b: bolaDe(q), n: 0,
-        rotulo: cliente ? { livre: "Livre", reservado: "Reservado", vendido: "Vendido" }[g as "livre"] : ROTULO[g as TipoPonto] ? `${nome(q.c)} ${ROTULO[g as TipoPonto]}` : g === "livre" ? "Livre" : g === "reservado" ? "Reservado por você" : "Vendido, sem corretor",
+        rotulo: cliente ? { livre: "Livre", reservado: "Reservado", vendido: "Vendido" }[g as "livre"] : ROTULO[g as TipoPonto] ? `${nome(q.c)} ${ROTULO[g as TipoPonto]}` : g === "livre" ? "Livre" : g === "reservado" ? "Reservado" : "Vendido, sem corretor",
         o: cliente ? ["livre", "reservado", "vendido"].indexOf(g) : (q.c ? p.corretores.findIndex((c) => c.id === q.c) * 10 : 9999) + ORD.indexOf(g as TipoPonto),
       };
       o.n++; n.set(chave, o);

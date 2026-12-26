@@ -69,6 +69,8 @@ export interface PendenciaCentral {
   conversa: { jid: string; mensagemId: string } | null;
   em: string;
   partes?: { quadras: string; lotes: string };
+  /** Só para ele saber (lote liberado, cancelado): sem botão de marcar. */
+  soVer?: boolean;
 }
 
 const ABERTA = new Set(["aguardando_confirmacao", "em_negociacao"]);

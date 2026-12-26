@@ -128,6 +128,7 @@ import { criarIndiceContatos, SUFIXO_CLIENTE } from "./indiceContatos.js";
 import { Router } from "express";
 import { createHmac, timingSafeEqual } from "crypto";
 import {
+  classificarMensagem,
   processarMensagens,
   CONFIG_PADRAO,
   VINCULO_MULTI,
@@ -8433,13 +8434,15 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       for (const m of (revis.data || []) as any[]) {
         const jid = String(m.grupo_jid || "");
         if (!jids.includes(jid) || comMarca.has(m.id) || decisoes[`msg:${m.id}`]) continue;
-        const opcoes = sugestoesDaMensagem(m.texto_original || "", (grupos.find((g) => g.jid === jid)?.emps || []).map((id) => ({ id, nome: tituloMapa(linhas.find((l) => l.id === id)!.data.nome) })), linhas);
+        // "Lote 4 Q 10 livre": não é venda, só avisa.
+        const soVer = !["venda", "marcacao", "incompleta", "outra"].includes(classificarMensagem(m.texto_original || "").tipo);
+        const opcoes = soVer ? [] : sugestoesDaMensagem(m.texto_original || "", (grupos.find((g) => g.jid === jid)?.emps || []).map((id) => ({ id, nome: tituloMapa(linhas.find((l) => l.id === id)!.data.nome) })), linhas);
         const p = partesDaMensagem(m.texto_original || "");
         pendMsg.push({
           id: `msg:${m.id}`, ids: [`msg:${m.id}`], t: "msg", titulo: `“${String(m.texto_original || "").replace(/\s+/g, " ").slice(0, 140)}”`,
           mapa: "", detalhe: nomeDoCorretor(m.remetente_nome || ""), em: m.recebida_em,
           opcoes: opcoes.map((o) => ({ rotulo: o.rotulo, r: JSON.stringify({ emp: o.emp, quadras: o.quadras, lotes: o.lotes }) })),
-          conversa: { jid, mensagemId: m.id.slice(jid.length + 1) }, partes: { quadras: p.quadras.join(","), lotes: p.lotes.join(",") },
+          conversa: { jid, mensagemId: m.id.slice(jid.length + 1) }, soVer, partes: { quadras: p.quadras.join(","), lotes: p.lotes.join(",") },
         });
       }
       const cincoDias = desde(5);
@@ -8471,7 +8474,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         ...c,
         corretores: c.corretores.map((x) => {
           const k = listaCorretores.find((y) => y.id === x.id);
-          return { ...x, ...(u.isAdmin ? { nomes: k?.nomes || [x.nomeOriginal], jids: k?.jids || x.jids, antigos: k?.antigos || [], dono: !!k?.dono } : {}) };
+          return { id: x.id, nome: x.nome, cor: x.cor, ...(u.isAdmin ? { nomes: k?.nomes || [x.nomeOriginal], jids: k?.jids || x.jids, antigos: k?.antigos || [], dono: !!k?.dono } : {}) };
         }),
         pendencias: u.isAdmin ? [...c.pendencias.filter((p) => p.t === "dup"), ...pendMsg, ...c.pendencias.filter((p) => p.t === "pos")] : [],
         historico: u.isAdmin ? historico : [],

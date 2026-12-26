@@ -321,8 +321,8 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
       <p className="text-xs text-slate-500 break-words">{p.detalhe}{p.t === "msg" && `${p.detalhe ? " · " : ""}${quandoCurto(p.em)}`}</p>
       <div className="mt-2 flex flex-wrap gap-2 items-center">
         {p.opcoes.map((o, i) => <Pilula key={o.r + i} on={i === 0} disabled={ocupado} onClick={() => void decidir(p, o.r, o.rotulo)}>{o.rotulo}</Pilula>)}
-        {p.t === "msg" && <Pilula on={!p.opcoes.length && !outro} disabled={ocupado} onClick={() => setOutro((v) => !v)}>{p.opcoes.length ? "Outro mapa" : ehPdf ? "Escolher mapa" : "Dizer o lote"}</Pilula>}
-        {p.t === "msg" && <Pilula disabled={ocupado} onClick={() => void decidir(p, "ignorar", ehPdf ? "Não é mapa" : "Não é marcação")}>{ehPdf ? "Não é mapa" : "Não é marcação"}</Pilula>}
+        {p.t === "msg" && !p.soVer && <Pilula on={!p.opcoes.length && !outro} disabled={ocupado} onClick={() => setOutro((v) => !v)}>{p.opcoes.length ? "Outro mapa" : ehPdf ? "Escolher mapa" : "Dizer o lote"}</Pilula>}
+        {p.t === "msg" && <Pilula disabled={ocupado} onClick={() => void decidir(p, "ignorar", p.soVer ? "Já vi" : ehPdf ? "Não é mapa" : "Não é marcação")}>{p.soVer ? "Já vi" : ehPdf ? "Não é mapa" : "Não é marcação"}</Pilula>}
         {p.conversa && <Pilula onClick={() => abrir(p.conversa)}>Ver conversa</Pilula>}
         {ocupado && <Loader2 size={18} className="animate-spin text-slate-500" />}
       </div>
@@ -375,7 +375,7 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
     const s = pontos[p.k];
     if (!s) return "";
     const quem = nomeC(d, s.c), em = s.lote?.em ? `, ${s.lote.fonte === "sistema" ? "em" : "marcou"} ${quandoCurto(s.lote.em)}` : "";
-    return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado por você", livre: "livre" }[s.tipo];
+    return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado", livre: "livre" }[s.tipo];
   };
   return (
     <Cartao titulo="Mapa por corretor">
@@ -387,7 +387,7 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
           return chip(c.id, { cor: c.cor, metade: "#e02020" }, c.nome, [o.vendido || "", o.possivel ? `${o.possivel} ?` : "", o.vencida ? `${o.vencida} venc.` : "", o.contando ? `${o.contando} cont.` : ""].filter(Boolean).join(" · "));
         })}
         {n.sem > 0 && chip("semCorretor", { cor: "#e02020", marca: "duvida" }, "Vendido, sem corretor", String(n.sem))}
-        {n.reservado > 0 && chip("reservado", { cor: "#64748b" }, "Reservado por você", String(n.reservado))}
+        {n.reservado > 0 && chip("reservado", { cor: "#64748b" }, "Reservado", String(n.reservado))}
         {n.livre > 0 && chip("livre", { cor: "#1f5ee9" }, "Livre", String(n.livre))}
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">

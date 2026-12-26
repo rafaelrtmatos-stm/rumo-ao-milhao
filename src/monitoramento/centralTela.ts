@@ -8,7 +8,7 @@ export interface HorarioTela { id: string; emp: string; q: string; l: string; c:
 export interface PendenciaTela {
   id: string; ids: string[]; t: "dup" | "pos" | "msg"; titulo: string; mapa: string; detalhe: string;
   opcoes: { rotulo: string; r: string }[]; conversa: { jid: string; mensagemId: string } | null; em: string;
-  partes?: { quadras: string; lotes: string };
+  partes?: { quadras: string; lotes: string }; soVer?: boolean;
 }
 export interface GrupoTela { jid: string; nome: string; ler: boolean; pdf: boolean; emps: string[] }
 export interface AjustesTela { rankingPerde: boolean; mostrarDuvida: boolean; contarDuvida: boolean; bolinhasPdf: boolean; grupos: Record<string, { ler: boolean; pdf: boolean; emps: string[] }> }
