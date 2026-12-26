@@ -2983,13 +2983,14 @@ export default function WhatsappApp({
   }, [lista, busca, fixados]);
 
   // Vista do topo Conversas × Grupos: filtra a lista JÁ ordenada
-  // e buscada — "conversas" só clientes 1:1, "grupos" só grupos.
+  // e buscada — "conversas" tem tudo junto, como no WhatsApp
+  // (26/12/2026); "grupos" só os grupos.
   // O selItem continua saindo da lista completa — a conversa
   // aberta não some do cabeçalho ao trocar de vista.
   const conversasVisiveis = useMemo(
     () =>
       conversasOrdenadas.filter((c) =>
-        vista === "grupos" ? c.tipo === "grupo" : c.tipo === "cliente"
+        vista === "grupos" ? c.tipo === "grupo" : true
       ),
     [conversasOrdenadas, vista]
   );
@@ -3557,15 +3558,32 @@ export default function WhatsappApp({
   // vira uma constante pra poder SAIR da árvore do app no
   // celular — com uma conversa aberta, ele é renderizado por
   // createPortal direto no <body> (ver o retorno, abaixo).
+  // Voltar da conversa cai no mesmo ponto da lista (no celular ela some
+  // enquanto a conversa está aberta e a rolagem se perdia).
+  const listaRolagemRef = useRef<{ el: Element; topo: number } | null>(null);
+  const guardarRolagemDaLista = () => {
+    let el: Element | null = quadroRef.current;
+    while (el && !(el.scrollTop > 0 && el.scrollHeight > el.clientHeight + 1)) el = el.parentElement;
+    listaRolagemRef.current = el ? { el, topo: el.scrollTop } : null;
+  };
+  useEffect(() => {
+    const r = listaRolagemRef.current;
+    if (selJid || !r) return;
+    listaRolagemRef.current = null;
+    requestAnimationFrame(() => { r.el.scrollTop = r.topo; });
+  }, [selJid]);
+
   const quadroConversas = (
         <div
           ref={quadroRef}
           className={`relative flex overflow-hidden rounded-md border border-black/10 bg-white shadow-sm ${
             selJid
               ? "max-md:fixed max-md:inset-0 max-md:z-[200] max-md:h-[100dvh] max-md:rounded-none max-md:border-0 md:h-[calc(100dvh-175px)] md:min-h-[520px]"
-              : ""
+              : // No celular a lista rola com a página, até o fim (26/12/2026):
+                // altura fixa deixava um vazio embaixo.
+                "max-md:min-h-[calc(100dvh-260px)] max-md:overflow-visible md:h-[calc(100dvh-175px)] md:min-h-[520px]"
           }`}
-          style={selJid ? { overscrollBehavior: "none" } : { height: "calc(100dvh - 175px)", minHeight: 520, overscrollBehavior: "none" }}
+          style={selJid ? { overscrollBehavior: "none" } : undefined}
         >
           {/* ── LISTA ─────────────────────────────────────────── */}
           <div
@@ -3618,7 +3636,7 @@ export default function WhatsappApp({
                 agora são as pílulas do TOPO da aba (revisão
                 24/12/2026). */}
 
-            <div className="flex-1 overflow-y-auto">
+            <div className="flex-1 md:overflow-y-auto">
               {erroLista && (
                 <div className="mx-3 my-2 rounded-md bg-red-50 border border-red-200 text-red-800 text-[13px] px-3 py-2">
                   {erroLista}
@@ -3667,7 +3685,7 @@ export default function WhatsappApp({
                   <button
                     key={c.jid}
                     type="button"
-                    onClick={() => abrirConversa(c.jid)}
+                    onClick={() => { guardarRolagemDaLista(); abrirConversa(c.jid); }}
                     className="w-full flex items-center gap-3 px-3 py-2.5 text-left"
                     style={{ backgroundColor: ativa ? "#f0f2f5" : "transparent" }}
                   >

@@ -48,7 +48,7 @@ ok(!/botaoVista\(\s*"conexao"/.test(aba), "1d. nenhuma pílula leva à Conexão"
 
 // ── 2) A vista Grupos é a lista filtrada (sem seletor interno) ─
 ok(
-  aba.includes('vista === "grupos" ? c.tipo === "grupo" : c.tipo === "cliente"'),
+  aba.includes('vista === "grupos" ? c.tipo === "grupo" : true'),
   "2a. conversasVisiveis filtra pela vista do topo"
 );
 ok(!aba.includes("filtroLista"), "2b. filtroLista morreu (sem seletor na lista)");
