@@ -129,14 +129,14 @@ ok(est("a") === "aguardando_confirmacao" && est("c") === "aguardando_confirmacao
 ok(est("d") === "confirmada" && r.vencidas === 1, "lote já vendido sai da lista na hora", r);
 supa.tabelas.mon_mensagens.set("pdf", { id: "pdf", user_id: U, tipo_midia: "documento", recebida_em: h(10).toISOString(), documento: { empreendimento: N, leituraServidor: { vermelhos: ["1-2"] } } });
 r = await vencerReservas(supa, U, { agora: h(24.1) });
-ok(pt(1).status === "disponivel" && est("a") === "liberada", "24h depois o lote volta a livre", r);
+ok(pt(1).status === "reservado" && pt(1).reservaVencida?.corretor === "Ana" && est("a") === "liberada", "24h depois: fica como reserva vencida, não volta a livre", r);
 ok(est("b") === "aguardando_confirmacao" && est("a2") === "aguardando_confirmacao", "o segundo não herda e repetir não renova o prazo");
 ok(pt(2).status === "vendido" && est("c") === "confirmada", "vermelho no PDF: vira vendido, não livre");
 ok(pt(3).status === "vendido" && est("d") === "confirmada", "vendido continua vendido");
 ok(pt(4).status === "reservado", "amarelo posto à mão nunca é solto");
 const v = supa.tabelas.empreendimentos.get("e").data._versao;
 await marca("b2", "Bia", 1, h(25));
-ok(pt(1).status === "reservado" && pt(1).historico.at(-1).usuario === "Bia", "o segundo marca de novo e fica com o lote");
+ok(pt(1).status === "reservado" && !pt(1).reservaVencida && pt(1).historico.at(-1).usuario === "Bia" && pt(1).historico.at(-1).eraReservaVencidaDe === "Ana", "o segundo marca de novo, fica com o lote e guarda de quem era");
 r = await vencerReservas(supa, U, { agora: h(30) });
 ok(pt(1).status === "reservado" && est("b") === "liberada" && est("b2") === "aguardando_confirmacao", "marcação velha vencendo não derruba a nova", r);
 ok(supa.tabelas.empreendimentos.get("e").data._versao === v + 1, "sem mudança não grava à toa");

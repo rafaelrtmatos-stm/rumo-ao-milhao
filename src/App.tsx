@@ -21647,6 +21647,17 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
   // salvo do lote) e volta pra ele — o Rafael confere e salva pelo
   // fluxo normal do formulário (venda ou contrato, conforme o modo
   // em que o formulário está).
+  // Lote que já veio do mapa: a conversa não pergunta de novo.
+  const loteFixoConversa = (() => {
+    const nome = developments.find((d) => d.id === initialSaleData?.empreendimentoId)?.nome;
+    const quadra = String(initialSaleData?.quadra || "").trim();
+    const lote = String(initialSaleData?.numeroLote || "").trim();
+    return nome && quadra && lote ? { empreendimento: nome, quadra, lote } : null;
+  })();
+  // Rascunho próprio por lote: a conversa de outra venda não se mistura.
+  const rascunhoConversaId =
+    (modoContratoAtivo ? "contrato" : "venda") +
+    (loteFixoConversa ? `_${initialSaleData?.empreendimentoId}_${loteFixoConversa.quadra}_${loteFixoConversa.lote}` : "");
   const preencherFormularioDaConversa = (parsed: Record<string, any>) => {
     aplicarDadosChat(snapshotChatDoFormulario(), parsed);
     setShowColarVenda(false);
@@ -22161,14 +22172,15 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           tudo como estava; só some ao concluir pelo
           "Preencher o formulário" ou no "Limpar conversa". */}
       <CadastroConversa
-        key={modoContratoAtivo ? "contrato" : "venda"}
+        key={rascunhoConversaId}
         isOpen={showColarVenda}
         onClose={() => setShowColarVenda(false)}
         developments={developments || []}
         modo={modoContratoAtivo ? "contrato" : "venda"}
         vendedorNome={limparCargoDoNome(vendedorLogado)}
         onPreencher={preencherFormularioDaConversa}
-        rascunhoId={modoContratoAtivo ? "contrato" : "venda"}
+        rascunhoId={rascunhoConversaId}
+        loteFixo={loteFixoConversa}
       />
 
       {/* Modal: Cadastro por Conversa (substitui o antigo "Colar Ficha") */}
@@ -33598,6 +33610,9 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // reportado pela VendasSection — só serve pro TÍTULO da tela
   // ("Novo Contrato" no modo contrato; print do Rafael 11:00).
   const [vendasModoTitulo, setVendasModoTitulo] = useState<"venda" | "contrato">("venda");
+  useEffect(() => {
+    if (section !== "vendas") setPrefilledSale(undefined);
+  }, [section]);
   const handleIniciarContratoUnificado = () => {
     setPrefilledSale(undefined);
     setEditingVendaEntry(null);
@@ -34291,6 +34306,10 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     setSection("vendas");
   };
 
+  /** Marcar lote: o que está reservado por ele abre a Nova Venda. */
+  const cadastrarVendaDoMapa = (empreendimentoId: string, quadra: string, lotes: string[]) =>
+    handleStartSale({ empreendimentoId, quadra, numeroLote: lotes.join(", ") });
+
   const handleEditVenda = (venda: Venda) => {
     const cliente = clients.find((c) => c.id === venda.clienteId) || null;
     setEditingVendaEntry({ venda, cliente });
@@ -34882,7 +34901,12 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           <VendasSection
             developments={developments}
             sales={sales}
-            onSaveVenda={saveSale}
+            onSaveVenda={async (v, c) => {
+              const salva = await saveSale(v, c);
+              // O lote que veio do mapa já foi vendido: a próxima começa vazia.
+              if (salva) setPrefilledSale(undefined);
+              return salva;
+            }}
             onGoToContracts={handleGoToContracts}
             onGerarContratoUnificado={handleGerarContratoUnificado}
             onGoToContractsRecibo={handleGoToContractsRecibo}
@@ -34951,6 +34975,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             <MonitoramentoApp
               empreendimentosAoVivo={developments}
               isAdmin={isAdmin}
+              onCadastrarVenda={cadastrarVendaDoMapa}
               onAbrirWhatsapp={() => {
                 setSection("whatsapp");
                 try { localStorage.setItem('lastSection', 'whatsapp'); } catch {}
@@ -34965,7 +34990,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         // do Monitoramento por decisão do Rafael.
         return (
           <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm font-bold text-slate-400">Carregando WhatsApp…</div>}>
-            <WhatsappApp />
+            <WhatsappApp developments={developments} onCadastrarVenda={cadastrarVendaDoMapa} />
           </React.Suspense>
         );
       case "clientes":

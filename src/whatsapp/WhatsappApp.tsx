@@ -25,6 +25,7 @@
 // A instância é a `monitoramento` da Evolution (8081) — a mesma
 // que o Monitor usa; a seção Conexão do Monitor NÃO é tocada.
 // ════════════════════════════════════════════════════════════════
+import { MarcarLote } from "../monitoramento/MarcarLote";
 import {
   RESPIRO_TOPO_IOS,
   ehAppInstaladoIos,
@@ -43,6 +44,7 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  Map as MapIcon,
   Clock,
   Download,
   Eye,
@@ -210,6 +212,8 @@ interface ConversaResp {
   fotoUrl?: string | null;
   participantes?: number;
   vinculo?: string;
+  /** Grupo do Monitoramento: tem mapa para marcar lote. */
+  monitorado?: boolean;
   possoResponder: boolean;
   conectado: boolean;
   mensagens: MensagemItem[];
@@ -2197,7 +2201,14 @@ function FigurinhaThumb({
   );
 }
 
-export default function WhatsappApp() {
+export default function WhatsappApp({
+  developments = [],
+  onCadastrarVenda,
+}: {
+  developments?: any[];
+  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+} = {}) {
+  const [marcando, setMarcando] = useState(false);
   // Vistas do topo (revisão 24/12/2026 — print riscado do Rafael):
   // as pílulas são "Conversas | Grupos"; "Grupos" é a vista
   // dedicada que mostra SÓ os grupos (a lista filtrada da rodada
@@ -3800,6 +3811,22 @@ export default function WhatsappApp() {
                   )}
                 </div>
 
+                {/* Marcar lote no mapa (25/12/2026) */}
+                {selJid && conversa?.tipo === "grupo" && conversa.monitorado && podeEnviar && (
+                  <button
+                    type="button"
+                    onClick={() => setMarcando(true)}
+                    className="flex items-center gap-2 px-4 min-h-[48px] shrink-0 z-10 bg-white text-left text-[15px] font-bold text-[#1f3010]"
+                    style={{ borderBottom: "1px solid #e9edef" }}
+                  >
+                    <MapIcon size={18} className="shrink-0" />
+                    Marcar lote no mapa
+                    <span className="ml-auto flex items-center gap-1 text-[13px] font-semibold text-[#54656f]">
+                      Escolher mapa <ChevronDown size={16} />
+                    </span>
+                  </button>
+                )}
+
                 {/* mensagem fixada da conversa */}
                 {selJid && fixados.mensagens[selJid] && (
                   <div
@@ -4777,6 +4804,27 @@ export default function WhatsappApp() {
         (ehMobile && selJid
           ? createPortal(quadroConversas, document.body)
           : quadroConversas)}
+
+      {marcando && selJid &&
+        createPortal(
+          <MarcarLote
+            jid={selJid}
+            developments={developments}
+            onFechar={() => setMarcando(false)}
+            onCadastrarVenda={(d, q, l) => {
+              setMarcando(false);
+              onCadastrarVenda?.(d, q, l);
+            }}
+            onEnviado={({ jid, ids }) => {
+              void carregarConversa(jid, { silencioso: true }).then(() => {
+                rolarProFim();
+                setDestaqueMsgId(ids[ids.length - 1] || null);
+              });
+              void carregarLista(true);
+            }}
+          />,
+          document.body
+        )}
     </div>
   );
 }

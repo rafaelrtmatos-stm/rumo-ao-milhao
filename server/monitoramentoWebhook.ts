@@ -122,6 +122,7 @@
 // está configurado, com o diagnóstico da persistência.
 // ============================================================
 
+import { chaveDoLote, empreendimentoDoArquivo, nomeDaMarcacao, situacaoDosLotes, type MarcacaoBanco } from "./marcarLote.js";
 import { numeroDoContato } from "./numeroContato.js";
 import { criarIndiceContatos, SUFIXO_CLIENTE } from "./indiceContatos.js";
 import { Router } from "express";
@@ -4509,6 +4510,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       confirmadoVendido?: boolean;
       vinculo?: string;
       citadaId?: string;
+      /** Marcação feita no mapa do sistema (25/12/2026): vira a mesma
+       *  marcação de quem escreve no grupo. */
+      marcar?: { tipo: "venda" | "marcacao"; forcar: boolean };
     }
   ): Promise<ResultadoEnvio> {
     const { jid, texto } = args;
@@ -4590,6 +4594,32 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       }
     }
 
+    // MARCAR PELO MAPA: confere de novo na hora de enviar (outro corretor
+    // pode ter marcado enquanto a tela estava aberta).
+    let marcaMapa: Awaited<ReturnType<typeof contextoMarcar>> | null = null;
+    if (args.marcar) {
+      marcaMapa = await contextoMarcar(u).catch(() => null);
+      const alvo = marcaMapa?.linhas.find(
+        (l) => normalizarTexto(l.data.nome) === normalizarTexto(empreendimentoEtiqueta)
+      );
+      if (!marcaMapa || !alvo || itensEtiqueta.length === 0) {
+        return { status: 409, body: { error: "marcar_sem_mapa", mensagem: "Não consegui conferir os lotes agora — nada foi enviado. Tente de novo." } };
+      }
+      const situ = marcaMapa.situacao[alvo.id] || {};
+      const noPrazo = itensEtiqueta
+        .map((i) => ({ ...i, sit: situ[chaveDoLote(i.quadra, i.lote)] }))
+        .filter((i) => i.sit?.s === "contando" && i.sit.jid !== marcaMapa!.eu.jid);
+      if (noPrazo.length && !args.marcar.forcar) {
+        return {
+          status: 409,
+          body: {
+            error: "lote_no_prazo",
+            mensagem: `${noPrazo.map((i) => `Q${i.quadra}, LT${i.lote}: ${i.sit!.corretor} marcou primeiro`).join("; ")}. Nada foi enviado.`,
+          },
+        };
+      }
+    }
+
     const base = evolutionBase();
     if (!base) {
       return {
@@ -4622,8 +4652,19 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       texto: string;
       deMim: boolean;
       remetenteJid?: string;
+      documento?: string;
     } | null = null;
-    if (args.citadaId) {
+    const pdfCitado = args.citadaId ? marcaMapa?.docs.find((d) => d.jid === jid && d.mensagemId === args.citadaId) : null;
+    if (pdfCitado) {
+      citadaInfo = {
+        id: pdfCitado.mensagemId,
+        autor: pdfCitado.remetente,
+        texto: `📄 ${pdfCitado.arquivo}`,
+        deMim: pdfCitado.deMim,
+        remetenteJid: pdfCitado.remetenteJid,
+        documento: pdfCitado.arquivo,
+      };
+    } else if (args.citadaId) {
       const regs = await lerRegistrosDaConversa(jid, 500).catch(
         () => [] as RegistroMensagem[]
       );
@@ -4640,8 +4681,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
 
     let resposta: { ok: boolean; status: number; json: any };
-    try {
-      resposta = await evolutionPost(
+    const mandar = (message: Record<string, unknown>) =>
+      evolutionPost(
         `/message/sendText/${encodeURIComponent(base.instancia)}`,
         {
           number: jid,
@@ -4657,13 +4698,22 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                       ? { participant: citadaInfo.remetenteJid }
                       : {}),
                   },
-                  message: { conversation: citadaInfo.texto },
+                  message,
                 },
               }
             : {}),
         },
         15000
       );
+    const soTexto = { conversation: citadaInfo?.texto || "" };
+    try {
+      resposta = await mandar(
+        citadaInfo?.documento
+          ? { documentMessage: { fileName: citadaInfo.documento, title: citadaInfo.documento, mimetype: "application/pdf" } }
+          : soTexto
+      );
+      // Recusou a citação do PDF (nada saiu): cita só com o nome dele.
+      if (citadaInfo?.documento && resposta.status === 400) resposta = await mandar(soTexto);
     } catch (e: any) {
       return {
         status: 502,
@@ -4706,17 +4756,32 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         texto: citadaInfo.texto,
       });
     }
+    // Marcação do mapa sai com o MESMO formato (e a mesma pessoa) da que
+    // o leitor do grupo faria: os dois caminhos gravam a mesma linha.
+    const alvoMarca = marcaMapa?.linhas.find(
+      (l) => normalizarTexto(l.data.nome) === normalizarTexto(empreendimentoEtiqueta)
+    );
+    const chavesMarca = itensEtiqueta.map((i) => chaveDoLote(i.quadra, i.lote));
     await persistirMensagemBruta({
       id: `${jid}:${mensagemId}`,
       grupoJid: jid,
       mensagemId,
-      remetenteNome: meuNome,
+      ...(marcaMapa ? { remetenteJid: marcaMapa.eu.jid, remetenteNome: marcaMapa.eu.nomeNoGrupo } : { remetenteNome: meuNome }),
       texto,
       tipoMidia: "texto",
       recebidaEm: new Date(),
       deMim: true,
       resultado: {
-        tipo: "resposta_manual",
+        ...(marcaMapa && alvoMarca
+          ? {
+              tipo: args.marcar!.tipo,
+              confianca: "alta",
+              chave: chavesMarca[0],
+              lotes: chavesMarca,
+              empreendimento: nomeDaMarcacao(alvoMarca, marcaMapa.linhas),
+              origem: "mapa",
+            }
+          : { tipo: "resposta_manual" }),
         autorId: u.id,
         ...(citadaInfo
           ? {
@@ -4730,7 +4795,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         // Marcação estruturada da etiqueta nova: o painel do
         // Monitoramento lê estes itens como marcações de origem
         // "etiqueta", no mesmo fluxo das marcações de texto.
-        ...(itensEtiqueta.length > 0 && empreendimentoEtiqueta
+        ...(itensEtiqueta.length > 0 && empreendimentoEtiqueta && !marcaMapa
           ? {
               etiqueta: {
                 origem: "etiqueta",
@@ -4741,6 +4806,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           : {}),
       },
     });
+    if (marcaMapa) await sincronizarMensagemMon(`${jid}:${mensagemId}`);
     return {
       status: 200,
       body: {
@@ -5958,6 +6024,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             ? { fotoUrl: await fotoDoChat(jid) }
             : {}),
         vinculo: ehGrupo ? selecao?.vinculos?.[jid] || "" : "",
+        monitorado: ehGrupo && !!selecao?.jids.has(jid),
         possoResponder: ehGrupo ? podeResponderEm(u, responder, jid) : false,
         conectado: conexao.conectado,
         mensagens,
@@ -6026,9 +6093,146 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       vinculo: selecao?.vinculos?.[jid] || "",
       citadaId:
         typeof req.body?.citadaId === "string" ? req.body.citadaId : undefined,
+      ...(req.body?.marcar?.tipo === "venda" || req.body?.marcar?.tipo === "marcacao"
+        ? { marcar: { tipo: req.body.marcar.tipo, forcar: req.body.marcar.forcar === true } }
+        : {}),
     });
     return res.status(r.status).json(r.body);
   });
+
+  // ── Marcar lote pelo mapa: grupos, mapas, último PDF e quem marcou ─
+  router.get("/whatsapp/marcar", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    try {
+      const c = await contextoMarcar(u);
+      return res.json({
+        ok: true,
+        eu: { nome: c.eu.nome, jid: c.eu.jid },
+        grupos: c.grupos,
+        situacao: c.situacao,
+        reservadosPorMim: c.reservadosPorMim,
+      });
+    } catch (e: any) {
+      return res.status(503).json({ error: e?.message || "Não consegui carregar os mapas." });
+    }
+  });
+
+  let linhasMarcarCache: { valor: Array<{ id: string; data: any }>; expira: number } | null = null;
+  async function contextoMarcar(u: UsuarioResolvidoMon) {
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) throw new Error("Banco do Monitoramento fora do ar.");
+    const [aceites, responder, selecao] = await Promise.all([
+      lerAceitesWhatsapp().catch(() => aceitesMemoria),
+      lerResponder().catch(() => ({}) as Record<string, string[]>),
+      lerSelecaoGrupos().catch(() => null),
+    ]);
+    const jids = [...(selecao?.jids || [])].filter(
+      (j) => podeVerConversaAba(u, aceites, j) && podeResponderEm(u, responder, j)
+    );
+    const agora = new Date();
+    const dias = (n: number) => new Date(agora.getTime() - n * 86_400_000).toISOString();
+    if (!linhasMarcarCache || linhasMarcarCache.expira < Date.now()) {
+      const { data, error } = await supabase
+        .from("empreendimentos")
+        .select("id, nome:data->>nome, pontos:data->mapaPontos");
+      if (error || !Array.isArray(data)) throw new Error("Não consegui ler os empreendimentos.");
+      linhasMarcarCache = {
+        expira: Date.now() + 20_000,
+        valor: (data as any[]).map((e) => ({
+          id: e.id,
+          data: {
+            nome: e.nome || "",
+            mapaPontos: (Array.isArray(e.pontos) ? e.pontos : []).map((p: any) => ({ quadra: p?.quadra, lote: p?.lote, status: p?.status })),
+          },
+        })),
+      };
+    }
+    const linhas = linhasMarcarCache.valor;
+    const [docsR, marcR, meuR, reservasR, prazo, usuario, nomes] = await Promise.all([
+      supabase
+        .from("mon_mensagens")
+        .select("mensagem_id, grupo_jid, remetente_jid, remetente_nome, recebida_em, deMim:resultado->>deMim, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, por:documento->>identificadoPor")
+        .eq("user_id", dono)
+        .eq("tipo_midia", "documento")
+        .in("grupo_jid", jids.length ? jids : ["-"])
+        .gte("recebida_em", dias(120))
+        .order("recebida_em", { ascending: false })
+        .limit(400),
+      supabase
+        .from("mon_marcacoes")
+        .select("id, empreendimento_id, quadra, lote, corretor_nome, corretor_jid, estado, ocorrida_em, expira_em, mensagem_id, texto_original, data")
+        .eq("user_id", dono)
+        .gte("ocorrida_em", dias(60))
+        .limit(3000),
+      supabase
+        .from("mon_mensagens")
+        .select("remetente_jid, remetente_nome")
+        .eq("user_id", dono)
+        .eq("resultado->>deMim", "true")
+        .like("grupo_jid", "%@g.us")
+        .not("remetente_jid", "is", null)
+        .order("recebida_em", { ascending: false })
+        .limit(1),
+      u.isAdmin
+        ? supabase.from("mapas_reserva").select("empreendimento_id, lotes")
+        : Promise.resolve({ data: [] as any[] }),
+      prazoReservaHorasDoPainel().catch(() => 24),
+      localUsersService.findById(u.id).catch(() => null),
+      nomesDosGrupos(jids).catch(() => new Map<string, string>()),
+    ]);
+    if (marcR.error) throw new Error("Não consegui ler as marcações.");
+    const nome = usuario?.profile?.nome || u.email || "Você";
+    // O número conectado é o do administrador: é ele no grupo. Outra
+    // pessoa que marque pelo sistema leva o próprio nome.
+    const meu: any = u.isAdmin ? (meuR.data || [])[0] : null;
+    const eu = {
+      nome,
+      jid: meu?.remetente_jid || `usuario:${u.id}`,
+      nomeNoGrupo: meu?.remetente_nome || nome,
+    };
+    const docs = ((docsR.data || []) as any[])
+      .filter((d) => d.arquivo && d.apagada !== "true" && !nomeDeArquivoNaoEMapa(d.arquivo))
+      .map((d) => ({
+        jid: d.grupo_jid as string,
+        mensagemId: d.mensagem_id as string,
+        arquivo: d.arquivo as string,
+        remetente: (d.remetente_nome || "") as string,
+        remetenteJid: (d.remetente_jid || undefined) as string | undefined,
+        em: d.recebida_em as string,
+        deMim: d.deMim === "true",
+        empId: (empreendimentoDoArquivo(d.arquivo, linhas) ||
+          (d.por === "manual" ? encontrarEmpreendimento(linhas, d.emp || "") : null))?.id || "",
+      }));
+    const marcacoes = (marcR.data || []) as MarcacaoBanco[];
+    const situacao = situacaoDosLotes(marcacoes, linhas, agora, prazo);
+    const comMapa = new Set(linhas.filter((l) => l.data.mapaPontos.length > 0).map((l) => l.id));
+    const grupos = jids.map((jid) => {
+      const ids = new Set<string>();
+      const pdf: Record<string, { mensagemId: string; arquivo: string; em: string; remetente: string }> = {};
+      for (const d of docs) {
+        if (d.jid !== jid || !comMapa.has(d.empId)) continue;
+        ids.add(d.empId);
+        pdf[d.empId] ||= { mensagemId: d.mensagemId, arquivo: d.arquivo, em: d.em, remetente: d.remetente };
+      }
+      const vinculo = selecao?.vinculos?.[jid] || "";
+      const nomesDele = marcacoes.filter((m) => m.data?.grupoJid === jid).map((m) => m.empreendimento_id || "");
+      if (vinculo && vinculo !== VINCULO_MULTI) nomesDele.push(vinculo);
+      for (const n of new Set(nomesDele)) {
+        const l = encontrarEmpreendimento(linhas, n);
+        if (l && comMapa.has(l.id)) ids.add(l.id);
+      }
+      return { jid, nome: rotuloGrupo(jid, nomes), mapas: [...ids], pdf };
+    });
+    const reservadosPorMim: Record<string, string[]> = {};
+    for (const r of ((reservasR as any).data || []) as any[]) {
+      reservadosPorMim[r.empreendimento_id] = Object.entries(r.lotes || {})
+        .filter(([, s]) => s === "livre")
+        .map(([k]) => k);
+    }
+    return { eu, grupos, situacao, linhas, docs, reservadosPorMim };
+  }
 
   // ── Editar/apagar mensagem minha (mecanismo do CRM) ─────────
   async function checarAcaoNaConversa(
@@ -8024,7 +8228,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const [marc, alertas, docs, selecao, gruposNomes] = await Promise.all([
       supabase
         .from("mon_marcacoes")
-        .select("id, empreendimento_id, quadra, lote, corretor_nome, corretor_jid, estado, ocorrida_em, expira_em")
+        .select("id, empreendimento_id, quadra, lote, corretor_nome, corretor_jid, estado, ocorrida_em, expira_em, mensagem_id")
         .eq("user_id", dono)
         .gte("ocorrida_em", desde(30))
         .limit(3000),
@@ -8059,6 +8263,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       estado: m.estado,
       ocorridaEm: m.ocorrida_em,
       expiraEm: m.expira_em,
+      mensagem: m.mensagem_id,
     }));
     // Quem mandou a mensagem que está na conferência.
     const idsMsg = (alertas.data || [])

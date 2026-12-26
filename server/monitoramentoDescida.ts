@@ -33,6 +33,7 @@
 // erros voltam no resumo pra serem registrados no log do servidor.
 // ============================================================
 
+import { reservaVencidaDoPonto } from "./marcarLote.js";
 import {
   derivarRegistrosMonitoramento,
   gravarDerivacaoMonitoramento,
@@ -446,20 +447,24 @@ export async function aplicarDescidaDaMensagem(
         }
 
         const statusAtual = statusNormalizado(ponto.status) || "disponivel";
+        // Reserva vencida não segura o lote: quem marcar agora fica com ele.
+        const vencida = reservaVencidaDoPonto(ponto);
 
-        if (statusAtual === "disponivel") {
+        if (statusAtual === "disponivel" || vencida) {
+          delete ponto.reservaVencida;
           ponto.status = "reservado";
           ponto.atualizadoEm = agoraISO;
           if (!Array.isArray(ponto.historico)) ponto.historico = [];
           ponto.historico.push({
             tipo: "alteracao_status",
-            de: "disponivel",
+            de: statusAtual,
             para: "reservado",
             usuario: corretor || "Monitoramento (grupo)",
             data: eventoISO,
             origem: "monitoramento",
             mensagemId: linha.mensagem_id,
             chave: item.chave,
+            ...(vencida ? { eraReservaVencidaDe: vencida.corretor || null } : {}),
             ...(marcacao.cliente_nome
               ? { clienteNome: marcacao.cliente_nome }
               : {}),
@@ -473,7 +478,8 @@ export async function aplicarDescidaDaMensagem(
               descida: {
                 aplicada: true,
                 em: agoraISO,
-                statusAnterior: "disponivel",
+                statusAnterior: statusAtual,
+                ...(vencida ? { reservaVencidaAnterior: vencida } : {}),
                 chave: item.chave,
               },
             },
@@ -746,6 +752,9 @@ export async function desfazerDescidaDaMensagem(
             ? marcacao.data.descida.statusAnterior
             : "disponivel";
         ponto.status = anterior;
+        if (anterior === "reservado" && marcacao.data?.descida?.reservaVencidaAnterior) {
+          ponto.reservaVencida = marcacao.data.descida.reservaVencidaAnterior;
+        }
         ponto.atualizadoEm = agoraISO;
         if (!Array.isArray(ponto.historico)) ponto.historico = [];
         ponto.historico.push({

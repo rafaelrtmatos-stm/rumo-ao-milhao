@@ -2,8 +2,10 @@
 // pediu: lote, quadra, quem marcou, quando acaba, repetidos, conferência,
 // mapas, grupos e ranking.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { authFetch } from "../lib/authFetch";
-import { relogioRegressivo, type RankingResumo, type ReservaResumo } from "./resumoSimples";
+import { MarcarLote } from "./MarcarLote";
+import { linhaReserva, relogioRegressivo, type RankingResumo, type ReservaResumo } from "./resumoSimples";
 
 interface Resumo {
   reservas: ReservaResumo[];
@@ -45,13 +47,24 @@ function Relogio({ acabaEm, aoZerar }: { acabaEm: string; aoZerar: () => void })
     return () => clearInterval(t);
   }, [acabaEm, aoZerar]);
   return (
-    <p role="timer" aria-label={`Reserva vale até ${quando(acabaEm)}`} className="text-xl font-bold text-amber-700 tabular-nums">
+    <span role="timer" aria-label={`Reserva vale até ${quando(acabaEm)}`} className="shrink-0 font-bold text-amber-700 tabular-nums">
       {relogioRegressivo(acabaEm, agora)}
-    </p>
+    </span>
   );
 }
 
-export function ResumoMonitoramento({ isAdmin }: { isAdmin: boolean }) {
+export function ResumoMonitoramento({
+  isAdmin,
+  onAbrirWhatsapp,
+  developments = [],
+  onCadastrarVenda,
+}: {
+  isAdmin: boolean;
+  onAbrirWhatsapp?: () => void;
+  developments?: any[];
+  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+}) {
+  const [marcando, setMarcando] = useState(false);
   const [r, setR] = useState<Resumo | null>(null);
   const [erro, setErro] = useState("");
 
@@ -91,6 +104,17 @@ export function ResumoMonitoramento({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
+  // A aba WhatsApp lê "rumo_wa_abrir", abre a conversa e destaca a mensagem.
+  const abrirConversa = (x: { conversa: { jid: string; mensagemId: string } | null }) => {
+    if (!x.conversa) return;
+    try {
+      sessionStorage.setItem("rumo_wa_abrir", JSON.stringify(x.conversa));
+    } catch {
+      /* sem armazenamento: abre a aba sem destacar */
+    }
+    onAbrirWhatsapp?.();
+  };
+
   if (!r) {
     return <p className="text-sm font-semibold text-slate-500 py-6 text-center">{erro || "Carregando…"}</p>;
   }
@@ -98,6 +122,26 @@ export function ResumoMonitoramento({ isAdmin }: { isAdmin: boolean }) {
   return (
     <div className="space-y-3 mb-4">
       {erro && <p className="text-sm font-semibold text-red-700">{erro}</p>}
+
+      <button type="button" onClick={() => setMarcando(true)} className="w-full min-h-[52px] rounded-2xl bg-[#4d7c2a] text-white text-base font-bold flex items-center justify-center gap-2 active:opacity-90">
+        + Marcar lote
+      </button>
+      {marcando &&
+        createPortal(
+          <MarcarLote
+            developments={developments}
+            onFechar={() => setMarcando(false)}
+            onCadastrarVenda={(d, q, l) => {
+              setMarcando(false);
+              onCadastrarVenda?.(d, q, l);
+            }}
+            onEnviado={({ jid, ids }) => {
+              void carregar();
+              abrirConversa({ conversa: { jid, mensagemId: ids[ids.length - 1] || "" } });
+            }}
+          />,
+          document.body,
+        )}
 
       {repetidos.length > 0 && (
         <section className="rounded-2xl border border-amber-300 bg-amber-50 p-4">
@@ -115,15 +159,16 @@ export function ResumoMonitoramento({ isAdmin }: { isAdmin: boolean }) {
         {r.reservas.length === 0 && <p className="text-sm text-slate-500">Nenhuma reserva valendo.</p>}
         <ul className="divide-y divide-slate-100">
           {r.reservas.map((x) => (
-            <li key={x.id} className="py-2 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[15px] font-bold text-slate-900">Quadra {x.quadra}, lote {x.lote}</p>
-                <p className="text-sm font-semibold text-slate-700 break-words">{x.corretor}</p>
-                <p className="text-sm text-slate-500 break-words">{x.empreendimento}</p>
-              </div>
-              <div className="text-right shrink-0">
+            <li key={x.id}>
+              <button
+                type="button"
+                disabled={!x.conversa || !onAbrirWhatsapp}
+                onClick={() => abrirConversa(x)}
+                className="w-full py-2.5 flex items-center justify-between gap-1.5 text-left text-xs tracking-tight rounded-lg enabled:active:bg-slate-50"
+              >
+                <span className="min-w-0 text-slate-900">{linhaReserva(x)}</span>
                 <Relogio acabaEm={x.acabaEm} aoZerar={carregar} />
-              </div>
+              </button>
             </li>
           ))}
         </ul>

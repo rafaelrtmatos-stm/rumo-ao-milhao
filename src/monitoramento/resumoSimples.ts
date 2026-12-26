@@ -11,6 +11,8 @@ export interface MarcacaoResumo {
   estado: string;
   ocorridaEm: string;
   expiraEm?: string | null;
+  /** "jid do grupo:id da mensagem". */
+  mensagem?: string | null;
 }
 export interface ReservaResumo {
   id: string;
@@ -20,6 +22,8 @@ export interface ReservaResumo {
   corretor: string;
   marcadoEm: string;
   acabaEm: string;
+  /** Mensagem do grupo que fez a reserva (tocar abre a conversa). */
+  conversa: { jid: string; mensagemId: string } | null;
   /** Quem marcou o mesmo lote depois, dentro do prazo. */
   repetidos: { corretor: string; em: string }[];
 }
@@ -31,6 +35,11 @@ export interface RankingResumo {
 
 const ABERTA = new Set(["aguardando_confirmacao", "em_negociacao"]);
 const quem = (m: MarcacaoResumo) => m.corretorId || normalizarTexto(m.corretor);
+/** Só mensagem de grupo do WhatsApp abre conversa (marcação manual, não). */
+const conversaDe = (m: MarcacaoResumo) => {
+  const p = /^([^:]+@g\.us):(.+)$/.exec(m.mensagem || "");
+  return p ? { jid: p[1], mensagemId: p[2] } : null;
+};
 const loteDe = (m: MarcacaoResumo) =>
   `${normalizarTexto(m.empreendimento)}|${chaveLote(m.quadra, m.lote)}`;
 
@@ -57,6 +66,7 @@ export function reservasDeAgora(
         corretor: m.corretor,
         marcadoEm: m.ocorridaEm,
         acabaEm: new Date(fim(m)).toISOString(),
+        conversa: conversaDe(m),
         repetidos: [],
       });
     } else if (r.dono !== quem(m) && !r.repetidos.some((x) => x.corretor === m.corretor)) {
@@ -94,9 +104,20 @@ export function rankingDeCorretores(marcacoes: MarcacaoResumo[]): RankingResumo[
   );
 }
 
-/** Relógio da reserva: "17:02:45", diminuindo até "00:00:00". */
+/** "Daniel Andrade: Q9, LT8-Paes de Carvalho" (formato pedido pelo Rafael). */
+export function linhaReserva(r: Pick<ReservaResumo, "corretor" | "quadra" | "lote" | "empreendimento">): string {
+  const nome = r.corretor.replace(/\s*\|?\s*\bcorretora?\b.*$/i, "").trim() || r.corretor;
+  const lugar = r.empreendimento
+    .toLocaleLowerCase("pt-BR")
+    .split(" ")
+    .map((p) => (/^(d[aeo]s?|e)$/.test(p) ? p : p.charAt(0).toLocaleUpperCase("pt-BR") + p.slice(1)))
+    .join(" ");
+  return `${nome}: Q${r.quadra}, LT${r.lote}${lugar ? `-${lugar}` : ""}`;
+}
+
+/** Relógio da reserva: "-17:02:45", diminuindo até "00:00:00". */
 export function relogioRegressivo(acabaEm: string, agoraMs: number): string {
   const seg = Math.max(0, Math.ceil((new Date(acabaEm).getTime() - agoraMs) / 1000)) || 0;
   const dois = (n: number) => String(n).padStart(2, "0");
-  return `${dois(Math.floor(seg / 3600))}:${dois(Math.floor((seg % 3600) / 60))}:${dois(seg % 60)}`;
+  return `${seg ? "-" : ""}${dois(Math.floor(seg / 3600))}:${dois(Math.floor((seg % 3600) / 60))}:${dois(seg % 60)}`;
 }

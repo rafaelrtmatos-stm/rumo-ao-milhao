@@ -4,9 +4,11 @@
 // Conta do horário da mensagem. Acabou o prazo:
 //   · lote já vendido no sistema, ou vermelho no último PDF lido depois
 //     da marcação → fica VENDIDO e a marcação sai da lista;
-//   · senão → a marcação vence e o lote volta a livre, mas SÓ quando a
-//     bolinha tem a prova de que foi esta mensagem que a reservou. Lote
-//     amarelo posto à mão nunca é solto por aqui.
+//   · senão → a marcação vence, mas o lote NÃO volta sozinho a livre
+//     (decisão do Rafael, 25/12/2026): a bolinha continua reservada, com
+//     o recado de quem perdeu o prazo, até alguém marcar ou vender. O
+//     recado só entra quando a bolinha tem a prova de que foi esta
+//     mensagem que a reservou.
 // Quem marcou em segundo não herda o lote: precisa marcar de novo.
 // ============================================================
 import {
@@ -20,6 +22,7 @@ import { chaveLote, normalizarTexto } from "../src/monitoramento/motor.js";
 
 export interface ResumoVencimento {
   vencidas: number;
+  /** Lotes cuja reserva venceu (seguem reservados, com o recado). */
   liberados: string[];
   vendidos: string[];
   erros: string[];
@@ -145,7 +148,13 @@ export async function vencerReservas(
             h.para === "reservado" &&
             h.mensagemId === whats
           ) {
-            mudar("disponivel", "prazo_vencido");
+            ponto.reservaVencida = {
+              corretor: m.corretor_nome || null,
+              corretorJid: m.corretor_jid || null,
+              marcadaEm: m.ocorrida_em,
+              venceuEm: m.expira_em || new Date(new Date(m.ocorrida_em).getTime() + prazoMs).toISOString(),
+            };
+            mudar("reservado", "prazo_vencido");
             soltos.push(chave);
           }
         }

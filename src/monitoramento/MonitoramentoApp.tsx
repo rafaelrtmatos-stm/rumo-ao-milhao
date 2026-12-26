@@ -277,6 +277,7 @@ export function MonitoramentoApp({
   empreendimentosAoVivo,
   isAdmin,
   onAbrirWhatsapp,
+  onCadastrarVenda,
 }: {
   /** Cadastro vivo (mapaPontos + lotesInfo) que o Rumo já carregou do
    *  Supabase — a MESMA lista que a aba Empreendimentos exibe. É a fonte
@@ -289,6 +290,8 @@ export function MonitoramentoApp({
   /** Atalho pra aba WhatsApp (decisão do Rafael, 22/12/2026 à
    *  noite): conversas e conexão moram lá, não mais aqui. */
   onAbrirWhatsapp?: () => void;
+  /** Marcar lote: reservado por mim abre a Nova Venda já com o lote. */
+  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
 } = {}) {
   const [aba, setAba] = useState<AbaMon>("painel");
   // Etapa 8: a tela simples abre primeiro; o painel completo, no toque.
@@ -1302,7 +1305,7 @@ export function MonitoramentoApp({
       {!completo && (
         <>
           <h2 className="text-xl font-display font-bold text-slate-900 mb-3">Monitoramento</h2>
-          <ResumoMonitoramento isAdmin={!!isAdmin} />
+          <ResumoMonitoramento isAdmin={!!isAdmin} onAbrirWhatsapp={onAbrirWhatsapp} developments={empreendimentosAoVivo} onCadastrarVenda={onCadastrarVenda} />
         </>
       )}
       <button

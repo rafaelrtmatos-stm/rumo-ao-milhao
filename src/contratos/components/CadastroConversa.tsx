@@ -134,6 +134,8 @@ interface CadastroConversaProps {
   // seu (venda / recibo / recibo-avulso) pra uma conversa não
   // vazar pra outra. Sem a prop, usa o próprio `modo`.
   rascunhoId?: string;
+  /** Lote que já veio escolhido (mapa/reserva): a conversa não pergunta nem troca. */
+  loteFixo?: { empreendimento: string; quadra: string; lote: string } | null;
 }
 
 type MsgConversa =
@@ -1612,9 +1614,16 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
   vendedorNome,
   onPreencher,
   rascunhoId,
+  loteFixo,
 }) => {
   const ehRecibo = modo === 'recibo';
-  const saudacaoInicial = () => (ehRecibo ? textoSaudacaoRecibo() : textoSaudacao());
+  const saudacaoInicial = () =>
+    ehRecibo
+      ? textoSaudacaoRecibo()
+      : loteFixo
+        ? `${textoSaudacao()}\n\nO lote eu já sei: **Quadra ${loteFixo.quadra}, Lote ${loteFixo.lote}, ${loteFixo.empreendimento}**. Não precisa mandar.`
+        : textoSaudacao();
+  const dadosDoLoteFixo = () => (loteFixo ? { ...loteFixo, __etapaConfirmada: true } : {});
   // Rascunho persistente (24/12/2026): se houver conversa
   // salva neste aparelho, ela abre restaurada — mensagens e
   // dados de onde pararam, mesmo depois de fechar o app.
@@ -1628,7 +1637,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         { id: 1, autor: 'sistema', tipo: 'texto', texto: saudacaoInicial(), hora: horaAgora() },
       ],
   );
-  const [dados, setDados] = useState<Record<string, any>>(() => rascunhoInicial?.dados ?? {});
+  const [dados, setDados] = useState<Record<string, any>>(() => rascunhoInicial?.dados ?? dadosDoLoteFixo());
   const [devEscolhidoId, setDevEscolhidoId] = useState<string | null>(
     () => rascunhoInicial?.devEscolhidoId ?? null,
   );
@@ -1694,7 +1703,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     setMsgs([
       { id: 1, autor: 'sistema', tipo: 'texto', texto: saudacaoInicial(), hora: horaAgora() },
     ]);
-    setDados({});
+    setDados(dadosDoLoteFixo());
     setDevEscolhidoId(null);
     setInput('');
     setContatoDispensado(false);
@@ -2091,6 +2100,14 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     const notasFim: string[] = [...(parsedLimpo.__notasFim || [])];
     let opcoes: OpcaoConversa[] | undefined = parsedLimpo.__opcoes;
     for (const k of ['__cepViaEndereco', '__avisos', '__notas', '__notasFim', '__opcoes', '__cepOuRg', '__numeroAposCep']) delete parsedLimpo[k];
+    const lidoDaMensagem = { ...parsedLimpo };
+    if (loteFixo) {
+      const outro =
+        (parsedLimpo.quadra && String(parsedLimpo.quadra) !== loteFixo.quadra) ||
+        (parsedLimpo.lote && !loteFixo.lote.split(/,\s*/).includes(String(parsedLimpo.lote)));
+      if (outro) avisos.push(`Mantive o lote que você escolheu: **Quadra ${loteFixo.quadra}, Lote ${loteFixo.lote}**.`);
+      for (const k of ['quadra', 'lote', 'lotesExtras', 'gruposQuadras', 'empreendimento']) delete parsedLimpo[k];
+    }
     const merged = mesclarDados(dadosAnteriores, parsedLimpo);
     // Total que saiu da conta é refeito a cada mensagem; o digitado manda.
     const totalAnterior = Number(dadosAnteriores.valorTotal) || 0;
@@ -2100,7 +2117,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     }
     if (Number(parsedLimpo.valorTotal) > 0) delete merged.__planoCadastrado;
     if (parsedLimpo.empreendimento && !parsedLimpo.__etapaConfirmada) delete merged.__etapaConfirmada;
-    if (novoParsed.empreendimento && !parsedLimpo.__etapaConfirmada && novoParsed.empreendimento !== dadosAnteriores.empreendimento) {
+    if (parsedLimpo.empreendimento && !parsedLimpo.__etapaConfirmada && parsedLimpo.empreendimento !== dadosAnteriores.empreendimento) {
       escolhaDevId = null;
       setDevEscolhidoId(null);
     }
@@ -2162,7 +2179,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         ? avisoLoteInexistente(etapas.reduce((a, b) => (((b as any).mapaPontos?.length || 0) > ((a as any).mapaPontos?.length || 0) ? b : a)), dadosFinais)
         : null;
     if (textoBruto) {
-      const sobrou = linhasNaoEntendidas(textoBruto, parsedLimpo);
+      const sobrou = linhasNaoEntendidas(textoBruto, lidoDaMensagem);
       if (sobrou.length) avisos.push(`Não entendi esta parte: **${sobrou.join(' / ')}**`);
     }
     // ── GÊNERO (FRENTE 6 — SOMENTE modo contrato; na venda
@@ -2827,7 +2844,8 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
                       : '✓ Cadastro completo — não falta nada'}
                   </h4>
                   {m.obs && <div className="text-[13px] text-[#444] mb-2">{m.obs}</div>}
-                  {!ehRecibo && m.id === ultimaMsgId && avisoLoteOcupado(devMatch, m.parsedFinal) && (
+                  {!ehRecibo && m.id === ultimaMsgId && avisoLoteOcupado(devMatch, m.parsedFinal) &&
+                    !(loteFixo && !/vendido/i.test(avisoLoteOcupado(devMatch, m.parsedFinal))) && (
                     <div className="text-[13px] font-semibold rounded-md px-2.5 py-2 mb-2" style={{ backgroundColor: '#fde6e3', color: '#8c1d14' }}>
                       {avisoLoteOcupado(devMatch, m.parsedFinal)}
                     </div>
