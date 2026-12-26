@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
+import { RESPIRO_TOPO_IOS, ehAppInstaladoIos } from "../whatsapp/areaSegura";
 
 // GEO CORRETOR DENTRO DO RUMO (pedido do Rafael, 25/12/2026): é o próprio
 // aplicativo, numa moldura — nada é copiado para cá. A tela de onde ele
@@ -38,18 +39,29 @@ export const GeoCorretorDentro: React.FC<{ destino: DestinoGeo; onVoltar: () => 
     };
   }, [destino.empId, tentativa]);
 
-  // A tela de baixo não rola enquanto a moldura está aberta.
+  // A tela de baixo não rola enquanto a moldura está aberta, e arrastar a
+  // barra ou o aviso não puxa a tela para cima (no iPhone só o overflow não
+  // basta). O toque dentro do Geo Corretor não passa por aqui.
+  const caixa = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const antes = document.body.style.overflow;
+    const raiz = document.documentElement;
+    const antes = [document.body.style.overflow, raiz.style.overflow];
     document.body.style.overflow = "hidden";
+    raiz.style.overflow = "hidden";
+    const segurar = (e: TouchEvent) => { if (e.cancelable) e.preventDefault(); };
+    const el = caixa.current;
+    el?.addEventListener("touchmove", segurar, { passive: false });
     return () => {
-      document.body.style.overflow = antes;
+      [document.body.style.overflow, raiz.style.overflow] = antes;
+      el?.removeEventListener("touchmove", segurar);
     };
   }, []);
+  // No app instalado do iPhone a faixa logo abaixo do relógio é desfocada.
+  const respiro = ehAppInstaladoIos() ? RESPIRO_TOPO_IOS : 0;
 
   return (
-    <div className="fixed inset-0 z-[9995] bg-white flex flex-col" style={{ height: "100dvh" }} role="dialog" aria-modal="true" aria-label="Geo Corretor">
-      <div className="bg-[#1a4a1a] text-white shrink-0" style={{ paddingTop: "env(safe-area-inset-top)" }}>
+    <div ref={caixa} className="fixed inset-0 z-[9995] bg-white flex flex-col overflow-hidden overscroll-none" style={{ height: "100dvh" }} role="dialog" aria-modal="true" aria-label="Geo Corretor">
+      <div className="bg-[#1a4a1a] text-white shrink-0" style={{ paddingTop: `calc(env(safe-area-inset-top, 0px) + ${respiro}px)` }}>
         <button onClick={onVoltar} className="w-full h-12 px-3 flex items-center gap-2 text-left active:bg-white/10">
           <ArrowLeft size={20} className="shrink-0" />
           <span className="font-bold text-[15px] whitespace-nowrap">Voltar ao Rumo ao Milhão</span>
