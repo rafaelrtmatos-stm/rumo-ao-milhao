@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, History, Loader2, X } from "lucide-react";
+import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch } from "../lib/authFetch";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
@@ -47,7 +48,9 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
     const t = setInterval(() => document.visibilityState === "visible" && void carregar(), 60_000);
     const voltar = () => document.visibilityState === "visible" && void carregar();
     document.addEventListener("visibilitychange", voltar);
-    return () => { clearInterval(t); document.removeEventListener("visibilitychange", voltar); };
+    const puxou = (e: Event) => (e as CustomEvent<DetalheAtualizar>).detail?.esperar(carregar());
+    window.addEventListener(EVENTO_ATUALIZAR, puxou);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", voltar); window.removeEventListener(EVENTO_ATUALIZAR, puxou); };
   }, [carregar]);
 
   const mandar: Mandar = useCallback(async (rota, corpo) => {

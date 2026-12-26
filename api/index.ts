@@ -959,7 +959,7 @@ app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
     // LISTA LEVE (21/12/2026): sem as imagens de mapa em base64 — elas só
     // são usadas quando aquele mapa abre (GET /:id/mapa, sob demanda).
     // O `_versao` vai junto: é ele que a tela declara ao gravar.
-    res.json(filtradas.map((r: any) => empreendimentoParaLista(r.data)));
+    res.json(filtradas.map((r: any) => empreendimentoParaLista({ ...r.data, id: r.id })));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch empreendimentos" });
   }
@@ -1049,7 +1049,7 @@ app.get("/api/clientes", isAuthenticated, async (req: any, res) => {
       : await db.select().from(clientes).where(eq(clientes.userId, SHARED_USER));
     // LISTA LEVE (21/12/2026): sem o campo `fotos` (o app não o lê em
     // nenhuma tela; segue no banco e no GET /api/clientes/:id).
-    res.json(rows.map((r: any) => clienteParaLista(r.data)));
+    res.json(rows.map((r: any) => clienteParaLista({ ...r.data, id: r.id })));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch clientes" });
   }
@@ -1096,7 +1096,7 @@ app.get("/api/vendas", isAuthenticated, async (req: any, res) => {
     const rows = ids
       ? await db.select().from(vendas).where(and(eq(vendas.userId, SHARED_USER), inArray(vendas.id, ids)))
       : await db.select().from(vendas).where(eq(vendas.userId, SHARED_USER));
-    res.json(rows.map((r: any) => r.data));
+    res.json(rows.map((r: any) => ({ ...r.data, id: r.id })));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch vendas" });
   }

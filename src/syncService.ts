@@ -300,6 +300,7 @@ async function aplicarDeltaColecao(
     const now = Date.now();
     await db.transaction('rw', tabela, async () => {
       for (const item of itens) {
+        if (!item?.id) continue; // sem código não há onde guardar
         const registro = await tabela.get(item.id);
         if (registro && registro.syncStatus === 'pending') continue; // não avança a impressão
         const data =
@@ -414,6 +415,7 @@ export async function pullFromServerCompleto(): Promise<void> {
       const emps: Empreendimento[] = await empsRes.json();
       await db.transaction('rw', db.empreendimentos, async () => {
         for (const emp of emps) {
+          if (!emp?.id) continue;
           const local = await db.empreendimentos.get(emp.id);
           // Só sobrescreve se não tem alteração pendente local
           if (!local || local.syncStatus === 'synced') {
@@ -429,6 +431,7 @@ export async function pullFromServerCompleto(): Promise<void> {
       const cls: Cliente[] = await clsRes.json();
       await db.transaction('rw', db.clientes, async () => {
         for (const cl of cls) {
+          if (!cl?.id) continue;
           const local = await db.clientes.get(cl.id);
           if (!local || local.syncStatus === 'synced') {
             await db.clientes.put({ id: cl.id, data: cl, syncStatus: 'synced', updatedAt: now });
@@ -441,6 +444,7 @@ export async function pullFromServerCompleto(): Promise<void> {
       const vendas: Venda[] = await vendasRes.json();
       await db.transaction('rw', db.vendas, async () => {
         for (const venda of vendas) {
+          if (!venda?.id) continue;
           const local = await db.vendas.get(venda.id);
           if (!local || local.syncStatus === 'synced') {
             await db.vendas.put({ id: venda.id, data: venda, syncStatus: 'synced', updatedAt: now });

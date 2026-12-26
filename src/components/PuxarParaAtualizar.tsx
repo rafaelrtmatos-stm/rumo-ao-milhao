@@ -93,7 +93,8 @@ export function PuxarParaAtualizar({ ativo, onAtualizar }: {
         setTexto(await atualizar.current());
         setFase('ok');
       } catch (err: any) {
-        setTexto(err?.message || 'Não consegui atualizar agora. Tente de novo.');
+        // Só frase escrita por nós; erro técnico em inglês vira a frase padrão.
+        setTexto((err?.name === 'Error' && err.message) || 'Não consegui atualizar agora. Tente de novo.');
         setFase('erro');
         espera = 3200;
       }
