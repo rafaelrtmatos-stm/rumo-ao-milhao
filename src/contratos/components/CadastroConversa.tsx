@@ -5,6 +5,10 @@ import {
   telefonesComNumeroAMais, type EnderecoCorreios, type OpcaoConversa,
 } from '../../lib/numerosConversa';
 import {
+  avisoLoteInexistente, contaNaoFecha, doisValoresSoltos, emReais, empreendimentoNaLinha, enderecoCompletoDaLinha,
+  entradaJuntoDoPlano, linhasNaoEntendidas, loteExisteNoMapa, prepararTexto, resolverEtapa, totalPelaConta,
+} from '../../lib/complementosConversa';
+import {
   ArrowLeft,
   Paperclip,
   ClipboardPaste,
@@ -539,7 +543,15 @@ export function lerPedacosSoltos(
   const pedacos = linhas.flatMap((l) => l.split(/[,;]/).map((x) => x.trim()).filter(Boolean));
   if (linhas.length > 1) {
     for (const l of linhas) {
-      if (l.includes(':') || !quer('endereco', 'endereco')) continue;
+      if (l.includes(':')) continue;
+      const completo = enderecoCompletoDaLinha(l);
+      if (completo) {
+        if (quer('endereco', 'endereco')) out.endereco = completo.endereco;
+        if (quer('numero', 'numero')) out.numero = completo.numero;
+        if (quer('bairro', 'bairro')) out.bairro = completo.bairro;
+        continue;
+      }
+      if (!quer('endereco', 'endereco')) continue;
       const solto = extrairEnderecoSolto(l);
       if (!solto) continue;
       out.endereco = solto.endereco;
@@ -556,7 +568,13 @@ export function lerPedacosSoltos(
     const depoisDeEndereco = /^\d{2}\.?\d{3}-?\d{3}$/.test(antes) || RE_TIPO_LOGRADOURO.test(antes);
     const depoisDeValor = /[A-Za-z]/.test(antes) && !/\d/.test(antes) && /valor|total|entrada|parcela|pix|cnpj|contrato|telefone|contato|cpf|cep/i.test(antes);
     const jaEhValor = [jaLido.valorTotal, jaLido.entrada, jaLido.valorParcela].some((v) => Number(v) > 0 && Number(v) === Number(p));
-    if ((m = p.match(/^(?:venc(?:e|imento)?\s*:?\s*)?(?:todo\s+)?dia\s+(\d{1,2})$/i)) && quer('vencimento', 'diaVencimento', 'dataVencimento')) {
+    const celular = /^(?:\+?55\s?)?\(?[1-9]\d\)?\s?9\d{4}[-\s]?\d{4}$/.test(p) && !validateCPF(p);
+    const primeiro = String(jaLido.telefone1 || out.telefone1 || '').replace(/\D/g, '');
+    if (celular && primeiro && primeiro !== p.replace(/\D/g, '') && !jaLido.telefone2 && !out.telefone2) {
+      out.telefone2 = p;
+    } else if (/^\d{1,2}[\/-]\d{1,2}[\/-]\d{4}$/.test(p) && Number(p.slice(-4)) <= new Date().getFullYear() - 10 && quer('nascimento', 'nascimento')) {
+      Object.assign(out, parseFicha(`DATA DE ANIVERSARIO: ${p}`));
+    } else if ((m = p.match(/^(?:venc(?:e|imento)?\s*:?\s*)?(?:todo\s+)?dia\s+(\d{1,2})$/i)) && quer('vencimento', 'diaVencimento', 'dataVencimento')) {
       const dia = parseInt(m[1], 10);
       if (dia >= 1 && dia <= 31) out.diaVencimento = String(dia);
     } else if ((m = p.match(/^(?:n[úu]mero|num\.?|n[º°o]\.?|n\.)\s*:?\s*(\d{1,6}|s\/n)$/i)) && quer('numero', 'numero')) {
@@ -630,7 +648,7 @@ export function interpretarMensagemLivre(
   texto: string,
   faltantesChaves: string[]
 ): Record<string, any> {
-  const t = texto.trim();
+  const t = prepararTexto(texto).trim();
   const falta = (c: string) => faltantesChaves.includes(c);
 
   // Ficha rotulada (várias linhas CHAVE: valor ou o título).
@@ -649,6 +667,8 @@ export function interpretarMensagemLivre(
   const regras: [RegExp, string][] = [
     [/\bvalor\s+total\s*(?:é|eh|:|para|de)?\s*(?:R\$\s*)?([\d.,]+)/i, 'VALOR TOTAL'],
     [/\btotal\s*(?:é|eh|:)?\s*(?:R\$\s*)?([\d.,]+)/i, 'VALOR TOTAL'],
+    [/^(?:R\$\s*)?([\d.,]+)\s*(?:é|eh)?\s*(?:o\s+)?(?:valor\s+)?total$/im, 'VALOR TOTAL'],
+    [/^(?:R\$\s*)?([\d.,]+)\s*(?:é|eh)\s*(?:a\s+)?entrada$/im, 'ENTRADA'],
     [/\blote\s*(?::|\s)\s*(?:é|eh|para|pra|por)?\s*([0-9A-Za-z]+)/i, 'LOTE'],
     [/\bquadra\s*(?::|\s)\s*(?:é|eh|para|pra|por)?\s*([0-9A-Za-z]+)/i, 'QUADRA'],
     [/\bcpf\s*(?:é|eh|:)?\s*([\d.\-\s]{11,16})/i, 'CPF'],
@@ -794,12 +814,25 @@ export function interpretarMensagemLivre(
     }
   }
 
+  // "500 / 100x300": o valor sozinho ao lado do plano é a entrada.
+  if (!(Number(out.entrada) > 0)) {
+    const entrada = entradaJuntoDoPlano(t);
+    if (entrada) out.entrada = entrada;
+  }
+
   Object.assign(out, lerPedacosSoltos(t, out, faltantesChaves));
   conferirTelefones(t, out, faltantesChaves);
 
   const temAlgo = Object.keys(out).some(
     (k) => k !== 'avista' && out[k] !== undefined && out[k] !== ''
   );
+
+  if (!temAlgo && falta('valorTotal') && falta('entrada')) {
+    const dois = doisValoresSoltos(t, texto);
+    if (dois) {
+      return { ...out, ...(dois.dados || {}), __notas: [dois.nota], ...(dois.opcoes ? { __opcoes: dois.opcoes } : {}) };
+    }
+  }
 
   // Fragmentos contextuais — só quando mais nada casou.
   if (!temAlgo) {
@@ -1774,12 +1807,15 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     : null;
   const devEscolhido =
     sugestaoEmp?.candidatos.find((d) => d.id === devEscolhidoId) || null;
-  const devMatch = devEscolhido || sugestaoEmp?.match || null;
+  const etapaPendente =
+    !dados.__etapaConfirmada && !!sugestaoEmp?.match &&
+    'perguntar' in (resolverEtapa(sugestaoEmp.match, developments, dados.empreendimento, dados.quadra, dados.lote) || {});
+  const devMatch = etapaPendente ? null : devEscolhido || sugestaoEmp?.match || null;
   const statusEmp: StatusEmpreendimento = !String(dados.empreendimento || '').trim()
     ? 'vazio'
     : devMatch
       ? 'resolvido'
-      : sugestaoEmp?.via === 'ambiguo'
+      : etapaPendente || sugestaoEmp?.via === 'ambiguo'
         ? 'ambiguo'
         : 'naoEncontrado';
   const nomeEmpFinal = devMatch?.nome || String(dados.empreendimento || '');
@@ -2053,10 +2089,18 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     const avisos: string[] = [...(parsedLimpo.__avisos || [])];
     const notas: string[] = [...(parsedLimpo.__notas || [])];
     const notasFim: string[] = [...(parsedLimpo.__notasFim || [])];
-    const opcoes: OpcaoConversa[] | undefined = parsedLimpo.__opcoes;
+    let opcoes: OpcaoConversa[] | undefined = parsedLimpo.__opcoes;
     for (const k of ['__cepViaEndereco', '__avisos', '__notas', '__notasFim', '__opcoes', '__cepOuRg', '__numeroAposCep']) delete parsedLimpo[k];
     const merged = mesclarDados(dadosAnteriores, parsedLimpo);
-    if (novoParsed.empreendimento && novoParsed.empreendimento !== dadosAnteriores.empreendimento) {
+    // Total que saiu da conta é refeito a cada mensagem; o digitado manda.
+    const totalAnterior = Number(dadosAnteriores.valorTotal) || 0;
+    if (merged.__totalCalculado) {
+      if (!(Number(parsedLimpo.valorTotal) > 0)) delete merged.valorTotal;
+      delete merged.__totalCalculado;
+    }
+    if (Number(parsedLimpo.valorTotal) > 0) delete merged.__planoCadastrado;
+    if (parsedLimpo.empreendimento && !parsedLimpo.__etapaConfirmada) delete merged.__etapaConfirmada;
+    if (novoParsed.empreendimento && !parsedLimpo.__etapaConfirmada && novoParsed.empreendimento !== dadosAnteriores.empreendimento) {
       escolhaDevId = null;
       setDevEscolhidoId(null);
     }
@@ -2065,12 +2109,25 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       : null;
     const escolhido =
       sugestao?.candidatos.find((d) => d.id === escolhaDevId) || null;
-    const match = escolhido || sugestao?.match || null;
+    let match = escolhido || sugestao?.match || null;
+    let etapas: Empreendimento[] = [];
+    if (match && !merged.__etapaConfirmada) {
+      const etapa = resolverEtapa(match, developments, merged.empreendimento, merged.quadra, merged.lote);
+      if (etapa && 'dev' in etapa) {
+        match = etapa.dev;
+        merged.empreendimento = etapa.dev.nome;
+        merged.__etapaConfirmada = true;
+        notas.push(`Pela quadra e o lote, é o **${etapa.dev.nome}**.`);
+      } else if (etapa && 'perguntar' in etapa) {
+        etapas = etapa.perguntar;
+        match = null;
+      }
+    }
     const status: StatusEmpreendimento = !String(merged.empreendimento || '').trim()
       ? 'vazio'
       : match
         ? 'resolvido'
-        : sugestao?.via === 'ambiguo'
+        : etapas.length || sugestao?.via === 'ambiguo'
           ? 'ambiguo'
           : 'naoEncontrado';
     const nomeFinal = match?.nome || String(merged.empreendimento || '');
@@ -2086,6 +2143,28 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     const especial = ehEmpreendimentoEspecial(nomeFinal);
     const regraEsp = aplicarRegraEspecial(derivPlano.dados, nomeFinal);
     let dadosFinais = regraEsp.dados;
+    if (!especial) {
+      const total = totalPelaConta(dadosFinais);
+      if (total) {
+        dadosFinais = { ...dadosFinais, valorTotal: total, __totalCalculado: true };
+        if (total !== totalAnterior) {
+          notas.push(
+            `Valor total pela conta: ${emReais(Number(dadosFinais.entrada) || 0)} + ${dadosFinais.numeroParcelas}x de ${emReais(Number(dadosFinais.valorParcela))} = **${emReais(total)}** ✔`,
+          );
+        }
+      }
+    }
+    const conta = especial ? null : contaNaoFecha(dadosFinais);
+    if (conta && !opcoes) opcoes = conta.opcoes;
+    const loteInexistente = match
+      ? avisoLoteInexistente(match, dadosFinais)
+      : etapas.length && etapas.every((d) => loteExisteNoMapa(d, dadosFinais.quadra, dadosFinais.lote) === false)
+        ? avisoLoteInexistente(etapas.reduce((a, b) => (((b as any).mapaPontos?.length || 0) > ((a as any).mapaPontos?.length || 0) ? b : a)), dadosFinais)
+        : null;
+    if (textoBruto) {
+      const sobrou = linhasNaoEntendidas(textoBruto, parsedLimpo);
+      if (sobrou.length) avisos.push(`Não entendi esta parte: **${sobrou.join(' / ')}**`);
+    }
     // ── GÊNERO (FRENTE 6 — SOMENTE modo contrato; na venda
     // não existe campo de gênero e este bloco não roda) ──
     // Sugere pelo nome quando o nome chega; a correção dele
@@ -2126,10 +2205,10 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     // falta — é o que garante a regra da correção 23/12/2026
     // (a frase "Não consegui identificar" só sai quando esta
     // lista vem vazia, isto é, nada foi coletado).
-    const recebidos = rotulosRecebidos(novoParsed, match);
+    const recebidos = rotulosRecebidos(parsedLimpo, match);
 
     const novas: MsgConversa[] = [];
-    if (faltam.length === 0) {
+    if (faltam.length === 0 && !conta) {
       const plano = calcularPlano(dadosFinais);
       const parsedFinal: Record<string, any> = {
         ...dadosFinais,
@@ -2139,6 +2218,8 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       // pros builders do formulário.
       delete parsedFinal.__planoCadastrado;
       delete parsedFinal.__parcelaDoPlano;
+      delete parsedFinal.__totalCalculado;
+      delete parsedFinal.__etapaConfirmada;
       if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
       // Gênero no cartão de conclusão (só contrato): mostra o
       // que foi assumido e de onde veio — ele confere e pode
@@ -2164,7 +2245,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         autor: 'sistema',
         tipo: 'conclusao',
         hora: horaAgora(),
-        obs: [obsBase, ...notas, ...avisos, notaCpfInvalido(dadosFinais.cpf), obsOutrasQuadras, notaGenero, obsGenero].filter(Boolean).join(' '),
+        obs: [obsBase, ...notas, ...avisos, notaCpfInvalido(dadosFinais.cpf), loteInexistente, obsOutrasQuadras, notaGenero, obsGenero].filter(Boolean).join(' '),
         bloco: montarBlocoCadastro(dadosFinais, nomeFinal, vendedorNome),
         parsedFinal,
       });
@@ -2172,7 +2253,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       const partes: string[] = [];
       if (recebidos.length) {
         partes.push(`Recebi ✓ ${juntarLista(recebidos)}.`);
-      } else if (!avisos.length) {
+      } else if (!avisos.length && !notas.length) {
         partes.push(
           'Não consegui identificar dados de cadastro nessa mensagem. Pode mandar no formato da ficha (NOME:, CPF:, ...) ou os dados soltos que tiver.'
         );
@@ -2191,6 +2272,9 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       }
       if (avisoCpf) {
         partes.push(avisoCpf);
+      }
+      if (loteInexistente && (parsedLimpo.quadra || parsedLimpo.lote || parsedLimpo.empreendimento)) {
+        partes.push(loteInexistente);
       }
       if (notaGenero) {
         partes.push(notaGenero);
@@ -2216,14 +2300,17 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
           `⚠️ Não encontrei **"${merged.empreendimento}"** nos empreendimentos cadastrados — vai como você escreveu; confira no formulário.`
         );
       }
-      if (status === 'ambiguo' && sugestao) {
+      if (etapas.length) {
+        partes.push('É de **qual etapa**? Toque na certa:');
+      } else if (status === 'ambiguo' && sugestao) {
         partes.push(
           `Encontrei **mais de um** empreendimento parecido com "${merged.empreendimento}" — toque no certo:`
         );
       }
+      if (conta) partes.push(conta.nota);
       if (faltam.length === 1) {
         partes.push(`**Falta só 1 dado:** ${faltam[0].rotulo}.`);
-      } else {
+      } else if (faltam.length) {
         partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
       }
       if (faltam.some((f) => f.chave === 'plano') && !especial) {
@@ -2244,7 +2331,7 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         tipo: 'texto',
         texto: partes.join('\n\n'),
         hora: horaAgora(),
-        candidatos: status === 'ambiguo' ? sugestao?.candidatos : undefined,
+        candidatos: etapas.length ? etapas : status === 'ambiguo' ? sugestao?.candidatos : undefined,
         opcoes,
         oferecerSemContato: faltam.some((f) => f.chave === 'contato') || undefined,
       });
@@ -2325,6 +2412,10 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
       ehEmpreendimentoEspecial(nomeEmpFinal)
     ).map((f) => f.chave);
     const parsed = interpretarMensagemLivre(texto, faltamChaves);
+    if (!parsed.empreendimento && faltamChaves.includes('empreendimento')) {
+      const nome = empreendimentoNaLinha(texto, developments);
+      if (nome) parsed.empreendimento = nome;
+    }
     if ((parsed as any).__ambiguo) {
       responderSistema(() => processarNovosDados(parsed, dados, devEscolhidoId, texto));
       return;
@@ -2395,78 +2486,9 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
     if (digitando || processando) return;
     setDevEscolhidoId(dev.id);
     envioRef.current = Date.now();
-    responderSistema(() => {
-    // A escolha dele resolve o empreendimento na hora: recalcula
-    // com o acumulado atual (sem mensagem nova dele).
-    const merged = { ...dados, empreendimento: dev.nome };
-    // REAJUSTE PELO PLANO: a escolha do empreendimento pode
-    // resolver o total na hora (planos múltiplos cadastrados).
-    const deriv = derivarDoPlano(merged, dev);
-    // REGRA ESPECIAL (Mararu/Bela Vista): mesma aplicação do
-    // fluxo principal — total em branco, 600/lote, 36/120/180.
-    const especialDev = ehEmpreendimentoEspecial(dev.nome);
-    const regraEsp = aplicarRegraEspecial(deriv.dados, dev.nome);
-    const dadosFinais = regraEsp.dados;
-    setDados(dadosFinais);
-    const faltam = calcularFaltantes(dadosFinais, 'resolvido', contatoDispensado, especialDev);
-    if (faltam.length === 0) {
-      const plano = calcularPlano(dadosFinais);
-      const parsedFinal: Record<string, any> = { ...dadosFinais, empreendimento: dev.nome };
-      delete parsedFinal.__planoCadastrado;
-      delete parsedFinal.__parcelaDoPlano;
-      if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
-      setMsgs((prev) => [
-        ...prev,
-        {
-          id: novoId(),
-          autor: 'sistema',
-          tipo: 'conclusao',
-          hora: horaAgora(),
-          obs: [plano.obs, notaCpfInvalido(dadosFinais.cpf)].filter(Boolean).join(' '),
-          bloco: montarBlocoCadastro(dadosFinais, dev.nome, vendedorNome),
-          parsedFinal,
-        },
-      ]);
-    } else {
-      const partes = [`Empreendimento: **${dev.nome}** ✓`];
-      if (deriv.nota && !especialDev) {
-        partes.push(deriv.nota);
-      }
-      if (regraEsp.nota) {
-        partes.push(regraEsp.nota);
-      }
-      const notaSemPlano = especialDev
-        ? null
-        : notaPlanoSemCorrespondencia(dadosFinais, dev);
-      if (notaSemPlano) {
-        partes.push(notaSemPlano);
-      }
-      if (faltam.length === 1) {
-        partes.push(`**Falta só 1 dado:** ${faltam[0].rotulo}.`);
-      } else {
-        partes.push(`**Falta tudo isto:**\n${faltam.map((f) => f.rotulo).join(' · ')}`);
-      }
-      if (faltam.some((f) => f.chave === 'plano') && !especialDev) {
-        partes.push('O **valor da parcela não precisa**: eu calculo do total, da entrada e do plano.');
-      }
-      if (especialDev && faltam.some((f) => f.chave === 'plano')) {
-        partes.push(
-          'Nesse empreendimento a entrada é **R$ 600 por lote** e o **valor total fica em branco** — me diz só o plano: **36, 120 ou 180** parcelas.'
-        );
-      }
-      setMsgs((prev) => [
-        ...prev,
-        {
-          id: novoId(),
-          autor: 'sistema',
-          tipo: 'texto',
-          texto: partes.join('\n\n'),
-          hora: horaAgora(),
-          oferecerSemContato: faltam.some((f) => f.chave === 'contato') || undefined,
-        },
-      ]);
-    }
-    });
+    responderSistema(() =>
+      processarNovosDados({ empreendimento: dev.nome, __etapaConfirmada: true }, dados, dev.id),
+    );
   };
 
   // "Enviar mesmo assim" (ajuste 22/12): dispensa o contato e
@@ -2488,6 +2510,8 @@ export const CadastroConversa: React.FC<CadastroConversaProps> = ({
         };
         delete parsedFinal.__planoCadastrado;
         delete parsedFinal.__parcelaDoPlano;
+      delete parsedFinal.__totalCalculado;
+      delete parsedFinal.__etapaConfirmada;
         if (plano.valorParcela > 0) parsedFinal.valorParcela = plano.valorParcela;
         setMsgs((prev) => [
           ...prev,

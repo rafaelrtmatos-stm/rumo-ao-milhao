@@ -32115,21 +32115,34 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
     return g?.nome || jid;
   };
 
-  const handleSalvarAceitesWa = async () => {
+  const [waAdicionando, setWaAdicionando] = useState(false);
+  const [waBuscaGrupo, setWaBuscaGrupo] = useState("");
+  // Adicionar ou tirar já salva: não tem botão de salvar separado.
+  const mudarGrupoWa = async (jid: string, incluir: boolean) => {
+    const antes = waAceitos;
+    const lista = new Set(antes);
+    if (incluir) lista.add(jid);
+    else lista.delete(jid);
+    setWaAceitos(lista);
+    if (!(await handleSalvarAceitesWa(lista))) setWaAceitos(antes);
+  };
+  const handleSalvarAceitesWa = async (lista: Set<string>): Promise<boolean> => {
     setWaSalvandoAceites(true);
     setWaMsgAceites("");
     try {
       const r = await authFetch("/api/whatsapp/permissoes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gruposAceitos: [...waAceitos] }),
+        body: JSON.stringify({ gruposAceitos: [...lista] }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
-      setWaMsgAceites(j?.mensagem || "Aceites salvos.");
+      setWaMsgAceites("Salvo ✓");
       await carregarWaPermissoes();
+      return true;
     } catch (e: any) {
-      setWaMsgAceites(e?.message || "Falha ao salvar os aceites.");
+      setWaMsgAceites(e?.message || "Não consegui salvar os grupos. Tente de novo.");
+      return false;
     } finally {
       setWaSalvandoAceites(false);
     }
@@ -32529,64 +32542,75 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
           WhatsApp (nem pro admin) — é o "represado" do CRM. */}
       <div className="bg-surface-card rounded-3xl p-5 sm:p-8 shadow-sm border border-border-subtle space-y-4">
         <h2 className="text-[11px] font-black uppercase tracking-widest text-slate-400">
-          WhatsApp — Grupos aceitos na aba
+          WhatsApp — Grupos
         </h2>
         <p className="text-xs text-slate-400 font-semibold leading-relaxed">
-          Grupo novo <strong>não aparece pra ninguém</strong> até você aceitar aqui. Depois do aceite,
-          ele aparece pra você — e, pras outras pessoas, só o que você marcar nas permissões de cada
-          usuário (ver grupos, ver clientes e responder). A trava é no servidor.
+          Só os grupos que você adicionar aparecem na aba WhatsApp. Para as outras pessoas, aparece o que você
+          marcar nas permissões de cada usuário.
         </p>
         {waErro ? (
           <p className="text-xs font-bold text-red-500">{waErro}</p>
         ) : !waDados ? (
           <p className="text-slate-400 text-sm">Carregando grupos do WhatsApp…</p>
-        ) : (
-          <>
-            <div className="space-y-2">
-              {[...waDados.gruposInstancia, ...waDados.gruposConhecidos].length === 0 && (
-                <p className="text-xs text-slate-400 font-semibold">
-                  Nenhum grupo encontrado. Com o WhatsApp conectado, os grupos aparecem aqui.
+        ) : (() => {
+          const todos = [...waDados.gruposInstancia, ...waDados.gruposConhecidos];
+          const adicionados = todos.filter((g) => waAceitos.has(g.jid));
+          const busca = waBuscaGrupo.trim().toLowerCase();
+          const disponiveis = todos.filter((g) => !waAceitos.has(g.jid) && (!busca || g.nome.toLowerCase().includes(busca)));
+          const linha = (g: (typeof todos)[number], adicionado: boolean) => (
+            <div key={g.jid} className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3 ${adicionado ? "border-primary-main/30 bg-primary-main/5" : "border-slate-100 bg-slate-50"}`}>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-bold truncate text-slate-800">{g.nome}</p>
+                <p className="text-[11px] text-slate-500 font-semibold">
+                  {g.participantes ? `${g.participantes} participantes` : ""}{g.participantes && g.monitorado ? " · " : ""}{g.monitorado ? "também no Monitoramento" : ""}
                 </p>
-              )}
-              {[...waDados.gruposInstancia, ...waDados.gruposConhecidos].map((g) => {
-                const aceito = waAceitos.has(g.jid);
-                return (
-                  <div key={g.jid} className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3 ${aceito ? 'border-primary-main/30 bg-primary-main/5' : 'border-slate-100 bg-slate-50'}`}>
-                    <div className="flex-1 min-w-0">
-                      <p className={`text-sm font-bold truncate ${aceito ? 'text-slate-800' : 'text-slate-400'}`}>{g.nome}</p>
-                      <p className="text-[10px] text-slate-400 font-semibold">
-                        {g.participantes ? `${g.participantes} participantes · ` : ""}{g.monitorado ? "também está no Monitor" : "só na aba WhatsApp"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setWaAceitos((prev) => {
-                        const novo = new Set(prev);
-                        if (novo.has(g.jid)) novo.delete(g.jid);
-                        else novo.add(g.jid);
-                        return novo;
-                      })}
-                      className={`px-4 py-2 rounded-xl text-[11px] font-black uppercase tracking-wide transition-all ${aceito ? 'bg-slate-200 text-slate-600' : 'bg-[#00a884] text-white'}`}
-                    >
-                      {aceito ? "Aceito ✓ · retirar" : "Aceitar"}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="flex items-center justify-end gap-3">
-              {waMsgAceites && <span className="text-xs font-bold text-slate-500 flex-1">{waMsgAceites}</span>}
+              </div>
               <button
-                onClick={handleSalvarAceitesWa}
+                type="button"
                 disabled={waSalvandoAceites}
-                className="btn-primary px-6 py-2 text-xs flex items-center gap-2"
+                onClick={() => {
+                  if (adicionado && !window.confirm(`Tirar "${g.nome}" da aba WhatsApp? As mensagens não são apagadas.`)) return;
+                  mudarGrupoWa(g.jid, !adicionado);
+                }}
+                className={`min-h-[44px] px-4 rounded-xl text-xs font-bold transition-all disabled:opacity-50 ${adicionado ? "bg-slate-200 text-slate-700" : "bg-[#00a884] text-white"}`}
               >
-                {waSalvandoAceites ? <RefreshCw size={12} className="animate-spin" /> : <Check size={12} />}
-                Salvar aceites
+                {adicionado ? "Tirar" : "Adicionar"}
               </button>
             </div>
-          </>
-        )}
+          );
+          return (
+            <>
+              {adicionados.length > 0 && <div className="space-y-2">{adicionados.map((g) => linha(g, true))}</div>}
+              <button
+                type="button"
+                onClick={() => { setWaAdicionando((v) => !v); setWaBuscaGrupo(""); }}
+                aria-expanded={waAdicionando}
+                className="btn-primary w-full min-h-[48px] flex items-center justify-center gap-2 text-sm"
+              >
+                {waAdicionando ? <X size={16} /> : <Plus size={16} />}
+                {waAdicionando ? "Fechar" : "Adicionar grupo"}
+              </button>
+              {waAdicionando && (
+                <div className="space-y-2">
+                  <input
+                    type="search"
+                    value={waBuscaGrupo}
+                    onChange={(e) => setWaBuscaGrupo(e.target.value)}
+                    placeholder="Procurar grupo"
+                    className="w-full h-12 px-4 rounded-xl border border-border-subtle bg-surface-bg text-base font-medium outline-none focus:ring-2 focus:ring-primary-main/30"
+                  />
+                  {disponiveis.map((g) => linha(g, false))}
+                  {disponiveis.length === 0 && (
+                    <p className="text-sm text-slate-500 font-semibold">
+                      {busca ? "Nenhum grupo com esse nome." : "Não tem outro grupo para adicionar."}
+                    </p>
+                  )}
+                </div>
+              )}
+              {waMsgAceites && <p className="text-xs font-bold text-slate-500" role="status">{waMsgAceites}</p>}
+            </>
+          );
+        })()}
       </div>
 
       {/* User list */}
@@ -32855,7 +32879,7 @@ const UsuariosSection = ({ isAdmin, userId, userEmail }: { isAdmin?: boolean; us
                                 <div>
                                   <p className="text-[11px] font-black uppercase tracking-wide text-slate-400 mb-1.5">Grupos que ele vê</p>
                                   {(waDados.gruposAceitos || []).length === 0 ? (
-                                    <p className="text-xs text-slate-400 font-semibold">Nenhum grupo aceito ainda — aceite no cartão “WhatsApp — Grupos aceitos na aba”, acima da lista de usuários.</p>
+                                    <p className="text-xs text-slate-400 font-semibold">Nenhum grupo adicionado ainda. Adicione no cartão “WhatsApp — Grupos”, acima da lista de usuários.</p>
                                   ) : (
                                     <div className="space-y-1.5">
                                       {(waDados.gruposAceitos || []).map((jid) => {
