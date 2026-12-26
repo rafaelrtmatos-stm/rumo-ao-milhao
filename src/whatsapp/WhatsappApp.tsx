@@ -2372,7 +2372,7 @@ export default function WhatsappApp() {
       let quadro = 0;
       const aplicar = () => {
         quadro = 0;
-        const { topo, altura } = medidasDoQuadro({
+        const { topo, altura, faixaEmbaixo } = medidasDoQuadro({
           offsetTop: vv.offsetTop,
           alturaVisivel: vv.height,
           larguraVisivel: vv.width,
@@ -2382,6 +2382,13 @@ export default function WhatsappApp() {
         });
         el.style.top = `${topo}px`;
         el.style.height = `${altura}px`;
+        // A faixa que o iPhone deixa embaixo já é a margem segura: a
+        // barra não repete o respiro, e o fundo fica da cor dela.
+        if (faixaEmbaixo) el.style.setProperty("--wa-pb", "0.5rem");
+        else el.style.removeProperty("--wa-pb");
+        const cor = faixaEmbaixo ? "#f0f2f5" : "";
+        document.documentElement.style.background = cor;
+        document.body.style.background = cor;
       };
       const agendar = () => {
         if (!quadro) quadro = requestAnimationFrame(aplicar);
@@ -2395,6 +2402,9 @@ export default function WhatsappApp() {
         if (quadro) cancelAnimationFrame(quadro);
         el.style.top = "";
         el.style.height = "";
+        el.style.removeProperty("--wa-pb");
+        document.documentElement.style.background = "";
+        document.body.style.background = "";
       };
     }
     const suportaDvh =
@@ -4302,7 +4312,7 @@ export default function WhatsappApp() {
 
                 {/* barra de digitação */}
                 <div
-                  className="flex items-end gap-2 px-2 sm:px-3 py-2 shrink-0 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+                  className="flex items-end gap-2 px-2 sm:px-3 py-2 shrink-0 max-md:pb-[var(--wa-pb,max(0.5rem,env(safe-area-inset-bottom)))]"
                   style={{ backgroundColor: "#f0f2f5" }}
                 >
                   <input
