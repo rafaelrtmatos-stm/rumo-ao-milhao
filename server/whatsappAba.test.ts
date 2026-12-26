@@ -420,8 +420,8 @@ const envioCliente = await chamar("POST", "/whatsapp/enviar", {
   corpo: { jid: CLIENTE, texto: "Oi!" },
 });
 teste(
-  "enviar pra cliente 1:1 = 400 (envio é só em grupo)",
-  envioCliente.status === 400,
+  "corretor NÃO envia pra cliente 1:1 (só o administrador)",
+  envioCliente.status === 403,
   JSON.stringify(envioCliente.j)
 );
 

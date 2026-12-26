@@ -75,7 +75,9 @@ import {
   Users,
   Video,
   X,
+  UserPlus,
 } from "lucide-react";
+import { separarLinks } from "./links";
 import { createPortal } from "react-dom";
 import { ConexaoWhatsappLive } from "../monitoramento/ConexaoWhatsapp";
 import { authFetch } from "../lib/authFetch";
@@ -187,6 +189,8 @@ interface ListaResp {
 interface MensagemItem {
   id: string;
   autor?: string;
+  /** Quem escreveu no grupo: abre a conversa com a pessoa. */
+  autorJid?: string;
   texto: string;
   tipoMidia: string;
   em: string;
@@ -214,6 +218,8 @@ interface ConversaResp {
   vinculo?: string;
   /** Grupo do Monitoramento: tem mapa para marcar lote. */
   monitorado?: boolean;
+  /** Telefone da conversa individual. */
+  numero?: string;
   possoResponder: boolean;
   conectado: boolean;
   mensagens: MensagemItem[];
@@ -1586,6 +1592,8 @@ function Bolha({
   onAbrirMidia,
   onPedirTranscricao,
   onReagir,
+  onAutor,
+  semMenu,
   fixada,
 }: {
   msg: MensagemItem;
@@ -1612,6 +1620,10 @@ function Bolha({
   onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
   /** Reagir (emoji) ou remover a minha reação (emoji ""). */
   onReagir?: (msg: MensagemItem, emoji: string) => void;
+  /** Toque no nome de quem escreveu (só administrador). */
+  onAutor?: (msg: MensagemItem) => void;
+  /** Conversa individual: só texto, sem menu da mensagem. */
+  semMenu?: boolean;
   /** Esta mensagem é a fixada da conversa. */
   fixada?: boolean;
 }) {
@@ -1667,7 +1679,13 @@ function Bolha({
               className="text-[13px] font-semibold leading-tight pr-6"
               style={{ color: corNome }}
             >
-              {msg.autor}
+              {onAutor && msg.autorJid ? (
+                <button type="button" className="py-1 -my-1 text-left active:underline" onClick={() => onAutor(msg)} aria-label={`Conversar com ${msg.autor}`}>
+                  {msg.autor}
+                </button>
+              ) : (
+                msg.autor
+              )}
             </div>
           )}
           {citada && !apagada && (
@@ -1732,7 +1750,7 @@ function Bolha({
               )}
               {msg.texto && (
                 <div className="text-[14.2px] leading-[19px] whitespace-pre-wrap break-words pr-1">
-                  {msg.texto}
+                  {apagada ? msg.texto : <TextoComLinks texto={msg.texto} />}
                   {/* espaço pro relógio dentro da bolha */}
                   <span className="inline-block w-16" />
                 </div>
@@ -1785,7 +1803,7 @@ function Bolha({
             )}
           </div>
           {/* botão do menu da mensagem */}
-          {!apagada && (
+          {!apagada && !semMenu && (
             <button
               type="button"
               aria-label="Opções da mensagem"
@@ -1918,7 +1936,7 @@ function SecaoImportarHistorico() {
       });
       const j0 = await r0.json().catch(() => ({}));
       if (!r0.ok) throw new Error(j0?.error || `HTTP ${r0.status}`);
-      const alvos: { jid: string; nome: string; tipo: string }[] =
+      const alvos: { jid: string; nome: string; tipo: string; codigo?: string }[] =
         j0?.alvos || [];
       if (!alvos.length) {
         setProgresso(
@@ -1927,10 +1945,13 @@ function SecaoImportarHistorico() {
         setResumo([]);
         return;
       }
-      for (let i = 0; i < alvos.length; i++) {
+      let proximo = 0;
+      // Três conversas por vez: são centenas de clientes.
+      const trabalhar = async () => { while (proximo < alvos.length) {
+        const i = proximo++;
         const alvo = alvos[i];
         setProgresso(
-          `Importando ${i + 1} de ${alvos.length}: ${alvo.nome}…`
+          `Importando ${i + 1} de ${alvos.length}: ${alvo.nome}… Deixe esta tela aberta.`
         );
         let importadas = 0;
         let jaExistiam = 0;
@@ -1942,7 +1963,7 @@ function SecaoImportarHistorico() {
           for (let volta = 0; volta < 6; volta++) {
             const r = await authFetch("/api/whatsapp/importar-historico", {
               method: "POST",
-              body: JSON.stringify({ jid: alvo.jid }),
+              body: JSON.stringify({ jid: alvo.jid, codigo: alvo.codigo }),
             });
             const j = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
@@ -1951,7 +1972,8 @@ function SecaoImportarHistorico() {
             vazio = j?.vazioNaEvolution === true;
             if (!j?.restaram) break;
           }
-          resultados.push({
+          // Cliente sem novidade não vira linha: seriam centenas.
+          if (alvo.tipo === "grupo" || importadas) resultados.push({
             nome: alvo.nome,
             importadas,
             jaExistiam,
@@ -1967,10 +1989,14 @@ function SecaoImportarHistorico() {
           });
         }
         setResumo([...resultados]);
-      }
+      } };
+      await Promise.all([trabalhar(), trabalhar(), trabalhar()]);
       const total = resultados.reduce((s, x) => s + x.importadas, 0);
       setProgresso(
-        `Importação concluída: ${total} mensagens antigas trazidas. Elas já aparecem nas conversas da aba.`
+        `Conferi ${alvos.filter((a) => a.tipo === "grupo").length} grupos e ${alvos.filter((a) => a.tipo !== "grupo").length} conversas de clientes. ` +
+          (total
+            ? `${total} mensagens antigas trazidas; já aparecem nas conversas.`
+            : "Não há nada mais antigo guardado para trazer: tudo o que existe já está aqui.")
       );
     } catch (e: any) {
       setProgresso(e?.message || "Falha ao importar o histórico.");
@@ -1981,7 +2007,7 @@ function SecaoImportarHistorico() {
   return (
     <section className="rounded-md border border-black/10 bg-white p-4">
       <div className="font-semibold text-[15px] flex items-center gap-2">
-        <History size={16} /> Importar histórico dos grupos
+        <History size={16} /> Importar histórico
       </div>
       <p className="text-[13.5px] text-[#54656f] mt-1 leading-relaxed">
         Traz as conversas antigas que a Evolution guardou (de antes
@@ -2106,6 +2132,22 @@ interface FixadosResp {
     string,
     { mensagemId: string; texto: string; autor?: string; em: string }
   >;
+}
+/** Texto da mensagem com os endereços clicáveis. */
+function TextoComLinks({ texto }: { texto: string }) {
+  return (
+    <>
+      {separarLinks(texto).map((p, i) =>
+        p.url ? (
+          <a key={i} href={p.url} target="_blank" rel="noopener noreferrer" className="underline break-all" style={{ color: "#0b6bcb" }} onClick={(e) => e.stopPropagation()}>
+            {p.t}
+          </a>
+        ) : (
+          <React.Fragment key={i}>{p.t}</React.Fragment>
+        )
+      )}
+    </>
+  );
 }
 interface ParticipanteItem {
   jid: string;
@@ -2728,7 +2770,38 @@ export default function WhatsappApp({
     setEtqLoteTxt("");
   }, []);
 
+  // ── Nova conversa e conversar com alguém do grupo (26/12/2026) ──
+  const [novaAberta, setNovaAberta] = useState(false);
+  const [novoNumero, setNovoNumero] = useState("");
+  const [erroNova, setErroNova] = useState("");
+  const [abrindoContato, setAbrindoContato] = useState(false);
+  const abrirContato = async (corpo: Record<string, unknown>): Promise<string> => {
+    if (abrindoContato) return "";
+    setAbrindoContato(true);
+    setErroNova("");
+    try {
+      const r = await authFetch("/api/whatsapp/contato", { method: "POST", body: JSON.stringify(corpo) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.jid) throw new Error(j?.error || "Não consegui abrir a conversa. Tente de novo.");
+      setNovaAberta(false);
+      setParticipantesAberto(false);
+      abrirConversa(j.jid);
+      return "";
+    } catch (e: any) {
+      const m = e?.message || "Não consegui abrir a conversa. Tente de novo.";
+      setErroNova(m);
+      return m;
+    } finally {
+      setAbrindoContato(false);
+    }
+  };
+  const conversarCom = async (participante: string, nome: string) => {
+    const erro = await abrirContato({ participante, nome, grupo: selJid });
+    if (erro && !participantesAberto) setErroEnvio(erro);
+  };
+
   const abrirConversa = (jid: string) => {
+    selJidRef.current = jid; // a resposta pode chegar antes da tela redesenhar
     setSelJid(jid);
     setTexto("");
     setCitando(null);
@@ -2972,6 +3045,9 @@ export default function WhatsappApp({
 
   const podeEnviar =
     conversa?.tipo === "grupo" && conversa.possoResponder && !editando;
+  // Conversa individual: o administrador escreve texto.
+  const podeEscrever =
+    podeEnviar || (conversa?.tipo === "cliente" && conversa.possoResponder);
 
   const enviar = async (confirmadoVendido = false) => {
     const txt = texto.trim();
@@ -3426,6 +3502,7 @@ export default function WhatsappApp({
   // ── Participantes do grupo (com foto) ────────────────────────
   const abrirParticipantes = async () => {
     if (!selJid) return;
+    setErroNova("");
     setParticipantesAberto(true);
     setParticipantes(null);
     setParticipantesErro("");
@@ -3555,7 +3632,7 @@ export default function WhatsappApp({
                 <input
                   value={busca}
                   onChange={(e) => setBusca(e.target.value)}
-                  placeholder="Pesquisar ou começar uma nova conversa"
+                  placeholder="Pesquisar"
                   className="flex-1 bg-transparent outline-none text-[14px] placeholder:text-[#667781]"
                 />
                 {busca && (
@@ -3565,6 +3642,17 @@ export default function WhatsappApp({
                 )}
               </div>
             </div>
+
+            {souAdmin && (
+              <button
+                type="button"
+                onClick={() => { setNovoNumero(busca.replace(/[^\d+]/g, "").length >= 8 ? busca : ""); setErroNova(""); setNovaAberta(true); }}
+                className="flex items-center gap-3 px-4 min-h-[52px] shrink-0 text-left text-[15px] font-semibold hover:bg-[#f5f6f6]"
+                style={{ color: "#075e54", borderBottom: "1px solid #e9edef" }}
+              >
+                <UserPlus size={20} className="shrink-0" /> Nova conversa
+              </button>
+            )}
 
             {/* Sem seletor dentro da lista: Conversas × Grupos
                 agora são as pílulas do TOPO da aba (revisão
@@ -3785,7 +3873,7 @@ export default function WhatsappApp({
                           ? `${conversa.participantes} participantes`
                           : "grupo"
                         : conversa?.tipo === "cliente"
-                          ? "conversa com cliente · somente leitura"
+                          ? conversa.numero || "conversa individual"
                           : "carregando…"}
                     </div>
                   </div>
@@ -3959,6 +4047,8 @@ export default function WhatsappApp({
                           onMenu={setMenuMsgId}
                           onAcao={acaoMensagem}
                           onReagir={(mm, emoji) => void reagir(mm, emoji)}
+                          onAutor={souAdmin ? (mm) => void conversarCom(mm.autorJid || "", mm.autor || "") : undefined}
+                          semMenu={conversa.tipo === "cliente"}
                           fixada={
                             fixados.mensagens[selJid!]?.mensagemId === m.id
                           }
@@ -3995,7 +4085,7 @@ export default function WhatsappApp({
                 )}
                 </div>
 
-                {conversa && conversa.tipo === "cliente" && (
+                {conversa && conversa.tipo === "cliente" && !conversa.possoResponder && (
                   <div
                     className="mx-3 sm:mx-8 mb-1 rounded-md px-3 py-1.5 text-[12.5px] text-center shrink-0"
                     style={{ backgroundColor: "#fef3c7", color: "#92400e" }}
@@ -4496,15 +4586,15 @@ export default function WhatsappApp({
                             if (e.key === "Enter" && !e.shiftKey) {
                               e.preventDefault();
                               if (editando) void confirmarEdicao();
-                              else if (podeEnviar) void enviar();
+                              else if (podeEscrever) void enviar();
                             }
                           }}
                           rows={1}
-                          disabled={!podeEnviar && !editando}
+                          disabled={!podeEscrever && !editando}
                           placeholder={
                             editando
                               ? "Editar mensagem"
-                              : podeEnviar
+                              : podeEscrever
                                 ? "Mensagem"
                                 : "Somente leitura"
                           }
@@ -4514,7 +4604,7 @@ export default function WhatsappApp({
                       {texto.trim() || editando ? (
                         <button
                           type="button"
-                          disabled={!texto.trim() || enviando || enviandoMidia || (!podeEnviar && !editando)}
+                          disabled={!texto.trim() || enviando || enviandoMidia || (!podeEscrever && !editando)}
                           onClick={() => (editando ? void confirmarEdicao() : void enviar())}
                           className="rounded-full p-3 text-white shrink-0 disabled:opacity-40 shadow"
                           style={{ backgroundColor: "#00a884" }}
@@ -4689,6 +4779,9 @@ export default function WhatsappApp({
                       <X size={18} />
                     </button>
                   </div>
+                  {erroNova && !novaAberta && (
+                    <p className="text-[13.5px] text-[#b3261e] mt-3 leading-relaxed" role="alert">{erroNova}</p>
+                  )}
                   {participantesErro ? (
                     <p className="text-[13.5px] text-[#b3261e] mt-3 leading-relaxed">
                       {participantesErro}
@@ -4706,27 +4799,28 @@ export default function WhatsappApp({
                           className="flex items-center gap-3 px-2 py-2"
                         >
                           <Avatar
-                            nome={p.nome || p.numero}
+                            nome={p.nome || p.numero || "?"}
                             fotoUrl={p.fotoUrl}
                             size={40}
                           />
                           <div className="flex-1 min-w-0">
                             <div className="text-[14px] font-medium truncate">
-                              {p.nome || p.numero}
+                              {p.nome || p.numero || "Sem nome"}
                             </div>
-                            {p.nome && (
-                              <div className="text-[12px] text-[#667781]">
-                                {p.numero}
-                              </div>
-                            )}
+                            <div className="text-[12px] text-[#667781]">
+                              {[p.nome || !p.numero ? p.numero || "número oculto" : "", p.admin ? "admin do grupo" : ""].filter(Boolean).join(" · ")}
+                            </div>
                           </div>
-                          {p.admin && (
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold shrink-0"
-                              style={{ backgroundColor: "#d9fdd3", color: "#075e54" }}
+                          {souAdmin && (
+                            <button
+                              type="button"
+                              disabled={abrindoContato}
+                              onClick={() => void conversarCom(p.jid, p.nome || "")}
+                              className="rounded-full px-3.5 min-h-[40px] text-[13px] font-semibold text-white shrink-0 disabled:opacity-60"
+                              style={{ backgroundColor: "#00a884" }}
                             >
-                              Admin do grupo
-                            </span>
+                              Conversar
+                            </button>
                           )}
                         </div>
                       ))}
@@ -4778,6 +4872,42 @@ export default function WhatsappApp({
       style={{ fontFamily: "'Segoe UI','Helvetica Neue',Arial,sans-serif" }}
       className="text-[#111b21]"
     >
+      {novaAberta && createPortal(
+        <div className="fixed inset-0 z-[260] flex items-start sm:items-center justify-center bg-black/45 p-4 pt-[max(4rem,env(safe-area-inset-top))]" onClick={() => setNovaAberta(false)}>
+          <form
+            role="dialog"
+            aria-label="Nova conversa"
+            className="bg-white rounded-xl max-w-sm w-full p-5 shadow-xl text-[#111b21]"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => { e.preventDefault(); void abrirContato({ numero: novoNumero }); }}
+          >
+            <div className="text-[17px] font-semibold">Nova conversa</div>
+            <label className="block text-[14px] text-[#3b4a54] mt-3">
+              Número com DDD
+              <input
+                autoFocus
+                type="tel"
+                inputMode="tel"
+                autoComplete="off"
+                value={novoNumero}
+                onChange={(e) => setNovoNumero(e.target.value)}
+                placeholder="93 99999-9999"
+                className="mt-1 w-full rounded-lg border border-[#c5ccd1] px-3 min-h-[48px] text-[17px] outline-none focus:border-[#00a884]"
+              />
+            </label>
+            {erroNova && <p className="text-[13.5px] text-[#b3261e] mt-2" role="alert">{erroNova}</p>}
+            <div className="flex gap-2 mt-4">
+              <button type="button" onClick={() => setNovaAberta(false)} className="flex-1 rounded-full min-h-[46px] text-[14px] font-semibold" style={{ backgroundColor: "#e9edef", color: "#3b4a54" }}>
+                Cancelar
+              </button>
+              <button type="submit" disabled={abrindoContato || !novoNumero.trim()} className="flex-1 rounded-full min-h-[46px] text-[14px] font-semibold text-white disabled:opacity-60" style={{ backgroundColor: "#00a884" }}>
+                {abrindoContato ? "Conferindo…" : "Abrir conversa"}
+              </button>
+            </div>
+          </form>
+        </div>,
+        document.body
+      )}
       {/* barra da aba (revisão 24/12/2026 — print riscado do
           Rafael): SÓ as pílulas "Conversas | Grupos", pra todos.
           A pílula "Conexão" e a pílula de status SAÍRAM daqui: a

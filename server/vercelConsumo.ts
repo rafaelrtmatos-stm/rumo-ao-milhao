@@ -12,11 +12,9 @@
 // REGRAS DE HONESTIDADE (pedido expresso do Rafael):
 // - Sem VERCEL_API_TOKEN no servidor, responde "não configurado"
 //   e NENHUM número é exibido — nada de estimativa disfarçada.
-// - A primeira tentativa é a API de uso da Vercel COM o período
-//   do ciclo (from/to). Se ela não aceitar o período no plano
-//   atual, cai pra janela padrão da API e o cartão mostra o selo
-//   PARCIAL com a explicação. Se a API falhar por completo, vale
-//   o último snapshot gravado (com a data dele) — também PARCIAL.
+// - Os números vêm do consumo oficial (/v1/billing/charges) no período
+//   do ciclo. Se a Vercel recusar, o cartão diz o motivo dela; havendo
+//   leitura gravada, mostra a última (com a data) — selo PARCIAL.
 // - Cada leitura boa grava um snapshot diário na config
 //   compartilhada: o histórico do ciclo se constrói desde a
 //   instalação, sem inventar o passado.
@@ -145,65 +143,58 @@ function normalizarTipo(t: string): string {
   return t.toLowerCase().replace(/[^a-z]/g, "");
 }
 
-/** Agrega a resposta da API de uso (formatos variam): soma os
- *  valores por tipo de evento e separa o que não é métrica base
- *  como "extras". Build time é tratado como SEGUNDOS → horas. */
-function agregarUsoVercel(json: any): { valores: Record<string, number>; extras: { rotulo: string; valor: number }[] } | null {
-  const itens: any[] = Array.isArray(json)
-    ? json
-    : Array.isArray(json?.usage)
-      ? json.usage
-      : Array.isArray(json?.data)
-        ? json.data
-        : Array.isArray(json?.events)
-          ? json.events
-          : Array.isArray(json?.result)
-            ? json.result
-            : [];
-  if (itens.length === 0) return null;
-  const porTipo = new Map<string, number>();
-  for (const item of itens) {
-    const tipoBruto = item?.type || item?.name || item?.eventType || item?.event;
-    if (typeof tipoBruto !== "string" || !tipoBruto) continue;
-    const bruto = item?.value ?? item?.total ?? item?.sum ?? item?.count ?? item?.usage;
-    const valor = typeof bruto === "number" ? bruto : Number(bruto);
-    if (!Number.isFinite(valor)) continue;
-    const chave = normalizarTipo(tipoBruto);
-    porTipo.set(chave, (porTipo.get(chave) ?? 0) + valor);
-  }
-  if (porTipo.size === 0) return null;
+/** Soma as cobranças oficiais (/v1/billing/charges, uma por linha) nas
+ *  métricas do painel. Com projeto definido, só as linhas dele. */
+export function agregarCobrancasVercel(jsonl: string, projectId = ""): { valores: Record<string, number>; extras: { rotulo: string; valor: number }[] } | null {
   const valores: Record<string, number> = {};
-  const extras: { rotulo: string; valor: number }[] = [];
-  for (const [tipo, valor] of porTipo) {
-    const canonica = SINONIMOS[tipo];
-    if (canonica) {
-      valores[canonica] = (valores[canonica] ?? 0) + (canonica === "build_time" ? valor / 3600 : valor);
-    } else {
-      extras.push({ rotulo: tipo, valor });
-    }
+  const extras = new Map<string, number>();
+  let linhas = 0;
+  for (const linha of jsonl.split("\n")) {
+    if (!linha.trim()) continue;
+    let c: any;
+    try { c = JSON.parse(linha); } catch { continue; }
+    if (projectId && c?.Tags?.ProjectId && c.Tags.ProjectId !== projectId) continue;
+    const q = Number(c?.ConsumedQuantity);
+    const nome = String(c?.ServiceName || "");
+    if (c?.ConsumedQuantity == null || !nome || !Number.isFinite(q)) continue;
+    linhas++;
+    const canonica = SINONIMOS[normalizarTipo(nome)] || (/^build/i.test(nome) ? "build_time" : "");
+    const un = String(c.ConsumedUnit || "").toLowerCase();
+    if (!canonica) { extras.set(nome, (extras.get(nome) ?? 0) + q); continue; }
+    let v = q;
+    if (canonica.endsWith("transfer")) v = q * (/tb|terabyte/.test(un) ? 1000 * GB : /gb|gigabyte/.test(un) ? GB : /mb|megabyte/.test(un) ? 1e6 : 1);
+    else if (canonica === "build_time") v = /hour|^h/.test(un) ? q : /sec|^s/.test(un) ? q / 3600 : q / 60;
+    valores[canonica] = (valores[canonica] ?? 0) + v;
   }
-  return { valores, extras };
+  return linhas ? { valores, extras: [...extras].map(([rotulo, valor]) => ({ rotulo, valor })) } : null;
 }
 
-async function chamarUsoVercel(
+/** O que dizer quando a Vercel recusa, pelo motivo de verdade. */
+export function explicarRecusaVercel(status: number, detalhe = ""): string {
+  const fim = detalhe ? ` (resposta da Vercel: ${detalhe.slice(0, 160)})` : "";
+  if (status === 401) return `O token da Vercel venceu ou está errado. Crie outro na Vercel e troque o VERCEL_API_TOKEN.${fim}`;
+  if (status === 429 || status >= 500) return `A Vercel está fora do ar ou ocupada agora. Tente de novo em alguns minutos.${fim}`;
+  if (status === 0) return `A Vercel não respondeu a tempo. Tente de novo.${fim}`;
+  return `A Vercel não liberou o consumo desta conta (HTTP ${status}). O consumo por aqui é só para conta com time em plano pago; no plano grátis, veja em vercel.com, na aba Usage.${fim}`;
+}
+
+async function lerCobrancasVercel(
   token: string,
   params: Record<string, string>
-): Promise<{ ok: boolean; status: number; json: any }> {
-  const qs = new URLSearchParams(params).toString();
+): Promise<{ ok: boolean; status: number; texto: string; detalhe: string }> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
-    const r = await fetch(`https://api.vercel.com/v1/usage?${qs}`, {
+    const r = await fetch(`https://api.vercel.com/v1/billing/charges?${new URLSearchParams(params)}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: ctrl.signal,
     });
-    let json: any = null;
-    try {
-      json = await r.json();
-    } catch {
-      /* tratado por quem chama */
+    const texto = await r.text();
+    let detalhe = "";
+    if (!r.ok) {
+      try { detalhe = String(JSON.parse(texto)?.error?.message || ""); } catch { /* sem detalhe */ }
     }
-    return { ok: r.ok, status: r.status, json };
+    return { ok: r.ok, status: r.status, texto, detalhe };
   } finally {
     clearTimeout(timer);
   }
@@ -292,46 +283,26 @@ export function createVercelConsumoRouter(getUser?: ResolvedorUsuarioVercel) {
       });
     }
 
-    const baseParams: Record<string, string> = {};
-    if (teamId) baseParams.teamId = teamId;
-    if (projectId) baseParams.projectId = projectId;
-
-    let fonte: "api_periodo" | "api_janela" | null = null;
-    let agregado: ReturnType<typeof agregarUsoVercel> = null;
-    let ultimoStatus = 0;
-    let ultimoErro = "";
-
-    // 1ª tentativa: período do ciclo do Rafael (from/to).
+    const fonte = "api_periodo";
+    let agregado: ReturnType<typeof agregarCobrancasVercel> = null;
+    let problema = "";
+    // Endereço oficial de consumo (26/12/2026): o antigo /v1/usage passou
+    // a recusar a consulta com HTTP 400.
     try {
-      const r = await chamarUsoVercel(token, {
-        ...baseParams,
+      const r = await lerCobrancasVercel(token, {
+        ...(teamId ? { teamId } : {}),
         from: `${ciclo.inicioISO}T00:00:00.000Z`,
         to: new Date().toISOString(),
       });
-      ultimoStatus = r.status;
       if (r.ok) {
-        agregado = agregarUsoVercel(r.json);
-        if (agregado) fonte = "api_periodo";
-      }
-    } catch (e: any) {
-      ultimoErro = e?.name === "AbortError" ? "tempo esgotado" : String(e?.message || e);
+        agregado = agregarCobrancasVercel(r.texto, projectId);
+        if (!agregado) problema = "A Vercel respondeu, mas ainda não há consumo registrado neste ciclo.";
+      } else problema = explicarRecusaVercel(r.status, r.detalhe);
+    } catch {
+      problema = explicarRecusaVercel(0);
     }
 
-    // 2ª tentativa: janela padrão da API (sem from/to).
-    if (!agregado) {
-      try {
-        const r = await chamarUsoVercel(token, baseParams);
-        ultimoStatus = r.status;
-        if (r.ok) {
-          agregado = agregarUsoVercel(r.json);
-          if (agregado) fonte = "api_janela";
-        }
-      } catch (e: any) {
-        ultimoErro = e?.name === "AbortError" ? "tempo esgotado" : String(e?.message || e);
-      }
-    }
-
-    if (agregado && fonte) {
+    if (agregado) {
       const hoje = hojeSantarem();
       const snapshot: SnapshotConsumo = {
         data: `${hoje.ano}-${String(hoje.mes).padStart(2, "0")}-${String(hoje.dia).padStart(2, "0")}`,
@@ -348,13 +319,7 @@ export function createVercelConsumoRouter(getUser?: ResolvedorUsuarioVercel) {
         acessivel: true,
         ciclo,
         fonte,
-        parcial: fonte !== "api_periodo",
-        ...(fonte !== "api_periodo"
-          ? {
-              aviso:
-                "A API da Vercel não aceitou a consulta pelo período do ciclo neste plano — os valores são os da janela padrão da API, não exatamente os do ciclo.",
-            }
-          : {}),
+        parcial: false,
         metricas: montarMetricas(agregado.valores),
         extras: agregado.extras,
         snapshotPersistido: persistido,
@@ -375,7 +340,7 @@ export function createVercelConsumoRouter(getUser?: ResolvedorUsuarioVercel) {
         ciclo,
         fonte: "snapshot",
         parcial: true,
-        aviso: `A API da Vercel não respondeu agora (HTTP ${ultimoStatus || "—"}${ultimoErro ? `, ${ultimoErro}` : ""}) — exibindo a última leitura gravada, de ${doCiclo.data}.`,
+        aviso: `${problema} Exibindo a última leitura gravada, de ${doCiclo.data}.`,
         metricas: montarMetricas(doCiclo.valores),
         extras: doCiclo.extras || [],
         lidoEm: doCiclo.lidoEm,
@@ -389,7 +354,7 @@ export function createVercelConsumoRouter(getUser?: ResolvedorUsuarioVercel) {
       ciclo,
       fonte: null,
       parcial: false,
-      erro: `A API da Vercel não respondeu (HTTP ${ultimoStatus || "—"}${ultimoErro ? `, ${ultimoErro}` : ""}) e ainda não há nenhuma leitura gravada. Confira o token e tente de novo.`,
+      erro: problema,
       metricas: montarMetricas(null),
       extras: [],
       lidoEm: new Date().toISOString(),

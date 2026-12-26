@@ -125,6 +125,7 @@
 import { chaveDoLote, empreendimentoDoArquivo, nomeDaMarcacao, situacaoDosLotes, type MarcacaoBanco } from "./marcarLote.js";
 import { numeroDoContato } from "./numeroContato.js";
 import { criarIndiceContatos, SUFIXO_CLIENTE } from "./indiceContatos.js";
+import { emFila, fotoValida, fotosDasListas, fotosParaBuscar, jidDoParticipante, numeroParaWhatsapp } from "./whatsappContatos.js";
 import { Router } from "express";
 import { createHmac, timingSafeEqual } from "crypto";
 import {
@@ -446,7 +447,10 @@ export function extrairMensagensEvolution(body: any): MensagemEvolution[] {
   const saida: MensagemEvolution[] = [];
   for (const item of itens) {
     const key = item?.key ?? {};
-    const remoteJid: string = key.remoteJid || "";
+    // Conversa que chega pelo código interno (@lid) traz o telefone ao lado.
+    const alt = String(key.remoteJidAlt || key.senderPn || "");
+    const remoteJid: string =
+      String(key.remoteJid || "").endsWith("@lid") && alt.endsWith("@s.whatsapp.net") ? alt : key.remoteJid || "";
     const ehGrupo = remoteJid.endsWith("@g.us");
     const ehCliente = remoteJid.endsWith("@s.whatsapp.net");
     if (!key.id || (!ehGrupo && !ehCliente)) continue;
@@ -4773,8 +4777,17 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     // e fica no mesmo banco das demais mensagens).
     const euRow = await localUsersService.findById(u.id).catch(() => null);
     const meuNome = euRow?.profile?.nome || u.email || "Você";
-    const grupo = estadoDoGrupo(jid);
-    if (!grupo.ids.has(mensagemId)) {
+    const individual = jid.endsWith(SUFIXO_CLIENTE);
+    if (individual) {
+      const conv = clientesEstado.get(jid) || { mensagens: [], ids: new Set<string>() };
+      clientesEstado.set(jid, conv);
+      if (!conv.ids.has(mensagemId)) {
+        conv.ids.add(mensagemId);
+        conv.mensagens.push({ mensagemId, remetenteNome: meuNome, texto, tipoMidia: "texto", dataHora: new Date(), deMim: true });
+      }
+    }
+    const grupo = individual ? null : estadoDoGrupo(jid);
+    if (grupo && !grupo.ids.has(mensagemId)) {
       grupo.ids.add(mensagemId);
       grupo.mensagens.push({
         id: mensagemId,
@@ -4818,7 +4831,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               empreendimento: nomeDaMarcacao(alvoMarca, marcaMapa.linhas),
               origem: "mapa",
             }
-          : { tipo: "resposta_manual" }),
+          : { tipo: individual ? "conversa_cliente" : "resposta_manual" }),
         autorId: u.id,
         ...(citadaInfo
           ? {
@@ -4854,7 +4867,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         ...(itensEtiqueta.length > 0
           ? { etiqueta: { empreendimento: empreendimentoEtiqueta, itens: itensEtiqueta } }
           : {}),
-        mensagem: "Mensagem enviada ao grupo.",
+        mensagem: individual ? "Mensagem enviada." : "Mensagem enviada ao grupo.",
       },
     };
   }
@@ -5519,9 +5532,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
    *  (fetchAllGroups — o CRM usa o mesmo endpoint). Best-effort:
    *  sem Evolution configurada, devolve mapa vazio. */
   async function infosDaInstancia(): Promise<
-    Map<string, { nome: string; participantes?: number }>
+    Map<string, { nome: string; participantes?: number; foto?: string }>
   > {
-    const mapa = new Map<string, { nome: string; participantes?: number }>();
+    const mapa = new Map<string, { nome: string; participantes?: number; foto?: string }>();
     const base = evolutionBase();
     if (!base) return mapa;
     try {
@@ -5538,6 +5551,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                 ? g.subject
                 : rotuloGrupoSemNome(jid),
             ...(typeof g?.size === "number" ? { participantes: g.size } : {}),
+            ...(typeof g?.pictureUrl === "string" ? { foto: g.pictureUrl } : {}),
           });
         }
       }
@@ -5598,6 +5612,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   //    bom. A aba não quebra por causa da Evolution.
   const CHAVE_CACHE_GRUPOS_WA = "monitoramentoWhatsappGruposCache";
   const TTL_CACHE_GRUPOS_WA_MS = 5 * 60_000;
+  const FOTOS_POR_RODADA = 30;
 
   interface GrupoCacheWa {
     jid: string;
@@ -5608,6 +5623,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   interface CacheGruposWa {
     grupos: GrupoCacheWa[];
     fotosClientes: Record<string, string | null>;
+    /** Quando a foto de cada conversa foi pedida pela última vez. */
+    fotosEm: Record<string, string>;
     atualizadoEm: string;
   }
   let cacheGruposWaMemoria: CacheGruposWa | null = null;
@@ -5644,6 +5661,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return {
       grupos,
       fotosClientes,
+      fotosEm: bruto.fotosEm && typeof bruto.fotosEm === "object" ? { ...bruto.fotosEm } : {},
       atualizadoEm:
         typeof bruto.atualizadoEm === "string" && bruto.atualizadoEm
           ? bruto.atualizadoEm
@@ -5683,39 +5701,58 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       try {
         const infos = await infosDaInstancia();
         if (!infos.size) return; // Evolution falhou/vazia: mantém o salvo
-        const grupos: GrupoCacheWa[] = [];
-        await Promise.all(
-          [...infos.entries()].map(async ([jid, info]) => {
-            grupos.push({
-              jid,
-              nome: info.nome,
-              fotoUrl: await fotoDoChat(jid),
-              ...(info.participantes
-                ? { participantes: info.participantes }
-                : {}),
-            });
-          })
-        );
-        grupos.sort((a, b) => a.nome.localeCompare(b.nome));
-        const registros =
-          (await lerRegistrosDaLista().catch(() => null)) ??
-          registrosDaMemoria();
-        const jidsClientes: string[] = [
-          ...new Set<string>(
-            registros
-              .filter((r) => r.jid.endsWith("@s.whatsapp.net"))
-              .map((r) => String(r.jid))
-          ),
-        ];
-        const fotosClientes: Record<string, string | null> = {};
-        await Promise.all(
-          jidsClientes.map(async (jid) => {
-            fotosClientes[jid] = await fotoDoChat(jid);
-          })
+        const antigo = await lerCacheGruposWa().catch(() => null);
+        const registros = (await lerRegistrosDaLista().catch(() => null)) ?? registrosDaMemoria();
+        const recente = new Map<string, string>();
+        for (const r of registros) {
+          if (r.em > (recente.get(r.jid) || "")) recente.set(r.jid, r.em);
+        }
+        const maisNova = (a: string, b: string) => (recente.get(b) || "").localeCompare(recente.get(a) || "");
+        const clientes = [...recente.keys()].filter((j) => j.endsWith(SUFIXO_CLIENTE)).sort(maisNova);
+        const aceitos = (await lerAceitesWhatsapp().catch(() => aceitesMemoria)).grupos;
+        const outros = [...infos.keys()].filter((j) => !aceitos.includes(j)).sort(maisNova);
+
+        // A foto que já se tinha só sai quando vence. Primeiro as que vêm
+        // prontas nas listas; depois um pouco por rodada, das conversas
+        // mais recentes: pedir as ~400 juntas (até 26/12/2026) fazia o
+        // WhatsApp recusar todas, e o vazio era salvo por cima.
+        const fotos: Record<string, string | null> = { ...(antigo?.fotosClientes || {}) };
+        for (const g of antigo?.grupos || []) fotos[g.jid] = g.fotoUrl;
+        const fotosEm: Record<string, string> = { ...(antigo?.fotosEm || {}) };
+        const base = evolutionBase();
+        const lista = async (rota: string) => {
+          if (!base) return [];
+          const r = await evolutionPost(`/chat/${rota}/${encodeURIComponent(base.instancia)}`, { where: {} }, 8000).catch(() => null);
+          return Array.isArray(r?.json) ? r!.json : [];
+        };
+        const prontas = fotosDasListas(...(await Promise.all([lista("findContacts"), lista("findChats")])), [...infos].map(([id, i]) => ({ id, pictureUrl: i.foto })));
+        const agoraIso = new Date().toISOString();
+        for (const [jid, url] of Object.entries(prontas)) {
+          if (!fotoValida(fotos[jid])) { fotos[jid] = url; fotosEm[jid] = agoraIso; }
+        }
+        let vazias = 0;
+        const fim = Date.now() + 25_000;
+        await emFila(
+          fotosParaBuscar([...aceitos.filter((j) => infos.has(j)), ...clientes, ...outros], fotos, fotosEm, FOTOS_POR_RODADA),
+          3,
+          async (jid) => {
+            const url = await fotoDoChat(jid);
+            fotosEm[jid] = new Date().toISOString();
+            if (url) { fotos[jid] = url; vazias = 0; } else { vazias++; if (!fotoValida(fotos[jid])) fotos[jid] = null; }
+          },
+          () => vazias >= 12 || Date.now() > fim
         );
         definirCacheGruposWa({
-          grupos,
-          fotosClientes,
+          grupos: [...infos.entries()]
+            .map(([jid, info]) => ({
+              jid,
+              nome: info.nome,
+              fotoUrl: fotos[jid] ?? null,
+              ...(info.participantes ? { participantes: info.participantes } : {}),
+            }))
+            .sort((a, b) => a.nome.localeCompare(b.nome)),
+          fotosClientes: Object.fromEntries(clientes.map((j) => [j, fotos[j] ?? null])),
+          fotosEm: Object.fromEntries([...infos.keys(), ...clientes].filter((j) => fotosEm[j]).map((j) => [j, fotosEm[j]])),
           atualizadoEm: new Date().toISOString(),
         });
       } catch {
@@ -5812,7 +5849,10 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         fotosColetadas.set(jid, f);
         return f;
       };
+      // Sem lista salva: só as primeiras ao vivo; o resto vem aos poucos.
+      let aoVivo = 0;
       fotoDoCliente = async (jid) => {
+        if (++aoVivo > 12) return null;
         const f = await fotoDoChat(jid);
         fotosClientesColetadas.set(jid, f);
         return f;
@@ -5883,7 +5923,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             ...(cacheWa || conexao.conectado
               ? { fotoUrl: await fotoDoCliente(jid) }
               : {}),
-            possoResponder: false,
+            possoResponder: u.isAdmin,
             ultima: ultima
               ? {
                   texto: ultima.texto,
@@ -5914,6 +5954,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           ...(info.participantes ? { participantes: info.participantes } : {}),
         })),
         fotosClientes: fotosClientesObj,
+        fotosEm: {},
         atualizadoEm: new Date().toISOString(),
       });
     }
@@ -5999,6 +6040,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const mensagens = registros.map((r) => ({
         id: r.mensagemId,
         autor: r.remetenteNome,
+        ...(u.isAdmin && ehGrupo && !r.deMim && r.remetenteJid ? { autorJid: r.remetenteJid } : {}),
         texto: r.texto,
         tipoMidia: r.tipoMidia,
         em: r.em,
@@ -6062,7 +6104,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             : {}),
         vinculo: ehGrupo ? selecao?.vinculos?.[jid] || "" : "",
         monitorado: ehGrupo && !!selecao?.jids.has(jid),
-        possoResponder: ehGrupo ? podeResponderEm(u, responder, jid) : false,
+        possoResponder: ehGrupo ? podeResponderEm(u, responder, jid) : u.isAdmin,
+        ...(ehGrupo ? {} : { numero: numeroDoContato(jid) }),
         conectado: conexao.conectado,
         mensagens,
         geradoEm: new Date().toISOString(),
@@ -6078,11 +6121,13 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const jid = typeof req.body?.jid === "string" ? req.body.jid : "";
     const texto =
       typeof req.body?.texto === "string" ? req.body.texto.trim() : "";
-    if (!jid.endsWith("@g.us")) {
-      return res.status(400).json({
-        error:
-          "O envio é só para GRUPOS. Conversas de clientes são somente leitura nesta aba.",
-      });
+    // Conversa individual (26/12/2026): só o administrador escreve.
+    const individual = jid.endsWith(SUFIXO_CLIENTE);
+    if (!jid.endsWith("@g.us") && !individual) {
+      return res.status(400).json({ error: "Essa conversa não aceita envio por aqui." });
+    }
+    if (individual && !u.isAdmin) {
+      return res.status(403).json({ error: "Só o administrador escreve em conversa individual. Nada foi enviado." });
     }
     if (!texto) {
       return res
@@ -6099,7 +6144,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       lerResponder().catch(() => ({}) as Record<string, string[]>),
       lerSelecaoGrupos().catch(() => null),
     ]);
-    if (!aceites.grupos.includes(jid)) {
+    if (!individual && !aceites.grupos.includes(jid)) {
       return res.status(404).json({
         error:
           "Este grupo não está aceito na aba WhatsApp — nada foi enviado. Quem aceita é o administrador, em Configurações → Usuários.",
@@ -6120,8 +6165,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const r = await executarEnvioGrupo(u, {
       jid,
       texto,
-      lote: req.body?.lote,
-      lotes: req.body?.lotes,
+      // Conversa individual não marca lote.
+      lote: individual ? undefined : req.body?.lote,
+      lotes: individual ? undefined : req.body?.lotes,
       empreendimento:
         typeof req.body?.empreendimento === "string"
           ? req.body.empreendimento
@@ -6130,11 +6176,60 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       vinculo: selecao?.vinculos?.[jid] || "",
       citadaId:
         typeof req.body?.citadaId === "string" ? req.body.citadaId : undefined,
-      ...(req.body?.marcar?.tipo === "venda" || req.body?.marcar?.tipo === "marcacao"
+      ...(!individual && (req.body?.marcar?.tipo === "venda" || req.body?.marcar?.tipo === "marcacao")
         ? { marcar: { tipo: req.body.marcar.tipo, forcar: req.body.marcar.forcar === true } }
         : {}),
     });
     return res.status(r.status).json(r.body);
+  });
+
+  // ── Nova conversa: pelo número ou por alguém do grupo (só admin) ──
+  router.post("/whatsapp/contato", async (req: any, res: any) => {
+    const u = exigirAdmin(req, res);
+    if (!u) return;
+    const base = evolutionBase();
+    if (!base) return res.status(503).json({ error: "O WhatsApp não está configurado no servidor." });
+    const inst = encodeURIComponent(base.instancia);
+    const texto = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    const abrir = async (jid: string, nome = "") =>
+      res.json({ ok: true, jid, numero: numeroDoContato(jid), nome: (await indiceContatos.nomes())(jid) || nome });
+
+    const participante = texto(req.body?.participante);
+    if (participante) {
+      const nome = texto(req.body?.nome);
+      const direto = jidDoParticipante({ id: participante });
+      if (direto) return abrir(direto, nome);
+      const grupo = texto(req.body?.grupo);
+      const aceites = await lerAceitesWhatsapp().catch(() => aceitesMemoria);
+      if (!aceites.grupos.includes(grupo)) return res.status(404).json({ error: "Este grupo não está na sua lista." });
+      let info: any = null;
+      try {
+        const r = await evolutionFetch(`/group/findGroupInfos/${inst}?groupJid=${encodeURIComponent(grupo)}`);
+        info = r.json?.id ? r.json : r.json?.data || null;
+      } catch { /* cai no nome */ }
+      const p = (Array.isArray(info?.participants) ? info.participants : []).find((x: any) => String(x?.id || "") === participante || String(x?.lid || "") === participante);
+      const jid = jidDoParticipante(p);
+      if (jid) return abrir(jid, nome);
+      // O WhatsApp escondeu o número: serve a conversa que ele já tem
+      // com alguém do MESMO nome, se for uma só.
+      const iguais = nome ? await indiceContatos.comNome(nome) : [];
+      if (iguais.length === 1) return abrir(iguais[0], nome);
+      return res.status(404).json({ error: `O WhatsApp não mostra o número de ${nome || "quem escreveu"}. Toque em Nova conversa e digite o número.` });
+    }
+
+    const numero = numeroParaWhatsapp(req.body?.numero);
+    if (!numero) return res.status(400).json({ error: "Digite o número com DDD. Exemplo: 93 99999-9999." });
+    try {
+      const r = await evolutionPost(`/chat/whatsappNumbers/${inst}`, { numbers: [numero] }, 12_000);
+      const lista: any[] = Array.isArray(r.json) ? r.json : [];
+      if (!r.ok || !lista.length) return res.status(502).json({ error: "Não consegui conferir esse número agora. Tente de novo." });
+      const achado = lista.find((x) => x?.exists === true);
+      const jid = jidDoParticipante({ id: achado?.jid }) || (achado ? `${numero}${SUFIXO_CLIENTE}` : "");
+      if (!jid) return res.status(404).json({ error: "Esse número não tem WhatsApp. Confira o DDD e o número." });
+      return abrir(jid);
+    } catch {
+      return res.status(502).json({ error: "Não consegui conferir esse número agora. Tente de novo." });
+    }
   });
 
   // ── Marcar lote pelo mapa: grupos, mapas, último PDF e quem marcou ─
@@ -7100,7 +7195,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         const pid = String(p?.id || "");
         return {
           jid: pid,
-          numero: pid.split("@")[0] || pid,
+          numero: numeroDoContato(jidDoParticipante(p)),
           nome: nomesPorJid.get(pid) || undefined,
           admin: p?.admin === "admin" || p?.admin === "superadmin",
           fotoUrl: fotos[pid]?.url ?? null,
@@ -7113,11 +7208,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const pendentes = participantes.filter((p: any) => {
         if (!p.jid) return false;
         const em = p._fotoEm ? new Date(p._fotoEm).getTime() : 0;
-        return agora - em > 7 * 24 * 3600 * 1000;
+        // Sem foto na última vez: tenta de novo no mesmo dia.
+        return agora - em > (fotoValida(p.fotoUrl) ? 3 * 24 : 6) * 3600 * 1000;
       });
       let mudouCache = false;
-      for (let i = 0; i < pendentes.length && buscadas < LIMITE_FOTOS_NOVAS; i += 8) {
-        const lote = pendentes.slice(i, i + 8).slice(0, LIMITE_FOTOS_NOVAS - buscadas);
+      for (let i = 0; i < pendentes.length && buscadas < LIMITE_FOTOS_NOVAS; i += 4) {
+        const lote = pendentes.slice(i, i + 4).slice(0, LIMITE_FOTOS_NOVAS - buscadas);
         await Promise.all(
           lote.map(async (p: any) => {
             buscadas++;
@@ -7136,6 +7232,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
             } catch {
               url = null;
             }
+            // Falhou agora, mas a antiga ainda vale: fica a antiga.
+            if (!url && fotoValida(fotos[p.jid]?.url)) url = fotos[p.jid].url;
             fotos[p.jid] = { url, em: new Date().toISOString() };
             mudouCache = true;
             const alvo = participantes.find((x: any) => x.jid === p.jid);
@@ -7558,7 +7656,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   const IMPORT_TAMANHO_PAGINA = 100;
 
   async function alvosDaImportacao(): Promise<
-    { jid: string; nome: string; tipo: "grupo" | "cliente" }[]
+    { jid: string; nome: string; tipo: "grupo" | "cliente"; codigo?: string }[]
   > {
     const base = evolutionBase();
     if (!base) return [];
@@ -7571,7 +7669,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       ...(aceites.grupos || []),
       ...(selecao ? [...selecao.jids] : []),
     ]);
-    const alvos: { jid: string; nome: string; tipo: "grupo" | "cliente" }[] =
+    const alvos: { jid: string; nome: string; tipo: "grupo" | "cliente"; codigo?: string }[] =
       [];
     for (const jid of grupos) {
       alvos.push({
@@ -7580,7 +7678,14 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         tipo: "grupo",
       });
     }
-    // Clientes: os chats 1:1 que a Evolution conhece (findChats).
+    // Clientes: os chats 1:1 que a Evolution conhece (findChats) e, desde
+    // 26/12/2026, todos os que já têm conversa gravada aqui: quando a
+    // lista da Evolution vinha vazia, só os grupos eram importados.
+    const clientes = new Map<string, { nome: string; codigo?: string }>();
+    const juntar = (jid: string, nome: string, codigo?: string) => {
+      const a = clientes.get(jid);
+      clientes.set(jid, { nome: a?.nome || nome, codigo: a?.codigo || codigo });
+    };
     try {
       const r = await evolutionPost(
         `/chat/findChats/${encodeURIComponent(base.instancia)}`,
@@ -7590,26 +7695,29 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const lista: any[] = Array.isArray(r.json)
         ? r.json
         : r.json?.chats || r.json?.records || [];
-      const vistos = new Set<string>();
       for (const c of lista) {
-        const jid = String(c?.remoteJid || c?.id || "");
-        if (!jid.endsWith("@s.whatsapp.net") || vistos.has(jid)) continue;
-        vistos.add(jid);
-        alvos.push({
-          jid,
-          nome:
-            String(c?.pushName || c?.name || c?.notify || "").trim() ||
-            nomeClienteSemNome(jid),
-          tipo: "cliente",
-        });
+        const bruto = String(c?.remoteJid || c?.id || "");
+        // Conversa guardada pelo código interno (@lid): o telefone vem
+        // ao lado; o código serve para buscar as mensagens dela.
+        const alt = [c?.remoteJidAlt, c?.lastMessage?.key?.remoteJidAlt, c?.lastMessage?.key?.senderPn]
+          .map(String).find((v) => v.endsWith(SUFIXO_CLIENTE));
+        const jid = bruto.endsWith("@lid") ? alt || "" : bruto;
+        if (!jid.endsWith(SUFIXO_CLIENTE)) continue;
+        const nome = String(c?.pushName || c?.name || c?.notify || "").trim();
+        juntar(jid, nome, bruto.endsWith("@lid") ? bruto : undefined);
       }
     } catch {
       /* sem findChats: importa só os grupos desta vez */
     }
+    const [nomes, gravadas] = await Promise.all([indiceContatos.nomes(), indiceContatos.jids()]);
+    for (const jid of gravadas) juntar(jid, nomes(jid));
+    for (const [jid, c] of clientes) {
+      alvos.push({ jid, nome: c.nome || nomes(jid) || nomeClienteSemNome(jid), tipo: "cliente", ...(c.codigo ? { codigo: c.codigo } : {}) });
+    }
     return alvos;
   }
 
-  async function importarUmChat(jid: string): Promise<{
+  async function importarUmChat(jid: string, codigo = ""): Promise<{
     importadas: number;
     jaExistiam: number;
     encontradas: number;
@@ -7636,11 +7744,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     let encontradas = 0;
     let restaram = false;
     const vistosNestaVolta = new Set<string>();
+    for (const chave of codigo ? [jid, codigo] : [jid])
     for (let pagina = 1; pagina <= IMPORT_MAX_PAGINAS; pagina++) {
       const r = await evolutionPost(
         `/chat/findMessages/${encodeURIComponent(base.instancia)}`,
         {
-          where: { key: { remoteJid: jid } },
+          where: { key: { remoteJid: chave } },
           page: pagina,
           limit: IMPORT_TAMANHO_PAGINA,
         },
@@ -7653,7 +7762,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       const records: any[] =
         r.json?.messages?.records || (Array.isArray(r.json) ? r.json : []);
       if (!records.length) break;
-      const extraidas = extrairMensagensEvolution({ data: records });
+      const extraidas = extrairMensagensEvolution({
+        data: chave === jid ? records : records.map((x) => ({ ...x, key: { ...x?.key, remoteJid: jid } })),
+      });
       for (const m of extraidas) {
         if (vistosNestaVolta.has(m.mensagemId)) continue;
         vistosNestaVolta.add(m.mensagemId);
@@ -7732,7 +7843,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           });
         }
       }
-      const r = await importarUmChat(jid);
+      const codigo = String(req.body?.codigo || "");
+      const r = await importarUmChat(jid, /^\d+@lid$/.test(codigo) && jid.endsWith(SUFIXO_CLIENTE) ? codigo : "");
       // Manual completo (não restou página na Evolution) = o
       // histórico automático progressivo não precisa mais puxar
       // nada deste chat.

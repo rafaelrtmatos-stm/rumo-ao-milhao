@@ -136,6 +136,16 @@ export function criarIndiceContatos(fontes: {
         .filter(([jid]) => !jids.has(jid))
         .map(([, c]) => c.ultimaId);
     },
+    /** Todas as conversas individuais já gravadas aqui. */
+    async jids(): Promise<string[]> {
+      return [...((await indice())?.contatos.keys() || [])];
+    },
+    /** Conversas cujo contato se chama exatamente assim. */
+    async comNome(nome: string): Promise<string[]> {
+      const alvo = nomeUtil(nome).toLowerCase();
+      const i = await indice();
+      return !alvo || !i ? [] : [...i.contatos].filter(([, c]) => (c.nome || "").toLowerCase() === alvo).map(([jid]) => jid);
+    },
     /** Nome por conversa: primeiro o das mensagens do contato; sem
      *  ele, o que a Evolution conhece (nunca o nome da própria conta). */
     async nomes(): Promise<(jid: string) => string> {
