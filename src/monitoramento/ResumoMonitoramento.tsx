@@ -1,9 +1,9 @@
 // Tela simples do Monitoramento (etapa 8, 25/12/2026). Só o que o Rafael
 // pediu: lote, quadra, quem marcou, quando acaba, repetidos, conferência,
 // mapas, grupos e ranking.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { authFetch } from "../lib/authFetch";
-import { quantoFalta, type RankingResumo, type ReservaResumo } from "./resumoSimples";
+import { relogioRegressivo, type RankingResumo, type ReservaResumo } from "./resumoSimples";
 
 interface Resumo {
   reservas: ReservaResumo[];
@@ -28,10 +28,32 @@ function Bloco({ titulo, total, children }: { titulo: string; total?: number; ch
   );
 }
 
+/** Conta de segundo em segundo; no zero, recarrega a lista uma vez. */
+function Relogio({ acabaEm, aoZerar }: { acabaEm: string; aoZerar: () => void }) {
+  const [agora, setAgora] = useState(Date.now());
+  const zerou = useRef(false);
+  useEffect(() => {
+    zerou.current = false;
+    const t = setInterval(() => {
+      const n = Date.now();
+      setAgora(n);
+      if (n >= new Date(acabaEm).getTime() && !zerou.current) {
+        zerou.current = true;
+        aoZerar();
+      }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [acabaEm, aoZerar]);
+  return (
+    <p role="timer" aria-label={`Reserva vale até ${quando(acabaEm)}`} className="text-xl font-bold text-amber-700 tabular-nums">
+      {relogioRegressivo(acabaEm, agora)}
+    </p>
+  );
+}
+
 export function ResumoMonitoramento({ isAdmin }: { isAdmin: boolean }) {
   const [r, setR] = useState<Resumo | null>(null);
   const [erro, setErro] = useState("");
-  const [agora, setAgora] = useState(Date.now());
 
   const carregar = useCallback(async () => {
     try {
@@ -40,7 +62,6 @@ export function ResumoMonitoramento({ isAdmin }: { isAdmin: boolean }) {
       if (!resp.ok || !j?.ok) throw new Error(j?.error || `HTTP ${resp.status}`);
       setR(j as Resumo);
       setErro("");
-      setAgora(Date.now());
     } catch (e: any) {
       setErro(e?.message || "Não consegui carregar.");
     }
@@ -49,7 +70,6 @@ export function ResumoMonitoramento({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => {
     void carregar();
     const t = setInterval(() => {
-      setAgora(Date.now());
       if (document.visibilityState === "visible") void carregar();
     }, 60000);
     const voltar = () => document.visibilityState === "visible" && void carregar();
@@ -102,8 +122,7 @@ export function ResumoMonitoramento({ isAdmin }: { isAdmin: boolean }) {
                 <p className="text-sm text-slate-500 break-words">{x.empreendimento}</p>
               </div>
               <div className="text-right shrink-0">
-                <p className="text-sm font-bold text-amber-700">{quantoFalta(x.acabaEm, agora)}</p>
-                <p className="text-xs text-slate-500">até {quando(x.acabaEm)}</p>
+                <Relogio acabaEm={x.acabaEm} aoZerar={carregar} />
               </div>
             </li>
           ))}

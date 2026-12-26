@@ -94,10 +94,9 @@ export function rankingDeCorretores(marcacoes: MarcacaoResumo[]): RankingResumo[
   );
 }
 
-/** "falta 3h 20min" */
-export function quantoFalta(acabaEm: string, agoraMs: number): string {
-  const min = Math.max(0, Math.round((new Date(acabaEm).getTime() - agoraMs) / 60000));
-  if (min < 60) return `faltam ${min} min`;
-  const h = Math.floor(min / 60);
-  return min % 60 ? `faltam ${h}h ${min % 60}min` : `faltam ${h}h`;
+/** Relógio da reserva: "17:02:45", diminuindo até "00:00:00". */
+export function relogioRegressivo(acabaEm: string, agoraMs: number): string {
+  const seg = Math.max(0, Math.ceil((new Date(acabaEm).getTime() - agoraMs) / 1000)) || 0;
+  const dois = (n: number) => String(n).padStart(2, "0");
+  return `${dois(Math.floor(seg / 3600))}:${dois(Math.floor((seg % 3600) / 60))}:${dois(seg % 60)}`;
 }
