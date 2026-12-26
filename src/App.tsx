@@ -137,6 +137,7 @@ import { FormasPagamentoRecibo } from './components/FormasPagamentoRecibo';
 import { FormaPagaRecibo, formasReciboFecham, lerFormasRecibo } from './lib/formasPagamentoRecibo';
 import { PuxarParaAtualizar } from './components/PuxarParaAtualizar';
 import { LigacaoAviso } from './whatsapp/LigacaoAviso';
+import { travarFundo } from './lib/travarFundo';
 import { EVENTO_ATUALIZAR, camposDeTexto, haVersaoNova, telaAceitaPuxar } from './lib/atualizarApp';
 import { geminiService } from "./geminiService";
 import BussolaInterativa from "./components/BussolaInterativa";
@@ -2276,6 +2277,14 @@ const Sidebar = ({
     },
   ];
 
+  // Menu aberto por cima da tela: o fundo fica parado. No computador ele
+  // mora ao lado da tela e nada é travado.
+  const listaRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isOpen || window.matchMedia("(min-width: 1024px)").matches) return;
+    return travarFundo(() => listaRef.current);
+  }, [isOpen]);
+
   const currentModo = MODOS_VISUALIZACAO.find(m => m.id === tipoVisualizacao) || MODOS_VISUALIZACAO[2];
 
   return (
@@ -2354,7 +2363,7 @@ const Sidebar = ({
           </p>
         </div>
 
-        <nav className="flex-1 px-4 py-4 space-y-2 overflow-y-auto pb-2">
+        <nav ref={listaRef} className="flex-1 mt-3 border-t border-slate-100 px-4 py-4 space-y-2 overflow-y-auto overscroll-contain pb-2">
           {mainMenuItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentSection === item.id;
@@ -2452,7 +2461,7 @@ const Sidebar = ({
         <div className="flex-shrink-0 px-4 pt-3 border-t border-slate-100 bg-white" style={{ paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))" }}>
           {userEmail && (
             <div className="px-3 py-2 rounded-xl bg-slate-50 mb-2">
-              <p className="text-[9px] font-black uppercase tracking-widest text-slate-300">Logado como</p>
+              <p className="text-[9px] font-black uppercase tracking-widest text-slate-600">Logado como</p>
               <p className="text-xs font-bold text-slate-500 truncate">{userEmail}</p>
               {isAdmin && <p className="text-[9px] font-black text-amber-500 uppercase tracking-widest">Administrador</p>}
             </div>
