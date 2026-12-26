@@ -1,0 +1,552 @@
+// Tela do Monitoramento (aprovada pelo Rafael em 25/12/2026): marcar lote,
+// ranking, horários das reservas, precisa de você, mapa por corretor,
+// mapas recebidos e grupos. A Configuração é a segunda aba.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Download, History, Loader2, X } from "lucide-react";
+import { authFetch } from "../lib/authFetch";
+import { baixarMapa, type FormaMapa } from "./baixarMapa";
+import {
+  FILTRO_INICIAL, PERIODOS, bolaDoPonto, contarPontos, faixaDoPeriodo, noPeriodo, pontosPorCorretor, porQuadra, ranking,
+  type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type PendenciaTela, type PontoCorretor,
+} from "./centralTela";
+import { ConfigMonitoramento } from "./ConfigMonitoramento";
+import { MapaToque, type Bola, type PontoMapa } from "./MapaToque";
+import { MarcarLote } from "./MarcarLote";
+import { quandoCurto } from "./marcarTexto";
+import { Abas, BotaoFiltro, Cartao, Chave, EscolhaPeriodo, ListaEscolhas, MiniBola, Opcao, Pilula, Selecao, VerTodos } from "./pecasCentral";
+import { relogioRegressivo } from "./resumoSimples";
+
+export type Mandar = (rota: string, corpo: any) => Promise<void>;
+type Conversa = { jid: string; mensagemId: string } | null;
+
+export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastrarVenda }: {
+  developments: any[];
+  onAbrirWhatsapp?: () => void;
+  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+}) {
+  const [d, setD] = useState<CentralTela | null>(null);
+  const [erro, setErro] = useState("");
+  const [aba, setAba] = useState("painel");
+  const [marcando, setMarcando] = useState(false);
+  const ocupado = useRef(0);
+
+  const carregar = useCallback(async () => {
+    const vez = ++ocupado.current;
+    try {
+      const resp = await authFetch("/api/monitoramento/central");
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok || !j?.ok) throw new Error(j?.error || `Erro ${resp.status}`);
+      if (vez === ocupado.current) { setD(j as CentralTela); setErro(""); }
+    } catch (e: any) {
+      if (vez === ocupado.current) setErro(e?.message || "Não consegui carregar.");
+    }
+  }, []);
+  useEffect(() => {
+    void carregar();
+    const t = setInterval(() => document.visibilityState === "visible" && void carregar(), 60_000);
+    const voltar = () => document.visibilityState === "visible" && void carregar();
+    document.addEventListener("visibilitychange", voltar);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", voltar); };
+  }, [carregar]);
+
+  const mandar: Mandar = useCallback(async (rota, corpo) => {
+    const resp = await authFetch(`/api/monitoramento/${rota}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+    const j = await resp.json().catch(() => ({}));
+    if (!resp.ok || j?.ok === false || j?.persistido === false) throw new Error(j?.error || "Não consegui salvar.");
+    await carregar();
+  }, [carregar]);
+
+  // A aba WhatsApp lê "rumo_wa_abrir", abre a conversa e destaca a mensagem.
+  const abrirConversa = useCallback((c: Conversa) => {
+    if (!c) return;
+    try { sessionStorage.setItem("rumo_wa_abrir", JSON.stringify(c)); } catch { /* abre sem destacar */ }
+    onAbrirWhatsapp?.();
+  }, [onAbrirWhatsapp]);
+
+  if (!d) return <p className="text-sm font-semibold text-slate-500 py-10 text-center">{erro || "Carregando…"}</p>;
+  return (
+    <div className="space-y-3">
+      {d.admin && <Abas valor={aba} onMudar={setAba} itens={[{ v: "painel", t: "Painel" }, { v: "config", t: "Configuração" }]} />}
+      {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
+      {aba === "config" && d.admin ? <ConfigMonitoramento d={d} mandar={mandar} /> : (
+        <>
+          <button type="button" onClick={() => setMarcando(true)} className="w-full min-h-[52px] rounded-2xl bg-[#4d7c2a] text-white text-base font-bold active:opacity-90">+ Marcar lote</button>
+          {d.admin && <Vencendo d={d} abrir={abrirConversa} />}
+          <Ranking d={d} />
+          <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} />
+          {d.admin && <Precisa d={d} mandar={mandar} abrir={abrirConversa} />}
+          <MapaCorretor d={d} developments={developments} mandar={mandar} />
+          <Mapas d={d} aoErrar={setErro} />
+          <Grupos d={d} mandar={mandar} abrir={abrirConversa} />
+        </>
+      )}
+      {marcando && createPortal(
+        <MarcarLote developments={developments} onFechar={() => setMarcando(false)}
+          onCadastrarVenda={(a, q, l) => { setMarcando(false); onCadastrarVenda?.(a, q, l); }}
+          onEnviado={({ jid, ids }) => { void carregar(); abrirConversa({ jid, mensagemId: ids[ids.length - 1] || "" }); }} />,
+        document.body)}
+    </div>
+  );
+}
+
+const nomeMapaDe = (d: CentralTela, id: string) => d.empreendimentos.find((e) => e.id === id)?.nome || "";
+const semEtapa = (n: string) => n.replace(/,\s*\d+ª etapa$/, "");
+const nomeC = (d: CentralTela, id: string) => d.corretores.find((c) => c.id === id)?.nome || "Sem nome";
+function useAgora(ms: number) {
+  const [n, setN] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setN(Date.now()), ms); return () => clearInterval(t); }, [ms]);
+  return n;
+}
+
+// ── Aviso antes de vencer (só na tela dele) ─────────────────────
+function Vencendo({ d, abrir }: { d: CentralTela; abrir: (c: Conversa) => void }) {
+  const agora = useAgora(20_000);
+  const meus = new Set(d.corretores.filter((c) => c.dono).map((c) => c.id));
+  const perto = d.horarios.filter((h) => h.s === "contando" && meus.has(h.c) && +new Date(h.fim) > agora && +new Date(h.fim) - agora <= d.avisoMin * 60_000);
+  if (!perto.length) return null;
+  return (
+    <section role="status" className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2">
+      {perto.map((h) => (
+        <button key={h.id} type="button" onClick={() => abrir(h.msg ? { jid: h.grupo, mensagemId: h.msg } : null)} className="w-full min-h-[40px] text-left text-sm font-semibold text-amber-900">
+          Sua reserva Q{h.q}, LT{h.l}, {semEtapa(nomeMapaDe(d, h.emp))}, vence em {Math.max(1, Math.ceil((+new Date(h.fim) - agora) / 60_000))} min.
+        </button>
+      ))}
+    </section>
+  );
+}
+
+// ── Ranking ─────────────────────────────────────────────────────
+function Ranking({ d }: { d: CentralTela }) {
+  const [f, setF] = useState<Filtro>(FILTRO_INICIAL);
+  const [aberto, setAberto] = useState("");
+  const [vendo, setVendo] = useState("");
+  const agora = +new Date(d.agora);
+  const linhas = useMemo(() => ranking(d, f, agora), [d, f, agora]);
+  const vendidosDe = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const l of d.lotes) if (l.s === "vendido") m[l.emp] = (m[l.emp] || 0) + 1;
+    return m;
+  }, [d.lotes]);
+  const mapas = d.empreendimentos.filter((e) => d.lotes.some((l) => l.emp === e.id)).sort((a, b) => (vendidosDe[b.id] || 0) - (vendidosDe[a.id] || 0));
+  const rot = (l: string[], nome: (x: string) => string, s: string) => (!l.length ? "Todos" : l.length === 1 ? nome(l[0]) : `${l.length} ${s}`);
+  const br = (x: string) => (x ? `${x.slice(8)}/${x.slice(5, 7)}` : "…");
+  const botoes: [string, string, string, boolean][] = [
+    ["mapas", "Mapas", rot(f.mapas, (x) => nomeMapaDe(d, x), "mapas"), f.mapas.length > 0],
+    ["periodo", "Período", f.periodo === "Personalizado" ? `${br(f.de)} a ${br(f.ate)}` : f.periodo, f.periodo !== "Tudo"],
+    ["corretores", "Corretores", rot(f.corretores, (x) => nomeC(d, x), "corretores"), f.corretores.length > 0],
+    ["grupos", "Grupos", rot(f.grupos, (x) => d.grupos.find((g) => g.jid === x)?.nome || "", "grupos"), f.grupos.length > 0],
+  ];
+  const opcoes = aberto === "mapas" ? mapas.map((e) => ({ v: e.id, t: e.nome, n: vendidosDe[e.id] || 0 }))
+    : aberto === "corretores" ? d.corretores.map((c) => ({ v: c.id, t: c.nome, cor: c.cor }))
+    : d.grupos.map((g) => ({ v: g.jid, t: g.nome }));
+  const lotesPorMapa = (t: string, ls: LoteTela[], classe = "text-slate-900") => {
+    if (!ls.length) return null;
+    const m = new Map<string, LoteTela[]>();
+    for (const l of ls) m.set(l.emp, [...(m.get(l.emp) || []), l]);
+    return (
+      <div className="mt-2">
+        <p className={`text-xs font-bold ${classe}`}>{t}</p>
+        {[...m.entries()].sort((a, b) => b[1].length - a[1].length).map(([e, l]) => (
+          <p key={e} className="text-[13px] text-slate-700 leading-relaxed"><b>{nomeMapaDe(d, e) || "Outro mapa"} · {l.length}</b>: {porQuadra(l).map(([q, x]) => `${q} lt ${x}`).join("; ")}</p>
+        ))}
+      </div>
+    );
+  };
+  return (
+    <Cartao titulo={<>Ranking <span className="font-medium text-slate-500">· vendidos</span></>}>
+      <div className="grid grid-cols-2 gap-2">
+        {botoes.map(([k, t, v, a]) => <BotaoFiltro key={k} nome={t} valor={v} aberto={aberto === k} ativo={a} onClick={() => setAberto(aberto === k ? "" : k)} />)}
+      </div>
+      {aberto === "periodo" && <EscolhaPeriodo periodos={PERIODOS} valor={f.periodo} de={f.de} ate={f.ate} onMudar={(p) => setF({ ...f, ...p })} />}
+      {aberto && aberto !== "periodo" && <ListaEscolhas opcoes={opcoes} escolhidos={(f as any)[aberto]} onMudar={(v) => setF({ ...f, [aberto]: v })} onPronto={() => setAberto("")} />}
+      <ol className="mt-2 divide-y divide-slate-100">
+        {linhas.map((x, i) => (
+          <li key={x.c.id}>
+            <button type="button" aria-expanded={vendo === x.c.id} onClick={() => setVendo(vendo === x.c.id ? "" : x.c.id)} className="w-full py-2.5 flex items-center gap-2.5 text-left">
+              <span className="w-6 text-sm font-semibold text-slate-500">{x.total ? `${i + 1}º` : "–"}</span>
+              <span className="w-4 h-4 rounded-full border border-slate-300 shrink-0" style={{ background: x.c.cor }} />
+              <span className="flex-1 min-w-0">
+                <span className="block text-[15px] font-bold text-slate-900 truncate">{x.c.nome}</span>
+                <span className="block text-xs text-slate-500">
+                  {x.possiveis.length > 0 && `${x.possiveis.length} ${x.possiveis.length > 1 ? "possíveis" : "possível"}`}
+                  {x.possiveis.length > 0 && x.perdeu.length > 0 && " · "}
+                  {x.perdeu.length > 0 && <span className="text-red-700">perdeu {x.perdeu.length}</span>}
+                  {!x.possiveis.length && !x.perdeu.length && "Toque para ver os lotes"}
+                </span>
+              </span>
+              <span className="text-xl font-extrabold text-slate-900 tabular-nums">{x.total}</span>
+            </button>
+            {vendo === x.c.id && (
+              <div className="pb-3 pl-8">
+                {lotesPorMapa("Vendidos", x.vendidos)}
+                {lotesPorMapa("Possível venda", x.possiveis)}
+                {lotesPorMapa("Venceu e não saiu no mapa", x.perdeu, "text-red-700")}
+              </div>
+            )}
+          </li>
+        ))}
+      </ol>
+      {!linhas.length && <p className="text-sm text-slate-500 py-3">Nada nesse filtro.</p>}
+    </Cartao>
+  );
+}
+
+// ── Horários das reservas ───────────────────────────────────────
+const SITUACAO: Record<HorarioTela["s"], [string, string]> = {
+  contando: ["Contando", "text-amber-700"], vendido: ["Vendido", "text-red-700"], possivel: ["Possível venda", "text-violet-700"],
+  vencida: ["Vencida", "text-slate-600"], outro: ["Ficou com outro", "text-slate-600"],
+};
+function Relogio({ fim, aviso, aoZerar }: { fim: string; aviso: number; aoZerar: () => void }) {
+  const agora = useAgora(1000), zerou = useRef(false);
+  useEffect(() => { if (agora >= +new Date(fim) && !zerou.current) { zerou.current = true; aoZerar(); } }, [agora, fim, aoZerar]);
+  const perto = +new Date(fim) - agora <= aviso * 60_000;
+  return <span role="timer" aria-label={`Vale até ${quandoCurto(fim)}`} className={`shrink-0 text-[13px] font-bold tabular-nums ${perto ? "text-red-700" : "text-amber-700"}`}>{relogioRegressivo(fim, agora)}</span>;
+}
+function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) => void; aoZerar: () => void }) {
+  const [qual, setQual] = useState("contando");
+  const [grupo, setGrupo] = useState("");
+  const [emp, setEmp] = useState("");
+  const [p, setP] = useState({ periodo: "Tudo", de: "", ate: "" });
+  const [abrePer, setAbrePer] = useState(false);
+  const agora = +new Date(d.agora), fx = faixaDoPeriodo(p, agora);
+  const base = d.horarios.filter((h) => (!grupo || h.grupo === grupo) && (!emp || h.emp === emp) && noPeriodo(h.em, fx));
+  const contando = base.filter((h) => h.s === "contando").sort((a, b) => +new Date(a.fim) - +new Date(b.fim));
+  // No histórico, os lotes da mesma mensagem ficam numa linha só.
+  const historico = useMemo(() => {
+    const m = new Map<string, { h: HorarioTela; l: string[] }>();
+    for (const h of base) {
+      if (h.s === "contando") continue;
+      const k = `${h.msg || h.id}|${h.emp}|${h.q}|${h.s}|${h.c}`;
+      const o = m.get(k) || { h, l: [] };
+      o.l.push(h.l); m.set(k, o);
+    }
+    return [...m.values()];
+  }, [base]);
+  const texto = (h: HorarioTela, l: string) => `${nomeC(d, h.c)}: Q${h.q}, LT${l}-${semEtapa(nomeMapaDe(d, h.emp)) || "outro mapa"}`;
+  const linha = (h: HorarioTela, l: string, direita: React.ReactNode, embaixo?: React.ReactNode) => (
+    <button key={h.id} type="button" disabled={!h.msg} onClick={() => abrir({ jid: h.grupo, mensagemId: h.msg })}
+      className="w-full py-2.5 border-t border-slate-100 first:border-t-0 text-left enabled:active:bg-slate-50">
+      <span className="flex items-start justify-between gap-2"><span className="min-w-0 text-[13px] text-slate-900">{texto(h, l)}</span>{direita}</span>
+      {embaixo}
+    </button>
+  );
+  return (
+    <Cartao titulo="Horários das reservas">
+      <Abas valor={qual} onMudar={setQual} itens={[{ v: "contando", t: `Contando ${contando.length}` }, { v: "historico", t: `Histórico ${historico.length}` }]} />
+      <div className="grid grid-cols-2 gap-2 mt-3 mb-1">
+        <Selecao nome="Grupo" valor={grupo} onMudar={setGrupo} opcoes={[{ v: "", t: "Todos" }, ...d.grupos.map((g) => ({ v: g.jid, t: g.nome }))]} />
+        <Selecao nome="Empreendimento" valor={emp} onMudar={setEmp} opcoes={[{ v: "", t: "Todos" }, ...d.empreendimentos.filter((e) => d.horarios.some((h) => h.emp === e.id)).map((e) => ({ v: e.id, t: e.nome }))]} />
+      </div>
+      {qual === "historico" && (
+        <div className="mb-1">
+          <BotaoFiltro nome="Período" valor={p.periodo} aberto={abrePer} ativo={p.periodo !== "Tudo"} onClick={() => setAbrePer((v) => !v)} />
+          {abrePer && <EscolhaPeriodo periodos={PERIODOS} valor={p.periodo} de={p.de} ate={p.ate} onMudar={(x) => setP({ ...p, ...x })} />}
+        </div>
+      )}
+      {qual === "contando" ? (contando.length ? contando.map((h) => linha(h, h.l, <Relogio fim={h.fim} aviso={d.avisoMin} aoZerar={aoZerar} />)) : <p className="text-sm text-slate-500 py-3">Nenhuma reserva contando.</p>)
+        : historico.length ? (
+          <VerTodos itens={historico} primeiros={6} render={({ h, l }) => linha(h, porQuadra(l.map((x) => ({ q: h.q, l: x })))[0][1],
+            <span className={`shrink-0 text-xs font-bold ${SITUACAO[h.s][1]}`}>{SITUACAO[h.s][0]}</span>,
+            <><span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · prazo até {quandoCurto(h.fim)}</span>{h.texto && <span className="block text-xs text-slate-500 truncate">“{h.texto.replace(/\s+/g, " ")}”</span>}</>)} />
+        ) : <p className="text-sm text-slate-500 py-3">Nada nesse filtro.</p>}
+    </Cartao>
+  );
+}
+
+// ── Precisa de você ─────────────────────────────────────────────
+const ETIQUETA = { dup: ["Duplicidade", "bg-red-100 text-red-800"], pos: ["Possível venda", "bg-violet-100 text-violet-800"], msg: ["Mensagem", "bg-amber-100 text-amber-900"] } as const;
+function Precisa({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: (c: Conversa) => void }) {
+  const [hist, setHist] = useState(false);
+  const [salvando, setSalvando] = useState("");
+  const [erro, setErro] = useState<{ id: string; t: string } | null>(null);
+  const [feito, setFeito] = useState<{ ids: string[]; t: string } | null>(null);
+  useEffect(() => { if (!feito) return; const t = setTimeout(() => setFeito(null), 10_000); return () => clearTimeout(t); }, [feito]);
+  const decidir = async (p: Pick<PendenciaTela, "ids" | "titulo" | "mapa">, r: string | null, rotulo: string) => {
+    setSalvando(p.ids[0]); setErro(null);
+    try {
+      await mandar("central/decidir", { ids: p.ids, r, titulo: p.titulo, mapa: p.mapa, rotulo });
+      setFeito(r === null ? null : { ids: p.ids, t: rotulo });
+    } catch (e: any) { setErro({ id: p.ids[0], t: e?.message || "Não consegui salvar." }); }
+    setSalvando("");
+  };
+  const pdf = async (p: PendenciaTela, emp: string) => {
+    setSalvando(p.ids[0]); setErro(null);
+    try { await mandar(`pdfs/${encodeURIComponent(p.ids[0].slice(4))}/identificar`, { empreendimento: emp }); }
+    catch (e: any) { setErro({ id: p.ids[0], t: e?.message || "Não consegui salvar." }); }
+    setSalvando("");
+  };
+  const grupos = useMemo(() => {
+    const m = new Map<string, { ids: string[]; h: CentralTela["historico"][number] }>();
+    for (const h of d.historico) { const o = m.get(h.lote) || { ids: [], h }; o.ids.push(h.id); m.set(h.lote, o); }
+    return [...m.values()];
+  }, [d.historico]);
+  if (!d.pendencias.length && !grupos.length && !feito) return null;
+  return (
+    <Cartao
+      titulo={<>{hist ? "Resolvidos" : "Precisa de você"} {!hist && d.pendencias.length > 0 && <span className="ml-1 rounded-full bg-red-600 text-white text-xs px-2 py-0.5">{d.pendencias.length}</span>}</>}
+      extra={<button type="button" aria-label={hist ? "Voltar para a lista" : "Ver resolvidos"} aria-pressed={hist} onClick={() => setHist((v) => !v)} className="w-11 h-11 -mt-2 rounded-xl border border-slate-300 bg-white flex items-center justify-center text-slate-700">{hist ? <X size={18} /> : <History size={18} />}</button>}>
+      {feito && (
+        <p role="status" className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50 px-3 py-1.5 mb-2 text-sm font-semibold text-emerald-900">
+          <span>✓ Salvo: {feito.t}</span>
+          <button type="button" onClick={() => void decidir({ ids: feito.ids, titulo: "", mapa: "" }, null, "").then(() => setFeito(null))} className="min-h-[40px] px-2 font-bold underline">Desfazer</button>
+        </p>
+      )}
+      {hist ? (
+        grupos.length ? <VerTodos itens={grupos} primeiros={8} render={({ ids, h }) => (
+          <div key={h.lote} className="py-2.5 border-t border-slate-100 first:border-t-0 flex items-center justify-between gap-3">
+            <div className="min-w-0"><p className="text-sm font-semibold text-slate-900 break-words">{h.titulo || h.lote}</p><p className="text-xs text-slate-500">{[h.mapa, h.rotulo, quandoCurto(h.em)].filter(Boolean).join(" · ")}</p>{erro?.id === ids[0] && <p role="alert" className="text-xs font-semibold text-red-700">{erro.t}</p>}</div>
+            <Pilula disabled={!!salvando} onClick={() => void decidir({ ids, titulo: "", mapa: "" }, null, "")}>Desfazer</Pilula>
+          </div>)} /> : <p className="text-sm text-slate-500">Nada resolvido ainda.</p>
+      ) : d.pendencias.length ? <VerTodos itens={d.pendencias} primeiros={3} render={(p) => (
+        <ItemPendencia key={p.id} p={p} d={d} ocupado={salvando === p.ids[0]} erro={erro?.id === p.ids[0] ? erro.t : ""} decidir={decidir} pdf={pdf} abrir={abrir} />)} />
+        : <p className="text-sm text-slate-500">Tudo resolvido.</p>}
+    </Cartao>
+  );
+}
+function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
+  p: PendenciaTela; d: CentralTela; ocupado: boolean; erro: string;
+  decidir: (p: PendenciaTela, r: string | null, rotulo: string) => Promise<void>; pdf: (p: PendenciaTela, emp: string) => Promise<void>; abrir: (c: Conversa) => void;
+}) {
+  const [outro, setOutro] = useState(false);
+  const ehPdf = p.id.startsWith("pdf:");
+  const doGrupo = d.grupos.find((g) => g.jid === p.conversa?.jid)?.emps || [];
+  const [emp, setEmp] = useState(doGrupo[0] || d.empreendimentos[0]?.id || "");
+  const [q, setQ] = useState(p.partes?.quadras || ""), [l, setL] = useState(p.partes?.lotes || "");
+  const campo = "mt-0.5 block w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900";
+  return (
+    <div className="py-3 border-t border-slate-100 first:border-t-0">
+      <span className={`inline-block rounded-md px-1.5 py-0.5 text-[11px] font-bold ${ETIQUETA[p.t][1]}`}>{ehPdf ? "PDF" : ETIQUETA[p.t][0]}</span>
+      <p className="mt-1 text-sm text-slate-900 break-words"><b>{p.titulo}</b>{p.mapa && ` · ${p.mapa}`}</p>
+      <p className="text-xs text-slate-500 break-words">{p.detalhe}{p.t === "msg" && `${p.detalhe ? " · " : ""}${quandoCurto(p.em)}`}</p>
+      <div className="mt-2 flex flex-wrap gap-2 items-center">
+        {p.opcoes.map((o, i) => <Pilula key={o.r + i} on={i === 0} disabled={ocupado} onClick={() => void decidir(p, o.r, o.rotulo)}>{o.rotulo}</Pilula>)}
+        {p.t === "msg" && <Pilula on={!p.opcoes.length && !outro} disabled={ocupado} onClick={() => setOutro((v) => !v)}>{p.opcoes.length ? "Outro mapa" : ehPdf ? "Escolher mapa" : "Dizer o lote"}</Pilula>}
+        {p.t === "msg" && <Pilula disabled={ocupado} onClick={() => void decidir(p, "ignorar", ehPdf ? "Não é mapa" : "Não é marcação")}>{ehPdf ? "Não é mapa" : "Não é marcação"}</Pilula>}
+        {p.conversa && <Pilula onClick={() => abrir(p.conversa)}>Ver conversa</Pilula>}
+        {ocupado && <Loader2 size={18} className="animate-spin text-slate-500" />}
+      </div>
+      {outro && (
+        <div className="mt-2 rounded-2xl bg-slate-50 p-3 space-y-2">
+          <Selecao nome="Mapa" valor={emp} onMudar={setEmp} opcoes={d.empreendimentos.map((e) => ({ v: e.id, t: e.nome }))} />
+          {!ehPdf && (
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-xs text-slate-500">Quadra<input value={q} onChange={(e) => setQ(e.target.value)} className={campo} /></label>
+              <label className="text-xs text-slate-500">Lotes<input value={l} onChange={(e) => setL(e.target.value)} placeholder="3, 4, 5" className={campo} /></label>
+            </div>
+          )}
+          <Pilula on disabled={ocupado || !emp || (!ehPdf && (!q.trim() || !l.trim()))} onClick={() => void (ehPdf ? pdf(p, emp) : decidir(p, JSON.stringify({ emp, quadras: q, lotes: l }), `Q${q}, LT${l}, ${nomeMapaDe(d, emp)}`))}>Salvar</Pilula>
+        </div>
+      )}
+      {erro && <p role="alert" className="mt-1.5 text-sm font-semibold text-red-700">{erro}</p>}
+    </div>
+  );
+}
+
+// ── Mapa por corretor ───────────────────────────────────────────
+function MapaCorretor({ d, developments, mandar }: { d: CentralTela; developments: any[]; mandar: Mandar }) {
+  const devs = useMemo(() => d.empreendimentos.flatMap((e) => {
+    const x = developments.find((y) => y?.id === e.id);
+    return x && (x.mapaImagemUrl || x.mapaImagemBase64) ? [{ ...e, dev: x }] : [];
+  }).sort((a, b) => d.lotes.filter((l) => l.emp === b.id).length - d.lotes.filter((l) => l.emp === a.id).length), [d, developments]);
+  const [id, setId] = useState("");
+  const [vencidas, setVencidas] = useState(true);
+  const [so, setSo] = useState("");
+  const [toque, setToque] = useState<PontoMapa | null>(null);
+  const [baixar, setBaixar] = useState(false);
+  const atual = devs.find((x) => x.id === id) || devs[0];
+  const pontos = useMemo(() => (atual ? pontosPorCorretor(atual.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida) : {}), [atual?.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida]);
+  const cor = useCallback((c: string) => d.corretores.find((x) => x.id === c)?.cor || "#64748b", [d.corretores]);
+  const chaveDe = (p: PontoCorretor) => (p.tipo === "vendido" && !p.c ? "semCorretor" : p.c || p.tipo);
+  const bolas = useMemo(() => {
+    const o: Record<string, Bola> = {};
+    for (const [k, p] of Object.entries(pontos)) o[k] = so && chaveDe(p) !== so ? { cor: "#e2e8f0" } : bolaDoPonto(p, cor);
+    return o;
+  }, [pontos, so, cor]);
+  if (!atual) return null;
+  const n = contarPontos(pontos);
+  const chip = (k: string, bola: Bola, t: string, x: string) => (
+    <button key={k} type="button" aria-pressed={so === k} onClick={() => setSo(so === k ? "" : k)}
+      className={`min-h-[40px] flex items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold ${so === k ? "border-[#1f3010] bg-[#eef4e8] border-2" : "border-slate-300 bg-white"} text-slate-900`}>
+      <MiniBola bola={bola} />{t} <span className="text-slate-500">{x}</span>
+    </button>
+  );
+  const info = (p: PontoMapa) => {
+    const s = pontos[p.k];
+    if (!s) return "";
+    const quem = nomeC(d, s.c), em = s.lote?.em ? `, ${s.lote.fonte === "sistema" ? "em" : "marcou"} ${quandoCurto(s.lote.em)}` : "";
+    return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado por você", livre: "livre" }[s.tipo];
+  };
+  return (
+    <Cartao titulo="Mapa por corretor">
+      <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
+      <Opcao titulo="Mostrar reservas vencidas" texto="Desligado, elas voltam a azul"><Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} /></Opcao>
+      <div className="flex flex-wrap gap-2 my-2">
+        {d.corretores.filter((c) => n.porC.has(c.id)).map((c) => {
+          const o = n.porC.get(c.id)!;
+          return chip(c.id, { cor: c.cor, metade: "#e02020" }, c.nome, [o.vendido || "", o.possivel ? `${o.possivel} ?` : "", o.vencida ? `${o.vencida} venc.` : "", o.contando ? `${o.contando} cont.` : ""].filter(Boolean).join(" · "));
+        })}
+        {n.sem > 0 && chip("semCorretor", { cor: "#e02020", marca: "duvida" }, "Vendido, sem corretor", String(n.sem))}
+        {n.reservado > 0 && chip("reservado", { cor: "#64748b" }, "Reservado por você", String(n.reservado))}
+        {n.livre > 0 && chip("livre", { cor: "#1f5ee9" }, "Livre", String(n.livre))}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
+        {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
+      </div>
+      <div className="relative h-[380px] rounded-2xl overflow-hidden">
+        <MapaToque key={atual.id} dev={atual.dev} bolas={bolas} escolhidos={toque ? [toque.k] : []} onTocar={setToque} className="absolute inset-0" />
+      </div>
+      <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}</> : "Toque em uma bolinha."}</p>
+      {d.admin && toque && ["semCorretor", "vendido", "possivel"].includes(pontos[toque.k]?.tipo) && (
+        <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={pontos[toque.k].tipo === "vendido" ? pontos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
+      )}
+      <button type="button" aria-expanded={baixar} onClick={() => setBaixar((v) => !v)} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900 flex items-center justify-center gap-2"><Download size={16} />Baixar mapa</button>
+      {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={d.corretores.some((c) => c.id === so) ? so : ""} vencidasInicial={vencidas} />}
+    </Cartao>
+  );
+}
+/** Diz quem vendeu o lote da bolinha tocada. */
+function DeQuem({ d, atual, onSalvar }: { d: CentralTela; atual: string; onSalvar: (c: string) => Promise<void> }) {
+  const [c, setC] = useState(atual);
+  const [indo, setIndo] = useState(false);
+  const [erro, setErro] = useState("");
+  const salvar = async () => {
+    setIndo(true); setErro("");
+    try { await onSalvar(c); } catch (e: any) { setErro(e?.message || "Não consegui salvar."); }
+    setIndo(false);
+  };
+  return (
+    <div className="mt-1">
+      <div className="flex items-end gap-2">
+        <div className="flex-1 min-w-0"><Selecao nome="Quem vendeu?" valor={c} onMudar={setC} opcoes={[{ v: "", t: "Sem corretor" }, ...d.corretores.map((x) => ({ v: x.id, t: x.nome }))]} /></div>
+        <Pilula on disabled={indo || c === atual} onClick={() => void salvar()}>Salvar</Pilula>
+      </div>
+      {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
+    </div>
+  );
+}
+function Baixar({ d, dev, nome, soInicial, vencidasInicial }: { d: CentralTela; dev: any; nome: string; soInicial: string; vencidasInicial: boolean }) {
+  const [forma, setForma] = useState<FormaMapa>("lista");
+  const [vencidas, setVencidas] = useState(vencidasInicial);
+  const [so, setSo] = useState(soInicial);
+  const [indo, setIndo] = useState(false);
+  const [erro, setErro] = useState("");
+  const pontos = useMemo(() => pontosPorCorretor(dev, d.lotes, forma !== "cliente" && vencidas, d.ajustes.mostrarDuvida), [dev, d, forma, vencidas]);
+  const quem = d.corretores.filter((c) => Object.values(pontos).some((p) => p.c === c.id));
+  const vai = async (tipo: "pdf" | "png") => {
+    setIndo(true); setErro("");
+    try { await baixarMapa({ dev, titulo: nome, pontos, corretores: d.corretores, horarios: d.horarios, forma, vencidas, so: quem.some((c) => c.id === so) ? so : "" }, tipo); }
+    catch (e: any) { setErro(e?.message || "Não consegui montar o arquivo."); }
+    setIndo(false);
+  };
+  return (
+    <div className="mt-2 rounded-2xl bg-slate-50 p-3 space-y-3">
+      <div><p className="text-xs text-slate-500 mb-1">O que baixar</p><div className="flex flex-wrap gap-2">{([["lista", "Mapa e lista"], ["mapa", "Só o mapa"], ["cliente", "Para cliente"]] as const).map(([v, t]) => <Pilula key={v} on={forma === v} onClick={() => setForma(v)}>{t}</Pilula>)}</div></div>
+      {forma !== "cliente" && <>
+        <div><p className="text-xs text-slate-500 mb-1">Reservas vencidas</p><div className="flex gap-2"><Pilula on={vencidas} onClick={() => setVencidas(true)}>Mostrar</Pilula><Pilula on={!vencidas} onClick={() => setVencidas(false)}>Esconder</Pilula></div></div>
+        <Selecao nome="Corretor" valor={so} onMudar={setSo} opcoes={[{ v: "", t: "Todos" }, ...quem.map((c) => ({ v: c.id, t: c.nome }))]} />
+      </>}
+      {forma === "cliente" && <p className="text-xs text-slate-500">Só livre, reservado e vendido, sem nome de corretor.</p>}
+      <div className="flex gap-2 items-center"><Pilula on disabled={indo} onClick={() => void vai("pdf")}>Baixar PDF</Pilula><Pilula disabled={indo} onClick={() => void vai("png")}>Baixar imagem</Pilula>{indo && <Loader2 size={18} className="animate-spin text-slate-500" />}</div>
+      {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
+    </div>
+  );
+}
+
+// ── Mapas recebidos ─────────────────────────────────────────────
+function Mapas({ d, aoErrar }: { d: CentralTela; aoErrar: (t: string) => void }) {
+  const abrir = async (id: string) => {
+    const aba = window.open("", "_blank");
+    const j = await authFetch(`/api/monitoramento/pdfs/${encodeURIComponent(id)}/url`).then((r) => r.json()).catch(() => null);
+    if (j?.url && aba) aba.location.href = j.url;
+    else { aba?.close(); aoErrar(j?.error || "Não consegui abrir o PDF."); }
+  };
+  return (
+    <Cartao titulo="Mapas recebidos">
+      {d.mapas.length ? <VerTodos itens={d.mapas} primeiros={4} render={(m) => (
+        <div key={m.id} className="py-2 border-t border-slate-100 first:border-t-0 flex items-center justify-between gap-3">
+          <div className="min-w-0"><p className="text-sm font-bold text-slate-900">{m.nome}</p><p className="text-xs text-slate-500">{quandoCurto(m.em)}{m.vermelhos ? ` · ${m.vermelhos} vendidos` : m.erro ? ` · ${m.erro}` : ""}</p></div>
+          {d.admin && <Pilula onClick={() => void abrir(m.id)}>Abrir</Pilula>}
+        </div>)} /> : <p className="text-sm text-slate-500">Nenhum mapa recebido.</p>}
+    </Cartao>
+  );
+}
+
+// ── Grupos monitorados ──────────────────────────────────────────
+function Grupos({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: (c: Conversa) => void }) {
+  const [aberto, setAberto] = useState("");
+  const [add, setAdd] = useState<{ jid: string; nome: string }[] | "carregando" | null>(null);
+  const [busca, setBusca] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const [erro, setErro] = useState("");
+  const tentar = async (f: () => Promise<void>) => {
+    setOcupado(true); setErro("");
+    try { await f(); } catch (e: any) { setErro(e?.message || "Não consegui salvar."); }
+    setOcupado(false);
+  };
+  const ajustar = (g: GrupoTela, m: Partial<GrupoTela>) => {
+    const novo = { ler: g.ler, pdf: g.pdf, emps: d.ajustes.grupos[g.jid]?.emps || [], ...("ler" in m ? { ler: m.ler! } : {}), ...("pdf" in m ? { pdf: m.pdf! } : {}), ...(m.emps ? { emps: m.emps } : {}) };
+    return tentar(() => mandar("central/config", { ajustes: { ...d.ajustes, grupos: { ...d.ajustes.grupos, [g.jid]: novo } } }));
+  };
+  // A lista de grupos do WhatsApp: a mesma da antiga ativação.
+  const lista = async () => {
+    const j = await authFetch("/api/monitoramento/grupos").then((r) => r.json()).catch(() => null);
+    if (!j?.grupos?.length) throw new Error(j?.mensagem || "Não consegui ler os grupos do WhatsApp.");
+    return j.grupos as { jid: string; nome: string; selecionado: boolean; empreendimento: string }[];
+  };
+  const mudarLista = (mudar: (jids: string[]) => string[], nome?: { jid: string; nome: string }) => tentar(async () => {
+    const jids = mudar(d.grupos.map((g) => g.jid));
+    await mandar("grupos", {
+      grupos: jids.map((jid) => ({ jid, empreendimento: "__MULTI__" })),
+      todos: [...new Set([...d.grupos.map((g) => g.jid), ...jids])],
+      nomes: Object.fromEntries([...d.grupos.map((g) => [g.jid, g.nome]), ...(nome ? [[nome.jid, nome.nome]] : [])]),
+    });
+  });
+  const abrirAdd = async () => {
+    if (add) { setAdd(null); return; }
+    setAdd("carregando"); setErro("");
+    try { setAdd(await lista()); } catch (e: any) { setAdd(null); setErro(e.message); }
+  };
+  const nomes = (g: GrupoTela) => g.emps.map((e) => semEtapa(nomeMapaDe(d, e))).filter(Boolean);
+  return (
+    <Cartao titulo={<>Grupos monitorados <span className="font-medium text-slate-500">· {d.grupos.length}</span></>}>
+      {d.grupos.map((g) => (
+        <div key={g.jid} className="border-t border-slate-100 first:border-t-0 py-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <button type="button" disabled={!d.admin} aria-expanded={aberto === g.jid} onClick={() => setAberto(aberto === g.jid ? "" : g.jid)} className="min-w-0 flex-1 text-left">
+              <span className="block text-[15px] font-bold text-slate-900">{g.nome}</span>
+              <span className="block text-xs text-slate-500">{!g.ler && !g.pdf ? "Desligado" : nomes(g).slice(0, 4).join(", ") + (nomes(g).length > 4 ? ` e mais ${nomes(g).length - 4}` : "") || "Escolha os empreendimentos"}</span>
+              {d.admin && <span className="block text-xs font-bold text-[#4d7c2a] mt-0.5">{aberto === g.jid ? "Fechar ▴" : "Opções ▾"}</span>}
+            </button>
+            {d.admin && <Chave on={g.ler || g.pdf} disabled={ocupado} nome={`Monitorar ${g.nome}`} onMudar={(v) => void ajustar(g, { ler: v, pdf: v })} />}
+          </div>
+          {aberto === g.jid && d.admin && (
+            <div className="mt-2 rounded-2xl bg-slate-50 p-3">
+              <Opcao titulo="Ler marcações" texto="Lote vendido ou reservado"><Chave on={g.ler} disabled={ocupado} nome="Ler marcações" onMudar={(v) => void ajustar(g, { ler: v })} /></Opcao>
+              <Opcao titulo="Ler mapas em PDF" texto="Atualiza as bolinhas"><Chave on={g.pdf} disabled={ocupado} nome="Ler mapas em PDF" onMudar={(v) => void ajustar(g, { pdf: v })} /></Opcao>
+              <p className="text-sm font-semibold text-slate-900 pt-2.5 border-t border-slate-100 mb-2">Empreendimentos deste grupo</p>
+              <div className="flex flex-wrap gap-2">
+                {d.empreendimentos.map((e) => <Pilula key={e.id} on={g.emps.includes(e.id)} disabled={ocupado} onClick={() => {
+                  const ids = g.emps.includes(e.id) ? g.emps.filter((x) => x !== e.id) : [...g.emps, e.id];
+                  void ajustar(g, { emps: ids });
+                }}>{semEtapa(e.nome)}</Pilula>)}
+              </div>
+              <div className="flex gap-2 mt-3 pt-3 border-t border-slate-200"><Pilula onClick={() => abrir({ jid: g.jid, mensagemId: "" })}>Ver conversa</Pilula><Pilula vermelho disabled={ocupado} onClick={() => { if (window.confirm(`Tirar "${g.nome}" da lista? As mensagens não são apagadas.`)) void mudarLista((j) => j.filter((x) => x !== g.jid)); }}>Tirar da lista</Pilula></div>
+            </div>
+          )}
+        </div>
+      ))}
+      {erro && <p role="alert" className="text-sm font-semibold text-red-700 my-2">{erro}</p>}
+      {d.admin && <button type="button" aria-expanded={!!add} onClick={() => void abrirAdd()} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900">{add ? "Fechar" : "+ Adicionar grupo"}</button>}
+      {add === "carregando" && <p className="text-sm text-slate-500 py-3 text-center">Lendo os grupos do WhatsApp…</p>}
+      {Array.isArray(add) && (
+        <div className="mt-2">
+          <input type="search" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Procurar grupo" className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3 text-base" />
+          {add.filter((x) => x.nome && !d.grupos.some((g) => g.jid === x.jid) && x.nome.toLowerCase().includes(busca.trim().toLowerCase())).slice(0, 60).map((x) => (
+            <Opcao key={x.jid} titulo={x.nome}><Pilula disabled={ocupado} onClick={() => void mudarLista((j) => [...j, x.jid], x)}>Adicionar</Pilula></Opcao>
+          ))}
+        </div>
+      )}
+    </Cartao>
+  );
+}

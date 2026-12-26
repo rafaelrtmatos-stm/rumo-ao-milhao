@@ -44,7 +44,9 @@ export function escolherMapaPendente(linhas: LinhaMapa[]): LinhaMapa | null {
 export async function lerMapaPendente(
   supabase: any,
   userId: string,
-  deps: DepsProcessarMapa = {}
+  deps: DepsProcessarMapa = {},
+  /** Grupos com "Ler mapas em PDF" desligado. */
+  gruposFora: string[] = []
 ): Promise<(ResumoLeituraMapaServidor & { linhaId: string }) | null> {
   const agora = deps.agora ? deps.agora() : new Date();
   const { data, error } = await supabase
@@ -56,7 +58,7 @@ export async function lerMapaPendente(
     .order("recebida_em", { ascending: false })
     .limit(200);
   if (error || !Array.isArray(data)) return null;
-  const alvo = escolherMapaPendente(data as LinhaMapa[]);
+  const alvo = escolherMapaPendente((data as LinhaMapa[]).filter((l) => !gruposFora.some((g) => l.id.startsWith(`${g}:`))));
   if (!alvo) return null;
   const r = await processarMapaVersaoServidor(supabase, userId, alvo.id, {
     ...deps,

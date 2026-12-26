@@ -574,11 +574,42 @@ function abrirListaDeLotes(lista: string): string[] | null {
   return [...new Set(saida)].filter((n) => n > 0).map((n) => grafia.get(n) || String(n));
 }
 
-function lerLotesEQuadras(t: string): {
+const UNIDADES = "UMA?|DOIS|DUAS|TRES|QUATRO|CINCO|SEIS|SETE|OITO|NOVE";
+const VALOR_EXTENSO: Record<string, number> = {
+  UM: 1, UMA: 1, DOIS: 2, DUAS: 2, TRES: 3, QUATRO: 4, CINCO: 5, SEIS: 6, SETE: 7, OITO: 8, NOVE: 9,
+  DEZ: 10, ONZE: 11, DOZE: 12, TREZE: 13, QUATORZE: 14, CATORZE: 14, QUINZE: 15, DEZESSEIS: 16,
+  DEZESSETE: 17, DEZOITO: 18, DEZENOVE: 19, VINTE: 20, TRINTA: 30, QUARENTA: 40, CINQUENTA: 50,
+  SESSENTA: 60, SETENTA: 70, OITENTA: 80, NOVENTA: 90,
+};
+const PALAVRA_NUMERO = `(?:(?:VINTE|TRINTA|QUARENTA|CINQUENTA|SESSENTA|SETENTA|OITENTA|NOVENTA)(?:\\s+E\\s+(?:${UNIDADES}))?|DEZ|ONZE|DOZE|TREZE|QUATORZE|CATORZE|QUINZE|DEZESSEIS|DEZESSETE|DEZOITO|DEZENOVE|${UNIDADES})\\b`;
+const RE_LISTA_EXTENSO = new RegExp(
+  `\\b(LOTES?|QUADRAS?)\\s+((?:${PALAVRA_NUMERO}|\\d{1,3}\\b)(?:(?:\\s*[,/]\\s*|\\s+(?:E|A|AO|ATE)\\s+)(?:${PALAVRA_NUMERO}|\\d{1,3}\\b))*)`, "g");
+
+/** "LOTE VINTE E CINCO QUADRA DOIS" → "LOTE 25 QUADRA 2". Só mexe no
+ *  número logo depois de LOTE ou QUADRA. */
+function numerosPorExtenso(t: string): string {
+  return t.replace(RE_LISTA_EXTENSO, (_m, p, lista: string) =>
+    `${p} ${lista.replace(new RegExp(`\\b${PALAVRA_NUMERO}`, "g"), (w) =>
+      String(w.split(/\s+E\s+/).reduce((soma, x) => soma + (VALOR_EXTENSO[x.trim()] || 0), 0)))}`
+  );
+}
+
+/** "QUADRA 2/3": duas quadras juntas. Não dá pra saber de qual é cada
+ *  lote → conferência, nunca só a primeira. */
+const RE_DUAS_QUADRAS = new RegExp(
+  `\\b(?:QUADRAS?|QD?)\\.?\\s*\\d{1,3}\\s*(?:/|,|&|\\s+E\\s+|\\s+OU\\s+)\\s*${NUM_LOTE}(?!\\s*(?:DA\\s+)?(?:QUADRA|Q)\\b)`);
+
+function lerLotesEQuadras(texto: string): {
   itens: { quadra: string; lote: string }[];
   incerto: boolean;
 } {
   const nada = { itens: [], incerto: false };
+  let t = numerosPorExtenso(texto);
+  // "Vendi 10 da 2": lote 10 da quadra 2.
+  if (t.length <= 80 && !/LOTE|QUADRA/.test(t) && temPalavraDeVenda(t)) {
+    t = t.replace(new RegExp(`(^|[^\\w$.,/])(${LISTA_LOTE})\\s+DA\\s+(\\d{1,2})(?![\\d\\u00AA\\u00BA\\u00B0/]|\\s*(?:PARCELA|ETAPA|X\\b|H\\b))`), "$1LOTE $2 QUADRA $3");
+  }
+  if (/\b(?:LOTES?|LTS?|L)\b/.test(t) && RE_DUAS_QUADRAS.test(t)) return { itens: [], incerto: true };
   const quadras = [...t.matchAll(RE_QUADRA_GERAL)].map((m) => ({
     ini: m.index!,
     fim: m.index! + m[0].length,
@@ -658,7 +689,7 @@ export function leituraIncerta(texto: string): boolean {
 
 /** "VENDIDO" e os erros comuns de digitação ("venddio", "vendio"). */
 export function temPalavraDeVenda(t: string): boolean {
-  if (/VENDID|VENDA FECHADA|FECHOU|COMPROU|CADASTRO (ENVIADO|FEITO|PRONTO)/.test(t)) return true;
+  if (/VENDID|\bVENDI\b|\bVENDEMOS\b|VENDA FECHADA|FECHOU|COMPROU|CADASTRO (ENVIADO|FEITO|PRONTO)/.test(t)) return true;
   return t.split(/[^A-Z]+/).some(
     (p) =>
       p.length >= 6 &&

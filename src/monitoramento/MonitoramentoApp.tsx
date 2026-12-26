@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PainelMonitoramento } from "./PainelMonitoramento";
-import { ResumoMonitoramento } from "./ResumoMonitoramento";
+import { CentralMonitoramento } from "./CentralMonitoramento";
 import {
   LayoutDashboard,
   Map as MapIcon,
@@ -294,8 +293,6 @@ export function MonitoramentoApp({
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
 } = {}) {
   const [aba, setAba] = useState<AbaMon>("painel");
-  // Etapa 8: a tela simples abre primeiro; o painel completo, no toque.
-  const [completo, setCompleto] = useState(false);
   const [dadosEstaticos, setDadosEstaticos] = useState<BolinhasPorMapa | null>(null);
   const [erroDados, setErroDados] = useState(false);
   const [mapaSel, setMapaSel] = useState("PAES DE CARVALHO");
@@ -1300,28 +1297,12 @@ export function MonitoramentoApp({
   );
   void telaEnxutaDormente;
 
+  // Tela nova (26/12/2026): Painel e Configuração. O painel antigo
+  // continua no repositório, sem uso.
   return (
-    <div className="p-4 sm:p-6 max-w-5xl mx-auto">
-      {!completo && (
-        <>
-          <h2 className="text-xl font-display font-bold text-slate-900 mb-3">Monitoramento</h2>
-          <ResumoMonitoramento isAdmin={!!isAdmin} onAbrirWhatsapp={onAbrirWhatsapp} developments={empreendimentosAoVivo} onCadastrarVenda={onCadastrarVenda} />
-        </>
-      )}
-      <button
-        type="button"
-        onClick={() => setCompleto((v) => !v)}
-        className="w-full mb-4 rounded-full border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700"
-      >
-        {completo ? "Voltar para a tela simples" : "Ver painel completo e configuração"}
-      </button>
-      {completo && (
-        <PainelMonitoramento
-          empreendimentosAoVivo={empreendimentosAoVivo || []}
-          isAdmin={!!isAdmin}
-          onAbrirWhatsapp={onAbrirWhatsapp}
-        />
-      )}
+    <div className="px-3 py-4 sm:p-6 max-w-2xl mx-auto">
+      <h2 className="text-xl font-display font-bold text-slate-900 mb-3">Monitoramento</h2>
+      <CentralMonitoramento developments={empreendimentosAoVivo || []} onAbrirWhatsapp={onAbrirWhatsapp} onCadastrarVenda={onCadastrarVenda} />
     </div>
   );
 }

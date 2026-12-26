@@ -1,0 +1,405 @@
+// ============================================================
+// CENTRAL DO MONITORAMENTO (pedidos do Rafael, 25/12/2026): de um lugar
+// só saem o ranking, os horários das reservas, o mapa por corretor e o
+// que precisa dele. Conta pura; as rotas ficam no webhook.
+//
+// Quem vendeu cada lote, nesta ordem:
+//   1. o que ele decidiu à mão;
+//   2. a venda cadastrada no sistema;
+//   3. a marcação do grupo que o mapa confirmou (a PRIMEIRA);
+//   4. saiu vermelho no mapa e só um corretor marcou → possível ("?").
+// Marcou, venceu e o lote não saiu vendido → perde a pontuação.
+// ============================================================
+import { encontrarEmpreendimento, statusNormalizado, type LinhaEmpreendimento } from "./cadastroMapaPontos.js";
+import { chaveDoLote, type MarcacaoBanco } from "./marcarLote.js";
+import { coresDosCorretores } from "../src/monitoramento/coresCorretor.js";
+import { nomeCurto, nomeDoCorretor } from "../src/monitoramento/marcarTexto.js";
+import { extrairLotes, extrairLotesSemQuadra, normalizarTexto } from "../src/monitoramento/motor.js";
+
+export interface CorretorConfig {
+  id: string;
+  nome: string;
+  cor?: string;
+  /** Outros nomes e contatos da mesma pessoa. */
+  nomes?: string[];
+  jids?: string[];
+  /** Ids de quem foi juntado a este (decisões antigas continuam valendo). */
+  antigos?: string[];
+  /** É ele: o aviso de reserva vencendo é só para o dele. */
+  dono?: boolean;
+}
+export interface Decisao { r: string; por?: string; em: string; titulo?: string; mapa?: string; rotulo?: string; lote?: string; antes?: any }
+export interface VendaCentral { id: string; empreendimentoId: string; quadra: unknown; lote: unknown; vendedor: string; status: string; data: string }
+
+export type SituacaoCentral = "vendido" | "possivel" | "contando" | "vencida";
+export interface LoteCentral {
+  emp: string;
+  k: string;
+  q: string;
+  l: string;
+  c: string;
+  s: SituacaoCentral;
+  /** Data que conta no período. */
+  em: string;
+  fonte: "grupo" | "sistema" | "voce";
+  grupo: string;
+}
+export interface HorarioCentral {
+  id: string;
+  emp: string;
+  q: string;
+  l: string;
+  c: string;
+  em: string;
+  fim: string;
+  s: "contando" | "vendido" | "possivel" | "vencida" | "outro";
+  grupo: string;
+  msg: string;
+  texto: string;
+}
+export interface PendenciaCentral {
+  id: string;
+  /** Decisões que o botão grava (uma por lote). */
+  ids: string[];
+  t: "dup" | "pos" | "msg";
+  titulo: string;
+  mapa: string;
+  detalhe: string;
+  opcoes: { rotulo: string; r: string }[];
+  conversa: { jid: string; mensagemId: string } | null;
+  em: string;
+  partes?: { quadras: string; lotes: string };
+}
+
+const ABERTA = new Set(["aguardando_confirmacao", "em_negociacao"]);
+const comparavel = (n: string) => normalizarTexto(nomeDoCorretor(String(n || "").replace(/\(.*?\)/g, " "))).replace(/[^A-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+
+/** Junta nomes e contatos da mesma pessoa. A Configuração manda; quem não
+ *  está nela entra pelo contato, ou pelo nome. */
+export function identificarCorretores(
+  pessoas: { nome: string; jid?: string | null }[],
+  config: CorretorConfig[]
+): { lista: { id: string; nome: string; cor: string; nomeOriginal: string; jids: string[] }[]; achar: (nome: string, jid?: string | null) => string } {
+  const lista = config.map((c) => ({ ...c, nomes: [c.nome, ...(c.nomes || [])].map(comparavel), jids: [...(c.jids || [])] }));
+  const achar = (nome: string, jid?: string | null) => {
+    const n = comparavel(nome);
+    const c = lista.find((x) => (jid && x.jids.includes(jid)) || (n && x.nomes.includes(n)));
+    return c?.id || "";
+  };
+  for (const p of pessoas) {
+    if (!p.nome) continue;
+    const id = achar(p.nome, p.jid);
+    if (id) {
+      const c = lista.find((x) => x.id === id)!;
+      if (p.jid && !c.jids.includes(p.jid)) c.jids.push(p.jid);
+      continue;
+    }
+    const n = comparavel(p.nome);
+    if (!n) continue;
+    lista.push({ id: `n:${n}`, nome: nomeCurto(nomeDoCorretor(p.nome)) || p.nome.trim(), nomes: [n], jids: p.jid ? [p.jid] : [] });
+  }
+  const cores = coresDosCorretores(lista.map((c) => c.id), Object.fromEntries(lista.filter((c) => c.cor).map((c) => [c.id, c.cor!])));
+  return { lista: lista.map((c) => ({ id: c.id, nome: c.nome, cor: cores[c.id], nomeOriginal: c.nome, jids: c.jids })), achar };
+}
+
+const cmpLote = (a: string, b: string) => a.localeCompare(b, "pt", { numeric: true });
+export function juntaLotes(ls: string[]): string {
+  const n = [...new Set(ls)].sort(cmpLote);
+  if (n.length > 2 && n.every((x) => /^\d+$/.test(x)) && Number(n[n.length - 1]) - Number(n[0]) === n.length - 1) return `${n[0]} a ${n[n.length - 1]}`;
+  return n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} e ${n[n.length - 1]}`;
+}
+
+export interface EntradaCentral {
+  marcacoes: MarcacaoBanco[];
+  vendas: VendaCentral[];
+  linhas: LinhaEmpreendimento[];
+  corretores: CorretorConfig[];
+  decisoes: Record<string, Decisao>;
+  agora: Date;
+  prazoHoras?: number;
+  nomeMapa: (emp: LinhaEmpreendimento) => string;
+  /** Vermelhos dos mapas em PDF já lidos ("quadra-lote"). Vermelho dentro
+   *  do prazo de quem marcou confirma a venda dele. */
+  vermelhosPdf?: { empreendimento: string; em: string; lotes: string[] }[];
+  /** Lotes que ele guardou no Mapa de reservas: vermelho no PDF não quer
+   *  dizer vendido. "empreendimentoId|quadra-lote". */
+  guardados?: string[];
+}
+
+export function montarCentral(e: EntradaCentral) {
+  const prazoMs = (e.prazoHoras || 24) * 3600_000;
+  const agora = e.agora.getTime();
+  const { lista: corretores, achar } = identificarCorretores(
+    [...e.marcacoes.map((m) => ({ nome: m.corretor_nome || "", jid: m.corretor_jid })), ...e.vendas.map((v) => ({ nome: v.vendedor }))],
+    e.corretores
+  );
+  const nomeC = (id: string) => corretores.find((c) => c.id === id)?.nome || "Sem nome";
+  const primeiro = (id: string) => {
+    const n = nomeC(id);
+    const p = n.split(" ")[0];
+    return corretores.filter((c) => c.nome.split(" ")[0] === p).length > 1 ? n : p;
+  };
+
+  const status = new Map<string, Map<string, string>>();
+  for (const l of e.linhas) {
+    const m = new Map<string, string>();
+    for (const p of l.data?.mapaPontos || []) m.set(chaveDoLote(p?.quadra, p?.lote), statusNormalizado(p?.status) || "disponivel");
+    if (m.size) status.set(l.id, m);
+  }
+  // Etapas do mesmo lugar (Paes 1ª está inteira dentro da 2ª): o lote vale
+  // uma vez, no mapa maior.
+  const base = (l: LinhaEmpreendimento) => normalizarTexto(l.data?.nome || "").replace(/\s*\d+\s*[ªºA]?\s*ETAPA.*$/, "").trim();
+  const canon = (id: string, k: string): string => {
+    const l = e.linhas.find((x) => x.id === id);
+    if (!l) return id;
+    const irmas = e.linhas.filter((x) => x.id !== id && base(x) === base(l) && status.get(x.id)?.has(k));
+    const maior = irmas.sort((a, b) => status.get(b.id)!.size - status.get(a.id)!.size)[0];
+    return maior && status.get(maior.id)!.size > (status.get(id)?.size || 0) ? maior.id : id;
+  };
+  const nomeMapa = (id: string) => {
+    const l = e.linhas.find((x) => x.id === id);
+    return l ? e.nomeMapa(l) : "";
+  };
+
+  interface Marca { m: MarcacaoBanco; c: string; ini: number; fim: number }
+  const porLote = new Map<string, { emp: string; k: string; q: string; l: string; marcas: Marca[] }>();
+  const pegar = (emp: string, q: unknown, l: unknown) => {
+    const k = chaveDoLote(q, l);
+    const id = canon(emp, k);
+    const chave = `${id}|${k}`;
+    if (!porLote.has(chave)) {
+      const [qq, ...ll] = k.split("-");
+      porLote.set(chave, { emp: id, k, q: qq, l: ll.join("-"), marcas: [] });
+    }
+    return porLote.get(chave)!;
+  };
+  const donos = new Map<string, string>();
+  for (const m of [...e.marcacoes].sort((a, b) => +new Date(a.ocorrida_em) - +new Date(b.ocorrida_em))) {
+    if (m.estado === "cancelada" || m.estado === "corrigida") continue;
+    if (m.estado === "liberada" && m.data?.encerradaPor !== "prazo_vencido") continue;
+    const texto = /etapa/i.test(m.texto_original || "") ? m.texto_original || "" : "";
+    const kd = `${m.empreendimento_id}|${texto}`;
+    if (!donos.has(kd)) donos.set(kd, encontrarEmpreendimento(e.linhas, m.empreendimento_id || "", texto)?.id || "");
+    const emp = donos.get(kd)!;
+    if (!emp) continue;
+    const ini = +new Date(m.ocorrida_em);
+    pegar(emp, m.quadra, m.lote).marcas.push({
+      m, ini, c: achar(m.corretor_nome || "", m.corretor_jid), fim: m.expira_em ? +new Date(m.expira_em) : ini + prazoMs,
+    });
+  }
+  const guardados = new Set((e.guardados || []).map((g) => {
+    const [id, k] = g.split("|");
+    return `${canon(id, k)}|${k}`;
+  }));
+  const noPdf = new Set<string>();
+  const vistoVermelho = new Map<string, number[]>();
+  const lidos = new Set<string>();
+  for (const v of [...(e.vermelhosPdf || [])].sort((a, b) => +new Date(b.em) - +new Date(a.em))) {
+    const emp = encontrarEmpreendimento(e.linhas, v.empreendimento, "")?.id;
+    if (!emp) continue;
+    const ultimo = !lidos.has(emp);
+    lidos.add(emp);
+    for (const p of v.lotes) {
+      const i = p.indexOf("-");
+      const k = chaveDoLote(p.slice(0, i), p.slice(i + 1));
+      const chave = `${canon(emp, k)}|${k}`;
+      if (guardados.has(chave)) continue;
+      if (ultimo) noPdf.add(chave);
+      vistoVermelho.set(chave, [...(vistoVermelho.get(chave) || []), +new Date(v.em)]);
+    }
+  }
+  const vendaDe = new Map<string, VendaCentral>();
+  for (const v of e.vendas) {
+    if (/cancel|desist/i.test(v.status || "")) continue;
+    for (const lote of String(v.lote ?? "").split(/[,;/]|\se\s/).map((x) => x.trim()).filter(Boolean)) {
+      const r = pegar(v.empreendimentoId, v.quadra, lote);
+      const kk = `${r.emp}|${r.k}`;
+      const antes = vendaDe.get(kk);
+      if (!antes || (!antes.vendedor && v.vendedor)) vendaDe.set(kk, v);
+    }
+  }
+
+  const lotes: LoteCentral[] = [];
+  const dups: { emp: string; q: string; l: string; k: string; a: Marca; b: Marca }[] = [];
+  const poss: { emp: string; q: string; l: string; k: string; a: Marca }[] = [];
+  const final = new Map<string, LoteCentral | null>();
+  // "De quem é?": lote vendido que ele mesmo atribuiu, com ou sem marcação.
+  for (const id of Object.keys(e.decisoes)) {
+    const m = /^dono:([^|]+)\|([^-]+)-(.+)$/.exec(id);
+    if (m && e.linhas.some((l) => l.id === m[1])) pegar(m[1], m[2], m[3]);
+  }
+  for (const [chave, x] of porLote) {
+    const st = status.get(x.emp)?.get(x.k) || "";
+    const vermelho = ["vendido", "indisponivel", "bloqueado"].includes(st) || (st === "reservado" && noPdf.has(chave));
+    const venda = vendaDe.get(chave);
+    const por = (c: string, s: SituacaoCentral, em: string, fonte: LoteCentral["fonte"], grupo = ""): LoteCentral => ({ emp: x.emp, k: x.k, q: x.q, l: x.l, c, s, em, fonte, grupo });
+    const a = x.marcas[0];
+    const grupoDe = (m?: Marca) => String(m?.m.data?.grupoJid || String(m?.m.mensagem_id || "").split(":")[0] || "");
+    // Outro corretor marcou enquanto a reserva do primeiro valia.
+    const dona = x.marcas.find((m) => ABERTA.has(m.m.estado) && m.fim > agora) || x.marcas.find((m) => m.m.estado === "confirmada") || a;
+    const rival = dona && x.marcas.find((m) => m.c && m.c !== dona.c && m.ini >= dona.ini && m.ini < dona.fim);
+    const decidido = (id: string) => {
+      const d = e.decisoes[id];
+      return d && { ...d, r: e.corretores.find((c) => c.antigos?.includes(d.r))?.id || d.r };
+    };
+    const decDup = decidido(`dup:${chave}`);
+    let r: LoteCentral | null = null;
+    const decDono = decidido(`dono:${chave}`);
+    if (decDono && vermelho) {
+      const minha = x.marcas.find((m) => m.c === decDono.r);
+      r = decDono.r ? por(decDono.r, "vendido", venda?.data || minha?.m.ocorrida_em || "", "voce", grupoDe(minha)) : null;
+    } else if (decDup && x.marcas.some((m) => m.c === decDup.r)) {
+      const m = x.marcas.find((y) => y.c === decDup.r)!;
+      r = por(decDup.r, vermelho ? "vendido" : m.fim > agora ? "contando" : "vencida", m.m.ocorrida_em, "voce", grupoDe(m));
+    } else if (venda) {
+      r = por(achar(venda.vendedor), "vendido", venda.data, "sistema", grupoDe(a));
+    } else if (dona) {
+      const outros = new Set(x.marcas.map((m) => m.c));
+      if (ABERTA.has(dona.m.estado) && dona.fim > agora && !vermelho) r = por(dona.c, "contando", dona.m.ocorrida_em, "grupo", grupoDe(dona));
+      else if (vermelho && (dona.m.estado === "confirmada" || (vistoVermelho.get(chave) || []).some((t) => t >= dona.ini && t <= dona.fim) || (ABERTA.has(dona.m.estado) && dona.fim > agora))) r = por(dona.c, "vendido", dona.m.ocorrida_em, "grupo", grupoDe(dona));
+      else if (vermelho) {
+        const d = decidido(`pos:${chave}`);
+        if (d) r = d.r ? por(d.r, "vendido", dona.m.ocorrida_em, "voce", grupoDe(dona)) : null;
+        else if (outros.size === 1) {
+          r = por(dona.c, "possivel", dona.m.ocorrida_em, "grupo", grupoDe(dona));
+          poss.push({ ...x, a: dona });
+        } else {
+          const ult = x.marcas[x.marcas.length - 1];
+          r = por(ult.c, "possivel", ult.m.ocorrida_em, "grupo", grupoDe(ult));
+          poss.push({ ...x, a: ult });
+        }
+      } else {
+        const ult = x.marcas[x.marcas.length - 1];
+        r = por(ult.c, "vencida", ult.m.ocorrida_em, "grupo", grupoDe(ult));
+      }
+    }
+    if (rival && dona && !decDup && !decDono && !venda && (vermelho || dona.fim > agora)) dups.push({ ...x, a: dona, b: rival });
+    if (r) lotes.push(r);
+    final.set(chave, r);
+  }
+
+  // ── Horários: uma linha por marcação ─────────────────────────
+  const horarios: HorarioCentral[] = [];
+  for (const [chave, x] of porLote) {
+    const r = final.get(chave);
+    for (const m of x.marcas) {
+      const p = /^([^:]+@g\.us):(.+)$/.exec(m.m.mensagem_id || "");
+      const conta = ABERTA.has(m.m.estado) && m.fim > agora && r?.s === "contando" && r.c === m.c;
+      horarios.push({
+        id: m.m.id, emp: x.emp, q: x.q, l: x.l, c: m.c, em: m.m.ocorrida_em, fim: new Date(m.fim).toISOString(),
+        s: conta ? "contando" : r && r.c === m.c && r.s !== "contando" ? (r.s as any) : r ? "outro" : "vencida",
+        grupo: p?.[1] || String(m.m.data?.grupoJid || ""), msg: p?.[2] || "", texto: String(m.m.texto_original || "").slice(0, 160),
+      });
+    }
+  }
+  horarios.sort((a, b) => +new Date(b.em) - +new Date(a.em));
+
+  // ── Precisa de você ──────────────────────────────────────────
+  const quando = (iso: string) => {
+    const d = new Date(+new Date(iso) - 3 * 3600_000).toISOString();
+    return `${d.slice(8, 10)}/${d.slice(5, 7)} ${d.slice(11, 16)}`;
+  };
+  const conversa = (m: Marca) => {
+    const p = /^([^:]+@g\.us):(.+)$/.exec(m.m.mensagem_id || "");
+    return p ? { jid: p[1], mensagemId: p[2] } : null;
+  };
+  const pend: PendenciaCentral[] = [];
+  const agrupar = <T extends { emp: string; q: string; l: string; k: string }>(l: T[], ch: (t: T) => string) => {
+    const g = new Map<string, T[]>();
+    for (const t of l) g.set(ch(t), [...(g.get(ch(t)) || []), t]);
+    return [...g.values()];
+  };
+  const titulo = (l: { q: string; l: string }[]) => {
+    const qs = [...new Set(l.map((x) => x.q))].sort(cmpLote);
+    return qs.map((q) => `Q${q}, LT${juntaLotes(l.filter((x) => x.q === q).map((x) => x.l))}`).join(" · ");
+  };
+  for (const g of agrupar(dups, (d) => `${d.emp}|${d.a.m.mensagem_id}|${d.b.m.mensagem_id}`)) {
+    const { a, b, emp } = g[0];
+    pend.push({
+      id: `dup:${emp}|${g.map((d) => d.k).join(",")}`, ids: g.map((d) => `dup:${d.emp}|${d.k}`), t: "dup", titulo: titulo(g), mapa: nomeMapa(emp),
+      detalhe: `1º ${nomeC(a.c)}, ${quando(a.m.ocorrida_em)} · 2º ${nomeC(b.c)}, ${quando(b.m.ocorrida_em)}`,
+      opcoes: [{ rotulo: `Fica com ${primeiro(a.c)}`, r: a.c }, { rotulo: `Fica com ${primeiro(b.c)}`, r: b.c }],
+      conversa: conversa(b) || conversa(a), em: b.m.ocorrida_em,
+    });
+  }
+  for (const g of agrupar(poss, (d) => `${d.emp}|${d.a.c}`)) {
+    const { a, emp } = g[0];
+    pend.push({
+      id: `pos:${emp}|${a.c}`, ids: g.map((d) => `pos:${d.emp}|${d.k}`), t: "pos",
+      titulo: g.length > 6 ? `${g.length} lotes de ${nomeC(a.c)}` : titulo(g), mapa: nomeMapa(emp),
+      detalhe: `${g.length > 6 ? `${titulo(g)}. ` : ""}${g.length > 1 ? "Estão vendidos" : "Está vendido"} no mapa. ${nomeC(a.c)} marcou${g.length > 1 ? "" : ` ${quando(a.m.ocorrida_em)}`}.`,
+      opcoes: [{ rotulo: `Foi ${primeiro(a.c)}`, r: a.c }, { rotulo: "Não foi", r: "" }],
+      conversa: conversa(a), em: a.m.ocorrida_em,
+    });
+  }
+  pend.sort((a, b) => (a.t === b.t ? +new Date(b.em) - +new Date(a.em) : a.t === "dup" ? -1 : 1));
+  // Mapa inteiro dentro de outro (a 1ª etapa está na 2ª): não aparece à parte.
+  const absorvidos = e.linhas.filter((l) => {
+    const ks = [...(status.get(l.id)?.keys() || [])];
+    return ks.length > 0 && ks.every((k) => canon(l.id, k) !== l.id);
+  }).map((l) => l.id);
+  return { corretores, lotes, horarios, pendencias: pend, absorvidos };
+}
+
+// ── Ajustes da aba Configuração ─────────────────────────────────
+export interface AjusteGrupo { ler: boolean; pdf: boolean; emps: string[] }
+export interface AjustesMonitor {
+  /** Marcou, venceu e não saiu vendido → aparece o "perdeu". */
+  rankingPerde: boolean;
+  mostrarDuvida: boolean;
+  contarDuvida: boolean;
+  /** Mapa em PDF que chega no grupo atualiza as bolinhas. */
+  bolinhasPdf: boolean;
+  grupos: Record<string, AjusteGrupo>;
+}
+export function normalizarAjustes(b: any): AjustesMonitor {
+  const sim = (v: unknown, padrao: boolean) => (typeof v === "boolean" ? v : padrao);
+  const grupos: Record<string, AjusteGrupo> = {};
+  for (const [jid, g] of Object.entries<any>(b?.grupos && typeof b.grupos === "object" ? b.grupos : {})) {
+    if (!jid.endsWith("@g.us") || !g) continue;
+    grupos[jid] = { ler: sim(g.ler, true), pdf: sim(g.pdf, true), emps: Array.isArray(g.emps) ? g.emps.filter((x: unknown) => typeof x === "string" && x) : [] };
+  }
+  return { rankingPerde: sim(b?.rankingPerde, true), mostrarDuvida: sim(b?.mostrarDuvida, true), contarDuvida: sim(b?.contarDuvida, false), bolinhasPdf: sim(b?.bolinhasPdf, true), grupos };
+}
+export function normalizarCorretores(b: any): CorretorConfig[] {
+  const lista = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string" && !!x.trim()).map((x) => x.trim().slice(0, 80)))] : []);
+  const ids = new Set<string>();
+  return (Array.isArray(b) ? b : []).slice(0, 200).flatMap((c: any) => {
+    const id = String(c?.id || "").slice(0, 80);
+    const nome = String(c?.nome || "").trim().slice(0, 60);
+    if (!id || !nome || ids.has(id)) return [];
+    ids.add(id);
+    return [{ id, nome, ...(/^#[0-9a-f]{6}$/i.test(c.cor || "") ? { cor: c.cor } : {}), nomes: lista(c.nomes), jids: lista(c.jids), antigos: lista(c.antigos), ...(c.dono === true ? { dono: true } : {}) }];
+  });
+}
+
+/** Mensagem que o leitor não marcou: os botões prontos para resolver. */
+export function sugestoesDaMensagem(
+  texto: string,
+  mapas: { id: string; nome: string }[],
+  linhas: LinhaEmpreendimento[]
+): { rotulo: string; emp: string; quadras: string; lotes: string }[] {
+  const { quadras, lotes } = partesDaMensagem(texto);
+  if (!quadras.length || !lotes.length) return [];
+  const existe = (emp: string, qs: string[]) => {
+    const l = linhas.find((x) => x.id === emp);
+    const ks = new Set((l?.data?.mapaPontos || []).map((p: any) => chaveDoLote(p?.quadra, p?.lote)));
+    return qs.every((q) => lotes.every((n) => ks.has(chaveDoLote(q, n))));
+  };
+  const cabem = mapas.filter((m) => existe(m.id, quadras));
+  const ls = lotes.join(",");
+  if (quadras.length === 1) return cabem.slice(0, 3).map((m) => ({ rotulo: m.nome, emp: m.id, quadras: quadras[0], lotes: ls }));
+  const alvo = cabem[0] || mapas.find((m) => quadras.some((q) => existe(m.id, [q])));
+  if (!alvo) return [];
+  return [
+    ...quadras.filter((q) => existe(alvo.id, [q])).map((q) => ({ rotulo: `Quadra ${q}`, emp: alvo.id, quadras: q, lotes: ls })),
+    ...(cabem.length ? [{ rotulo: "As duas", emp: alvo.id, quadras: quadras.join(","), lotes: ls }] : []),
+  ];
+}
+export function partesDaMensagem(texto: string): { quadras: string[]; lotes: string[] } {
+  const itens = extrairLotes(texto);
+  if (itens.length) return { quadras: [...new Set(itens.map((i) => i.quadra))], lotes: [...new Set(itens.map((i) => i.lote))] };
+  const t = normalizarTexto(texto);
+  const m = /\b(?:QUADRAS?|QD?)\.?\s*(\d{1,3})\s*(?:\/|,|&|\s+E\s+|\s+OU\s+)\s*(\d{1,3})\b/.exec(t);
+  return { quadras: m ? [m[1], m[2]] : [], lotes: extrairLotesSemQuadra(texto) };
+}

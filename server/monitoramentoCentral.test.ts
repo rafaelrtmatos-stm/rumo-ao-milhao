@@ -1,0 +1,66 @@
+import { montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type EntradaCentral } from "./monitoramentoCentral.js";
+import { extrairLotes, leituraIncerta, classificarMensagem } from "../src/monitoramento/motor.js";
+import { FILTRO_INICIAL, faixaDoPeriodo, juntarLotes, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
+
+let falhas = 0;
+const ok = (c: unknown, nome: string) => { if (c) console.log("ok", nome); else { falhas++; console.error("FALHOU", nome); } };
+const p = (quadra: string, lote: string, status: string) => ({ quadra, lote, status, xPercent: 1, yPercent: 1 });
+const linhas = [
+  { id: "A2", data: { nome: "VILA TESTE 2ª ETAPA", mapaPontos: ["1", "2", "3", "4", "5", "6"].map((l) => p("1", l, l === "4" ? "disponivel" : l === "5" ? "reservado" : "vendido")) } },
+  { id: "A1", data: { nome: "VILA TESTE", mapaPontos: [p("1", "1", "vendido"), p("1", "6", "vendido")] } },
+];
+const marca = (id: string, lote: string, nome: string, em: string, estado: string, extra: any = {}) => ({
+  id, empreendimento_id: "VILA TESTE 2ª ETAPA", quadra: "1", lote, corretor_nome: nome, corretor_jid: `${nome}@lid`, estado,
+  ocorrida_em: em, expira_em: null, mensagem_id: `9@g.us:${id}`, texto_original: "", data: { grupoJid: "9@g.us", ...(estado === "liberada" ? { encerradaPor: "prazo_vencido" } : {}) }, ...extra,
+});
+const base: EntradaCentral = {
+  linhas, vendas: [{ id: "v1", empreendimentoId: "A1", quadra: "1", lote: "6", vendedor: "Ana Silva Matos", status: "ativo", data: "2026-01-02T12:00:00Z" }],
+  corretores: [{ id: "ana", nome: "Ana Silva", cor: "#112233", nomes: ["Ana Silva Matos"], jids: ["Ana Silva@lid"] }],
+  decisoes: {}, agora: new Date("2026-01-10T12:00:00Z"), prazoHoras: 24, nomeMapa: (l) => l.data.nome,
+  marcacoes: [
+    marca("m1", "1", "Ana Silva", "2026-01-08T10:00:00Z", "confirmada"),
+    marca("m2", "1", "Beto", "2026-01-08T11:00:00Z", "liberada"),
+    marca("m3", "2", "Beto", "2026-01-05T10:00:00Z", "liberada"),
+    marca("m4", "4", "Beto", "2026-01-05T10:00:00Z", "liberada"),
+    marca("m5", "5", "Beto", "2026-01-10T10:00:00Z", "aguardando_confirmacao"),
+    marca("m6", "3", "Beto", "2026-01-05T10:00:00Z", "cancelada"),
+  ] as any,
+};
+const c = montarCentral(base);
+const lote = (x: ReturnType<typeof montarCentral>, l: string) => x.lotes.find((y) => y.k === `1-${l}`);
+const beto = c.corretores.find((x) => x.nome === "Beto")!.id;
+ok(lote(c, "1")?.c === "ana" && lote(c, "1")?.s === "vendido", "vale quem marcou primeiro");
+ok(c.pendencias.some((x) => x.t === "dup" && x.opcoes.length === 2), "dois no prazo = duplicidade");
+ok(lote(c, "2")?.s === "possivel" && lote(c, "2")?.c === beto, "venceu, saiu vendido e só ele marcou = ?");
+ok(lote(c, "4")?.s === "vencida", "venceu e está livre = perdeu");
+ok(lote(c, "5")?.s === "contando", "no prazo = contando");
+ok(!lote(c, "3"), "cancelada não conta");
+ok(lote(c, "6")?.c === "ana" && lote(c, "6")?.emp === "A2" && c.absorvidos.includes("A1"), "venda da 1ª etapa cai no mapa da 2ª, com o nome juntado");
+const comPdf = montarCentral({ ...base, vermelhosPdf: [{ empreendimento: "VILA TESTE 2ª ETAPA", em: "2026-01-06T09:00:00Z", lotes: ["1-2", "1-5"] }] });
+ok(lote(comPdf, "2")?.s === "vendido", "vermelho no PDF dentro do prazo confirma");
+const guard = montarCentral({ ...base, agora: new Date("2026-01-12T12:00:00Z"), guardados: ["A2|1-5"], vermelhosPdf: [{ empreendimento: "VILA TESTE 2ª ETAPA", em: "2026-01-10T12:00:00Z", lotes: ["1-5"] }] });
+ok(lote(guard, "5")?.s === "vencida", "lote guardado por ele não vira vendido pelo PDF");
+const dec = montarCentral({ ...base, decisoes: { "dup:A2|1-1": { r: beto, em: "" }, "pos:A2|1-2": { r: "", em: "" }, "dono:A2|1-3": { r: "ana", em: "" } } });
+ok(lote(dec, "1")?.c === beto && !dec.pendencias.length, "decisão dele manda e some da lista");
+ok(!lote(dec, "2") && lote(dec, "3")?.c === "ana", "não foi ele / quem vendeu");
+const tela: any = { ...c, admin: true, agora: base.agora.toISOString(), empreendimentos: [], mapas: [], historico: [], grupos: [], ajustes: normalizarAjustes(null) };
+const rk = ranking(tela, FILTRO_INICIAL, +base.agora);
+ok(rk[0].c.id === "ana" && rk[0].total === 2 && rk[1].possiveis.length === 1 && rk[1].perdeu.length === 1 && rk[1].total === 0, "ranking");
+ok(ranking({ ...tela, ajustes: normalizarAjustes({ contarDuvida: true }) }, FILTRO_INICIAL, +base.agora)[1].total === 1, "contar o ? como venda");
+ok(ranking(tela, { ...FILTRO_INICIAL, periodo: "Personalizado", de: "2026-01-08", ate: "2026-01-08" }, +base.agora).length === 1, "período personalizado");
+ok(faixaDoPeriodo({ periodo: "Ontem", de: "", ate: "" }, +new Date("2026-01-10T02:00:00Z"))![0] === "2026-01-08", "dia de Santarém");
+ok(juntarLotes(["10", "2", "1", "3", "7", "8"]) === "1 a 3, 7, 8, 10", "junta lotes");
+const pts = pontosPorCorretor(linhas[0].data && { id: "A2", ...linhas[0].data }, c.lotes, true, true);
+ok(pts["1-3"].tipo === "semCorretor" && pts["1-4"].tipo === "vencida" && pontosPorCorretor({ id: "A2", ...linhas[0].data }, c.lotes, false, true)["1-4"].tipo === "livre", "bolinhas do mapa");
+ok(normalizarCorretores([{ id: "a", nome: "A", cor: "red" }, { id: "a", nome: "B" }, { nome: "x" }]).length === 1, "corretores sem repetir");
+// Leitor
+const L = (t: string) => extrairLotes(t).map((x) => `${x.quadra}-${x.lote}`).join(" ");
+ok(L("Vendi 10 da 2") === "2-10" && classificarMensagem("Vendi 10 da 2").tipo === "venda", "vendi 10 da 2");
+ok(L("Vendi o lote vinte e cinco da quadra dois") === "2-25" && L("lote dez e onze quadra trinta e sete vendido") === "37-10 37-11", "número por extenso");
+ok(L("Lote 5 quadra 2/3 vendido") === "" && leituraIncerta("Lote 5 quadra 2/3 vendido"), "quadra 2/3 vai para conferência");
+ok(L("Lote 5 quadra 2, 10 parcelas vendido") === "2-5" && L("Vendi 10 da 2ª etapa") === "" && L("Vendi um lote na quadra 5") === "", "não inventa lote");
+ok(partesDaMensagem("Lote 5 quadra 2/3 vendido").quadras.join() === "2,3", "separa as duas quadras");
+const lq = [{ id: "Z", data: { nome: "Z", mapaPontos: [p("2", "5", "disponivel"), p("3", "5", "disponivel")] } }];
+ok(sugestoesDaMensagem("Lote 5 quadra 2/3 vendido", [{ id: "Z", nome: "Z" }], lq).map((s) => s.rotulo).join() === "Quadra 2,Quadra 3,As duas", "botões da quadra dupla");
+ok(sugestoesDaMensagem("Lote 5 quadra 2 vendido", [{ id: "Z", nome: "Z" }], lq)[0].emp === "Z" && !sugestoesDaMensagem("Lote 9 quadra 2 vendido", [{ id: "Z", nome: "Z" }], lq).length, "só sugere mapa que tem o lote");
+if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }

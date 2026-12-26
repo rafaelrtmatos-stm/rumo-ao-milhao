@@ -1,0 +1,136 @@
+// Contas da tela do Monitoramento (26/12/2026): filtros do ranking,
+// períodos e a bolinha de cada lote no mapa por corretor. Sem React.
+import type { Bola } from "./MapaToque";
+
+export interface CorretorTela { id: string; nome: string; cor: string; nomes?: string[]; jids?: string[]; antigos?: string[]; dono?: boolean }
+export interface LoteTela { emp: string; k: string; q: string; l: string; c: string; s: "vendido" | "possivel" | "contando" | "vencida"; em: string; fonte: string; grupo: string }
+export interface HorarioTela { id: string; emp: string; q: string; l: string; c: string; em: string; fim: string; s: "contando" | "vendido" | "possivel" | "vencida" | "outro"; grupo: string; msg: string; texto: string }
+export interface PendenciaTela {
+  id: string; ids: string[]; t: "dup" | "pos" | "msg"; titulo: string; mapa: string; detalhe: string;
+  opcoes: { rotulo: string; r: string }[]; conversa: { jid: string; mensagemId: string } | null; em: string;
+  partes?: { quadras: string; lotes: string };
+}
+export interface GrupoTela { jid: string; nome: string; ler: boolean; pdf: boolean; emps: string[] }
+export interface AjustesTela { rankingPerde: boolean; mostrarDuvida: boolean; contarDuvida: boolean; bolinhasPdf: boolean; grupos: Record<string, { ler: boolean; pdf: boolean; emps: string[] }> }
+export interface HistoricoTela { id: string; r: string; em: string; por: string; lote: string; titulo: string; mapa: string; rotulo: string }
+export interface CentralTela {
+  admin: boolean; agora: string;
+  corretores: CorretorTela[]; lotes: LoteTela[]; horarios: HorarioTela[]; pendencias: PendenciaTela[]; historico: HistoricoTela[];
+  empreendimentos: { id: string; nome: string }[];
+  mapas: { id: string; emp: string; nome: string; em: string; arquivo: string; grupo: string; vermelhos: number; erro: string }[];
+  grupos: GrupoTela[]; ajustes: AjustesTela; prazoHoras: number; avisoMin: number;
+}
+
+export const PERIODOS = ["Hoje", "Ontem", "7 dias", "30 dias", "Este mês", "Tudo", "Personalizado"] as const;
+export interface Filtro { mapas: string[]; periodo: string; de: string; ate: string; corretores: string[]; grupos: string[] }
+export const FILTRO_INICIAL: Filtro = { mapas: [], periodo: "Tudo", de: "", ate: "", corretores: [], grupos: [] };
+
+/** Dia de Santarém (UTC-3), "2026-12-25". */
+export const diaDe = (quando: string | number): string => {
+  const t = +new Date(quando);
+  return Number.isFinite(t) ? new Date(t - 3 * 3600_000).toISOString().slice(0, 10) : "";
+};
+export function faixaDoPeriodo(f: { periodo: string; de: string; ate: string }, agora: number): [string, string] | null {
+  const hoje = diaDe(agora), atras = (n: number) => diaDe(agora - n * 86_400_000);
+  switch (f.periodo) {
+    case "Hoje": return [hoje, hoje];
+    case "Ontem": return [atras(1), atras(1)];
+    case "7 dias": return [atras(6), hoje];
+    case "30 dias": return [atras(29), hoje];
+    case "Este mês": return [`${hoje.slice(0, 8)}01`, hoje];
+    case "Personalizado": return [f.de || "0000", f.ate || "9999"];
+    default: return null;
+  }
+}
+export const noPeriodo = (em: string, fx: [string, string] | null) => {
+  if (!fx) return true; // "Tudo" inclui a venda sem data
+  const d = diaDe(em);
+  return !!d && d >= fx[0] && d <= fx[1];
+};
+
+export interface LinhaRanking { c: CorretorTela; vendidos: LoteTela[]; possiveis: LoteTela[]; perdeu: LoteTela[]; total: number }
+export function ranking(d: CentralTela, f: Filtro, agora: number): LinhaRanking[] {
+  const fx = faixaDoPeriodo(f, agora);
+  const doGrupo = new Set(d.grupos.filter((g) => f.grupos.includes(g.jid)).flatMap((g) => g.emps));
+  const base = d.lotes.filter((l) =>
+    (!f.mapas.length || f.mapas.includes(l.emp)) &&
+    (!f.grupos.length || (l.grupo ? f.grupos.includes(l.grupo) : doGrupo.has(l.emp))) &&
+    noPeriodo(l.em, fx));
+  return d.corretores
+    .filter((c) => !f.corretores.length || f.corretores.includes(c.id))
+    .map((c) => {
+      const meus = base.filter((l) => l.c === c.id);
+      const vendidos = meus.filter((l) => l.s === "vendido");
+      const possiveis = d.ajustes.mostrarDuvida ? meus.filter((l) => l.s === "possivel") : [];
+      const perdeu = d.ajustes.rankingPerde ? meus.filter((l) => l.s === "vencida") : [];
+      return { c, vendidos, possiveis, perdeu, total: vendidos.length + (d.ajustes.contarDuvida ? possiveis.length : 0) };
+    })
+    .filter((x) => x.total + x.possiveis.length + x.perdeu.length > 0)
+    .sort((a, b) => b.total - a.total || b.possiveis.length - a.possiveis.length || a.perdeu.length - b.perdeu.length || a.c.nome.localeCompare(b.c.nome, "pt"));
+}
+
+const cmp = (a: string, b: string) => a.localeCompare(b, "pt", { numeric: true });
+/** ["1","2","3","7"] → "1 a 3, 7". */
+export function juntarLotes(ls: string[]): string {
+  const n = [...new Set(ls)].sort(cmp), o: string[] = [];
+  for (let i = 0; i < n.length; i++) {
+    let j = i;
+    while (/^\d+$/.test(n[j]) && Number(n[j + 1]) === Number(n[j]) + 1) j++;
+    o.push(j - i > 1 ? `${n[i]} a ${n[j]}` : j > i ? `${n[i]}, ${n[j]}` : n[i]);
+    i = j;
+  }
+  return o.join(", ");
+}
+export function porQuadra(ls: { q: string; l: string }[]): [string, string][] {
+  const m = new Map<string, string[]>();
+  for (const x of ls) m.set(x.q, [...(m.get(x.q) || []), x.l]);
+  return [...m.entries()].sort((a, b) => cmp(a[0], b[0])).map(([q, l]) => [`Q${q}`, juntarLotes(l)]);
+}
+
+// ── Mapa por corretor ───────────────────────────────────────────
+export const AZUL = "#1f5ee9", VERMELHO = "#e02020", CINZA = "#64748b";
+export type TipoPonto = "vendido" | "possivel" | "contando" | "vencida" | "semCorretor" | "reservado" | "livre";
+export interface PontoCorretor { tipo: TipoPonto; c: string; lote?: LoteTela }
+const STATUS = (v: unknown) => String(v ?? "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const parte = (v: unknown) => String(v ?? "").trim().toUpperCase().replace(/^0+(?=\d)/, "");
+
+export function pontosPorCorretor(dev: any, lotes: LoteTela[], vencidas: boolean, duvida: boolean): Record<string, PontoCorretor> {
+  const meus = new Map(lotes.filter((l) => l.emp === dev?.id).map((l) => [l.k, l]));
+  const saida: Record<string, PontoCorretor> = {};
+  for (const p of (dev?.mapaPontos || []) as any[]) {
+    const k = `${parte(p?.quadra)}-${parte(p?.lote)}`;
+    const s = STATUS(p?.status), l = meus.get(k);
+    const vermelho = /^(vendid|indisponiv|bloquead)/.test(s);
+    if (l && l.s === "vencida" && !vermelho) saida[k] = vencidas ? { tipo: "vencida", c: l.c, lote: l } : { tipo: /^reservad/.test(s) && !p?.reservaVencida ? "reservado" : "livre", c: "" };
+    else if (l && (l.s !== "possivel" || duvida) && l.s !== "vencida") saida[k] = { tipo: l.s as TipoPonto, c: l.c, lote: l };
+    else if (vermelho || l?.s === "possivel") saida[k] = { tipo: "semCorretor", c: "" };
+    else saida[k] = { tipo: /^reservad/.test(s) ? "reservado" : "livre", c: "" };
+  }
+  return saida;
+}
+export function bolaDoPonto(p: PontoCorretor, cor: (id: string) => string): Bola {
+  switch (p.tipo) {
+    case "vendido": return p.c ? { cor: cor(p.c), metade: VERMELHO } : { cor: VERMELHO, marca: "duvida" };
+    case "possivel": return { cor: cor(p.c), metade: VERMELHO, marca: "duvida" };
+    case "contando": return { cor: cor(p.c), marca: "contando" };
+    case "vencida": return { cor: cor(p.c), marca: "vencida" };
+    case "semCorretor": return { cor: VERMELHO, marca: "duvida" };
+    case "reservado": return { cor: CINZA };
+    default: return { cor: AZUL };
+  }
+}
+export function contarPontos(ps: Record<string, PontoCorretor>) {
+  const porC = new Map<string, Record<"vendido" | "possivel" | "contando" | "vencida", number>>();
+  let sem = 0, livre = 0, reservado = 0;
+  for (const p of Object.values(ps)) {
+    if (p.tipo === "semCorretor" || (p.tipo === "vendido" && !p.c)) sem++;
+    else if (p.tipo === "livre") livre++;
+    else if (p.tipo === "reservado") reservado++;
+    else {
+      const o = porC.get(p.c) || { vendido: 0, possivel: 0, contando: 0, vencida: 0 };
+      o[p.tipo as "vendido"]++;
+      porC.set(p.c, o);
+    }
+  }
+  return { porC, sem, livre, reservado };
+}

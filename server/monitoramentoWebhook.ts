@@ -175,6 +175,8 @@ import {
 } from "./monitoramentoDescida.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
 import { nomeDeArquivoNaoEMapa } from "./mapaBolinhas.js";
+import { montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type AjustesMonitor, type Decisao, type PendenciaCentral } from "./monitoramentoCentral.js";
+import { nomeDoCorretor, tituloMapa } from "../src/monitoramento/marcarTexto.js";
 import { rankingDeCorretores, reservasDeAgora, type MarcacaoResumo } from "../src/monitoramento/resumoSimples.js";
 import { vencerReservas } from "./monitoramentoVencimento.js";
 import { lerMapaPendente } from "./monitoramentoMapasPendentes.js";
@@ -1447,7 +1449,21 @@ function registrarEmpreendimentoDoGrupo(jid: string, empreendimento: string) {
   }
 }
 
+const CHAVE_AJUSTES_MONITOR = "monitorAjustes";
+let ajustesCache: { valor: AjustesMonitor; expira: number } | null = null;
+/** Ajustes da aba Configuração do Monitoramento (cache de 30 s). */
+async function lerAjustesMonitor(): Promise<AjustesMonitor> {
+  if (ajustesCache && ajustesCache.expira > Date.now()) return ajustesCache.valor;
+  const cfg = await lerConfigCompartilhada().catch(() => null);
+  const valor = cfg ? normalizarAjustes(cfg[CHAVE_AJUSTES_MONITOR]) : ajustesCache?.valor || normalizarAjustes(null);
+  ajustesCache = { valor, expira: Date.now() + 30_000 };
+  return valor;
+}
+
 async function empreendimentosDoGrupo(jid: string): Promise<string[]> {
+  // Escolhidos por ele na Configuração mandam.
+  const escolhidos = (await lerAjustesMonitor()).grupos[jid]?.emps;
+  if (escolhidos?.length) return escolhidos;
   const agora = Date.now();
   const cache = empGrupoCache.get(jid);
   if (cache && cache.expira > agora) return cache.valor;
@@ -1551,6 +1567,17 @@ async function identificarMapaDoArquivo(
   }
   const selecao = await lerSelecaoGrupos().catch(() => null);
   const todosNomes = await nomesConhecidosMapas(selecao);
+  // Nome do arquivo que bate com UM cadastro ("mararu_2_etapa_mapa…" →
+  // MARARU VILLE 2). Entre os mapas do grupo primeiro.
+  if (nomeArquivo) {
+    const doG = await empreendimentosDoGrupo(m.grupoJid).catch(() => [] as string[]);
+    const linhasDe = (ns: string[]) => ns.map((nome) => ({ id: nome, data: { nome } }));
+    const achou = empreendimentoDoArquivo(nomeArquivo, linhasDe(doG)) || empreendimentoDoArquivo(nomeArquivo, linhasDe(todosNomes));
+    if (achou) return { empreendimento: achou.data.nome, por: "nome" };
+    // Arquivo no padrão do escritório com nome que não está no cadastro:
+    // pergunta a ele, não liga a um parecido.
+    if (/mapa[_\s-]*lotes/i.test(nomeArquivo) && todosNomes.length) return {};
+  }
   // TRAVA POR GRUPO (23/12/2026) em DOIS TEMPOS, pros mapas:
   // (1) procura entre os empreendimentos DESTE grupo (aprendidos
   // dos mapas dele) — é o que faz "cumaru_mapa.pdf" no Realiza
@@ -2100,6 +2127,8 @@ async function processarMapaMon(
     const supabase = clienteServicoSupabase();
     const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
     if (!supabase || !userId) return;
+    const aj = await lerAjustesMonitor();
+    if (!aj.bolinhasPdf || aj.grupos[linhaId.split(":")[0]]?.pdf === false) return;
     const r = await processarMapaVersaoServidor(supabase, userId, linhaId, {
       prazoReservaHoras,
     });
@@ -2122,7 +2151,10 @@ async function tarefasDoMonitoramento(prazoReservaHoras?: number): Promise<void>
     const supabase = clienteServicoSupabase();
     const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
     if (!supabase || !userId) return;
-    const mapa = await lerMapaPendente(supabase, userId, { prazoReservaHoras });
+    const aj = await lerAjustesMonitor();
+    const mapa = aj.bolinhasPdf
+      ? await lerMapaPendente(supabase, userId, { prazoReservaHoras }, Object.keys(aj.grupos).filter((g) => !aj.grupos[g].pdf))
+      : null;
     if (mapa && !mapa.ok && mapa.motivo) {
       registrarFalhaPersistencia("leitura_mapa", mapa.motivo);
     }
@@ -2522,7 +2554,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       ? req.body.empreendimentosConhecidos.filter(
           (x: unknown): x is string => typeof x === "string" && !!x
         )
-      : [];
+      : (await lerSelecaoGrupos().catch(() => null))?.empreendimentosConhecidos || [];
     const nova: SelecaoGrupos = {
       configurada: true,
       jids: new Set(jids),
@@ -2791,7 +2823,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   // do mapa mais novo pro empreendimento.
   router.post("/monitoramento/pdfs/:id/identificar", async (req: any, res: any) => {
     if (!exigirAdmin(req, res)) return;
-    const empreendimento =
+    let empreendimento =
       typeof req.body?.empreendimento === "string"
         ? req.body.empreendimento.trim()
         : "";
@@ -2803,6 +2835,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     if (!supabase || !userId) {
       return res.status(503).json({ error: "Persistência do Monitoramento não configurada." });
     }
+    const linhasEmp = await linhasComPontos(supabase).catch(() => []);
+    const escolhido = linhasEmp.find((l) => l.id === empreendimento);
+    if (escolhido) empreendimento = nomeDaMarcacao(escolhido, linhasEmp);
     const { data, error } = await supabase
       .from("mon_mensagens")
       .select("id, grupo_jid, mensagem_id, recebida_em, documento")
@@ -3428,12 +3463,13 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           )
         )
       );
-      const marcacao = processamento.marcacoes.find(
+      const lerMarcacoes = (await lerAjustesMonitor()).grupos[m.grupoJid]?.ler !== false;
+      const marcacao = lerMarcacoes ? processamento.marcacoes.find(
         (x) => x.mensagemId === m.mensagemId
-      );
-      const itemRevisao = processamento.revisao.find(
+      ) : undefined;
+      const itemRevisao = lerMarcacoes ? processamento.revisao.find(
         (x) => x.mensagemId === m.mensagemId
-      );
+      ) : undefined;
       // Fila de PDFs: documento PDF (de grupo já filtrado pela
       // seleção) é baixado da Evolution e guardado no Storage; os
       // metadados da fila acompanham a persistência da mensagem.
@@ -6119,20 +6155,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   });
 
   let linhasMarcarCache: { valor: Array<{ id: string; data: any }>; expira: number } | null = null;
-  async function contextoMarcar(u: UsuarioResolvidoMon) {
-    const supabase = clienteServicoSupabase();
-    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
-    if (!supabase || !dono) throw new Error("Banco do Monitoramento fora do ar.");
-    const [aceites, responder, selecao] = await Promise.all([
-      lerAceitesWhatsapp().catch(() => aceitesMemoria),
-      lerResponder().catch(() => ({}) as Record<string, string[]>),
-      lerSelecaoGrupos().catch(() => null),
-    ]);
-    const jids = [...(selecao?.jids || [])].filter(
-      (j) => podeVerConversaAba(u, aceites, j) && podeResponderEm(u, responder, j)
-    );
-    const agora = new Date();
-    const dias = (n: number) => new Date(agora.getTime() - n * 86_400_000).toISOString();
+  /** Empreendimentos só com nome e bolinhas (cache de 20 s). */
+  async function linhasComPontos(supabase: any): Promise<Array<{ id: string; data: any }>> {
     if (!linhasMarcarCache || linhasMarcarCache.expira < Date.now()) {
       const { data, error } = await supabase
         .from("empreendimentos")
@@ -6149,7 +6173,23 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         })),
       };
     }
-    const linhas = linhasMarcarCache.valor;
+    return linhasMarcarCache!.valor;
+  }
+  async function contextoMarcar(u: UsuarioResolvidoMon) {
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) throw new Error("Banco do Monitoramento fora do ar.");
+    const [aceites, responder, selecao] = await Promise.all([
+      lerAceitesWhatsapp().catch(() => aceitesMemoria),
+      lerResponder().catch(() => ({}) as Record<string, string[]>),
+      lerSelecaoGrupos().catch(() => null),
+    ]);
+    const jids = [...(selecao?.jids || [])].filter(
+      (j) => podeVerConversaAba(u, aceites, j) && podeResponderEm(u, responder, j)
+    );
+    const agora = new Date();
+    const dias = (n: number) => new Date(agora.getTime() - n * 86_400_000).toISOString();
+    const linhas = await linhasComPontos(supabase);
     const [docsR, marcR, meuR, reservasR, prazo, usuario, nomes] = await Promise.all([
       supabase
         .from("mon_mensagens")
@@ -8322,6 +8362,206 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       mapas,
       grupos,
     });
+  });
+
+  // ── Monitoramento: a tela inteira de uma vez (26/12/2026) ─────
+  const CHAVE_CORRETORES = "monitorCorretores";
+  const CHAVE_DECISOES = "monitorDecisoes";
+  router.get("/monitoramento/central", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const prazo = await prazoReservaHorasDoPainel().catch(() => 24);
+    await tarefasDoMonitoramento(prazo);
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) return res.status(503).json({ error: "Banco do Monitoramento fora do ar." });
+    const agora = new Date();
+    const desde = (dias: number) => new Date(agora.getTime() - dias * 86_400_000).toISOString();
+    try {
+      const [linhas, cfg, marc, vendas, docs, revis, reservas, selecao, gruposNomes, estado] = await Promise.all([
+        linhasComPontos(supabase),
+        lerConfigCompartilhada(),
+        supabase.from("mon_marcacoes")
+          .select("id, empreendimento_id, quadra, lote, corretor_nome, corretor_jid, estado, ocorrida_em, expira_em, mensagem_id, texto_original, data")
+          .eq("user_id", dono).gte("ocorrida_em", desde(400)).order("ocorrida_em", { ascending: false }).limit(5000),
+        supabase.from("vendas").select("id, empreendimentoId:data->>empreendimentoId, quadra:data->>quadra, lote:data->>numeroLote, vendedor:data->>vendedor, status:data->>status, data:data->>dataVenda").limit(10000),
+        supabase.from("mon_mensagens")
+          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos")
+          .eq("user_id", dono).eq("tipo_midia", "documento").gte("recebida_em", desde(45)).not("documento", "is", null).order("recebida_em", { ascending: false }).limit(300),
+        supabase.from("mon_mensagens")
+          .select("id, grupo_jid, remetente_nome, recebida_em, texto_original, motivo:resultado->>motivo")
+          .eq("user_id", dono).eq("resultado->>tipo", "revisao").gte("recebida_em", desde(5)).order("recebida_em", { ascending: false }).limit(60),
+        supabase.from("mapas_reserva").select("empreendimento_id, lotes"),
+        lerSelecaoGrupos().catch(() => null),
+        supabase.from("mon_grupos").select("grupo_jid, nome").eq("user_id", dono),
+        lerPainelEstado(),
+      ]);
+      if (marc.error || vendas.error) return res.status(502).json({ error: "Não consegui ler as marcações." });
+      const ajustes = normalizarAjustes(cfg?.[CHAVE_AJUSTES_MONITOR]);
+      const decisoes: Record<string, Decisao> = cfg?.[CHAVE_DECISOES] && typeof cfg[CHAVE_DECISOES] === "object" ? cfg[CHAVE_DECISOES] : {};
+      const listaCorretores = normalizarCorretores(cfg?.[CHAVE_CORRETORES]);
+      const mapasPdf = ((docs.data || []) as any[]).filter((d) => d.apagada !== "true" && d.arquivo && !nomeDeArquivoNaoEMapa(d.arquivo));
+      const c = montarCentral({
+        marcacoes: (marc.data || []) as MarcacaoBanco[],
+        vendas: ((vendas.data || []) as any[]).map((v) => ({ ...v, vendedor: v.vendedor || "", status: v.status || "", data: v.data || "" })),
+        linhas, corretores: listaCorretores, decisoes, agora, prazoHoras: prazo,
+        nomeMapa: (l) => tituloMapa(l.data.nome),
+        vermelhosPdf: mapasPdf.filter((d) => d.emp && Array.isArray(d.vermelhos) && d.vermelhos.length).map((d) => ({ empreendimento: d.emp, em: d.recebida_em, lotes: d.vermelhos })),
+        guardados: ((reservas.data || []) as any[]).flatMap((r) => Object.entries(r.lotes || {}).filter(([, s]) => s === "livre").map(([k]) => `${r.empreendimento_id}|${k}`)),
+      });
+
+      const jids = [...(selecao?.jids || [])];
+      const nomes = new Map<string, string>((gruposNomes.data || []).map((g: any) => [g.grupo_jid, g.nome]));
+      const comMapa = linhas.filter((l) => l.data.mapaPontos.length > 0);
+      const mapaPorNome = (n: string) => {
+        const l = encontrarEmpreendimento(linhas, n);
+        return l && l.data.mapaPontos.length ? l : null;
+      };
+      const grupos = await Promise.all(jids.map(async (jid) => {
+        const aj = ajustes.grupos[jid];
+        const nms = await empreendimentosDoGrupo(jid).catch(() => [] as string[]);
+        return {
+          jid, nome: nomes.get(jid) || rotuloGrupoSemNome(jid),
+          ler: aj?.ler !== false, pdf: aj?.pdf !== false,
+          emps: [...new Set(nms.map((n) => mapaPorNome(n)?.id || "").filter(Boolean))],
+        };
+      }));
+
+      // Mensagens e PDFs que o leitor não resolveu sozinho.
+      const comMarca = new Set((marc.data || []).map((m: any) => m.mensagem_id));
+      const pendMsg: PendenciaCentral[] = [];
+      for (const m of (revis.data || []) as any[]) {
+        const jid = String(m.grupo_jid || "");
+        if (!jids.includes(jid) || comMarca.has(m.id) || decisoes[`msg:${m.id}`]) continue;
+        const opcoes = sugestoesDaMensagem(m.texto_original || "", (grupos.find((g) => g.jid === jid)?.emps || []).map((id) => ({ id, nome: tituloMapa(linhas.find((l) => l.id === id)!.data.nome) })), linhas);
+        const p = partesDaMensagem(m.texto_original || "");
+        pendMsg.push({
+          id: `msg:${m.id}`, ids: [`msg:${m.id}`], t: "msg", titulo: `“${String(m.texto_original || "").replace(/\s+/g, " ").slice(0, 140)}”`,
+          mapa: "", detalhe: nomeDoCorretor(m.remetente_nome || ""), em: m.recebida_em,
+          opcoes: opcoes.map((o) => ({ rotulo: o.rotulo, r: JSON.stringify({ emp: o.emp, quadras: o.quadras, lotes: o.lotes }) })),
+          conversa: { jid, mensagemId: m.id.slice(jid.length + 1) }, partes: { quadras: p.quadras.join(","), lotes: p.lotes.join(",") },
+        });
+      }
+      const cincoDias = desde(5);
+      for (const d of mapasPdf) {
+        if (d.emp || d.recebida_em < cincoDias || !jids.includes(d.grupo_jid) || decisoes[`pdf:${d.id}`] || !/\.pdf$/i.test(d.arquivo)) continue;
+        pendMsg.push({
+          id: `pdf:${d.id}`, ids: [`pdf:${d.id}`], t: "msg", titulo: `De qual mapa é este PDF?`, mapa: "", detalhe: d.arquivo, em: d.recebida_em,
+          opcoes: [], conversa: { jid: d.grupo_jid, mensagemId: d.id.slice(d.grupo_jid.length + 1) },
+        });
+      }
+
+      const vistos = new Set<string>();
+      const mapas = mapasPdf.flatMap((d) => {
+        const l = d.emp ? encontrarEmpreendimento(linhas, d.emp) : null;
+        const k = l?.id || normalizarTexto(d.emp || "");
+        if (!k || vistos.has(k)) return [];
+        vistos.add(k);
+        return [{
+          id: d.id, emp: l?.id || "", nome: tituloMapa(l?.data?.nome || d.emp), em: d.recebida_em, arquivo: d.arquivo,
+          grupo: nomes.get(d.grupo_jid) || "", vermelhos: Array.isArray(d.vermelhos) ? d.vermelhos.length : 0,
+          erro: !Array.isArray(d.vermelhos) && d.versao ? "não consegui ler" : "",
+        }];
+      });
+      const historico = Object.entries(decisoes)
+        .sort((a, b) => +new Date(b[1].em) - +new Date(a[1].em)).slice(0, 400)
+        .map(([id, d]) => ({ id, r: d.r, em: d.em, por: d.por || "", lote: d.lote || id, titulo: d.titulo || "", mapa: d.mapa || "", rotulo: d.rotulo || "" }));
+      return res.json({
+        ok: true, admin: !!u.isAdmin, agora: agora.toISOString(),
+        ...c,
+        corretores: c.corretores.map((x) => {
+          const k = listaCorretores.find((y) => y.id === x.id);
+          return { ...x, ...(u.isAdmin ? { nomes: k?.nomes || [x.nomeOriginal], jids: k?.jids || x.jids, antigos: k?.antigos || [], dono: !!k?.dono } : {}) };
+        }),
+        pendencias: u.isAdmin ? [...c.pendencias.filter((p) => p.t === "dup"), ...pendMsg, ...c.pendencias.filter((p) => p.t === "pos")] : [],
+        historico: u.isAdmin ? historico : [],
+        empreendimentos: comMapa.filter((l) => !c.absorvidos.includes(l.id)).map((l) => ({ id: l.id, nome: tituloMapa(l.data.nome) })).sort((a, b) => a.nome.localeCompare(b.nome, "pt", { numeric: true })),
+        mapas, grupos, ajustes, prazoHoras: prazo, avisoMin: estado.config.avisoReservaMin,
+      });
+    } catch (e: any) {
+      return res.status(502).json({ error: e?.message || "Não consegui montar o Monitoramento." });
+    }
+  });
+
+  // Decisão dele num item de "Precisa de você". r = null desfaz.
+  router.post("/monitoramento/central/decidir", async (req: any, res: any) => {
+    const u = exigirAdmin(req, res);
+    if (!u) return;
+    const ids: string[] = (Array.isArray(req.body?.ids) ? req.body.ids : []).filter((x: unknown): x is string => typeof x === "string" && /^(dup|pos|msg|pdf|dono):/.test(x)).slice(0, 200);
+    const r: string | null = typeof req.body?.r === "string" ? req.body.r : null;
+    if (!ids.length) return res.status(400).json({ error: "Nada para salvar." });
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    const cfg = await lerConfigCompartilhada();
+    if (!supabase || !dono || !cfg) return res.status(503).json({ error: "Banco do Monitoramento fora do ar." });
+    const atuais: Record<string, Decisao> = { ...(cfg[CHAVE_DECISOES] || {}) };
+    const texto = (v: unknown, n: number) => String(v || "").slice(0, n);
+    const linhaMsg = /^msg:(.+)$/.exec(ids[0])?.[1];
+    let antes: any = atuais[ids[0]]?.antes;
+    if (linhaMsg) {
+      const { data: msg } = await supabase.from("mon_mensagens").select("id, resultado").eq("user_id", dono).eq("id", linhaMsg).maybeSingle();
+      if (!msg) return res.status(404).json({ error: "Não achei essa mensagem." });
+      if (r && r !== "ignorar") {
+        let esc: any = null;
+        try { esc = JSON.parse(r); } catch { /* abaixo */ }
+        const linhas = await linhasComPontos(supabase);
+        const alvo = linhas.find((l) => l.id === esc?.emp);
+        const lista = (v: unknown) => String(v || "").split(/[,;/\s]+|\be\b/i).map((x) => x.trim()).filter(Boolean);
+        const chaves = lista(esc?.quadras).flatMap((q) => lista(esc?.lotes).map((l) => chaveDoLote(q, l)));
+        if (!alvo || !chaves.length) return res.status(400).json({ error: "Diga o mapa, a quadra e o lote." });
+        const existe = new Set((alvo.data.mapaPontos as any[]).map((p) => chaveDoLote(p.quadra, p.lote)));
+        const fora = chaves.filter((k) => !existe.has(k));
+        if (fora.length) return res.status(400).json({ error: `Não existe nesse mapa: ${fora.map((k) => `quadra ${k.split("-")[0]} lote ${k.split("-")[1]}`).join(", ")}.` });
+        antes ??= msg.resultado;
+        const { error } = await supabase.from("mon_mensagens")
+          .update({ resultado: { ...(msg.resultado as any), tipo: "venda", confianca: "alta", chave: chaves[0], lotes: chaves, empreendimento: nomeDaMarcacao(alvo, linhas), origem: "manual" } })
+          .eq("user_id", dono).eq("id", linhaMsg);
+        if (error) return res.status(502).json({ error: "Não consegui salvar." });
+        await sincronizarMensagemMon(linhaMsg);
+      } else if (r === null && antes) {
+        await supabase.from("mon_mensagens").update({ resultado: antes }).eq("user_id", dono).eq("id", linhaMsg);
+        await sincronizarMensagemMon(linhaMsg);
+        await supabase.from("mon_marcacoes").update({ estado: "corrigida", updated_at: new Date().toISOString() }).eq("user_id", dono).eq("mensagem_id", linhaMsg);
+      }
+      linhasMarcarCache = null;
+    }
+    for (const [i, id] of ids.entries()) {
+      if (r === null) delete atuais[id];
+      else atuais[id] = {
+        r, por: u.id, em: new Date().toISOString(), titulo: texto(req.body?.titulo, 160), mapa: texto(req.body?.mapa, 80), rotulo: texto(req.body?.rotulo, 80), lote: ids[0],
+        ...(i === 0 && antes ? { antes } : {}),
+      };
+    }
+    const ok = await gravarChaveConfigCompartilhada(CHAVE_DECISOES, atuais);
+    if (!ok) return res.status(502).json({ error: "Não consegui salvar. Tente de novo." });
+    return res.json({ ok: true });
+  });
+
+  router.post("/monitoramento/central/config", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const b = req.body || {};
+    let ok = true;
+    if (b.ajustes) {
+      const valor = normalizarAjustes(b.ajustes);
+      // A tela manda o id do mapa; fica gravado o nome que as marcações usam.
+      const supabase = clienteServicoSupabase();
+      const linhas = supabase ? await linhasComPontos(supabase).catch(() => []) : [];
+      for (const g of Object.values(valor.grupos)) {
+        g.emps = [...new Set(g.emps.map((e) => { const l = linhas.find((x) => x.id === e); return l ? nomeDaMarcacao(l, linhas) : e; }))];
+      }
+      ok = (await gravarChaveConfigCompartilhada(CHAVE_AJUSTES_MONITOR, valor)) && ok;
+      ajustesCache = { valor, expira: Date.now() + 30_000 };
+      empGrupoCache.clear();
+    }
+    if (b.corretores) ok = (await gravarChaveConfigCompartilhada(CHAVE_CORRETORES, normalizarCorretores(b.corretores))) && ok;
+    if (b.prazoHoras !== undefined || b.avisoMin !== undefined) {
+      const atual = await lerPainelEstado(true);
+      ok = (await salvarPainelEstado(normalizarPainelEstado({
+        ...atual,
+        config: { prazoReservaHoras: b.prazoHoras ?? atual.config.prazoReservaHoras, avisoReservaMin: b.avisoMin ?? atual.config.avisoReservaMin },
+      }))) && ok;
+    }
+    return ok ? res.json({ ok: true }) : res.status(502).json({ error: "Não consegui salvar. Tente de novo." });
   });
 
   router.get("/monitoramento/painel", async (req: any, res: any) => {
