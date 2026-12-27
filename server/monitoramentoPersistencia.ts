@@ -75,6 +75,14 @@ export interface MarcacaoDoLoteMon {
   mensagemId: string;
   clienteNome?: string | null;
   corretorNome?: string | null;
+  /** Linha de mon_marcacoes do detentor (regra da venda no grupo
+   *  sobre a reserva do Rafael, 27/12/2026 — a descida usa pra
+   *  encerrar a marcação dele quando a venda de outro confirma). */
+  marcacaoId?: string;
+  /** Linha de mon_mensagens que originou a marcação do detentor. */
+  linhaId?: string;
+  /** `data` atual da marcação do detentor (preservado ao encerrar). */
+  data?: Record<string, any> | null;
 }
 
 export interface OpcoesDerivacaoMon {
