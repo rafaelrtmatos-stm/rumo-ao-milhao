@@ -44,7 +44,6 @@ import {
   FileDown,
   UserCheck,
   Pencil,
-  Images,
   ArrowLeft,
   User,
   List,
@@ -126,16 +125,12 @@ import {
   AppConfig,
   AppTheme,
 } from "./types";
-import { dbService, setCurrentUser, ErroConflitoVersao, EVENTO_CONFLITO_VERSAO } from "./dbService";
+import { dbService, setCurrentUser, ehErroConflitoVersao } from "./dbService";
 import { authFetch } from "./lib/authFetch";
 import { numeroPorExtensoReais } from "./contratos/utils/numberToWords";
 import { buildNomeArquivoContratoPadrao } from "./contratos/utils/pdfFileName";
 import { LOGO_RT_DATA_URL } from "./lib/logoRt";
 import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF, separarRgOrgao, resolverCpfDoRecibo } from "./lib/masks";
-import { FormasPagamentoRecibo } from './components/FormasPagamentoRecibo';
-import { FormaPagaRecibo, formasReciboFecham, lerFormasRecibo } from './lib/formasPagamentoRecibo';
-import { PuxarParaAtualizar } from './components/PuxarParaAtualizar';
-import { EVENTO_ATUALIZAR, camposDeTexto, haVersaoNova, telaAceitaPuxar } from './lib/atualizarApp';
 import { geminiService } from "./geminiService";
 import BussolaInterativa from "./components/BussolaInterativa";
 import ClimaCard from "./components/ClimaCard";
@@ -143,11 +138,9 @@ import SolOeste from "./components/SolOeste";
 import MapaGlobalDashboard, { MapaGlobalHandle } from "./components/MapaGlobalDashboard";
 import ConsumoVercelCard from "./components/ConsumoVercelCard";
 import PickLocationMap from "./components/PickLocationMap";
-import { lerLocalizacao, ehLinkGoogleMaps, linkDoPonto, aplicarLocalizacao } from "./lib/localizacao";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
-import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "./lib/mapaPaesTiles";
-import { recorteDosLotes } from "./lib/recorteMapa";
+import { paesCadastroParaTilesX, paesCadastroParaTilesY } from "./lib/mapaPaesTiles";
 import { formatarTamanhoLote } from "./lib/tamanhoLote";
 // (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
 import ReservaPublica from "./components/ReservaPublica";
@@ -163,6 +156,7 @@ const WhatsappApp = React.lazy(() => import("./whatsapp/WhatsappApp"));
 import { contarAlertasPendentes } from "./monitoramento/dados";
 import { ColorPickerModal } from "./components/ColorPickerModal";
 import { OfflineStatusBar } from "./components/OfflineStatusBar";
+import { ConflitoVersaoAviso } from "./components/ConflitoVersaoAviso";
 // ABERTURA RÁPIDA: o módulo de Contratos (o mais pesado do app) carrega
 // sob demanda (chunk separado) quando a seção é aberta pela primeira vez.
 const ContratosApp = React.lazy(() =>
@@ -176,9 +170,6 @@ import {
 } from "./contratos/utils/vendaPrefill";
 import { fetchSavedParties } from "./contratos/utils/savedPartiesRepository";
 import { CadastroConversa } from "./contratos/components/CadastroConversa";
-import { GeoCorretorDentro, type DestinoGeo } from "./components/GeoCorretorDentro";
-import { EditorMapaReservas, FaixaMapaReservas, useMapasReserva } from "./components/MapaReservas";
-import { EditarVendaModal, type RespostaEdicao } from "./components/EditarVendaModal";
 import { sugerirGeneroPorNome } from "./contratos/utils/generoNome";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
@@ -2193,8 +2184,6 @@ const Sidebar = ({
     { id: "monitoramento", label: "Monitoramento", icon: Radar },
     { id: "whatsapp", label: "WhatsApp", icon: MessageCircle },
     { id: "empreendimentos", label: "Empreendimentos", icon: Building2 },
-    // Abre por cima da tela atual (não é uma seção): ver GeoCorretorDentro.
-    { id: "geocorretor", label: "Geo Corretor", icon: Images },
     { id: "clientes", label: "Clientes", icon: Users },
     { id: "aniversarios", label: "Aniversários", icon: Cake },
     { id: "proprietarios", label: "Proprietários", icon: UserCheck },
@@ -2215,7 +2204,7 @@ const Sidebar = ({
     // Vendas, Clientes e Início) + Contratos e Monitoramento SÓ no menu lateral
     // (pedido do Rafael em 20/12/2026: sem cartões deles na tela inicial do lite).
     if (tipoVisualizacao === "lite") {
-      const liteAllowed = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento", "whatsapp", "geocorretor"];
+      const liteAllowed = ["empreendimentos", "vendas", "historico-vendas", "clientes", "inicio", "contratos", "monitoramento", "whatsapp"];
       items = items.filter(item => liteAllowed.includes(item.id));
     }
     // Remover ocultos
@@ -3241,35 +3230,23 @@ const LotDashboard = ({
     latestPontosRef.current = ((localDev as any).mapaPontos || []) as any[];
   }, [(localDev as any).mapaPontos]);
 
-  // Reverte a tela pro estado do servidor depois de uma recusa por
-  // conflito de versão (a alteração local NÃO foi salva).
-  const reverterParaServidor = async (devId: string) => {
-    try {
-      const doServidor = await dbService.recarregarEmpreendimentoDoServidor(devId);
-      if (doServidor) {
-        latestDevRef.current = doServidor;
-        latestPontosRef.current = ((doServidor as any).mapaPontos || []) as any[];
-        setLocalDev(doServidor);
-      }
-    } catch {}
-  };
-
   const syncPontosDirect = (devId: string, pontos: any[]) => {
     if (!devId) return;
-    // Pela fila do dbService (serializa com o upsert do persistDev e
-    // parte da versão adotada — sem autoconflito).
-    dbService
-      .salvarPontosEmpreendimento(devId, pontos, (latestDevRef.current as any)?._versao)
-      .then((versao) => {
-        latestDevRef.current = { ...latestDevRef.current, _versao: versao } as Empreendimento;
-      })
-      .catch((e) => {
-        if (e instanceof ErroConflitoVersao) {
-          void reverterParaServidor(devId);
-          return;
-        }
+    // REVISÃO DA ETAPA 1 (itens 3 e 6): a gravação roda na
+    // FILA por empreendimento do dbService — serializada com
+    // o salvamento do registro (persistDev), partindo da
+    // versão mais fresca conhecida e adotando a devolvida.
+    // Antes era um fetch solto com a versão da cópia da tela:
+    // brigava com o persistDev chamado logo antes (que subia
+    // a versão no servidor) e a recusa (409) era ignorada em
+    // silêncio — a tela mostrava os pontos como salvos e o
+    // servidor não tinha nada. Agora conflito de verdade vira
+    // o aviso com Recarregar (disparado pelo dbService).
+    void dbService.salvarPontosEmpreendimento(devId, pontos).catch((e) => {
+      if (!ehErroConflitoVersao(e)) {
         console.warn("[db] Falha ao sincronizar pontos na API:", e);
-      });
+      }
+    });
   };
 
   const handleConfirmCrop = async (
@@ -3360,10 +3337,17 @@ const LotDashboard = ({
     setLocalDev(nextDev);
     persistDev(nextDev);
 
-    // Enviar pela fila do dbService (depois do upsert do persistDev,
-    // partindo da versão adotada — sem autoconflito). Conflito de
-    // versão reverte a tela pro estado do servidor.
+    // Enviar imediatamente para sincronização direta na API / Supabase
     try {
+      // REVISÃO DA ETAPA 1 (itens 3 e 6): mapa e pontos rodam
+      // na FILA por empreendimento do dbService — serializados
+      // com o persistDev acima, cada um partindo da versão que
+      // o anterior adotou (antes a cadeia era montada à mão
+      // com fetch solto, a partir da versão da cópia da tela, e
+      // a recusa era ignorada: a tela ficava com o mapa
+      // recortado e o servidor, sem nada). Conflito de verdade
+      // → aviso com Recarregar (dbService) + a tela REVERTE
+      // pro estado do servidor.
       await dbService.salvarMapaEmpreendimento(localDev.id, {
         mapaImagemUrl: finalUrl,
         mapaImagemBase64: null,
@@ -3377,17 +3361,12 @@ const LotDashboard = ({
         mapaMarkerReferenceWidth: a4RefWidth,
         mapaImagemNaturalWidth: nw || (localDev as any).mapaImagemNaturalWidth,
         mapaImagemNaturalHeight: nh || (localDev as any).mapaImagemNaturalHeight,
-        _versao: (localDev as any)._versao,
       });
-      const versaoPontos = await dbService.salvarPontosEmpreendimento(
-        localDev.id,
-        updatedPoints,
-        (localDev as any)._versao
-      );
-      latestDevRef.current = { ...nextDev, _versao: versaoPontos } as Empreendimento;
+      await dbService.salvarPontosEmpreendimento(localDev.id, updatedPoints);
     } catch (apiErr) {
-      if (apiErr instanceof ErroConflitoVersao) {
-        await reverterParaServidor(localDev.id);
+      if (ehErroConflitoVersao(apiErr)) {
+        const fresco = await dbService.recarregarEmpreendimentoDoServidor(localDev.id);
+        if (fresco) setLocalDev(fresco);
       } else {
         console.warn('[handleConfirmCrop] Sincronização direta na API:', apiErr);
       }
@@ -3432,6 +3411,10 @@ const LotDashboard = ({
     persistDev(restoredDev);
 
     try {
+      // REVISÃO DA ETAPA 1 (itens 3 e 6): mesma fila por
+      // empreendimento do recorte — mapa e pontos serializados,
+      // versões adotadas a cada passo; conflito → aviso com
+      // Recarregar + tela revertida pro estado do servidor.
       await dbService.salvarMapaEmpreendimento(localDev.id, {
         mapaImagemUrl: restoredDev.mapaImagemUrl,
         mapaImagemBase64: backup.mapaImagemBase64 ?? "",
@@ -3446,17 +3429,12 @@ const LotDashboard = ({
         mapaMarkerReferenceWidth: restoredDev.mapaMarkerReferenceWidth,
         mapaImagemNaturalWidth: restoredDev.mapaImagemNaturalWidth,
         mapaImagemNaturalHeight: restoredDev.mapaImagemNaturalHeight,
-        _versao: (localDev as any)._versao,
       });
-      const versaoPontos = await dbService.salvarPontosEmpreendimento(
-        localDev.id,
-        restoredPoints,
-        (localDev as any)._versao
-      );
-      latestDevRef.current = { ...restoredDev, _versao: versaoPontos } as Empreendimento;
+      await dbService.salvarPontosEmpreendimento(localDev.id, restoredPoints);
     } catch (apiErr) {
-      if (apiErr instanceof ErroConflitoVersao) {
-        await reverterParaServidor(localDev.id);
+      if (ehErroConflitoVersao(apiErr)) {
+        const fresco = await dbService.recarregarEmpreendimentoDoServidor(localDev.id);
+        if (fresco) setLocalDev(fresco);
       } else {
         console.warn('[handleRestoreOriginalMap] Sincronização direta na API:', apiErr);
       }
@@ -7654,26 +7632,28 @@ const LotDashboard = ({
     if (!window.confirm(msg)) return;
     const nextPontos = montarPontosComStatus(ponto, novoStatus, venda);
     setAlterandoStatus(true);
-    let versaoDevolvida: number;
+    // REVISÃO DA ETAPA 1 (item 3): a gravação dos pontos roda
+    // na fila por empreendimento e DEVOLVE a versão nova —
+    // ela é adotada no nextDev ANTES do persistDev, senão o
+    // salvamento seguinte (PUT do registro, que também mexe
+    // na ficha do lote) partia da versão VELHA e tomava 409
+    // da própria tela. Bolinha e ficha agora sobem em
+    // sequência, sem concorrência consigo mesma.
+    let novaVersao: number;
     try {
-      // Pela fila do dbService, com a trava de versão. Conflito usa o
-      // MESMO aviso (ConflitoVersaoAviso) — nada de alert genérico.
-      versaoDevolvida = await dbService.salvarPontosEmpreendimento(
-        localDev.id,
-        nextPontos,
-        (localDev as any)._versao
-      );
+      novaVersao = await dbService.salvarPontosEmpreendimento(localDev.id, nextPontos);
     } catch (e) {
-      if (!(e instanceof ErroConflitoVersao)) {
+      if (ehErroConflitoVersao(e)) {
+        // O aviso com botão Recarregar já foi disparado pelo
+        // dbService — a bolinha mantém a cor atual.
+      } else {
         alert("Erro ao salvar a nova situação do lote. Nada foi alterado — a bolinha mantém a cor atual.\n\n" + (e instanceof Error ? e.message : String(e)));
       }
       setAlterandoStatus(false);
       return;
     }
     let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, novoStatus, { origem: "mapa", venda, removerVinculoAtivo: novoStatus === "disponivel", usuario: usuarioLogadoLabel() });
-    // Adota a versão devolvida ANTES do persistDev: o upsert inteiro
-    // que ele dispara parte dela, sem autoconflito.
-    nextDev = { ...nextDev, mapaPontos: nextPontos, _versao: versaoDevolvida } as Empreendimento;
+    nextDev = { ...nextDev, mapaPontos: nextPontos, versaoRegistro: novaVersao } as Empreendimento;
     persistDev(nextDev);
     // Sync com Gerenciador de Lotes
     if (onMarkerSaved) onMarkerSaved(ponto.quadra, ponto.lote, novoStatus, ponto.observacao || "");
@@ -8638,12 +8618,8 @@ const LotDashboard = ({
     // enquanto a camada principal carrega. Edição de mapa, aba Preços e mapas
     // só em PDF continuam no motor antigo (abaixo), sem mudança.
     const devIdStr = String((localDev as any).id ?? "");
-    // Só a 1ª etapa usa os recortes antigos do site. Pelo NOME, a "PAES DE
-    // CARVALHO 2ª ETAPA" caía aqui e abria o mapa antigo inteiro, com as
-    // bolinhas fora do lugar (Rafael, 25/12/2026).
     const isPaesMapa =
-      devIdStr === "1797304168748" ||
-      String(localDev.nome || "").trim().toUpperCase() === PAES_NOME_TILES;
+      devIdStr === "1797304168748" || /paes de carvalho/i.test(String(localDev.nome || ""));
     const imagemAltaMapa =
       (localDev as any).mapaImagemHighResBase64 ||
       (localDev as any).mapaImagemUrl ||
@@ -8727,7 +8703,6 @@ const LotDashboard = ({
             imageUrl={isPaesMapa ? undefined : imagemAltaMapa}
             natW={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalWidth) || 0}
             natH={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalHeight) || 0}
-            recorte={devIdStr === "1798049392345" ? recorteDosLotes(mapaPontos as any[]) : null}
             tilesUrl={
               isPaesMapa
                 ? "https://www.rafaeltavarescorretor.com.br/imagens/paes-mapa-tiles-v4/{z}/{x}/{y}.jpg"
@@ -14694,7 +14669,6 @@ const EmpreendimentosSection = ({
   onUpdateLotesInfo,
   onDeleteLot,
   onStartSale,
-  onAbrirGaleria,
   onViewContract,
   onReleaseSoldLot,
   proprietarios = [],
@@ -14715,7 +14689,6 @@ const EmpreendimentosSection = ({
   ) => void;
   onDeleteLot: (devId: string, key: string) => void;
   onStartSale: (v: Partial<Venda>) => void;
-  onAbrirGaleria: (d: Empreendimento) => void;
   onViewContract: (v: Venda) => void;
   onReleaseSoldLot: (vendaId: string) => void;
   proprietarios?: Proprietario[];
@@ -14729,43 +14702,9 @@ const EmpreendimentosSection = ({
     nome: "", endereco: "", cidade: "", estado: "Pará", totalLotes: 0,
     descricao: "", comunidade: "", mapaLocalizacaoUrl: "", quadras: "", ruas: "", ruasPorQuadra: {}, ruasFaixas: [], lotesPorQuadra: {},
   } as any;
-  // Mapa de reservas (só do site): fica fora do cadastro do empreendimento.
-  const mapasReserva = useMapasReserva(isAdmin);
-  const [editarReservasId, setEditarReservasId] = useState<string | null>(null);
-  const devReservas = editarReservasId ? developments.find((d) => d.id === editarReservasId) : undefined;
   const [isAdding, setIsAdding] = useState(false);
   const [editingDev, setEditingDev] = useState<Empreendimento | null>(null);
   const [formData, setFormData] = useState<Partial<Empreendimento>>(emptyForm);
-  // Localização colada no cadastro: o ponto sempre acompanha o que foi colado.
-  const [locStatus, setLocStatus] = useState<"" | "lendo" | "ok" | "erro">("");
-  const locLidaRef = useRef<string>("");
-  const lerLocalizacaoDoCadastro = async (valor: string) => {
-    const val = valor.trim();
-    if (!val || (val === locLidaRef.current && (formData as any).lat && (formData as any).lng)) return;
-    locLidaRef.current = val;
-    const gravar = (p: { lat: number; lng: number } | null) => {
-      if (locLidaRef.current !== val) return; // já colou outra coisa
-      setFormData((prev: any) => ({ ...prev, googleMapsUrl: val, mapaLocalizacaoUrl: val, lat: p ? p.lat : null, lng: p ? p.lng : null }));
-      setLocStatus(p ? "ok" : "erro");
-    };
-    const direto = lerLocalizacao(val);
-    if (direto || !ehLinkGoogleMaps(val)) { gravar(direto); return; }
-    setLocStatus("lendo");
-    // Enquanto lê, tira o ponto antigo para não salvar o errado.
-    setFormData((prev: any) => ({ ...prev, lat: null, lng: null }));
-    try {
-      const res = await authFetch('/api/resolve-maps-url', { method: 'POST', body: JSON.stringify({ url: val }) });
-      const data = await res.json();
-      gravar(data?.lat && data?.lng ? { lat: data.lat, lng: data.lng } : null);
-    } catch { gravar(null); }
-  };
-  // Ponto marcado no mapa ou pelo GPS vira também a localização salva.
-  const marcarPontoDoCadastro = (lat: number, lng: number) => {
-    const link = linkDoPonto({ lat, lng });
-    locLidaRef.current = link;
-    setLocStatus("ok");
-    setFormData((prev: any) => ({ ...prev, lat, lng, googleMapsUrl: link, mapaLocalizacaoUrl: link }));
-  };
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [devSearch, setDevSearch] = useState("");
   const [showMapaGlobal, setShowMapaGlobal] = useState(true);
@@ -15346,8 +15285,6 @@ const EmpreendimentosSection = ({
 
   const openEditForm = (dev: Empreendimento) => {
     setEditingDev(dev);
-    locLidaRef.current = dev.lat && dev.lng ? getEmpreendimentoMapsUrl(dev).trim() : "";
-    setLocStatus("");
     const calculatedTotal = countConfiguredLots(dev);
     const currentTotal = Number(dev.totalLotes || 0);
     const finalTotal = Math.max(currentTotal, calculatedTotal);
@@ -15355,8 +15292,6 @@ const EmpreendimentosSection = ({
       nome: dev.nome, endereco: dev.endereco, cidade: dev.cidade, estado: dev.estado,
       totalLotes: finalTotal, descricao: dev.descricao, comunidade: dev.comunidade,
       mapaLocalizacaoUrl: getEmpreendimentoMapsUrl(dev),
-      googleMapsUrl: getEmpreendimentoMapsUrl(dev),
-      lat: dev.lat, lng: dev.lng,
       quadras: dev.quadras, ruas: dev.ruas,
       ruasPorQuadra: dev.ruasPorQuadra || {},
       ruasFaixas: dev.ruasFaixas || [],
@@ -15799,8 +15734,8 @@ const EmpreendimentosSection = ({
                 </label>
                 {/* Mapa Google Maps iframe — satélite, sem cadeado */}
                 {(() => {
-                  const _lat = 'lat' in formData ? (formData as any).lat : (editingDev as any)?.lat;
-                  const _lng = 'lng' in formData ? (formData as any).lng : (editingDev as any)?.lng;
+                  const _lat = (formData as any).lat || (editingDev as any)?.lat;
+                  const _lng = (formData as any).lng || (editingDev as any)?.lng;
                   const _hasCoords = !!(_lat && _lng && !isNaN(_lat) && !isNaN(_lng) && _lat !== 0 && _lng !== 0);
                   return (
                     <div style={{position:'relative', borderRadius:16, overflow:'hidden', border:'1px solid #e2e8f0', height:300, background:'#1a1a2e'}}>
@@ -15823,7 +15758,7 @@ const EmpreendimentosSection = ({
                             <button style={{width:36,height:36,background:'rgba(255,255,255,0.95)',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',boxShadow:'0 2px 8px rgba(0,0,0,0.15)',fontSize:18,fontWeight:900,color:'#374151'}}>+</button>
                             {/* GPS */}
                             <button style={{width:36,height:36,background:'rgba(26,74,26,0.9)',border:'none',borderRadius:10,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',boxShadow:'0 2px 8px rgba(0,0,0,0.15)'}}
-                              onClick={() => navigator.geolocation.getCurrentPosition(p => marcarPontoDoCadastro(p.coords.latitude, p.coords.longitude))}>
+                              onClick={() => navigator.geolocation.getCurrentPosition(p => setFormData((prev:any) => ({...prev, lat:p.coords.latitude, lng:p.coords.longitude})))}>
                               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
                             </button>
                             {/* Zoom - */}
@@ -15846,7 +15781,7 @@ const EmpreendimentosSection = ({
                         <PickLocationMap
                           lat={(formData as any).lat ?? null}
                           lng={(formData as any).lng ?? null}
-                          onChange={marcarPontoDoCadastro}
+                          onChange={(lat, lng) => setFormData((prev: any) => ({ ...prev, lat, lng }))}
                         />
                       )}
                     </div>
@@ -15897,22 +15832,115 @@ const EmpreendimentosSection = ({
                 <div className="flex gap-2">
                   <input
                     className="input-field flex-1"
-                    placeholder="Cole o link do Google Maps ou a coordenada"
+                    placeholder="Cole link do Maps, coordenadas DMS ou decimais (-2.447, -54.805)"
                     value={(formData as any).googleMapsUrl || (formData as any).mapaLocalizacaoUrl || ""}
                     onChange={(e) => {
                       const val = e.target.value.trim();
                       setFormData({ ...formData, googleMapsUrl: val, mapaLocalizacaoUrl: val } as any);
                     }}
-                    onBlur={(e) => { void lerLocalizacaoDoCadastro(e.target.value); }}
-                    onPaste={(e) => {
-                      // Ao colar, espera o valor entrar no campo e já lê
-                      const campo = e.currentTarget;
-                      setTimeout(() => { void lerLocalizacaoDoCadastro(campo.value); }, 100);
+                    onBlur={async (e) => {
+                      const val = e.target.value.trim();
+                      if (!val) return;
+
+                      // 0. Verificar se é formato DMS: 2°26'50.1"S 54°48'18.1"W
+                      const dmsPattern = /(\d+)[°º]\s*(\d+)['′]\s*([\d.]+)["″]?\s*([NSns])[,\s]+(\d+)[°º]\s*(\d+)['′]\s*([\d.]+)["″]?\s*([EWew])/;
+                      const dmsMatch = val.replace(/['']/g, "'").replace(/[""]/g, '"').match(dmsPattern);
+                      if (dmsMatch) {
+                        const [,gLat,mLat,sLat,dirLat,gLng,mLng,sLng,dirLng] = dmsMatch;
+                        const lat = (parseFloat(gLat) + parseFloat(mLat)/60 + parseFloat(sLat)/3600) * (/[Ss]/.test(dirLat) ? -1 : 1);
+                        const lng = (parseFloat(gLng) + parseFloat(mLng)/60 + parseFloat(sLng)/3600) * (/[Ww]/.test(dirLng) ? -1 : 1);
+                        setFormData((prev: any) => ({ ...prev, lat, lng }));
+                        return;
+                      }
+
+                      // 0b. Formato decimal direto: -2.4472, -54.8050
+                      const decimalPattern = /^(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)$/;
+                      const decMatch = val.match(decimalPattern);
+                      if (decMatch) {
+                        setFormData((prev: any) => ({ ...prev, lat: parseFloat(decMatch[1]), lng: parseFloat(decMatch[2]) }));
+                        return;
+                      }
+
+                      // 1. Tentar extrair coords direto da URL (links longos)
+                      const patterns = [
+                        /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+                        /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/,
+                        /ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
+                        /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+                        /place\/[^@]+@(-?\d+\.\d+),(-?\d+\.\d+)/,
+                        /maps\/(-?\d+\.\d+),(-?\d+\.\d+)/,
+                      ];
+                      for (const pat of patterns) {
+                        const m = val.match(pat);
+                        if (m) {
+                          setFormData((prev: any) => ({ ...prev, lat: parseFloat(m[1]), lng: parseFloat(m[2]) }));
+                          return;
+                        }
+                      }
+                      // 2. Link encurtado: tentar via servidor
+                      try {
+                        const res = await authFetch('/api/resolve-maps-url', {
+                          method: 'POST',
+                          body: JSON.stringify({ url: val }),
+                        });
+                        const data = await res.json();
+                        if (data?.lat && data?.lng) {
+                          setFormData((prev: any) => ({ ...prev, lat: data.lat, lng: data.lng }));
+                        }
+                      } catch {}
+                    }}
+                    onPaste={async (e) => {
+                      // Ao colar, aguarda o valor ser inserido e tenta extrair
+                      setTimeout(async () => {
+                        const val = (e.target as HTMLInputElement).value.trim();
+                        if (!val) return;
+                        // DMS no paste
+                        const dmsP = /(\d+)[°º]\s*(\d+)['′]\s*([\d.]+)["″]?\s*([NSns])[,\s]+(\d+)[°º]\s*(\d+)['′]\s*([\d.]+)["″]?\s*([EWew])/;
+                        const dmsM = val.replace(/['']/g, "'").replace(/[""]/g, '"').match(dmsP);
+                        if (dmsM) {
+                          const [,gLat,mLat,sLat,dirLat,gLng,mLng,sLng,dirLng] = dmsM;
+                          const lat = (parseFloat(gLat) + parseFloat(mLat)/60 + parseFloat(sLat)/3600) * (/[Ss]/.test(dirLat) ? -1 : 1);
+                          const lng = (parseFloat(gLng) + parseFloat(mLng)/60 + parseFloat(sLng)/3600) * (/[Ww]/.test(dirLng) ? -1 : 1);
+                          setFormData((prev: any) => ({ ...prev, lat, lng }));
+                          return;
+                        }
+                        // Decimal direto
+                        const decM = val.match(/^(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)$/);
+                        if (decM) {
+                          setFormData((prev: any) => ({ ...prev, lat: parseFloat(decM[1]), lng: parseFloat(decM[2]) }));
+                          return;
+                        }
+                        const patterns = [
+                          /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+                          /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/,
+                          /ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
+                          /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+                          /place\/[^@]+@(-?\d+\.\d+),(-?\d+\.\d+)/,
+                        ];
+                        for (const pat of patterns) {
+                          const m = val.match(pat);
+                          if (m) {
+                            setFormData((prev: any) => ({ ...prev, lat: parseFloat(m[1]), lng: parseFloat(m[2]) }));
+                            return;
+                          }
+                        }
+                        // Link encurtado: resolver via servidor
+                        try {
+                          const res = await authFetch('/api/resolve-maps-url', {
+                            method: 'POST',
+                            body: JSON.stringify({ url: val }),
+                          });
+                          const data = await res.json();
+                          if (data?.lat && data?.lng) {
+                            setFormData((prev: any) => ({ ...prev, lat: data.lat, lng: data.lng }));
+                          }
+                        } catch {}
+                      }, 100);
                     }}
                   />
                   {((formData as any).googleMapsUrl || (formData as any).mapaLocalizacaoUrl) && (
                     <a
-                      href={(formData as any).lat && (formData as any).lng ? linkDoPonto({ lat: Number((formData as any).lat), lng: Number((formData as any).lng) }) : ((formData as any).googleMapsUrl || (formData as any).mapaLocalizacaoUrl)}
+                      href={(formData as any).googleMapsUrl || (formData as any).mapaLocalizacaoUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex items-center px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 whitespace-nowrap border border-emerald-200"
@@ -15921,11 +15949,7 @@ const EmpreendimentosSection = ({
                     </a>
                   )}
                 </div>
-                {locStatus === "lendo" && (formData as any).mapaLocalizacaoUrl ? (
-                  <p className="text-xs text-slate-500 font-bold mt-1">Lendo a localização…</p>
-                ) : locStatus === "erro" && !(formData as any).lat && (formData as any).mapaLocalizacaoUrl ? (
-                  <p className="text-xs text-red-600 font-bold mt-1">Não consegui ler essa localização. Cole a coordenada (toque e segure no ponto, no Google Maps, para copiar) ou marque no mapa.</p>
-                ) : (formData as any).lat && (formData as any).lng ? (
+                {(formData as any).lat && (formData as any).lng ? (
                   <p className="text-[10px] text-emerald-600 font-bold mt-1">
                     ✓ Coordenadas: {Number((formData as any).lat).toFixed(5)}, {Number((formData as any).lng).toFixed(5)} — aparecerá no mapa global
                   </p>
@@ -16244,10 +16268,6 @@ const EmpreendimentosSection = ({
         <button onClick={() => setDevViewMode('lista')} className={`p-2 rounded-xl text-xs font-bold border transition-all ${devViewMode==='lista' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-400 border-slate-200 hover:border-slate-400'}`} title="Lista">☰</button>
       </div>
 
-      {isAdmin && devReservas && (
-        <EditorMapaReservas dev={devReservas} ctl={mapasReserva} onFechar={() => setEditarReservasId(null)} />
-      )}
-
       {/* MODO LISTA — card compacto de uma linha */}
       {devViewMode === 'lista' && (
         <div className="flex flex-col gap-1.5">
@@ -16289,12 +16309,6 @@ const EmpreendimentosSection = ({
                     className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-900 text-white rounded-xl text-[10px] font-black uppercase whitespace-nowrap hover:bg-primary-main transition-colors">
                     <MapPin size={11} /><span>Mapa</span>
                   </button>
-                  {isAdmin && ((dev as any).mapaPontos || []).length > 0 && (
-                    <button onClick={() => setEditarReservasId(dev.id)} title="Mapa de reservas"
-                      className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap ${mapasReserva.mapas[dev.id]?.ligado ? "bg-blue-600 text-white" : "bg-blue-50 text-blue-700"}`}>
-                      <Pencil size={11} /><span>Reservas</span>
-                    </button>
-                  )}
                   {temMaps && (
                     <button onClick={() => abrirLocalizacaoGoogleMaps(dev)}
                       className="flex items-center gap-1 px-2 py-1.5 bg-emerald-50 text-emerald-700 rounded-xl text-[10px] font-black uppercase whitespace-nowrap hover:bg-emerald-600 hover:text-white transition-colors">
@@ -16440,22 +16454,7 @@ const EmpreendimentosSection = ({
                 <MapPin size={16} />
                 Ver Mapa
               </button>
-              <button onClick={() => onAbrirGaleria(dev)}
-                className="w-full mt-2 py-3 bg-white border border-slate-200 text-slate-700 rounded-2xl font-black text-sm hover:bg-slate-50 active:scale-[0.99] transition-all flex items-center justify-center gap-2">
-                <Images size={16} />
-                Galeria
-              </button>
             </div>
-
-            {/* Mapa de reservas: por enquanto só para o ADM. */}
-            {isAdmin && (
-              <FaixaMapaReservas
-                dev={dev}
-                ctl={mapasReserva}
-                podeEditar
-                onEditar={() => setEditarReservasId(dev.id)}
-              />
-            )}
 
             {/* AÇÕES SECUNDÁRIAS */}
             {tipoVisualizacao === "lite" ? (
@@ -22114,14 +22113,13 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           tudo como estava; só some ao concluir pelo
           "Preencher o formulário" ou no "Limpar conversa". */}
       <CadastroConversa
-        key={modoContratoAtivo ? "contrato" : "venda"}
         isOpen={showColarVenda}
         onClose={() => setShowColarVenda(false)}
         developments={developments || []}
         modo={modoContratoAtivo ? "contrato" : "venda"}
         vendedorNome={limparCargoDoNome(vendedorLogado)}
         onPreencher={preencherFormularioDaConversa}
-        rascunhoId={modoContratoAtivo ? "contrato" : "venda"}
+        rascunhoId="venda"
       />
 
       {/* Modal: Cadastro por Conversa (substitui o antigo "Colar Ficha") */}
@@ -24681,7 +24679,6 @@ const HistoricoVendasSection = ({
   onRecibo,
   onContrato,
   onExcluirVenda,
-  onEditarVenda,
 }: {
   sales: Venda[];
   clients: Cliente[];
@@ -24689,7 +24686,6 @@ const HistoricoVendasSection = ({
   onRecibo: (v: Venda) => void;
   onContrato: (v: Venda) => void;
   onExcluirVenda: (v: Venda) => void;
-  onEditarVenda: (v: Venda) => void;
 }) => {
   const [busca, setBusca] = useState("");
   const [filtroStatus, setFiltroStatus] = useState<"todas" | "ativas" | "canceladas">("todas");
@@ -24868,10 +24864,6 @@ const HistoricoVendasSection = ({
                       <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-amber-100 text-amber-700">
                         Pré-venda
                       </span>
-                    ) : (v as any).contratoDesatualizado ? (
-                      <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-amber-100 text-amber-700">
-                        Refazer contrato
-                      </span>
                     ) : v.contratoGerado ? (
                       <span className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700">
                         Contrato gerado
@@ -24898,42 +24890,31 @@ const HistoricoVendasSection = ({
                   )}
                 </div>
 
-                {/* Editar (25/12/2026): só para venda ativa — cancelada
-                    e pré-venda não seguram lote. */}
-                <div className={`grid gap-1.5 ${isVendaAtiva(v) ? "grid-cols-5" : "grid-cols-4"}`}>
-                  {isVendaAtiva(v) && (
-                    <button
-                      onClick={() => onEditarVenda(v)}
-                      className="flex flex-col items-center gap-1 py-3 px-1 bg-primary-main text-white rounded-xl shadow-sm transition-all active:scale-95"
-                    >
-                      <Pencil size={18} />
-                      <span className="text-[9px] font-bold uppercase">Editar</span>
-                    </button>
-                  )}
+                <div className="grid grid-cols-4 gap-2">
                   <button
                     onClick={() => onRecibo(v)}
-                    className="flex flex-col items-center gap-1 py-3 px-1 bg-white text-emerald-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
+                    className="flex flex-col items-center gap-1 p-3 bg-white text-emerald-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
                   >
                     <FileCheck size={18} />
                     <span className="text-[9px] font-bold uppercase">Recibo</span>
                   </button>
                   <button
                     onClick={() => { setCadastroVenda(v); setCopiado(false); }}
-                    className="flex flex-col items-center gap-1 py-3 px-1 bg-white text-slate-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
+                    className="flex flex-col items-center gap-1 p-3 bg-white text-slate-600 rounded-xl shadow-sm border border-border-subtle transition-all active:scale-95"
                   >
                     <Copy size={18} />
                     <span className="text-[9px] font-bold uppercase">Cadastro</span>
                   </button>
                   <button
                     onClick={() => onContrato(v)}
-                    className="flex flex-col items-center gap-1 py-3 px-1 bg-primary-main/10 text-primary-main rounded-xl shadow-sm border border-primary-main/20 transition-all active:scale-95"
+                    className="flex flex-col items-center gap-1 p-3 bg-primary-main/10 text-primary-main rounded-xl shadow-sm border border-primary-main/20 transition-all active:scale-95"
                   >
                     <FileText size={18} />
                     <span className="text-[9px] font-bold uppercase">Contrato</span>
                   </button>
                   <button
                     onClick={() => setExcluirVenda(v)}
-                    className="flex flex-col items-center gap-1 py-3 px-1 bg-white text-red-600 rounded-xl shadow-sm border border-red-200 transition-all active:scale-95"
+                    className="flex flex-col items-center gap-1 p-3 bg-white text-red-600 rounded-xl shadow-sm border border-red-200 transition-all active:scale-95"
                   >
                     <Trash2 size={18} />
                     <span className="text-[9px] font-bold uppercase">Excluir</span>
@@ -25220,7 +25201,6 @@ const ReciboModalPadrao = ({
     limparCargoDoNome(userProfile?.nome || "")
   );
   const [reciboFormaPagamento, setReciboFormaPagamento] = useState((venda as any).reciboFormaPagamento || "Pix");
-  const [reciboFormas, setReciboFormas] = useState(() => lerFormasRecibo((venda as any).reciboFormas));
   const [numeroRecibo, setNumeroRecibo] = useState((venda as any).numeroRecibo || "");
   const [qrReciboUrl, setQrReciboUrl] = useState("");
   const [geradoEm] = useState(() => new Date());
@@ -25317,13 +25297,6 @@ const ReciboModalPadrao = ({
     const nova = { ...vendaAtual, ...patch } as Venda;
     setVendaAtual(nova);
     onUpdateVenda(nova);
-  };
-
-  // Lista vazia = recibo de forma única, como sempre foi.
-  const aplicarFormas = (forma: string, formas: FormaPagaRecibo[]) => {
-    setReciboFormaPagamento(forma);
-    setReciboFormas(formas);
-    persistir({ reciboFormaPagamento: forma, reciboFormas: formas });
   };
 
   // Numeração sequencial do recibo: se esta venda ainda não tem
@@ -25540,11 +25513,8 @@ const ReciboModalPadrao = ({
       if (parsed.lote) patch.numeroLote = parsed.lote;
     }
     if (parsed.formaPagamento) {
-      const formasConv = lerFormasRecibo(parsed.formasPagamento);
       setReciboFormaPagamento(parsed.formaPagamento);
-      setReciboFormas(formasConv);
       patch.reciboFormaPagamento = parsed.formaPagamento;
-      patch.reciboFormas = formasConv;
     }
     if (parsed.referenteLivre) {
       setReciboObservacao(parsed.referenteLivre);
@@ -25556,8 +25526,6 @@ const ReciboModalPadrao = ({
   // Valores derivados da folha nova (modelo do Rafael, 20/12/2026).
   const fmtBRL = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
   const valorRecibo = vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada;
-  // Dividido e a soma não fecha com o total: não deixa baixar.
-  const formasFecham = formasReciboFecham(reciboFormas, valorRecibo);
   const extensoRecibo = (() => { const t = numeroPorExtensoReais(valorRecibo); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; })();
   const tipoRecebimento = vendaAtual.quantidadeParcelas === 0 ? 'Pagamento à vista' : 'Entrada';
   // Data/hora da folha SEMPRE no fuso de Santarém (decisão do Rafael,
@@ -25599,7 +25567,7 @@ const ReciboModalPadrao = ({
               initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.97 }}
-              className="bg-white w-full max-w-3xl h-full lg:h-auto lg:max-h-full rounded-[24px] lg:rounded-[32px] shadow-2xl flex flex-col overflow-x-hidden overflow-y-auto"
+              className="bg-white w-full max-w-3xl h-full lg:h-auto lg:max-h-full rounded-[24px] lg:rounded-[32px] shadow-2xl flex flex-col overflow-hidden"
             >
               <div className="p-4 sm:p-6 border-b border-slate-100">
                 <div className="flex items-start justify-between gap-3 mb-3">
@@ -25657,15 +25625,23 @@ const ReciboModalPadrao = ({
                     </div>
                     <p className="text-[10px] text-slate-400 font-semibold mt-1">Recibo emitido sempre com o seu nome e a sua assinatura.</p>
                   </div>
-                  {/* Uma ou MAIS formas no mesmo recibo, cada uma com seu
-                      valor (pedido do Rafael, 25/12/2026). */}
-                  <FormasPagamentoRecibo
-                    total={valorRecibo}
-                    forma={reciboFormaPagamento}
-                    formas={reciboFormas}
-                    onForma={(val) => aplicarFormas(val, [])}
-                    onFormas={(l) => aplicarFormas(l[0]?.forma || reciboFormaPagamento, l)}
-                  />
+                  <div>
+                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Forma de pagamento</label>
+                    <select className="input-field text-sm"
+                      value={reciboFormaPagamento}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setReciboFormaPagamento(val);
+                        persistir({ reciboFormaPagamento: val });
+                      }}>
+                      <option value="Pix">Pix</option>
+                      <option value="Dinheiro">Dinheiro</option>
+                      <option value="Transferência">Transferência</option>
+                      <option value="Boleto">Boleto</option>
+                      <option value="Cartão de crédito">Cartão de crédito</option>
+                      <option value="Cartão de débito">Cartão de débito</option>
+                    </select>
+                  </div>
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">Cidade</label>
                     <select className="input-field text-sm"
@@ -25706,7 +25682,7 @@ const ReciboModalPadrao = ({
                 <div className="flex gap-2 flex-wrap">
                   <button
                     onClick={handleDownloadImage}
-                    disabled={reciboDownloading !== null || !formasFecham}
+                    disabled={reciboDownloading !== null}
                     className="btn-secondary flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     {reciboDownloading === 'img' ? (
@@ -25717,7 +25693,7 @@ const ReciboModalPadrao = ({
                   </button>
                   <button
                     onClick={handleDownloadPdf}
-                    disabled={reciboDownloading !== null || !formasFecham}
+                    disabled={reciboDownloading !== null}
                     className="btn-secondary flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     {reciboDownloading === 'pdf' ? (
@@ -25736,7 +25712,7 @@ const ReciboModalPadrao = ({
                   </button>
                 </div>
               </div>
-              <div ref={previewAreaRef} className="shrink-0 overflow-hidden p-4 sm:p-8 bg-slate-100/50">
+              <div ref={previewAreaRef} className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8 bg-slate-100/50">
                 <div style={{width: `${900 * folhaEscala}px`, height: `${folhaAltura * folhaEscala}px`, margin: '0 auto', position: 'relative'}}>
                   <div ref={folhaEscalaRef} style={{transform: `scale(${folhaEscala})`, transformOrigin: 'top left', width: '900px', height: `${folhaAltura}px`}}>
                 <div ref={reciboRef} style={{width:'900px',minHeight:'1260px',flexShrink:0,margin:'0 auto',position:'relative',fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',background:'#ffffff',color:'#111111',border:'1px solid #e2e2e2',borderRadius:'24px',display:'flex',flexDirection:'column',overflow:'hidden'}}>
@@ -25820,12 +25796,8 @@ const ReciboModalPadrao = ({
                           <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
                             <div style={{width:'48px',flexShrink:0,paddingTop:'4px'}}><IconeCartaoRecibo size={40} /></div>
                             <div>
-                              <p style={{fontSize:'19px',color:'#5a5a5a'}}>{reciboFormas.length > 1 ? 'Formas de pagamento' : 'Forma de pagamento'}</p>
-                              {reciboFormas.length > 1 ? reciboFormas.map((f, fi) => (
-                                <p key={fi} style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px',display:'flex',justifyContent:'space-between',width:'430px'}}><span>{f.forma === 'Dinheiro' ? 'Dinheiro (espécie)' : f.forma}</span><span style={{whiteSpace:'nowrap'}}>{fmtBRL(f.valor)}</span></p>
-                              )) : (
-                                <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{reciboFormaPagamento}</p>
-                              )}
+                              <p style={{fontSize:'19px',color:'#5a5a5a'}}>Forma de pagamento</p>
+                              <p style={{fontSize:'24px',fontWeight:800,color:'#111111',marginTop:'2px'}}>{reciboFormaPagamento}</p>
                             </div>
                           </div>
                           <div style={{display:'flex',gap:'22px',padding:'14px 2px',borderTop:'1px solid #e4e4e4',alignItems:'flex-start'}}>
@@ -25910,6 +25882,158 @@ const ReciboModalPadrao = ({
                 </div>
                   </div>
                 </div>
+                  <div className="flex justify-between items-start border-b-4 border-slate-900 pb-8 mb-10">
+                    <div>
+                      <h1 className="text-4xl font-black italic tracking-tighter text-slate-900">RECIBO</h1>
+                      <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">Instrumento de Quitação de Valores</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Valor do Recibo</p>
+                      <p className="text-3xl font-bold bg-slate-900 text-white px-4 py-1 rounded-xl">
+                        {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
+                          vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-8 text-lg leading-loose flex-1">
+                    <p className="text-justify">
+                      Recebemos de{" "}
+                      <span className="font-bold uppercase underline underline-offset-4">{vendaAtual.clienteNome}</span>
+                      , inscrito(a) no CPF nº{" "}
+                      <span className="font-bold">{cpfRecibo || "___.___.___-__"}</span>
+                      , a importância supra de{" "}
+                      <span className="font-bold italic">
+                        ({new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
+                          vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada
+                        )})
+                      </span>
+                      , referente ao{" "}
+                      <span className="font-bold">
+                        {vendaAtual.quantidadeParcelas === 0
+                          ? "PAGAMENTO INTEGRAL À VISTA"
+                          : "SINAL E PRINCÍPIO DE PAGAMENTO (ENTRADA)"}
+                      </span>{" "}
+                      para aquisição do imóvel:
+                    </p>
+                    <div className="bg-slate-50 p-8 rounded-[32px] border-2 border-dashed border-slate-200 grid grid-cols-2 gap-6">
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Empreendimento</p>
+                        <p className="font-bold text-slate-800">{vendaAtual.empreendimentoNome}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Localização</p>
+                        <p className="font-bold text-slate-800">
+                          {(() => {
+                            const reciboDev2 = developments.find((d) => d.id === vendaAtual.empreendimentoId);
+                            const snap2 = vendaAtual.contratoSnapshot;
+                            const comunidade2 = snap2?.empreendimento?.comunidade || reciboDev2?.comunidade || '';
+                            const cidade2 = snap2?.empreendimento?.cidade || reciboDev2?.cidade || 'Santarém';
+                            const estado2 = snap2?.empreendimento?.estado || reciboDev2?.estado || 'PA';
+                            return comunidade2 ? `${comunidade2} - ${cidade2}/${estado2}` : `${cidade2}/${estado2}`;
+                          })()}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Localização</p>
+                        {(() => {
+                          const lotesArr = String(vendaAtual.numeroLote || '').split(',').map(x => x.trim()).filter(Boolean);
+                          const pDif = (vendaAtual as any)?.precosDiferentes;
+                          const pInd = (vendaAtual as any)?.precosIndividuais || {};
+                          if (!pDif || lotesArr.length <= 1) {
+                            const txt = lotesArr.length > 1
+                              ? `Lotes ${lotesArr.join(', ')} da Quadra ${vendaAtual.quadra}`
+                              : `Lote ${lotesArr[0] || vendaAtual.numeroLote} da Quadra ${vendaAtual.quadra}`;
+                            return <p className="font-bold text-slate-800">{txt}</p>;
+                          }
+                          return lotesArr.map((lNum) => {
+                            const e = pInd[`preco_${vendaAtual.quadra}_${lNum}_entrada`] || '';
+                            const p = pInd[`preco_${vendaAtual.quadra}_${lNum}_parcelas`] || '';
+                            const v = pInd[`preco_${vendaAtual.quadra}_${lNum}_valor`] || '';
+                            const isMararu = isMararuOuBelaVista(vendaAtual.empreendimentoNome);
+                            const preco = (e || p)
+                              ? ` · ${e ? `Entrada: R$${e} ` : ''}${isMararu ? (p ? `Plano ${p}x` : '') : (p && v ? `${p}×R$${v}` : '')}`
+                              : '';
+                            return (
+                              <p key={lNum} className="font-bold text-slate-800">
+                                Lote {lNum} da Quadra {vendaAtual.quadra}{preco}
+                              </p>
+                            );
+                          });
+                        })()}
+                        {(vendaAtual as any)?.lotesAdicionais?.filter((l: any) => l.quadra && (l.lotes || l.lote)).map((l: any, li: number) => {
+                          const pDif = (vendaAtual as any)?.precosDiferentes;
+                          const lotesArr = String(l.lotes || l.lote || '').split(',').map((x: string) => x.trim()).filter(Boolean);
+                          if (!pDif || lotesArr.length <= 1) {
+                            const txt = lotesArr.length > 1
+                              ? `Lotes ${lotesArr.join(', ')} da Quadra ${l.quadra}`
+                              : `Lote ${lotesArr[0] || ''} da Quadra ${l.quadra}`;
+                            return <p key={li} className="font-bold text-slate-800">{txt}</p>;
+                          }
+                          return lotesArr.map((lNum: string) => {
+                            const e = (l as any)[`entrada_${lNum}`] || '';
+                            const p = (l as any)[`parcelas_${lNum}`] || '';
+                            const v = (l as any)[`valor_${lNum}`] || '';
+                            const isMararu = isMararuOuBelaVista(vendaAtual.empreendimentoNome);
+                            const preco = (e || p)
+                              ? ` · ${e ? `Entrada: R$${e} ` : ''}${isMararu ? (p ? `Plano ${p}x` : '') : (p && v ? `${p}×R$${v}` : '')}`
+                              : '';
+                            return (
+                              <p key={`${li}-${lNum}`} className="font-bold text-slate-800">
+                                Lote {lNum} da Quadra {l.quadra}{preco}
+                              </p>
+                            );
+                          });
+                        })}
+                      </div>
+                      {vendaAtual.rua && (
+                        <div>
+                          <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Logradouro</p>
+                          <p className="font-bold text-slate-800">{vendaAtual.rua}</p>
+                        </div>
+                      )}
+                    </div>
+                    {reciboObservacao && (
+                      <div className="mb-6 pt-5 border-t border-slate-200">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Observações</p>
+                        <p className="text-sm text-slate-800 leading-relaxed">{reciboObservacao}</p>
+                      </div>
+                    )}
+                    <p className="text-sm font-medium italic text-slate-500">
+                      Pelo que damos plena, geral e irrevogável quitação do referido valor, para que nada mais se reclame.
+                    </p>
+                  </div>
+                  <div className="pt-10 border-t border-slate-100 flex justify-between items-end">
+                    <div>
+                      <p className="text-sm font-bold text-slate-800">
+                        Santarém/PA,{" "}
+                        {new Date(vendaAtual.dataVenda).toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" })}
+                      </p>
+                    </div>
+                    <div className="w-64 text-center">
+                      {/* Assinatura do usuário LOGADO (trava por conta,
+                          22/12/2026): a dedicada do recibo quando
+                          existir; senão, a assinatura do perfil dele.
+                          Nunca a de outra conta. */}
+                      {((userProfile as any)?.assinaturaReciboUrl || userProfile?.assinaturaUrl) && (
+                        <img src={(userProfile as any)?.assinaturaReciboUrl || userProfile?.assinaturaUrl} alt="Assinatura" className="mx-auto max-h-24 max-w-[230px] object-contain -mb-2" />
+                      )}
+                      <div className="h-px bg-slate-900 mb-2" />
+                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                        {userProfile?.creci ? "Corretor de Imóveis" : "Angariador/Captador"}
+                      </p>
+                      {userProfile?.nome ? (
+                        <>
+                          <p className="font-bold text-slate-900">{userProfile.nome}</p>
+                          {userProfile.creci && (
+                            <p className="text-[10px] font-bold text-slate-400 mt-0.5">CRECI: {userProfile.creci}</p>
+                          )}
+                        </>
+                      ) : (
+                        <p className="font-bold text-slate-900">___________________________</p>
+                      )}
+                    </div>
+                  </div>
               </div>
             </motion.div>
           </div>
@@ -33144,65 +33268,6 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
   );
 }
 
-// Aviso de conflito de versão (Etapa 1): outra tela gravou o mesmo
-// cadastro antes e a alteração desta tela NÃO foi salva. O botão
-// Recarregar busca o estado do servidor e a tela passa a mostrar ele.
-function ConflitoVersaoAviso() {
-  const [conflito, setConflito] = useState<{ empreendimentoId?: string } | null>(null);
-  const [recarregando, setRecarregando] = useState(false);
-  useEffect(() => {
-    const h = (e: Event) => {
-      const detalhe = (e as CustomEvent).detail || {};
-      setConflito({ empreendimentoId: detalhe.empreendimentoId });
-    };
-    window.addEventListener(EVENTO_CONFLITO_VERSAO, h);
-    return () => window.removeEventListener(EVENTO_CONFLITO_VERSAO, h);
-  }, []);
-  if (!conflito) return null;
-  const recarregar = async () => {
-    setRecarregando(true);
-    try {
-      if (conflito.empreendimentoId) {
-        await dbService.recarregarEmpreendimentoDoServidor(conflito.empreendimentoId);
-      }
-      setConflito(null);
-    } catch {
-      // Mantém o aviso: sem recarregar, a tela continua desatualizada.
-    } finally {
-      setRecarregando(false);
-    }
-  };
-  return (
-    <div className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 flex items-start gap-3 shadow-sm" role="alert">
-      <AlertTriangle size={18} className="mt-0.5 shrink-0" />
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold">
-          Este cadastro foi atualizado em outra tela. A sua alteração NÃO foi salva.
-        </p>
-        <p className="text-xs mt-0.5">
-          Recarregue para ver como o cadastro está agora e refazer a alteração, se ainda precisar.
-        </p>
-      </div>
-      <button
-        type="button"
-        onClick={recarregar}
-        disabled={recarregando}
-        className="shrink-0 rounded-xl bg-amber-600 px-3 py-2 text-xs font-black uppercase tracking-widest text-white disabled:opacity-50"
-      >
-        {recarregando ? "Recarregando…" : "Recarregar"}
-      </button>
-      <button
-        type="button"
-        aria-label="Fechar aviso"
-        onClick={() => setConflito(null)}
-        className="shrink-0 rounded-lg p-1 text-amber-700"
-      >
-        <X size={16} />
-      </button>
-    </div>
-  );
-}
-
 export default function App({ onLogout, isAdmin, userId, userEmail, userPermissions }: { onLogout?: () => void; isAdmin?: boolean; userId?: string; userEmail?: string; userPermissions?: Record<string, boolean> }) {
   // Página pública de reserva — sem login necessário
   const _reservaId = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('reserva');
@@ -33437,10 +33502,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // "Gerar Recibo" (pós-venda, recibo avulso) abre o modal direto,
   // sem navegar para a seção de contratos.
   const [reciboVenda, setReciboVenda] = useState<Venda | null>(null);
-  // Editar venda (Histórico de Vendas e botão Editar do recibo).
-  const [editarVenda, setEditarVenda] = useState<Venda | null>(null);
-  // Geo Corretor aberto por cima (galeria de um empreendimento ou o início).
-  const [geoDestino, setGeoDestino] = useState<DestinoGeo | null>(null);
   const [showPixModal, setShowPixModal] = useState(false);
   const [showReciboAvulso, setShowReciboAvulso] = useState(false);
   // RECIBO POR CONVERSA no avulso (rodada 22/12/2026): a
@@ -33450,8 +33511,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   const [reciboAvulsoConversaAberta, setReciboAvulsoConversaAberta] = useState(false);
   const [reciboAvulsoData, setReciboAvulsoData] = useState({
     clienteNome: '', clienteCpf: '', quadra: '', lote: '',
-    empreendimento: '', valor: '', observacao: '', vendedor: '',
-    formaPagamento: '', formasPagamento: [] as FormaPagaRecibo[],
+    empreendimento: '', valor: '', observacao: '', vendedor: ''
   });
   const aplicarConversaReciboAvulso = (parsed: Record<string, any>) => {
     setReciboAvulsoConversaAberta(false);
@@ -33480,9 +33540,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         quadra: parsed.quadra || p.quadra,
         lote: parsed.lote || p.lote,
         observacao: parsed.referenteLivre || p.observacao,
-        // Forma(s) citada(s) na conversa chegam ao recibo.
-        formaPagamento: parsed.formaPagamento || '',
-        formasPagamento: lerFormasRecibo(parsed.formasPagamento),
       }));
       // Lotes extras da mesma quadra (venda de 2+ lotes):
       // viram o grupo de "Quadras/Lotes adicionais" da
@@ -33612,17 +33669,64 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         subClientes = dbService.subscribeToClientes((d) => setClients(d));
         subVendas = dbService.subscribeToVendas((d) => setSales(d));
 
-        // Localização salva mas sem ponto: lê o que foi colado. Nunca usa o
-        // centro da cidade — se não der para ler, fica sem ponto (25/12/2026).
+        // Geocoding automático em background: empreendimentos com link Maps mas sem lat/lng
         if (r0.status === 'fulfilled') {
-          const semPonto = (r0.value as Empreendimento[]).filter((d) => (!d.lat || !d.lng) && getEmpreendimentoMapsUrl(d));
-          const preencherPontos = async () => {
-            for (const d of semPonto) {
-              const ponto = await resolverPontoDoEmpreendimento(d);
-              if (ponto) salvarPontoDoEmpreendimento(d, ponto);
+          const devs = r0.value as Empreendimento[];
+          const semCoords = devs.filter((d: any) => {
+            const semLatLng = !d.lat || !d.lng || d.lat === 0;
+            const temLink = getEmpreendimentoMapsUrl(d);
+            const temCidade = d.cidade?.trim();
+            // Incluir: sem coords OU com link mas coordenadas ainda não resolvidas via servidor
+            return (semLatLng || (temLink && !(d as any).coordsResolvidas)) && (temLink || temCidade);
+          });
+          // Geocodificar em sequência (throttled para não sobrecarregar Nominatim)
+          const geocodificar = async () => {
+            for (const d of semCoords) {
+              try {
+                const mapsUrl = getEmpreendimentoMapsUrl(d);
+                let lat: number | undefined, lng: number | undefined;
+                // Tentar extrair do link do Maps
+                if (mapsUrl) {
+                  // Padrões de URL longa
+                  const patterns = [/@(-?\d+\.\d+),(-?\d+\.\d+)/, /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/, /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/, /ll=(-?\d+\.\d+),(-?\d+\.\d+)/];
+                  for (const pat of patterns) {
+                    const m = mapsUrl.match(pat);
+                    if (m) { lat = parseFloat(m[1]); lng = parseFloat(m[2]); break; }
+                  }
+                  // Link encurtado (goo.gl): resolver via servidor
+                  if (!lat && (mapsUrl.includes('goo.gl') || mapsUrl.includes('maps.app'))) {
+                    try {
+                      const r = await authFetch('/api/resolve-maps-url', {
+                        method: 'POST',
+                        body: JSON.stringify({ url: mapsUrl }),
+                      });
+                      const data = await r.json();
+                      if (data?.lat && data?.lng) { lat = data.lat; lng = data.lng; }
+                    } catch {}
+                  }
+                }
+                // Fallback: Nominatim por cidade
+                if (!lat && d.cidade) {
+                  const q = [d.cidade, d.estado, 'Brasil'].filter(Boolean).join(', ');
+                  const r = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1`);
+                  const data: any[] = await r.json();
+                  if (data?.[0]) { lat = parseFloat(data[0].lat); lng = parseFloat(data[0].lon); }
+                  await new Promise(res => setTimeout(res, 1100)); // Respeitar rate limit Nominatim
+                }
+                if (lat && lng) {
+                  const updated = { ...d, lat, lng, coordsResolvidas: true } as any;
+                  const recalc = recalcularEstatisticasEmpreendimento(updated, []);
+                  setDevelopments(prev => prev.map(p => p.id === recalc.id ? { ...recalc, coordsResolvidas: true } as any : p));
+                  // Salvar apenas lat/lng sem imagem (evita 413)
+                  authFetch('/api/empreendimentos/' + d.id, {
+                    method: 'PUT',
+                    body: JSON.stringify({ ...d, lat, lng, coordsResolvidas: true, versaoRegistro: (d as any).versaoRegistro ?? 0, mapaImagemBase64: undefined, mapaImagemLeveBase64: undefined, mapaImagemHighResBase64: undefined, mapaImagemMedResBase64: undefined, mapaPdfOriginalBase64: undefined }),
+                  }).catch(() => {});
+                }
+              } catch {}
             }
           };
-          if (semPonto.length > 0) void preencherPontos();
+          if (semCoords.length > 0) void geocodificar();
         }
       } catch (e: unknown) {
         console.error('[init] Erro ao carregar dados:', e);
@@ -33668,49 +33772,86 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     document.documentElement.setAttribute("data-theme", config.theme);
   }, [config.theme]);
 
-  // Lê o ponto do que foi colado; link curto do Google é aberto pelo servidor.
-  const resolverPontoDoEmpreendimento = async (d: Empreendimento): Promise<{ lat: number; lng: number } | null> => {
-    const texto = getEmpreendimentoMapsUrl(d);
-    const direto = lerLocalizacao(texto);
-    if (direto || !ehLinkGoogleMaps(texto)) return direto;
-    try {
-      const r = await authFetch('/api/resolve-maps-url', { method: 'POST', body: JSON.stringify({ url: texto }) });
-      const data = await r.json();
-      return data?.lat && data?.lng ? { lat: data.lat, lng: data.lng } : null;
-    } catch { return null; }
-  };
-
-  // Salva só o ponto (o servidor mantém os demais campos do cadastro).
-  const salvarPontoDoEmpreendimento = (d: Empreendimento, { lat, lng }: { lat: number; lng: number }) => {
-    setDevelopments(prev => prev.map(p => p.id === d.id ? { ...p, lat, lng, coordsResolvidas: true } as any : p));
-    // Pela fila do dbService (trava de versão): parte da versão
-    // adotada no cache, depois do salvamento que chamou isto.
-    dbService.upsertEmpreendimento({ ...d, lat, lng, coordsResolvidas: true } as any).catch(() => {});
-  };
-
   const saveDev = (newDev: Empreendimento) => {
     if (!isLoaded) return;
-    // O que foi colado na localização manda no ponto do mapa.
-    const devRecalculado = aplicarLocalizacao(recalcularEstatisticasEmpreendimento(newDev, sales) as any) as Empreendimento;
+    const devRecalculado = recalcularEstatisticasEmpreendimento(newDev, sales);
     const exists = developments.some((d) => d.id === newDev.id);
     const updated = exists
       ? developments.map((d) => (d.id === newDev.id ? devRecalculado : d))
       : [...developments, devRecalculado];
     setDevelopments(updated);
     // Upsert atômico: salva apenas este empreendimento
-    const salvo = dbService.upsertEmpreendimento(devRecalculado).catch((e) => {
-      // Conflito de versão já mostra o ConflitoVersaoAviso.
-      if (!(e instanceof ErroConflitoVersao)) {
-        alert('Erro ao salvar empreendimento:\n' + (e instanceof Error ? e.message : JSON.stringify(e)));
-      }
-    });
+    dbService.upsertEmpreendimento(devRecalculado).catch((e) => alert('Erro ao salvar empreendimento:\n' + JSON.stringify(e)));
 
-    // Link curto ainda sem ponto: resolve depois de salvar. Sem leitura, fica
-    // sem ponto — nunca mais grava o centro da cidade.
-    if ((!devRecalculado.lat || !devRecalculado.lng) && getEmpreendimentoMapsUrl(devRecalculado)) {
-      void Promise.resolve(salvo)
-        .then(() => resolverPontoDoEmpreendimento(devRecalculado))
-        .then((ponto) => { if (ponto) salvarPontoDoEmpreendimento(devRecalculado, ponto); });
+    // Extrai coordenadas de link do Google Maps se disponível
+    const mapsLink = getEmpreendimentoMapsUrl(devRecalculado);
+    const semCoordenadas = !devRecalculado.lat || !devRecalculado.lng || devRecalculado.lat === 0;
+
+    if (semCoordenadas && mapsLink) {
+      // Tentar extrair lat/lng direto da URL
+      const patterns = [
+        /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+        /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/,
+        /ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
+        /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+        /(-?\d{1,3}\.\d{5,}),(-?\d{1,3}\.\d{5,})/,
+      ];
+      let found = false;
+      // Helper: salva apenas as coords (sem imagem base64 para evitar 413)
+      const salvarApenasCoordenadas = (lat: number, lng: number) => {
+        setDevelopments(prev => prev.map(d => d.id === devRecalculado.id ? { ...d, lat, lng } : d));
+        authFetch(`/api/empreendimentos/${devRecalculado.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ ...devRecalculado, lat, lng, versaoRegistro: (devRecalculado as any).versaoRegistro ?? 0, mapaImagemBase64: undefined, mapaImagemLeveBase64: undefined, mapaImagemHighResBase64: undefined, mapaImagemMedResBase64: undefined, mapaPdfOriginalBase64: undefined }),
+        }).catch(() => {});
+      };
+
+      for (const pat of patterns) {
+        const m = mapsLink.match(pat);
+        if (m) {
+          salvarApenasCoordenadas(parseFloat(m[1]), parseFloat(m[2]));
+          found = true;
+          break;
+        }
+      }
+
+      if (!found) {
+        // Link encurtado (goo.gl, maps.app.goo.gl): resolver no servidor
+        authFetch('/api/resolve-maps-url', {
+          method: 'POST',
+          body: JSON.stringify({ url: mapsLink }),
+        })
+          .then(r => r.json())
+          .then((data: any) => {
+            if (data?.lat && data?.lng) {
+              salvarApenasCoordenadas(data.lat, data.lng);
+            } else {
+              // Fallback: Nominatim pela cidade
+              const query = [devRecalculado.cidade, devRecalculado.estado, "Brasil"].filter(Boolean).join(", ");
+              if (query.trim()) {
+                fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=1`)
+                  .then(r => r.json())
+                  .then((results: any[]) => {
+                    if (results?.[0]?.lat) salvarApenasCoordenadas(parseFloat(results[0].lat), parseFloat(results[0].lon));
+                  }).catch(() => {});
+              }
+            }
+          }).catch(() => {});
+      }
+    } else if (semCoordenadas && devRecalculado.cidade?.trim()) {
+      const query = [devRecalculado.cidade, devRecalculado.estado, "Brasil"].filter(Boolean).join(", ");
+      fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=1`)
+        .then(r => r.json())
+        .then((results: any[]) => {
+          if (results?.[0]?.lat) {
+            const lat = parseFloat(results[0].lat), lng = parseFloat(results[0].lon);
+            setDevelopments(prev => prev.map(d => d.id === devRecalculado.id ? { ...d, lat, lng } : d));
+            authFetch(`/api/empreendimentos/${devRecalculado.id}`, {
+              method: 'PUT',
+              body: JSON.stringify({ ...devRecalculado, lat, lng, versaoRegistro: (devRecalculado as any).versaoRegistro ?? 0, mapaImagemBase64: undefined, mapaImagemLeveBase64: undefined, mapaImagemHighResBase64: undefined, mapaImagemMedResBase64: undefined, mapaPdfOriginalBase64: undefined }),
+            }).catch(() => {});
+          }
+        }).catch(() => {});
     }
   };
 
@@ -34031,7 +34172,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     if (!venda) return;
     if (
       venda.contratoGerado &&
-      !(venda as any).contratoDesatualizado &&
       (venda as any).contratoId === contrato.id &&
       venda.numeroContrato === (contrato.numeroContrato || venda.numeroContrato)
     ) {
@@ -34042,7 +34182,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       contratoGerado: true,
       numeroContrato: contrato.numeroContrato || venda.numeroContrato,
       contratoId: contrato.id,
-      contratoDesatualizado: false,
     } as Venda);
   };
 
@@ -34414,35 +34553,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   // observação) a partir do ReciboModalPadrao. O recibo avulso usa
   // uma venda temporária (id "avulso-...") que NÃO existe em sales:
   // nesse caso não persiste nada no banco.
-  // Venda editada: o servidor já gravou; aqui só entra o resultado.
-  const handleVendaEditada = (r: RespostaEdicao) => {
-    setSales((prev) => prev.map((s) => (s.id === r.venda.id ? r.venda : s)));
-    if (r.cliente) {
-      const c = r.cliente;
-      setClients((prev) => prev.map((x) => (x.id === c.id ? { ...x, ...c } : x)));
-    }
-    if (r.empreendimento) {
-      const d = r.empreendimento;
-      setDevelopments((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...d } : x)));
-    }
-    dbService.guardarDoServidor(r).catch(console.error);
-  };
-
-  // Recibo novo depois da edição: número novo; o antigo fica anotado.
-  const handleNovoRecibo = (v: Venda) => {
-    const nova = {
-      ...v,
-      numeroRecibo: "",
-      recibosAnteriores: [
-        ...(((v as any).recibosAnteriores as any[]) || []),
-        ...(v.numeroRecibo ? [{ numero: v.numeroRecibo, substituidoEm: new Date().toISOString() }] : []),
-      ],
-    } as Venda;
-    setEditarVenda(null);
-    updateVenda(nova);
-    setReciboVenda(nova);
-  };
-
   const handleUpdateVendaRecibo = (v: Venda) => {
     if (!sales.some((s) => s.id === v.id)) return;
     updateVenda(v);
@@ -34759,7 +34869,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onUpdateLotesInfo={updateLotesInfo}
             onDeleteLot={deleteLot}
             onStartSale={handleStartSale}
-            onAbrirGaleria={(d) => setGeoDestino({ empId: d.id, titulo: d.nome })}
             onViewContract={handleViewContractFromVenda}
             onReleaseSoldLot={(vendaId) => updateVendaStatus(vendaId, "cancelado")}
             proprietarios={config.proprietarios || []}
@@ -34808,7 +34917,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onRecibo={handleGoToContractsRecibo}
             onContrato={handleGoToContracts}
             onExcluirVenda={(v) => deleteVendaDoHistorico(v.id)}
-            onEditarVenda={setEditarVenda}
           />
         );
       case "contratos":
@@ -34956,34 +35064,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     return titles[section];
   };
 
-  // PUXAR PARA ATUALIZAR (pedido do Rafael, 25/12/2026): arrastar a tela
-  // para baixo busca as novidades sem sair de onde está. Se há versão nova
-  // publicada, o mesmo gesto recarrega o app — menos com algo digitado.
-  const atualizarPuxando = async (): Promise<string> => {
-    if (!navigator.onLine) throw new Error('Sem internet. Mantive os dados que já estavam na tela.');
-    const limite = new Promise<never>((_, rej) =>
-      setTimeout(() => rej(new Error('A internet está lenta. Tente de novo.')), 25000)
-    );
-    const extras: Promise<unknown>[] = [];
-    window.dispatchEvent(new CustomEvent(EVENTO_ATUALIZAR, { detail: { esperar: (p: Promise<unknown>) => extras.push(p) } }));
-    const [versaoNova, cfg] = await Promise.race([
-      Promise.all([haVersaoNova(), dbService.atualizarAgora(), ...extras]),
-      limite,
-    ]);
-    if (cfg) setConfig(cfg);
-    if (versaoNova) {
-      const main = document.querySelector('.app-main');
-      if (main && camposDeTexto(main).some((c) => c.value.trim())) return 'Atualizado. Feche e abra para a versão nova';
-      try { localStorage.setItem('lastSection', section); } catch {}
-      window.location.reload();
-      return 'Abrindo a versão nova…';
-    }
-    return 'Atualizado';
-  };
-
   return (
     <div className="min-h-screen bg-surface-bg flex w-full max-w-full overflow-x-hidden">
-      <PuxarParaAtualizar ativo={isLoaded && telaAceitaPuxar(section)} onAtualizar={atualizarPuxando} />
       {/* BANNER MODO OFFLINE */}
       {showOfflineBanner && (
         <div style={{ position:'fixed', top:0, left:0, right:0, zIndex:99999, background:'linear-gradient(90deg,#92400e,#b45309)', color:'white', padding:'7px 16px', display:'flex', alignItems:'center', justifyContent:'space-between', fontSize:12, fontWeight:700, boxShadow:'0 2px 12px rgba(0,0,0,0.3)' }}>
@@ -35292,12 +35374,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                   // setShowReciboModal, estados da antiga ContratosSection
                   // que não existem neste escopo (o clique quebrava em
                   // silêncio). Agora abre o ReciboModalPadrao do App.
-                  if (reciboAvulsoData.formaPagamento) {
-                    vendaFake.reciboFormaPagamento = reciboAvulsoData.formaPagamento;
-                    vendaFake.reciboFormas = reciboAvulsoData.formasPagamento;
-                  }
-                  // Só vale pra este recibo — não vaza pro próximo.
-                  setReciboAvulsoData(p => ({ ...p, formaPagamento: '', formasPagamento: [] }));
                   setReciboVenda(vendaFake);
                   setShowReciboAvulso(false);
                   setAvulsoLotesAdicionais([]);
@@ -35341,31 +35417,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           appConfig={config}
           userProfile={userProfile}
           onUpdateVenda={handleUpdateVendaRecibo}
-          onEditar={(v) => {
-            setReciboVenda(null);
-            // Venda cadastrada: edita a própria venda. Recibo avulso
-            // não tem venda por trás e segue para o contrato, como antes.
-            const real = sales.find((s) => s.id === v.id);
-            if (real && isVendaAtiva(real)) setEditarVenda(real);
-            else handleGoToContracts(v);
-          }}
+          onEditar={(v) => { setReciboVenda(null); handleGoToContracts(v); }}
           onClose={() => setReciboVenda(null)}
-        />
-      )}
-
-      {geoDestino && <GeoCorretorDentro destino={geoDestino} onVoltar={() => setGeoDestino(null)} />}
-
-      {editarVenda && (
-        <EditarVendaModal
-          key={editarVenda.id}
-          venda={editarVenda}
-          nomeCliente={editarVenda.clienteNome || clients.find((c) => c.id === editarVenda.clienteId)?.nome || ""}
-          dev={developments.find((d) => d.id === editarVenda.empreendimentoId)}
-          vendas={sales}
-          isOnline={isOnline}
-          onFechar={() => setEditarVenda(null)}
-          onSalva={handleVendaEditada}
-          onNovoRecibo={handleNovoRecibo}
         />
       )}
 
@@ -35413,7 +35466,6 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       <Sidebar
         currentSection={section}
         setSection={(s) => {
-          if ((s as string) === "geocorretor") { setGeoDestino({}); return; }
           // Só navega se tiver permissão
           if (userPermissions && !userPermissions[s] && !isAdmin) return;
           setSection(s);
@@ -35449,6 +35501,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               offline mostra "Você está offline — mostrando os dados da
               última vez" e o aviso de salvamento bloqueado sem internet. */}
           <OfflineStatusBar />
+          {/* Aviso de conflito de versão com botão Recarregar
+              (Etapa 1 — revisão, item 6): aparece quando uma
+              gravação é recusada porque outra tela gravou
+              primeiro. Sem isto, a alteração se perdia em
+              silêncio. */}
           <ConflitoVersaoAviso />
           {isOnline && offlineDraftCount > 0 && (
             <div className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-blue-800 flex items-start gap-3 shadow-sm">

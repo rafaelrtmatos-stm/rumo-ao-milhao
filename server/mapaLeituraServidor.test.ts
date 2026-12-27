@@ -45,6 +45,18 @@ const perto = (a: number, b: number, tol = 0.001) => Math.abs(a - b) <= tol;
 
 // ── Supabase falso (select/insert/upsert/update/eq/in/neq/
 //    maybeSingle + storage.from(bucket).download) ────────────
+/** Valor de uma coluna da linha, aceitando o caminho JSON
+ *  "data->>campo" (no PostgREST o valor vem como TEXTO) — é o
+ *  filtro da trava de versão da Etapa 1 (data->>versaoRegistro). */
+function valorColuna(r: any, c: string): any {
+  const m = c.match(/^(.*?)->>(.+)$/);
+  if (m) {
+    const v = r?.[m[1]]?.[m[2]];
+    return v === undefined || v === null ? null : String(v);
+  }
+  return r?.[c];
+}
+
 type Tabela = Map<string, any>;
 function criarSupabaseFalso() {
   const tabelas: Record<string, Tabela> = {
@@ -105,7 +117,11 @@ function criarSupabaseFalso() {
         return builder;
       },
       eq: (c: string, v: any) => {
-        filtros.push((r) => r[c] === v);
+        filtros.push((r) => valorColuna(r, c) === v);
+        return builder;
+      },
+      is: (c: string, v: any) => {
+        filtros.push((r) => (valorColuna(r, c) ?? null) === v);
         return builder;
       },
       neq: (c: string, v: any) => {

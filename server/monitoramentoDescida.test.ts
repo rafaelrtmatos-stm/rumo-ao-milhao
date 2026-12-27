@@ -39,6 +39,18 @@ function ok(cond: boolean, nome: string) {
 }
 
 // ── Supabase falso (mesma semântica do teste da persistência) ──
+/** Valor de uma coluna da linha, aceitando o caminho JSON
+ *  "data->>campo" (no PostgREST o valor vem como TEXTO) — é o
+ *  filtro da trava de versão da Etapa 1 (data->>versaoRegistro). */
+function valorColuna(r: any, c: string): any {
+  const m = c.match(/^(.*?)->>(.+)$/);
+  if (m) {
+    const v = r?.[m[1]]?.[m[2]];
+    return v === undefined || v === null ? null : String(v);
+  }
+  return r?.[c];
+}
+
 type Tabela = Map<string, any>;
 function criarSupabaseFalso() {
   const tabelas: Record<string, Tabela> = {
@@ -65,16 +77,10 @@ function criarSupabaseFalso() {
         return { data: null, error: null };
       }
       if (modo === "update") {
-        const afetadas: any[] = [];
         for (const [id, r] of tab) {
-          if (filtros.every((f) => f(r))) {
-            tab.set(id, { ...r, ...payload });
-            afetadas.push({ id });
-          }
+          if (filtros.every((f) => f(r))) tab.set(id, { ...r, ...payload });
         }
-        // update().select() do PostgREST devolve as linhas afetadas
-        // (é assim que a trava de versão detecta o conflito).
-        return { data: afetadas, error: null };
+        return { data: null, error: null };
       }
       const linhas = [...tab.values()].filter((r) =>
         filtros.every((f) => f(r))
@@ -95,21 +101,11 @@ function criarSupabaseFalso() {
         return builder;
       },
       eq: (c: string, v: any) => {
-        // Filtro JSON da trava de versão: data->>_versao (legado sem
-        // _versao vale "0", igual ao coalesce do servidor).
-        if (c === "data->>_versao") {
-          filtros.push((r) => String(r.data?._versao ?? 0) === String(v));
-        } else {
-          filtros.push((r) => r[c] === v);
-        }
+        filtros.push((r) => valorColuna(r, c) === v);
         return builder;
       },
       is: (c: string, v: any) => {
-        if (c === "data->_versao") {
-          filtros.push((r) => (r.data?._versao ?? null) === v);
-        } else {
-          filtros.push((r) => (r[c] ?? null) === v);
-        }
+        filtros.push((r) => (valorColuna(r, c) ?? null) === v);
         return builder;
       },
       neq: (c: string, v: any) => {

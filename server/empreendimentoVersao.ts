@@ -1,377 +1,357 @@
-/**
- * empreendimentoVersao.ts — Etapa 1: trava de versão dos
- * empreendimentos (concorrência otimista / CAS).
- *
- * O problema: duas telas abertas no mesmo cadastro gravavam uma por
- * cima da outra sem ninguém perceber (a última a salvar vencia e a
- * alteração da outra sumia). Agora cada registro carrega `_versao`
- * dentro do próprio `data` (jsonb) e TODA gravação pelas rotas de
- * empreendimento precisa dizer em qual versão ela se baseou:
- *
- *   - pedido sem versão            → 400 { codigo: "versao-ausente" }
- *   - versão diferente da do banco → 409 { codigo: "conflito-versao" }
- *     (o UPDATE leva a versão na condição; 0 linhas afetadas = outra
- *     tela gravou antes — nada é sobrescrito)
- *   - versão igual                 → grava com `_versao + 1` e devolve
- *     a nova versão; o cliente adota a devolvida (autoconflito não
- *     existe: a próxima gravação da MESMA tela parte da nova).
- *
- * Registro legado (gravado antes da trava, sem `_versao`) vale como
- * versão 0 — a primeira gravação com a trava o promove pra 1.
- * Registro novo nasce com o pedido declarando versão 0 e é gravado
- * como versão 1.
- *
- * Este módulo é o ÚNICO lugar da regra: api/index.ts (produção,
- * drizzle) e server/server.ts (Supabase REST + memória local) usam
- * as mesmas funções, cada um com seu executor (a primitiva CAS
- * adaptada à stack). O monitoramento (descida) também grava o
- * cadastro por aqui, pra versão subir junto com a bolinha.
- */
+// ============================================================
+// ETAPA 1 DA AUDITORIA DO MONITORAMENTO (25/12/2026) — TRAVA DE
+// VERSÃO NAS GRAVAÇÕES DE EMPREENDIMENTO.
+//
+// O defeito (item 1 da auditoria, o mais grave): o app gravava
+// o empreendimento INTEIRO a partir da cópia local de quem
+// salvou, e o servidor fazia upsert sem conferir versão — uma
+// cópia antiga aberta no aparelho sobrescrevia o registro novo
+// (foi assim que o Paes 2ª Etapa "voltou" duas vezes em
+// 24/12/2026: 54 lotes + Q40 L9 sumiram da primeira; na segunda,
+// o cadastro inteiro regrediu pra 344 vendidos/0 reservados).
+//
+// A trava, válida pra TODOS os empreendimentos/mapas/grupos
+// (os caminhos são genéricos, nada é específico do Paes):
+//
+//  · Cada registro carrega `versaoRegistro` DENTRO do próprio
+//    `data` (inteiro, começa em 1 na criação; registro antigo
+//    sem o campo = versão 0). Toda gravação bem-sucedida
+//    incrementa de 1 em 1.
+//  · Quem grava declara a versão que usou de BASE (a versão da
+//    cópia que a tela/serviço carregou). O servidor lê o estado
+//    FRESCO do banco, confere base × atual e SÓ grava se
+//    baterem — aplicando o patch (só os lotes/campos alterados)
+//    sobre o estado fresco, nunca o objeto velho inteiro.
+//  · Pedido SEM versão pra registro EXISTENTE = recusado
+//    (codigo "sem_versao"). Versão divergente = recusado
+//    (codigo "conflito_versao", HTTP 409). Criação de registro
+//    NOVO (id que não existe no banco) não exige base: nasce
+//    na versão 1.
+//  · A resposta de sucesso SÓ sai depois da gravação
+//    confirmada, e devolve a nova `versaoRegistro` — o cliente
+//    atualiza a cópia local com ela e a próxima gravação já
+//    parte da versão certa.
+//  · Leituras (GET) não mudam: registro sem o campo segue
+//    legível (versão 0) por qualquer cliente.
+//
+// Este módulo concentra as primitivas puras (versão, conferência,
+// patches por lote/campo) e a gravação condicional (CAS) — usada
+// pelas ROTAS de gravação (quando o Supabase é a fonte principal)
+// e pelos fluxos de servidor (descida automática e leitura de
+// mapas), pra regra ser UMA só — e testável sem banco.
+//
+// ATOMICIDADE (complemento da Etapa 1, 25/12/2026): conferir a
+// versão e gravar em dois passos deixava uma janela — duas
+// gravações simultâneas com a mesma base passavam juntas na
+// conferência. Por isso a gravação leva a versão esperada NA
+// CONDIÇÃO da escrita (gravarComTravaVersao): se nenhuma linha
+// casa com a versão esperada, nada foi gravado e quem chamou
+// responde conflito_versao (HTTP 409). Ver o teste
+// server/travaVersaoConcorrencia.test.ts.
+// ============================================================
+
 import { and, eq, sql } from "drizzle-orm";
+import { acharPonto, statusNormalizado } from "./cadastroMapaPontos.js";
 
-export const CAMPO_VERSAO = "_versao";
-export const CODIGO_CONFLITO_VERSAO = "conflito-versao";
-export const CODIGO_VERSAO_AUSENTE = "versao-ausente";
+/** Nome do campo de versão dentro de `data`. */
+export const CAMPO_VERSAO = "versaoRegistro";
 
-/** Versão guardada num registro (legado sem campo = 0). */
+/** Versão de um registro: inteiro >= 0; ausente/inválido = 0. */
 export function versaoDoRegistro(data: any): number {
-  const v = data?.[CAMPO_VERSAO];
-  return Number.isInteger(v) && v >= 0 ? v : 0;
+  const v = Number(data?.[CAMPO_VERSAO]);
+  return Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
 }
 
 /**
- * Versão declarada no pedido (`_versao` no corpo; `versao` também é
- * aceito). Null = pedido sem versão válida → recusar com 400.
+ * A versão-base declarada num pedido de gravação. Nas rotas de
+ * item inteiro (POST, PUT /:id) ela é o `versaoRegistro` do
+ * próprio item enviado; nas rotas parciais (/pontos, /lotes,
+ * /mapa) é o campo `versaoRegistro` do corpo. Sem número válido
+ * → null (pedido sem versão).
  */
-export function versaoDoPedido(corpo: any): number | null {
+export function versaoBaseDoPedido(corpo: any): number | null {
   if (!corpo || typeof corpo !== "object") return null;
-  const v = corpo[CAMPO_VERSAO] ?? corpo.versao;
-  return Number.isInteger(v) && v >= 0 ? v : null;
+  const v = corpo[CAMPO_VERSAO];
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
+  return Math.floor(v);
 }
 
-/** Cópia dos dados já carimbada com a próxima versão. */
-export function comNovaVersao<T extends Record<string, any>>(
-  dados: T,
-  versaoEsperada: number
-): T {
-  return { ...dados, [CAMPO_VERSAO]: versaoEsperada + 1 };
+export type CodigoErroVersao = "sem_versao" | "conflito_versao";
+
+/** Erro de trava de versão — as rotas traduzem pra HTTP
+ *  (sem_versao → 400; conflito_versao → 409). */
+export class ErroVersaoEmpreendimento extends Error {
+  codigo: CodigoErroVersao;
+  versaoAtual: number | null;
+  constructor(codigo: CodigoErroVersao, versaoAtual: number | null, mensagem: string) {
+    super(mensagem);
+    this.name = "ErroVersaoEmpreendimento";
+    this.codigo = codigo;
+    this.versaoAtual = versaoAtual;
+  }
 }
 
 /**
- * JSON canônico (chaves ordenadas, undefined fora) pra comparar
- * conteúdo sem depender da ordem das chaves — é o diff do POST da
- * lista: item igual ao banco não regrava nem sobe a versão.
+ * Confere a versão-base contra a versão ATUAL (fresca) do
+ * registro. `atual === null` = registro ainda não existe no
+ * banco (criação): aceita qualquer base (inclusive ausente) e
+ * a gravação nasce na versão 1. Registro existente: base
+ * ausente → sem_versao; base ≠ atual → conflito_versao.
+ * Devolve a versão-base efetiva (0 na criação).
  */
-export function canonico(valor: any): string {
-  if (valor === null || typeof valor !== "object") {
-    return JSON.stringify(valor) ?? "null";
+export function conferirVersaoBase(atual: any | null, base: number | null): number {
+  if (atual === null || atual === undefined) return 0;
+  const versaoAtual = versaoDoRegistro(atual);
+  if (base === null) {
+    throw new ErroVersaoEmpreendimento(
+      "sem_versao",
+      versaoAtual,
+      "Gravação recusada: o pedido não traz a versão do registro (versaoRegistro). Recarregue o empreendimento e tente de novo — nada foi gravado."
+    );
   }
-  if (Array.isArray(valor)) {
-    return `[${valor.map((v) => canonico(v)).join(",")}]`;
+  if (base !== versaoAtual) {
+    throw new ErroVersaoEmpreendimento(
+      "conflito_versao",
+      versaoAtual,
+      `Gravação recusada: este registro foi alterado em outra tela (versão atual ${versaoAtual}; sua cópia está na ${base}). Recarregue o empreendimento e tente de novo — nada foi gravado.`
+    );
   }
-  const chaves = Object.keys(valor)
-    .filter((k) => valor[k] !== undefined)
+  return base;
+}
+
+/** O registro com a versão incrementada (base + 1). */
+export function comNovaVersao<T extends Record<string, any>>(data: T, base: number): T {
+  return { ...data, [CAMPO_VERSAO]: base + 1 };
+}
+
+/**
+ * PATCH de pontos (rota /pontos): o objeto gravado nasce do
+ * estado FRESCO e só o campo `mapaPontos` vem do pedido — todo
+ * o resto (lotesInfo, preços, mapa, o que outra gravação tiver
+ * atualizado) é o do banco, não o da cópia de quem salvou. A
+ * versão conferida antes garante que a cópia de quem salvou
+ * parte do mesmo estado fresco pros pontos: se outra tela
+ * gravou no meio, a versão diverge e o pedido é RECUSADO —
+ * nunca "mesclado" por cima.
+ */
+export function aplicarPatchPontos(atual: any, pontosDoPedido: any[]): any {
+  return { ...atual, mapaPontos: Array.isArray(pontosDoPedido) ? pontosDoPedido : [] };
+}
+
+/**
+ * PATCH de lotesInfo (rota /lotes): idem — sobre o estado
+ * fresco, só o campo `lotesInfo` vem do pedido.
+ */
+export function aplicarPatchLotesInfo(atual: any, lotesInfoDoPedido: any): any {
+  return {
+    ...atual,
+    lotesInfo:
+      lotesInfoDoPedido && typeof lotesInfoDoPedido === "object" ? lotesInfoDoPedido : {},
+  };
+}
+
+/**
+ * Comparação de conteúdo IGNORANDO o campo de versão (nos dois
+ * lados). Usada pelo POST da lista: item cujo conteúdo é igual
+ * ao que já está no banco NÃO é regravado — não sobe a versão
+ * dos registros que ninguém mexeu (antes, salvar a lista
+ * inteira subia a versão de todos a cada salvamento). A
+ * comparação é canônica (chaves ordenadas recursivamente)
+ * porque a ordem das chaves do JSON que volta do banco não é a
+ * mesma do objeto que o cliente montou.
+ */
+function canonicoSemVersao(v: any): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
+  if (Array.isArray(v)) return "[" + v.map(canonicoSemVersao).join(",") + "]";
+  const chaves = Object.keys(v)
+    .filter((k) => k !== CAMPO_VERSAO)
     .sort();
-  return `{${chaves
-    .map((k) => `${JSON.stringify(k)}:${canonico(valor[k])}`)
-    .join(",")}}`;
-}
-
-/** Conteúdo igual ignorando o carimbo de versão. */
-export function mesmoConteudo(a: any, b: any): boolean {
-  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-  const semVersao = (o: any) => {
-    const { [CAMPO_VERSAO]: _v, ...resto } = o;
-    return resto;
-  };
-  return canonico(semVersao(a)) === canonico(semVersao(b));
-}
-
-export type ResultadoGravacao =
-  | {
-      ok: true;
-      versao: number;
-      dados: Record<string, any>;
-      motivo?: never;
-      versaoAtual?: never;
-    }
-  | {
-      ok: false;
-      motivo: "conflito" | "nao-encontrado";
-      versaoAtual: number | null;
-    };
-
-/**
- * Executor: a primitiva CAS de cada stack. `atualizarSeVersao` é o
- * coração da trava — o UPDATE só atinge a linha se a versão guardada
- * ainda for a esperada; devolve quantas linhas foram afetadas.
- */
-export interface ExecutorEmpreendimentos {
-  ler(id: string, userId: string): Promise<Record<string, any> | null>;
-  listar(userId: string): Promise<Array<{ id: string; data: any }>>;
-  atualizarSeVersao(
-    id: string,
-    userId: string,
-    versaoEsperada: number,
-    dados: Record<string, any>
-  ): Promise<number>;
-  /** false = já existia (corrida na criação). */
-  inserir(
-    id: string,
-    userId: string,
-    dados: Record<string, any>
-  ): Promise<boolean>;
-  excluir(id: string, userId: string): Promise<number>;
-  transacao<T>(
-    fn: (ex: ExecutorEmpreendimentos) => Promise<T>
-  ): Promise<T>;
-}
-
-/**
- * Grava com a trava: UPDATE condicionado à versão esperada. 0 linhas
- * = ou o registro não existe (cria, se permitido e a versão declarada
- * é 0) ou outra tela gravou antes (conflito — nada é tocado).
- */
-export async function gravarComTrava(
-  executor: ExecutorEmpreendimentos,
-  params: {
-    id: string;
-    userId: string;
-    dados: Record<string, any>;
-    versaoEsperada: number;
-    permitirCriar?: boolean;
-  }
-): Promise<ResultadoGravacao> {
-  const { id, userId, versaoEsperada } = params;
-  const dados = comNovaVersao(params.dados, versaoEsperada);
-  const afetadas = await executor.atualizarSeVersao(
-    id,
-    userId,
-    versaoEsperada,
-    dados
+  return (
+    "{" +
+    chaves.map((k) => JSON.stringify(k) + ":" + canonicoSemVersao(v[k])).join(",") +
+    "}"
   );
-  if (afetadas > 0) return { ok: true, versao: versaoEsperada + 1, dados };
-
-  const atual = await executor.ler(id, userId);
-  if (!atual) {
-    if (params.permitirCriar && versaoEsperada === 0) {
-      const criou = await executor.inserir(id, userId, dados);
-      if (criou) return { ok: true, versao: 1, dados };
-      const depois = await executor.ler(id, userId);
-      return {
-        ok: false,
-        motivo: "conflito",
-        versaoAtual: depois ? versaoDoRegistro(depois) : null,
-      };
-    }
-    return { ok: false, motivo: "nao-encontrado", versaoAtual: null };
-  }
-  return {
-    ok: false,
-    motivo: "conflito",
-    versaoAtual: versaoDoRegistro(atual),
-  };
 }
 
-/** Corpo padrão do 409 — o cliente lê o `codigo`, não o texto. */
-export function corpoConflito(id: string, versaoAtual: number | null) {
-  return {
-    ok: false,
-    codigo: CODIGO_CONFLITO_VERSAO,
-    error:
-      "Este cadastro foi atualizado em outra tela. A sua alteração NÃO foi salva.",
-    empreendimentoId: id,
-    versaoAtual,
-  };
+export function dadosEquivalentesSemVersao(a: any, b: any): boolean {
+  return canonicoSemVersao(a) === canonicoSemVersao(b);
 }
 
-/** Corpo padrão do 400 (pedido sem versão). */
-export function corpoSemVersao(id?: string) {
-  return {
-    ok: false,
-    codigo: CODIGO_VERSAO_AUSENTE,
-    error:
-      "Gravação recusada: o pedido não declarou a versão do cadastro (_versao). Recarregue a tela e tente de novo.",
-    ...(id ? { empreendimentoId: id } : {}),
-  };
+// ── Gravação condicional (CAS) via DRIZZLE (api/index.ts) ───
+// MESMA regra/semântica da primitiva do Supabase abaixo — a
+// produção (Vercel) roda api/index.ts com db/drizzle, e a trava
+// tem que valer lá com o mesmo comportamento: a versão
+// esperada vai NA CONDIÇÃO do UPDATE; nenhuma linha alterada =
+// outra gravação passou no meio (quem chamou responde 409).
+// `tabela` é a tabela drizzle de empreendimentos (id/userId/
+// data) — tipada como any pra o módulo servir aos dois
+// servidores sem acoplar no schema.
+
+/** Condição "a versão gravada ainda é a base esperada"
+ *  (registro legado sem o campo = versão 0 = campo ausente). */
+function condicaoVersaoDrizzle(tabela: any, baseEsperada: number) {
+  // O nome do campo vai literal no SQL (é a constante
+  // CAMPO_VERSAO = "versaoRegistro", nunca entrada de usuário).
+  return baseEsperada > 0
+    ? sql`${tabela.data}->>'versaoRegistro' = ${String(baseEsperada)}`
+    : sql`${tabela.data}->>'versaoRegistro' IS NULL`;
 }
 
-/** Erro lançado dentro da transação do POST da lista pra abortar tudo. */
-export class ErroTravaVersao extends Error {
-  status: number;
-  corpo: Record<string, any>;
-  constructor(status: number, corpo: Record<string, any>) {
-    super(String(corpo.error || "Trava de versão"));
-    this.name = "ErroTravaVersao";
-    this.status = status;
-    this.corpo = corpo;
-  }
-}
-
-// ── Executor drizzle (api/index.ts — produção; também o banco local
-//    do server/server.ts) ──────────────────────────────────────────
-export function criarExecutorDrizzle(
+/**
+ * UPDATE condicional via drizzle: grava `novoData` carimbado
+ * com base+1 SÓ se a linha (id + userId) ainda estiver na
+ * versão `baseEsperada`. Devolve true se gravou (1 linha).
+ */
+export async function gravarComTravaVersaoDrizzle(
   db: any,
-  tabela: any
-): ExecutorEmpreendimentos {
-  const executor: ExecutorEmpreendimentos = {
-    async ler(id, userId) {
-      const [row] = await db
-        .select()
-        .from(tabela)
-        .where(and(eq(tabela.id, id), eq(tabela.userId, userId)));
-      return row ? (row.data as Record<string, any>) : null;
-    },
-    async listar(userId) {
-      const rows = await db
-        .select()
-        .from(tabela)
-        .where(eq(tabela.userId, userId));
-      return rows.map((r: any) => ({ id: r.id, data: r.data }));
-    },
-    async atualizarSeVersao(id, userId, versaoEsperada, dados) {
-      // A versão vai NA CONDIÇÃO do UPDATE: coalesce cobre o registro
-      // legado sem _versao (vale 0). 0 linhas = conflito.
-      const rows = await db
-        .update(tabela)
-        .set({ data: dados })
-        .where(
-          and(
-            eq(tabela.id, id),
-            eq(tabela.userId, userId),
-            sql`coalesce((${tabela.data}->>'_versao')::bigint, 0) = ${versaoEsperada}`
-          )
-        )
-        .returning({ id: tabela.id });
-      return Array.isArray(rows) ? rows.length : 0;
-    },
-    async inserir(id, userId, dados) {
-      const rows = await db
-        .insert(tabela)
-        .values({ id, userId, data: dados })
-        .onConflictDoNothing({ target: tabela.id })
-        .returning({ id: tabela.id });
-      return Array.isArray(rows) && rows.length > 0;
-    },
-    async excluir(id, userId) {
-      const rows = await db
-        .delete(tabela)
-        .where(and(eq(tabela.id, id), eq(tabela.userId, userId)))
-        .returning({ id: tabela.id });
-      return Array.isArray(rows) ? rows.length : 0;
-    },
-    async transacao(fn) {
-      return db.transaction((tx: any) =>
-        fn(criarExecutorDrizzle(tx, tabela))
-      );
-    },
-  };
-  return executor;
+  tabela: any,
+  id: string,
+  userId: string,
+  baseEsperada: number,
+  novoData: any
+): Promise<boolean> {
+  const dados = comNovaVersao({ ...novoData, id }, baseEsperada);
+  const afetados = await db
+    .update(tabela)
+    .set({ data: dados })
+    .where(
+      and(
+        eq(tabela.id, id),
+        eq(tabela.userId, userId),
+        condicaoVersaoDrizzle(tabela, baseEsperada)
+      )
+    )
+    .returning({ id: tabela.id });
+  return Array.isArray(afetados) && afetados.length === 1;
 }
 
-// ── Executor Supabase REST (server/server.ts e monitoramento) ─────
-// O id é a chave primária; a leitura/escrita não filtra user_id
-// (registros legados podem ter user_id diverso do compartilhado e o
-// update só mexe no `data`, preservando o user_id que já está lá).
-export function criarExecutorSupabase(supabase: any): ExecutorEmpreendimentos {
-  const executor: ExecutorEmpreendimentos = {
-    async ler(id) {
-      const { data, error } = await supabase
-        .from("empreendimentos")
-        .select("id, data")
-        .eq("id", id)
-        .maybeSingle();
-      if (error) throw new Error(error.message || "Erro ao ler empreendimento");
-      return data?.data ?? null;
-    },
-    async listar() {
-      const { data, error } = await supabase
-        .from("empreendimentos")
-        .select("id, data");
-      if (error) throw new Error(error.message || "Erro ao listar empreendimentos");
-      return Array.isArray(data) ? data : [];
-    },
-    async atualizarSeVersao(id, _userId, versaoEsperada, dados) {
-      // CAS via PostgREST: data->>_versao = esperada. Registro legado
-      // sem _versao: o filtro eq '0' não casa (é null), então tenta o
-      // filtro "is null" em seguida — os dois são condicionais, sem
-      // janela pra sobrescrever outra tela.
-      const tentar = async (filtro: (q: any) => any): Promise<number> => {
-        const { data, error } = await filtro(
-          supabase.from("empreendimentos").update({ data: dados }).eq("id", id)
-        ).select("id");
-        if (error) throw new Error(error.message || "Erro ao gravar empreendimento");
-        // update().select() devolve as linhas afetadas; data null sem
-        // erro só aparece em dublê antigo — trata como 1 linha.
-        return Array.isArray(data) ? data.length : 1;
-      };
-      const afetadas = await tentar((q) =>
-        q.eq("data->>_versao", String(versaoEsperada))
-      );
-      if (afetadas > 0 || versaoEsperada !== 0) return afetadas;
-      return tentar((q) => q.is("data->_versao", null));
-    },
-    async inserir(id, userId, dados) {
-      const { data, error } = await supabase
-        .from("empreendimentos")
-        .insert({ id, user_id: userId, data: dados })
-        .select("id");
-      if (error) {
-        // 23505 = chave duplicada: outra tela criou antes.
-        if (error.code === "23505" || /duplicate|already exists/i.test(error.message || "")) {
-          return false;
-        }
-        throw new Error(error.message || "Erro ao criar empreendimento");
+/**
+ * INSERT de criação via drizzle (registro NOVO, nasce na
+ * versão 1): se o id já existir (outro processo criou no meio
+ * do caminho), nada é inserido e devolve false — quem chamou
+ * trata como conflito, não como sobrescrita.
+ */
+export async function inserirComTravaVersaoDrizzle(
+  db: any,
+  tabela: any,
+  id: string,
+  userId: string,
+  novoData: any
+): Promise<boolean> {
+  const dados = comNovaVersao({ ...novoData, id }, 0);
+  const inseridos = await db
+    .insert(tabela)
+    .values({ id, userId, data: dados })
+    .onConflictDoNothing({ target: tabela.id })
+    .returning({ id: tabela.id });
+  return Array.isArray(inseridos) && inseridos.length === 1;
+}
+
+// ── Gravação condicional (CAS) pros fluxos de servidor ──────
+
+type Supa = any;
+
+/** Um ponto alterado por um fluxo de servidor: o status em que
+ *  o fluxo o encontrou (base) e o objeto já mutado. */
+export interface PontoAlterado {
+  quadra: unknown;
+  lote: unknown;
+  statusBase: string;
+  ponto: any;
+}
+
+/**
+ * Grava UM empreendimento com trava de versão via Supabase:
+ * update condicional — só grava se a `versaoRegistro` gravada
+ * no banco ainda for a base esperada (ou se o registro legado
+ * ainda não tiver o campo). Devolve true se gravou.
+ */
+export async function gravarComTravaVersao(
+  supabase: Supa,
+  id: string,
+  baseEsperada: number,
+  novoData: any
+): Promise<boolean> {
+  const dados = comNovaVersao(novoData, baseEsperada);
+  let consulta = supabase
+    .from("empreendimentos")
+    .update({ data: dados }, { count: "exact" })
+    .eq("id", id);
+  consulta =
+    baseEsperada > 0
+      ? consulta.eq(`data->>${CAMPO_VERSAO}`, String(baseEsperada))
+      : consulta.is(`data->>${CAMPO_VERSAO}`, null);
+  const resultado = await consulta;
+  if (resultado?.error) {
+    throw new Error(resultado.error.message || String(resultado.error));
+  }
+  if (typeof resultado?.count === "number") return resultado.count === 1;
+  // Sem count (cliente/fake sem suporte): confere relendo — a
+  // versão gravada tem que ser exatamente base+1.
+  const { data } = await supabase
+    .from("empreendimentos")
+    .select("data")
+    .eq("id", id)
+    .maybeSingle();
+  return versaoDoRegistro(data?.data) === baseEsperada + 1;
+}
+
+/**
+ * Gravação dos fluxos de servidor (descida automática, leitura
+ * de mapas): eles leram o cadastro no começo do processamento e
+ * mutaram pontos específicos. Na hora de gravar:
+ *   1. relê o registro FRESCO do banco;
+ *   2. se a versão é a mesma da leitura, grava o objeto
+ *      trabalhado (ninguém mexeu no meio);
+ *   3. se a versão mudou, aplica SÓ os pontos alterados sobre
+ *      o fresco — e só se cada ponto ainda estiver no status
+ *      em que o fluxo o encontrou (se outra gravação tocou no
+ *      MESMO lote, é conflito de verdade: não grava nada);
+ *   4. a gravação em si é condicional (CAS) na versão fresca.
+ * Devolve { gravou } ou { gravou:false, conflito } — quem chama
+ * decide (descida registra no resumo; leitura de mapa falha a
+ * rodada e o mapa fica pendente pra tentar de novo).
+ */
+export async function gravarCadastroComVersao(
+  supabase: Supa,
+  cadastroLido: { id: string; data: any },
+  alterados: PontoAlterado[]
+): Promise<{ gravou: boolean; conflito?: string }> {
+  const { data: linhaFresca } = await supabase
+    .from("empreendimentos")
+    .select("id, data")
+    .eq("id", cadastroLido.id)
+    .maybeSingle();
+  if (!linhaFresca?.data) {
+    return { gravou: false, conflito: "o registro sumiu do cadastro antes da gravação" };
+  }
+  const versaoFresca = versaoDoRegistro(linhaFresca.data);
+  let candidato: any;
+  if (versaoFresca === versaoDoRegistro(cadastroLido.data)) {
+    candidato = cadastroLido.data;
+  } else {
+    candidato = linhaFresca.data;
+    for (const alt of alterados) {
+      const pontoFresco = acharPonto(candidato, alt.quadra, alt.lote);
+      if (!pontoFresco) {
+        return {
+          gravou: false,
+          conflito: `o lote ${String(alt.quadra)}-${String(alt.lote)} não existe mais no cadastro`,
+        };
       }
-      return Array.isArray(data) ? data.length > 0 : true;
-    },
-    async excluir(id) {
-      const { data, error } = await supabase
-        .from("empreendimentos")
-        .delete()
-        .eq("id", id)
-        .select("id");
-      if (error) throw new Error(error.message || "Erro ao excluir empreendimento");
-      return Array.isArray(data) ? data.length : 1;
-    },
-    // Supabase REST não tem transação multi-registro: quem chama faz
-    // a pré-conferência de todos os itens antes da primeira escrita.
-    async transacao(fn) {
-      return fn(executor);
-    },
-  };
-  return executor;
-}
-
-// ── Executor em memória (server/server.ts sem Supabase/banco: o
-//    arquivo local é a fonte) ───────────────────────────────────────
-export function criarExecutorMemoria(
-  mapa: Map<string, any>
-): ExecutorEmpreendimentos {
-  const executor: ExecutorEmpreendimentos = {
-    async ler(id) {
-      return mapa.get(id) ?? null;
-    },
-    async listar() {
-      return Array.from(mapa.entries()).map(([id, data]) => ({ id, data }));
-    },
-    async atualizarSeVersao(id, _userId, versaoEsperada, dados) {
-      const atual = mapa.get(id);
-      if (!atual || versaoDoRegistro(atual) !== versaoEsperada) return 0;
-      mapa.set(id, dados);
-      return 1;
-    },
-    async inserir(id, _userId, dados) {
-      if (mapa.has(id)) return false;
-      mapa.set(id, dados);
-      return true;
-    },
-    async excluir(id) {
-      return mapa.delete(id) ? 1 : 0;
-    },
-    async transacao(fn) {
-      return fn(executor);
-    },
-  };
-  return executor;
+      if (statusNormalizado(pontoFresco.status) !== alt.statusBase) {
+        return {
+          gravou: false,
+          conflito: `o lote ${String(alt.quadra)}-${String(alt.lote)} foi alterado por outra gravação`,
+        };
+      }
+      const pontos = Array.isArray(candidato.mapaPontos) ? candidato.mapaPontos : [];
+      const i = pontos.indexOf(pontoFresco);
+      if (i >= 0) pontos[i] = alt.ponto;
+    }
+  }
+  const gravou = await gravarComTravaVersao(supabase, cadastroLido.id, versaoFresca, candidato);
+  return gravou
+    ? { gravou: true }
+    : { gravou: false, conflito: "a versão mudou durante a gravação" };
 }

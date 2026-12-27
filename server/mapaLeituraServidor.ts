@@ -70,6 +70,10 @@ import {
   acharPonto,
   statusNormalizado,
 } from "./cadastroMapaPontos.js";
+import {
+  gravarCadastroComVersao,
+  type PontoAlterado,
+} from "./empreendimentoVersao.js";
 
 const require = createRequire(import.meta.url);
 
@@ -675,12 +679,22 @@ export async function processarMapaVersaoServidor(
     );
 
     let bolinhaMudou = false;
+    // ETAPA 1 DA AUDITORIA (25/12/2026): bolinhas alteradas
+    // nesta leitura, com o status em que foram encontradas — a
+    // gravação do cadastro é com trava de versão.
+    const pontosAlterados: PontoAlterado[] = [];
     const mudarBolinha = (
       ponto: any,
       novoStatus: string,
       extra: Record<string, unknown> = {}
     ) => {
       const de = ponto.status;
+      pontosAlterados.push({
+        quadra: ponto.quadra,
+        lote: ponto.lote,
+        statusBase: statusNormalizado(de) || "disponivel",
+        ponto,
+      });
       ponto.status = novoStatus;
       ponto.atualizadoEm = agoraISO;
       if (!Array.isArray(ponto.historico)) ponto.historico = [];
@@ -805,12 +819,17 @@ export async function processarMapaVersaoServidor(
     }
 
     // ── h) grava o cadastro se alguma bolinha mudou ─────────
+    // ETAPA 1 DA AUDITORIA (25/12/2026): com trava de versão —
+    // se outra gravação tocou no cadastro (ou no mesmo lote)
+    // depois da leitura inicial, NÃO sobrescreve: a rodada
+    // falha e o mapa fica pendente pra ser lido de novo.
     if (bolinhaMudou) {
-      const { error } = await supabase
-        .from("empreendimentos")
-        .update({ data: emp.data })
-        .eq("id", emp.id);
-      if (error) throw new Error(error.message || String(error));
+      const gravacao = await gravarCadastroComVersao(supabase, emp, pontosAlterados);
+      if (!gravacao.gravou) {
+        throw new Error(
+          `conflito de versão ao gravar o cadastro: ${gravacao.conflito || "versão divergente"} — nenhuma bolinha foi alterada`
+        );
+      }
     }
 
     // ── i) marca a versão como processada ───────────────────

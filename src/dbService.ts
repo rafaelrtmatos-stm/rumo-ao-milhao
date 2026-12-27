@@ -6,7 +6,6 @@
  * PUT /api/empreendimentos/:id/mapa  → apenas { mapaImagemBase64 }
  */
 
-import { lerLocalizacao } from "./lib/localizacao";
 import { Empreendimento, Cliente, Venda, AppConfig } from './types';
 import { authFetch } from './lib/authFetch';
 import { preservarImagensLocais } from './lib/camposPesados';
@@ -35,122 +34,90 @@ function assertOnlineParaSalvar() {
   }
 }
 
-
-// ── Etapa 1 — trava de versão dos empreendimentos ─────────────────────────────
-// Cada cadastro carrega `_versao`; toda gravação declara a versão em
-// que se baseou e o servidor recusa (409) se outra tela gravou antes.
-// Contra o AUTOCONFLITO (a mesma tela gravando em sequência —
-// persistDev + pontos + mapa), duas regras aqui:
-//   1. fila de gravações POR empreendimento: upsert, pontos e mapa
-//      rodam um de cada vez, nunca em paralelo;
-//   2. a versão devolvida pelo servidor é ADOTADA no cache e a
-//      próxima gravação parte dela, não da versão velha da tela.
-export const EVENTO_CONFLITO_VERSAO = 'rumo:conflito-versao';
-
+// ── Conflito de versão (Etapa 1 da auditoria — revisão, 25/12/2026) ─────────
+// O servidor recusa gravação com a versão velha (409
+// conflito_versao) ou sem versão (400 sem_versao). Isso NÃO é
+// erro de rede: retentar com a mesma versão nunca passa, então
+// conflito NÃO entra na fila offline — ele vira um AVISO com
+// botão Recarregar (componente ConflitoVersaoAviso, que ouve o
+// evento 'rumo:conflito-versao' disparado daqui).
 export class ErroConflitoVersao extends Error {
-  empreendimentoId?: string;
-  versaoAtual?: number | null;
-  constructor(empreendimentoId?: string, versaoAtual?: number | null) {
-    super('Este cadastro foi atualizado em outra tela. A sua alteração NÃO foi salva.');
+  codigo: 'conflito_versao' | 'sem_versao';
+  versaoAtual: number | null;
+  constructor(codigo: 'conflito_versao' | 'sem_versao', versaoAtual: number | null, mensagem: string) {
+    super(mensagem);
     this.name = 'ErroConflitoVersao';
-    this.empreendimentoId = empreendimentoId;
+    this.codigo = codigo;
     this.versaoAtual = versaoAtual;
   }
 }
 
-export function dispararAvisoConflitoVersao(empreendimentoId?: string, versaoAtual?: number | null) {
+export function ehErroConflitoVersao(e: unknown): e is ErroConflitoVersao {
+  return e instanceof ErroConflitoVersao;
+}
+
+function erroDaResposta(errBody: any, status: number): Error {
+  const codigo = (errBody as any)?.codigo;
+  if (codigo === 'conflito_versao' || codigo === 'sem_versao') {
+    return new ErroConflitoVersao(
+      codigo,
+      typeof (errBody as any)?.versaoAtual === 'number' ? (errBody as any).versaoAtual : null,
+      (errBody as any)?.error || `Erro ${status}`,
+    );
+  }
+  return new Error((errBody as any)?.error || `Erro ${status}`);
+}
+
+/** Avisa a interface sobre um conflito de versão (o aviso com
+ *  Recarregar é do componente ConflitoVersaoAviso). */
+export function notificarConflitoVersao(id: string | null, erro: ErroConflitoVersao) {
   try {
     window.dispatchEvent(
-      new CustomEvent(EVENTO_CONFLITO_VERSAO, {
-        detail: { empreendimentoId, versaoAtual },
-      })
+      new CustomEvent('rumo:conflito-versao', {
+        detail: { id, codigo: erro.codigo, versaoAtual: erro.versaoAtual, mensagem: erro.message },
+      }),
     );
   } catch {}
 }
 
-// Versões adotadas neste aparelho (a última que o servidor confirmou
-// ou que veio numa leitura). É daqui que a próxima gravação parte.
-const versoesAdotadas = new Map<string, number>();
-const filasGravacaoDev = new Map<string, Promise<unknown>>();
+// ── Fila de gravações POR EMPREENDIMENTO (item 3 da revisão) ───────────────
+// Gravações da MESMA tela pro MESMO empreendimento rodam UMA
+// DE CADA VEZ, em ordem: cada uma parte da versão que a
+// anterior acabou de adotar. Sem isto, a tela brigava consigo
+// mesma — ex.: alterarStatusPonto gravava os pontos (versão
+// subia), a resposta era ignorada e o persistDev seguinte
+// gravava com a versão VELHA → 409 contra a própria tela.
+const filaGravacaoPorDev = new Map<string, Promise<unknown>>();
 
-function versaoValida(v: unknown): number | null {
-  return Number.isInteger(v) && (v as number) >= 0 ? (v as number) : null;
+export function enfileirarGravacaoDev<T>(id: string, tarefa: () => Promise<T>): Promise<T> {
+  const anterior = filaGravacaoPorDev.get(id) || Promise.resolve();
+  const execucao = anterior.then(tarefa, tarefa);
+  // A cadeia nunca trava: um erro não pode bloquear as próximas.
+  filaGravacaoPorDev.set(id, execucao.catch(() => {}));
+  return execucao;
 }
 
-export function adotarVersaoEmpreendimento(id: string, versao: unknown) {
-  const v = versaoValida(versao);
-  if (!id || v === null) return;
-  const atual = versoesAdotadas.get(id);
-  if (atual === undefined || v > atual) versoesAdotadas.set(id, v);
-}
-
-// A fila offline (syncService) avisa quando grava um cadastro: a
-// versão devolvida entra nas adotadas pra próxima gravação desta
-// tela partir dela, sem autoconflito.
-try {
-  window.addEventListener('rumo:versao-adotada', (e: Event) => {
-    const detalhe = (e as CustomEvent).detail || {};
-    adotarVersaoEmpreendimento(detalhe.empreendimentoId, detalhe.versao);
-  });
-} catch {}
-
-function adotarVersoesDe(items: Array<any>) {
-  for (const item of items || []) {
-    if (item?.id) adotarVersaoEmpreendimento(item.id, item._versao);
+/** Versão mais fresca que ESTE aparelho conhece do registro:
+ *  a do cache local (Dexie), que toda gravação bem-sucedida
+ *  mantém atualizada com a versão devolvida pelo servidor. */
+async function versaoConhecidaDoDev(id: string): Promise<number> {
+  try {
+    const rec = await db.empreendimentos.get(id);
+    const v = Number((rec?.data as any)?.versaoRegistro);
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+  } catch {
+    return 0;
   }
 }
 
-/** Versão a declarar na próxima gravação: a maior entre a adotada no
- *  cache e a que a tela trouxe (registro novo/legado = 0). */
-function versaoParaEnviar(id: string, versaoDaTela: unknown): number {
-  const adotada = versoesAdotadas.get(id) ?? 0;
-  const daTela = versaoValida(versaoDaTela) ?? 0;
-  return Math.max(adotada, daTela);
-}
-
-/**
- * Serializa as gravações de UM empreendimento: a tarefa só roda
- * quando a anterior daquele cadastro terminou (com sucesso ou não).
- * A tarefa recebe a versão adotada no cache naquele momento.
- */
-export function enfileirarGravacaoDev<T>(
-  id: string,
-  tarefa: (versaoAdotada: number) => Promise<T>
-): Promise<T> {
-  const anterior = filasGravacaoDev.get(id) ?? Promise.resolve();
-  const resultado = anterior
-    .catch(() => {})
-    .then(() => tarefa(versoesAdotadas.get(id) ?? 0));
-  filasGravacaoDev.set(id, resultado.catch(() => {}));
-  return resultado;
-}
-
-/** Idem pra gravação que toca vários cadastros de uma vez (POST da
- *  lista): espera as filas de todos e se registra em todas. */
-function enfileirarGravacaoDevs<T>(
-  ids: string[],
-  tarefa: () => Promise<T>
-): Promise<T> {
-  const anteriores = ids.map((id) => filasGravacaoDev.get(id) ?? Promise.resolve());
-  const resultado = Promise.all(anteriores.map((p) => p.catch(() => {}))).then(tarefa);
-  const registrada = resultado.catch(() => {});
-  for (const id of ids) filasGravacaoDev.set(id, registrada);
-  return resultado;
-}
-
-/** Adota a versão devolvida e grava no cache local (Dexie) sem
- *  avisar assinantes — a tela já tem o conteúdo; só o carimbo muda. */
-async function adotarVersaoNoCache(id: string, versao: unknown, dados?: any) {
-  adotarVersaoEmpreendimento(id, versao);
-  const v = versaoValida(versao);
-  if (v === null) return;
+/** Adopta a versão devolvida pelo servidor no cache local. */
+async function adotarVersaoDoDev(id: string, novaVersao: number) {
   try {
-    const existente = await db.empreendimentos.get(id);
-    if (existente) {
+    const rec = await db.empreendimentos.get(id);
+    if (rec?.data && (rec.data as any).versaoRegistro !== novaVersao) {
       await db.empreendimentos.put({
-        id,
-        data: { ...(existente.data as any), ...(dados || {}), _versao: v },
-        syncStatus: 'synced',
+        ...rec,
+        data: { ...rec.data, versaoRegistro: novaVersao } as Empreendimento,
         updatedAt: Date.now(),
       });
     }
@@ -159,8 +126,40 @@ async function adotarVersaoNoCache(id: string, versao: unknown, dados?: any) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-// Leitor único: src/lib/localizacao.ts
-export const extrairCoordenadasDoLink = (url?: string) => lerLocalizacao(url);
+export function extrairCoordenadasDoLink(url?: string) {
+  if (!url) return null;
+  const s = url.trim();
+
+  // 1. Padrão @lat,lng (link longo Google Maps)
+  const m1 = s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (m1) return { lat: parseFloat(m1[1]), lng: parseFloat(m1[2]) };
+
+  // 2. Coordenadas decimais diretas: -2.4474, -54.8058 ou -2.4474,-54.8058
+  const m2 = s.match(/^\s*(-?\d{1,3}\.\d+)[,\s]+(-?\d{1,3}\.\d+)\s*$/);
+  if (m2) return { lat: parseFloat(m2[1]), lng: parseFloat(m2[2]) };
+
+  // 3. DMS: 2°26'50.2"S 54°48'18.1"W ou 2°26'50.2''S 54°48'18.1''W
+  const dms = s.match(/(\d+)[°\s](\d+)['′\s](\d+(?:\.\d+)?)["″\s]?([NSns])[,\s]+(\d+)[°\s](\d+)['′\s](\d+(?:\.\d+)?)["″\s]?([EWew])/);
+  if (dms) {
+    const lat = (parseInt(dms[1]) + parseInt(dms[2])/60 + parseFloat(dms[3])/3600) * (/[Ss]/.test(dms[4]) ? -1 : 1);
+    const lng = (parseInt(dms[5]) + parseInt(dms[6])/60 + parseFloat(dms[7])/3600) * (/[Ww]/.test(dms[8]) ? -1 : 1);
+    return { lat, lng };
+  }
+
+  // 4. Google Maps com 3d= e 4d= (link com pin) 
+  const m4 = s.match(/[?&!]3d(-?\d+\.\d+).*?[!&]4d(-?\d+\.\d+)/);
+  if (m4) return { lat: parseFloat(m4[1]), lng: parseFloat(m4[2]) };
+
+  // 5. q=lat,lng ou query=lat,lng
+  const m5 = s.match(/[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (m5) return { lat: parseFloat(m5[1]), lng: parseFloat(m5[2]) };
+
+  // 6. ll=lat,lng
+  const m6 = s.match(/[?&]ll=(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (m6) return { lat: parseFloat(m6[1]), lng: parseFloat(m6[2]) };
+
+  return null;
+}
 
 function injectCoordenadas(dev: Empreendimento): Empreendimento {
   const link = (dev as any).googleMapsUrl || (dev as any).linkGoogleMaps || (dev as any).mapaLocalizacaoUrl;
@@ -178,22 +177,9 @@ async function apiGet<T>(path: string): Promise<T> {
   const res = await authFetch(path);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error((err as any)?.error || `Erro ${res.status}`);
+    throw erroDaResposta(err, res.status);
   }
   return res.json();
-}
-
-// Detecção central do conflito de versão: apiPut/apiPost leem o
-// `codigo` da resposta 409, disparam o aviso (ConflitoVersaoAviso no
-// App) e lançam ErroConflitoVersao — quem chama NÃO enfileira pra
-// retentar com a versão velha.
-async function erroDaResposta(res: Response): Promise<Error> {
-  const err: any = await res.json().catch(() => ({}));
-  if (res.status === 409 && err?.codigo === 'conflito-versao') {
-    dispararAvisoConflitoVersao(err.empreendimentoId, err.versaoAtual);
-    return new ErroConflitoVersao(err.empreendimentoId, err.versaoAtual);
-  }
-  return new Error(err?.error || `Erro ${res.status}`);
 }
 
 async function apiPut(path: string, body: unknown): Promise<any> {
@@ -201,11 +187,15 @@ async function apiPut(path: string, body: unknown): Promise<any> {
   while (attempts < 2) {
     try {
       const res = await authFetch(path, { method: 'PUT', body: JSON.stringify(body) });
-      if (!res.ok) throw await erroDaResposta(res);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw erroDaResposta(err, res.status);
+      }
       return await res.json().catch(() => ({}));
     } catch (err: any) {
-      // Conflito não se retenta: a versão declarada já era velha.
-      if (err instanceof ErroConflitoVersao) throw err;
+      // Conflito de versão não é falha transitória: repetir com
+      // a mesma versão velha só tomaria outro 409.
+      if (ehErroConflitoVersao(err)) throw err;
       attempts++;
       if (attempts >= 2) throw err;
       await new Promise((r) => setTimeout(r, 400));
@@ -215,15 +205,18 @@ async function apiPut(path: string, body: unknown): Promise<any> {
 
 async function apiPost(path: string, body: unknown): Promise<any> {
   const res = await authFetch(path, { method: 'POST', body: JSON.stringify(body) });
-  if (!res.ok) throw await erroDaResposta(res);
-  return res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw erroDaResposta(err, res.status);
+  }
+  return await res.json().catch(() => ({}));
 }
 
 async function apiDelete(path: string): Promise<void> {
   const res = await authFetch(path, { method: 'DELETE' });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error((err as any)?.error || `Erro ${res.status}`);
+    throw erroDaResposta(err, res.status);
   }
 }
 
@@ -257,7 +250,6 @@ async function getEmpreendimentos(): Promise<Empreendimento[]> {
   // pela API em segundo plano (os assinantes recebem os dados novos).
   // Sem cache, ou com pendências, mantém o comportamento de sempre.
   if (localItems.length > 0 && !temPendentesDevs) {
-    adotarVersoesDe(localItems);
     if (navigator.onLine) void atualizarEmpreendimentosEmSegundoPlano(localItems);
     return localItems;
   }
@@ -290,7 +282,6 @@ async function getEmpreendimentos(): Promise<Empreendimento[]> {
             console.warn('[db] Falha ao persistir cache local de empreendimentos:', cacheErr);
           }
         })();
-        adotarVersoesDe(itemsMesclados);
         return itemsMesclados.map(r => injectCoordenadas(r));
       } else if (localItems.length > 0) {
         // Se o servidor estiver vazio (ex: reinício enquanto Supabase estava inacessível),
@@ -329,67 +320,79 @@ async function atualizarEmpreendimentosEmSegundoPlano(localItems: Empreendimento
 async function saveEmpreendimentos(items: Empreendimento[]): Promise<void> {
   assertOnlineParaSalvar();
   if (navigator.onLine) {
-    // POST da lista serializado com as gravações individuais dos
-    // mesmos cadastros; cada item declara a versão adotada no cache.
-    const resposta = await enfileirarGravacaoDevs(
-      items.map((i) => i.id),
-      async () => {
-        const itemsSemImagem = items.map((item) => ({
-          ...stripBase64(item),
-          _versao: versaoParaEnviar(item.id, (item as any)._versao),
-        }));
-        return apiPost('/api/empreendimentos', itemsSemImagem);
-      }
-    );
-    const versoes: Record<string, number> = resposta?.versoes || {};
+    const itemsSemImagem = items.map(stripBase64);
+    // ETAPA 1 DA AUDITORIA (25/12/2026): o POST confere a
+    // versão de cada item (o versaoRegistro que a cópia local
+    // carrega) e devolve as novas versões — a cópia local
+    // adota a versão nova, senão a próxima gravação parte de
+    // uma versão velha e é recusada.
+    // REVISÃO: conflito de versão aqui vira o AVISO com
+    // Recarregar (não é erro silencioso de console).
+    let resp: any;
+    try {
+      resp = await apiPost('/api/empreendimentos', itemsSemImagem);
+    } catch (e) {
+      if (ehErroConflitoVersao(e)) notificarConflitoVersao(null, e);
+      throw e;
+    }
+    const versoes: Record<string, number> = (resp as any)?.versoes || {};
     const now = Date.now();
     for (const item of items) {
-      const versaoFinal = versoes[item.id] ?? (item as any)._versao;
-      adotarVersaoEmpreendimento(item.id, versaoFinal);
-      await db.empreendimentos.put({
-        id: item.id,
-        data: { ...item, _versao: versaoFinal },
-        syncStatus: 'synced',
-        updatedAt: now,
-      });
-    }
-    // Imagem base64 vai pela rota /mapa, na mesma fila do cadastro.
-    for (const item of items) {
-      if ((item as any).mapaImagemBase64) {
-        await salvarMapaEmpreendimento(item.id, {
-          mapaImagemBase64: (item as any).mapaImagemBase64,
-        }).catch((e) => {
-          if (e instanceof ErroConflitoVersao) throw e;
-          console.warn('[db] upload mapa imagem falhou:', e);
-        });
+      if (typeof versoes[item.id] === 'number') {
+        (item as any).versaoRegistro = versoes[item.id];
       }
+      if ((item as any).mapaImagemBase64) {
+        const respMapa = await apiPut(`/api/empreendimentos/${item.id}/mapa`, {
+          mapaImagemBase64: (item as any).mapaImagemBase64,
+          versaoRegistro: (item as any).versaoRegistro ?? 0,
+        }).catch(e => {
+          if (ehErroConflitoVersao(e)) notificarConflitoVersao(item.id, e);
+          console.warn('[db] upload mapa imagem falhou:', e);
+          return null;
+        });
+        if (typeof (respMapa as any)?.versaoRegistro === 'number') {
+          (item as any).versaoRegistro = (respMapa as any).versaoRegistro;
+        }
+      }
+      await db.empreendimentos.put({ id: item.id, data: item, syncStatus: 'synced', updatedAt: now });
     }
     return;
   }
   const now = Date.now();
   for (const item of items) {
-    const comVersao = { ...item, _versao: versaoParaEnviar(item.id, (item as any)._versao) };
-    await db.empreendimentos.put({ id: item.id, data: comVersao, syncStatus: 'pending', updatedAt: now });
-    await enqueue('empreendimento', 'upsert', item.id, comVersao);
+    await db.empreendimentos.put({ id: item.id, data: item, syncStatus: 'pending', updatedAt: now });
+    await enqueue('empreendimento', 'upsert', item.id, item);
   }
 }
 
-async function upsertEmpreendimento(item: Empreendimento): Promise<number> {
+async function upsertEmpreendimento(item: Empreendimento): Promise<void> {
   assertOnlineParaSalvar();
   const encId = encodeURIComponent(item.id);
-  return enfileirarGravacaoDev(item.id, async () => {
-    const esperada = versaoParaEnviar(item.id, (item as any)._versao);
-    const itemComVersao = { ...item, _versao: esperada };
-    await db.empreendimentos.put({ id: item.id, data: itemComVersao, syncStatus: 'pending', updatedAt: Date.now() });
+  await db.empreendimentos.put({ id: item.id, data: item, syncStatus: 'pending', updatedAt: Date.now() });
 
-    if (navigator.onLine) {
-      try {
+  if (navigator.onLine) {
+    try {
+      // REVISÃO DA ETAPA 1 (item 3): a gravação roda na FILA
+      // por empreendimento — uma de cada vez, na ordem, cada
+      // uma partindo da versão que a anterior adotou. Sem a
+      // fila, duas gravações da mesma tela (ex.: pontos e
+      // depois o registro inteiro) brigavam entre si e a
+      // segunda tomava 409 com a versão velha.
+      await enfileirarGravacaoDev(item.id, async () => {
         // 1. Dados limpos de campos pesados e imagens data: URLs gigantes
-        const payload = { ...stripHeavy(itemComVersao), _versao: esperada };
+        // ETAPA 1 DA AUDITORIA (25/12/2026): o payload carrega o
+        // versaoRegistro da cópia local (a base da gravação) —
+        // registro antigo sem o campo manda 0, que é a versão
+        // dele no banco até a primeira gravação com a trava.
+        const payload = {
+          ...stripHeavy(item),
+          versaoRegistro: (item as any).versaoRegistro ?? 0,
+        };
         console.log('[db] upsertEmpreendimento payload size:', JSON.stringify(payload).length, 'bytes');
-        const resposta = await apiPut(`/api/empreendimentos/${encId}`, payload);
-        let versaoFinal = versaoValida(resposta?._versao) ?? esperada;
-        await adotarVersaoNoCache(item.id, versaoFinal, itemComVersao);
+        const respPut = await apiPut(`/api/empreendimentos/${encId}`, payload);
+        if (typeof (respPut as any)?.versaoRegistro === 'number') {
+          (item as any).versaoRegistro = (respPut as any).versaoRegistro;
+        }
 
         // 2. Se houver nova imagem base64 temporária sendo substituída por url permanente
         const hasUrl = !!(item as any).mapaImagemUrl && !(item as any).mapaImagemUrl.startsWith('data:');
@@ -397,89 +400,109 @@ async function upsertEmpreendimento(item: Empreendimento): Promise<number> {
         if (hasUrl && base64Val) {
           const respMapa = await apiPut(`/api/empreendimentos/${encId}/mapa`, {
             mapaImagemBase64: null,
-            _versao: versaoFinal,
-          }).catch((e) => {
-            if (e instanceof ErroConflitoVersao) throw e;
+            versaoRegistro: (item as any).versaoRegistro ?? 0,
+          }).catch((e: any) => {
+            if (ehErroConflitoVersao(e)) throw e;
             return null;
           });
-          if (respMapa) {
-            versaoFinal = versaoValida(respMapa._versao) ?? versaoFinal;
-            await adotarVersaoNoCache(item.id, versaoFinal);
+          if (typeof (respMapa as any)?.versaoRegistro === 'number') {
+            (item as any).versaoRegistro = (respMapa as any).versaoRegistro;
           }
         }
-        return versaoFinal;
-      } catch (err) {
-        // Conflito de versão NÃO vai pra fila offline: retentar com a
-        // versão velha só repetiria a recusa (o aviso já foi disparado).
-        if (err instanceof ErroConflitoVersao) throw err;
-        console.warn('[db] upsertEmpreendimento falhou online, enfileirando para sincronização offline:', err);
+      });
+
+      await db.empreendimentos.put({ id: item.id, data: item, syncStatus: 'synced', updatedAt: Date.now() });
+      return;
+    } catch (err) {
+      // REVISÃO DA ETAPA 1 (item 6): conflito de versão NÃO
+      // entra na fila offline (a retentativa usaria a mesma
+      // versão velha e desistiria em silêncio depois de 5
+      // tentativas, com o cache mostrando a edição como
+      // salva). Vira o AVISO com botão Recarregar.
+      if (ehErroConflitoVersao(err)) {
+        notificarConflitoVersao(item.id, err);
+        return;
       }
+      console.warn('[db] upsertEmpreendimento falhou online, enfileirando para sincronização offline:', err);
     }
-    await enqueue('empreendimento', 'upsert', item.id, itemComVersao);
-    processSyncQueue();
-    return esperada;
-  });
+  }
+  await enqueue('empreendimento', 'upsert', item.id, item);
+  processSyncQueue();
 }
 
-// Pontos (bolinhas) pela fila do cadastro: parte da versão adotada,
-// adota a devolvida. Conflito lança ErroConflitoVersao (aviso já
-// disparado no centro) pra tela reverter pro estado do servidor.
-async function salvarPontosEmpreendimento(id: string, mapaPontos: any[], versaoBase?: number): Promise<number> {
+// ── Gravações parciais serializadas (pontos e mapa) ─────────────────────────
+// Usadas pelas telas de mapa (App.tsx): rodam na MESMA fila
+// por empreendimento do upsertEmpreendimento, partem da
+// versão mais fresca que o aparelho conhece (a do cache,
+// mantida pelas adoções) e devolvem a versão nova. Conflito
+// de verdade (outra tela gravou) → aviso com Recarregar e o
+// erro sobe pra quem chamou reverter a tela.
+
+async function salvarPontosEmpreendimento(id: string, pontos: any[]): Promise<number> {
   assertOnlineParaSalvar();
   return enfileirarGravacaoDev(id, async () => {
-    const esperada = versaoParaEnviar(id, versaoBase);
-    const resposta = await apiPut(`/api/empreendimentos/${encodeURIComponent(id)}/pontos`, {
-      mapaPontos,
-      _versao: esperada,
-    });
-    const versaoFinal = versaoValida(resposta?._versao) ?? esperada;
-    await adotarVersaoNoCache(id, versaoFinal, { mapaPontos });
-    return versaoFinal;
+    const base = await versaoConhecidaDoDev(id);
+    try {
+      const resp = await apiPut(`/api/empreendimentos/${encodeURIComponent(id)}/pontos`, {
+        mapaPontos: pontos,
+        versaoRegistro: base,
+      });
+      const nova = typeof (resp as any)?.versaoRegistro === 'number' ? (resp as any).versaoRegistro : base + 1;
+      await adotarVersaoDoDev(id, nova);
+      return nova;
+    } catch (e) {
+      if (ehErroConflitoVersao(e)) notificarConflitoVersao(id, e);
+      throw e;
+    }
   });
 }
 
-// Campos do mapa (imagem/recorte/backup) pela mesma fila.
-async function salvarMapaEmpreendimento(id: string, campos: Record<string, any>): Promise<number> {
+async function salvarMapaEmpreendimento(id: string, campos: Record<string, unknown>): Promise<number> {
   assertOnlineParaSalvar();
   return enfileirarGravacaoDev(id, async () => {
-    const esperada = versaoParaEnviar(id, campos?._versao);
-    const resposta = await apiPut(`/api/empreendimentos/${encodeURIComponent(id)}/mapa`, {
-      ...campos,
-      _versao: esperada,
-    });
-    const versaoFinal = versaoValida(resposta?._versao) ?? esperada;
-    await adotarVersaoNoCache(id, versaoFinal, campos);
-    return versaoFinal;
+    const base = await versaoConhecidaDoDev(id);
+    try {
+      const resp = await apiPut(`/api/empreendimentos/${encodeURIComponent(id)}/mapa`, {
+        ...campos,
+        versaoRegistro: base,
+      });
+      const nova = typeof (resp as any)?.versaoRegistro === 'number' ? (resp as any).versaoRegistro : base + 1;
+      await adotarVersaoDoDev(id, nova);
+      return nova;
+    } catch (e) {
+      if (ehErroConflitoVersao(e)) notificarConflitoVersao(id, e);
+      throw e;
+    }
   });
 }
 
-// Botão "Recarregar" do aviso de conflito: busca o cadastro como
-// está no servidor, adota a versão dele, atualiza o cache e avisa a
-// tela (assinantes). Devolve o registro do servidor (com as imagens
-// locais preservadas) pra quem precisa reverter a tela na hora.
+/** Botão RECARREGAR do aviso de conflito: busca o registro
+ *  fresco do servidor, substitui o cache local (a edição
+ *  recusada é descartada À VISTA, não em silêncio) e avisa os
+ *  assinantes — a tela passa a mostrar o estado do servidor,
+ *  já com a versão nova adotada. */
 async function recarregarEmpreendimentoDoServidor(id: string): Promise<Empreendimento | null> {
-  const items = await apiGet<Empreendimento[]>(
-    `/api/empreendimentos?ids=${encodeURIComponent(id)}`
-  );
-  const doServidor = Array.isArray(items) ? items.find((i) => i.id === id) : null;
-  if (!doServidor) return null;
-  let local: any = null;
   try {
-    local = (await db.empreendimentos.get(id))?.data ?? null;
-  } catch {}
-  const mesclado = preservarImagensLocais([doServidor], local ? [local] : [])[0];
-  adotarVersaoEmpreendimento(id, (mesclado as any)._versao);
-  try {
-    await db.empreendimentos.put({
-      id,
-      data: mesclado,
-      syncStatus: 'synced',
-      updatedAt: Date.now(),
-    });
-    const records = await db.empreendimentos.filter(r => r.syncStatus !== 'deleted').toArray();
-    if (records.length > 0) notificarDevs(records.map(r => injectCoordenadas(r.data)));
-  } catch {}
-  return injectCoordenadas(mesclado);
+    const items = await apiGet<Empreendimento[]>('/api/empreendimentos');
+    const fresco = Array.isArray(items) ? items.find((i) => i.id === id) : null;
+    if (!fresco) return null;
+    let local: Empreendimento | null = null;
+    try {
+      const rec = await db.empreendimentos.get(id);
+      local = (rec?.data as Empreendimento) || null;
+    } catch {}
+    // Lista leve não traz a imagem do mapa: mantém a do aparelho.
+    const mesclado = local ? preservarImagensLocais([fresco], [local])[0] : fresco;
+    await db.empreendimentos.put({ id, data: mesclado, syncStatus: 'synced', updatedAt: Date.now() });
+    try {
+      const records = await db.empreendimentos.filter((r) => r.syncStatus !== 'deleted').toArray();
+      if (records.length > 0) notificarDevs(records.map((r) => injectCoordenadas(r.data)));
+    } catch {}
+    return injectCoordenadas(mesclado);
+  } catch (e) {
+    console.warn('[db] recarregarEmpreendimentoDoServidor falhou:', e);
+    return null;
+  }
 }
 
 async function deleteEmpreendimento(id: string): Promise<void> {
@@ -798,26 +821,6 @@ async function upsertVenda(item: Venda): Promise<void> {
   processSyncQueue();
 }
 
-// Registros que o SERVIDOR acabou de gravar (editar venda): entram no
-// cache como sincronizados, sem enviar nada de volta.
-async function guardarDoServidor(r: {
-  venda?: Venda | null;
-  cliente?: Cliente | null;
-  empreendimento?: Empreendimento | null;
-}): Promise<void> {
-  const updatedAt = Date.now();
-  if (r.venda) await db.vendas.put({ id: r.venda.id, data: r.venda, syncStatus: 'synced', updatedAt });
-  if (r.cliente) {
-    const local = await db.clientes.get(r.cliente.id);
-    await db.clientes.put({ id: r.cliente.id, data: { ...(local?.data || {}), ...r.cliente }, syncStatus: 'synced', updatedAt });
-  }
-  if (r.empreendimento) {
-    adotarVersaoEmpreendimento(r.empreendimento.id, (r.empreendimento as any)._versao);
-    const local = await db.empreendimentos.get(r.empreendimento.id);
-    await db.empreendimentos.put({ id: r.empreendimento.id, data: { ...(local?.data || {}), ...r.empreendimento }, syncStatus: 'synced', updatedAt });
-  }
-}
-
 async function deleteClienteById(id: string): Promise<void> {
   assertOnlineParaSalvar();
   const encId = encodeURIComponent(id);
@@ -1004,26 +1007,6 @@ export async function forcSync(): Promise<{ synced: number; errors: number }> {
   return processSyncQueue();
 }
 
-/**
- * Puxar para atualizar (25/12/2026): busca as novidades no servidor, relê o
- * aparelho e avisa a tela. Só LÊ — não grava nada no servidor. Lança erro se
- * o servidor não respondeu, para a tela nunca dizer "Atualizado" à toa.
- */
-async function atualizarAgora(): Promise<AppConfig | null> {
-  const { pullFromServer, horaUltimoPullOk } = await import('./syncService');
-  const antes = horaUltimoPullOk();
-  await pullFromServer();
-  if (horaUltimoPullOk() <= antes) throw new Error('Não consegui atualizar agora. Tente de novo.');
-  const ler = async (t: any) =>
-    (await t.filter((r: any) => r.syncStatus !== 'deleted').toArray()).map((r: any) => r.data);
-  const [devs, clientes, vendas] = await Promise.all([ler(db.empreendimentos), ler(db.clientes), ler(db.vendas)]);
-  if (devs.length) notificarDevs(devs);
-  if (clientes.length) notificarClientes(clientes);
-  if (vendas.length) notificarVendas(vendas);
-  const cfg = (await db.config.get('main'))?.data;
-  return cfg ? normalizarConfigPix(cfg) : null;
-}
-
 export async function getDbStatus(): Promise<{
   supabase?: { configured: boolean; ok: boolean; error: string | null; isQuotaExceeded: boolean };
   counts?: { empreendimentos: number; vendas: number; clientes: number };
@@ -1044,10 +1027,10 @@ export const dbService = {
   getEmpreendimentos,
   saveEmpreendimentos,
   upsertEmpreendimento,
+  deleteEmpreendimento,
   salvarPontosEmpreendimento,
   salvarMapaEmpreendimento,
   recarregarEmpreendimentoDoServidor,
-  deleteEmpreendimento,
   carregarMapaEmpreendimento,
   getClientes,
   saveClientes,
@@ -1057,7 +1040,6 @@ export const dbService = {
   upsertVenda,
   deleteClienteById,
   deleteVendaById,
-  guardarDoServidor,
   getAppConfig,
   saveAppConfig,
   subscribeToEmpreendimentos,
@@ -1066,5 +1048,4 @@ export const dbService = {
   migrateFromLocalStorage,
   getDbStatus,
   forcSync,
-  atualizarAgora,
 };

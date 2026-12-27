@@ -103,53 +103,55 @@ export async function processSyncQueue(): Promise<{ synced: number; errors: numb
 
         if (res.ok) {
           await db.syncQueue.delete(item.id!);
-          await markSynced(item.entity, item.entityId);
-          // Trava de versão: adota o _versao devolvido no cache, pra
-          // próxima gravação partir dele (sem autoconflito).
+          // ETAPA 1 — REVISÃO: a resposta da gravação traz a
+          // versão nova do registro — ela é adotada no cache
+          // local, senão a próxima gravação parte da versão
+          // velha que estava no payload da fila.
           if (item.entity === 'empreendimento' && item.operation === 'upsert') {
-            const corpo: any = await res.json().catch(() => null);
-            if (Number.isInteger(corpo?._versao)) {
-              const rec = await db.empreendimentos.get(item.entityId).catch(() => null);
-              try {
-                window.dispatchEvent(
-                  new CustomEvent('rumo:versao-adotada', {
-                    detail: { empreendimentoId: item.entityId, versao: corpo._versao },
-                  })
-                );
-              } catch {}
-              if (rec) {
-                await db.empreendimentos.put({
-                  ...rec,
-                  data: { ...(rec.data as any), _versao: corpo._versao },
-                  syncStatus: 'synced',
-                  updatedAt: Date.now(),
-                });
+            try {
+              const corpo = await res.clone().json().catch(() => null);
+              const nova = (corpo as any)?.versaoRegistro;
+              if (typeof nova === 'number') {
+                const rec = await db.empreendimentos.get(item.entityId);
+                if (rec?.data && (rec.data as any).versaoRegistro !== nova) {
+                  await db.empreendimentos.put({
+                    ...rec,
+                    data: { ...rec.data, versaoRegistro: nova },
+                    updatedAt: Date.now(),
+                  });
+                }
               }
-            }
+            } catch {}
           }
+          await markSynced(item.entity, item.entityId);
           synced++;
-        } else if (res.status === 409) {
-          // Conflito de versão: outra tela gravou antes. O item SAI
-          // da fila (retentar com a versão velha nunca vai passar) e
-          // o aviso de conflito aparece pra pessoa recarregar.
-          const corpo: any = await res.json().catch(() => ({}));
-          if (corpo?.codigo === 'conflito-versao') {
+        } else {
+          // ETAPA 1 — REVISÃO (item 6): conflito de versão NÃO
+          // fica na fila retentando com a mesma versão velha
+          // até desistir em silêncio (era o que acontecia: 5
+          // tentativas e o item era ignorado pra sempre, com
+          // o cache mostrando a edição como salva). O item SAI
+          // da fila e vira o AVISO com botão Recarregar.
+          let codigoVersao: string | null = null;
+          if (item.entity === 'empreendimento' && item.operation === 'upsert') {
+            try {
+              const corpo = await res.clone().json().catch(() => null);
+              const c = (corpo as any)?.codigo;
+              if (c === 'conflito_versao' || c === 'sem_versao') codigoVersao = c;
+            } catch {}
+          }
+          if (codigoVersao) {
             await db.syncQueue.delete(item.id!);
             try {
               window.dispatchEvent(
                 new CustomEvent('rumo:conflito-versao', {
-                  detail: {
-                    empreendimentoId: corpo.empreendimentoId || item.entityId,
-                    versaoAtual: corpo.versaoAtual,
-                  },
-                })
+                  detail: { id: item.entityId, codigo: codigoVersao, versaoAtual: null, mensagem: 'Gravação recusada por conflito de versão na sincronização.' },
+                }),
               );
             } catch {}
-          } else {
-            await db.syncQueue.update(item.id!, { attempts: item.attempts + 1 });
+            errors++;
+            continue;
           }
-          errors++;
-        } else {
           await db.syncQueue.update(item.id!, { attempts: item.attempts + 1 });
           errors++;
         }
@@ -196,12 +198,6 @@ async function markSynced(entity: string, id: string) {
 // completa (proteção contra divergência silenciosa).
 
 let pullEmAndamento: Promise<void> | null = null;
-
-// Hora do último pull que REALMENTE falou com o servidor e terminou. O pull
-// engole os próprios erros; o "puxar para atualizar" precisa saber se deu
-// certo para não dizer "Atualizado" à toa.
-let ultimoPullOk = 0;
-export const horaUltimoPullOk = () => ultimoPullOk;
 
 export function pullFromServer(): Promise<void> {
   if (pullEmAndamento) return pullEmAndamento;
@@ -384,7 +380,6 @@ async function pullDelta(fp: ImpressoesSync): Promise<boolean> {
   }
 
   novas.em = Date.now();
-  ultimoPullOk = novas.em;
   gravarImpressoes(novas);
   return true;
 }
@@ -453,7 +448,6 @@ export async function pullFromServerCompleto(): Promise<void> {
       const config: AppConfig = await cfgRes.json();
       await db.config.put({ id: 'main', data: config, syncStatus: 'synced', updatedAt: now });
     }
-    if (empsRes.ok && clsRes.ok && vendasRes.ok) ultimoPullOk = Date.now();
   } catch (err) {
     console.warn('[sync] pullFromServer erro de rede:', err);
   }

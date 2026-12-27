@@ -37,35 +37,17 @@ import {
 } from "../server/fotosCliente.js";
 import { montarMapaVersoes } from "../server/syncVersoes.js";
 import { supabase } from "../server/supabase.js";
-import { aplicarEdicaoVenda } from "../server/edicaoVenda.js";
-import { novoPasse, GEO_CORRETOR_URL } from "../server/passeGeoCorretor.js";
-import { aplicarMudanca } from "../server/mapaReservas.js";
-import { limparConversaRecebida, TIPOS_CONVERSA, LIMITE_CONVERSAS } from "../server/conversasCadastro.js";
-import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
 import {
-  corpoConflito,
-  corpoSemVersao,
-  criarExecutorDrizzle,
-  ErroTravaVersao,
-  gravarComTrava,
-  mesmoConteudo,
-  versaoDoPedido,
+  ErroVersaoEmpreendimento,
+  aplicarPatchLotesInfo,
+  aplicarPatchPontos,
+  conferirVersaoBase,
+  dadosEquivalentesSemVersao,
+  gravarComTravaVersaoDrizzle,
+  inserirComTravaVersaoDrizzle,
+  versaoBaseDoPedido,
   versaoDoRegistro,
-  type ExecutorEmpreendimentos,
 } from "../server/empreendimentoVersao.js";
-
-// Etapa 1 — trava de versão: as rotas de empreendimentos gravam pelo
-// executor (CAS no drizzle em produção). O setter existe só pros
-// testes chamarem as rotas reais com um dublê em memória, sem banco.
-let executorEmpreendimentos: ExecutorEmpreendimentos = criarExecutorDrizzle(
-  db,
-  empreendimentos
-);
-export function definirExecutorEmpreendimentosParaTeste(
-  ex: ExecutorEmpreendimentos | null
-) {
-  executorEmpreendimentos = ex ?? criarExecutorDrizzle(db, empreendimentos);
-}
 
 /** Cliente de Storage do Supabase (service role no servidor) adaptado
  *  pras interfaces mínimas dos cortes de egress. Null quando o Supabase
@@ -948,16 +930,58 @@ app.post("/api/admin/migrate-to-shared", isAuthenticated, isAdminUser, async (_r
 // Dados compartilhados entre todos os usuários da empresa (sem filtro por userId)
 const SHARED_USER = "shared";
 
+// ETAPA 1 DA AUDITORIA — REVISÃO (25/12/2026): a PRODUÇÃO é
+// ESTE arquivo (o vercel.json manda /api/* pra cá) — a trava de
+// versão vale aqui, com a MESMA lógica do server.ts, vinda do
+// módulo único server/empreendimentoVersao.ts (a primitiva CAS
+// é adaptada por stack: Supabase REST lá, drizzle aqui; a regra
+// é uma só). As rotas de empreendimento usam `dbEmp` em vez de
+// `db` só pra o teste das rotas reais poder trocar o banco por
+// um dublê em memória — em produção é sempre o `db` de verdade.
+let dbEmp: any = db;
+export function __definirDbParaTeste(fake: any) {
+  dbEmp = fake || db;
+}
+
+/** Resposta padrão de erro da trava de versão (mesmo formato
+ *  do server.ts): sem_versao → 400; conflito_versao → 409. */
+function responderErroVersaoApi(res: any, e: unknown): boolean {
+  if (e instanceof ErroVersaoEmpreendimento) {
+    res.status(e.codigo === "conflito_versao" ? 409 : 400).json({
+      ok: false,
+      error: e.message,
+      codigo: e.codigo,
+      versaoAtual: e.versaoAtual,
+    });
+    return true;
+  }
+  return false;
+}
+
+/** Conflito detectado na ESCRITA condicional (0 linhas): a
+ *  versão mudou entre a leitura fresca e a gravação. */
+async function novoConflitoApi(id: string, base: number): Promise<ErroVersaoEmpreendimento> {
+  const [fresco] = await dbEmp
+    .select()
+    .from(empreendimentos)
+    .where(and(eq(empreendimentos.id, id), eq(empreendimentos.userId, SHARED_USER)));
+  return new ErroVersaoEmpreendimento(
+    "conflito_versao",
+    fresco?.data ? versaoDoRegistro(fresco.data) : null,
+    `Gravação recusada: este registro foi alterado por outra gravação ao mesmo tempo (sua cópia está na versão ${base}). Recarregue o empreendimento e tente de novo — nada foi gravado.`
+  );
+}
+
 app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const ids = idsDaQuery(req);
-    const rows = await executorEmpreendimentos.listar(SHARED_USER);
-    const filtradas = ids ? rows.filter((r) => ids.includes(r.id)) : rows;
+    const rows = ids
+      ? await dbEmp.select().from(empreendimentos).where(and(eq(empreendimentos.userId, SHARED_USER), inArray(empreendimentos.id, ids)))
+      : await dbEmp.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
     // LISTA LEVE (21/12/2026): sem as imagens de mapa em base64 — elas só
     // são usadas quando aquele mapa abre (GET /:id/mapa, sob demanda).
-    // O `_versao` vai junto: é ele que a tela declara ao gravar.
-    res.json(filtradas.map((r: any) => empreendimentoParaLista(r.data)));
+    res.json(rows.map((r: any) => empreendimentoParaLista(r.data)));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch empreendimentos" });
   }
@@ -968,71 +992,83 @@ app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
 app.get("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const data = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
-    if (!data) return res.status(404).json({ error: "Empreendimento não encontrado" });
-    res.json(camposImagemDoEmpreendimento(data as any));
+    const [row] = await dbEmp
+      .select()
+      .from(empreendimentos)
+      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
+    if (!row) return res.status(404).json({ error: "Empreendimento não encontrado" });
+    res.json(camposImagemDoEmpreendimento(row.data as any));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to fetch mapa do empreendimento" });
   }
 });
 
-// POST da lista — Etapa 1 (trava de versão): transação real (tudo ou
-// nada), diff canônico (item igual ao banco não regrava nem sobe a
-// versão) e CAS por item alterado. Salvar NUNCA apaga: quem ficou
-// fora da lista continua no banco (correção de 25/12/2026); excluir
-// é só pela rota DELETE /api/empreendimentos/:id. A resposta traz as
-// versões finais pra tela adotar e não cair em autoconflito.
 app.post("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const items: any[] = Array.isArray(req.body) ? req.body : [];
-    const versoes = await executorEmpreendimentos.transacao(async (tx) => {
-      const existing = await tx.listar(SHARED_USER);
+    // ETAPA 1 DA AUDITORIA — REVISÃO (25/12/2026):
+    //  · SALVAR NUNCA APAGA: esta rota não exclui mais os
+    //    registros que não vieram no pedido (antes, um POST com
+    //    a lista incompleta — ou VAZIA — apagava do banco todo
+    //    empreendimento fora da lista). Excluir é só pela rota
+    //    DELETE /api/empreendimentos/:id.
+    //  · TRANSAÇÃO + SÓ O QUE MUDOU: tudo é conferido ANTES de
+    //    gravar (versão de cada item alterado contra o estado
+    //    fresco) e gravado numa transação só (tudo ou nada —
+    //    nada de parar no meio). Item com o conteúdo IGUAL ao
+    //    do banco não é regravado e NÃO sobe de versão (antes,
+    //    salvar a lista subia a versão de todos os registros).
+    //  · Item de registro EXISTENTE alterado sem versão (ou
+    //    com versão divergente) recusa o POST inteiro. Item com
+    //    id NOVO é criação: nasce na versão 1.
+    const versoes: Record<string, number> = {};
+    await dbEmp.transaction(async (tx: any) => {
+      const existing = await tx.select().from(empreendimentos).where(eq(empreendimentos.userId, SHARED_USER));
       const existingData = new Map(existing.map((e: any) => [e.id, e.data]));
-      const finais: Record<string, number> = {};
-      // Pré-conferência de TODOS antes da primeira escrita.
-      const plano: Array<{ item: any; dataFinal: any; esperada: number; atual: any }> = [];
+      // 1ª passada — só confere e prepara (nada gravado ainda).
+      const operacoes: Array<
+        | { tipo: "criar"; id: string; data: any }
+        | { tipo: "atualizar"; id: string; data: any; base: number }
+      > = [];
       for (const item of items) {
-        if (!item?.id) throw new ErroTravaVersao(400, { ok: false, error: "Item sem id na lista de empreendimentos." });
-        const esperada = versaoDoPedido(item);
-        if (esperada === null) throw new ErroTravaVersao(400, corpoSemVersao(item.id));
-        const atual = existingData.get(item.id) ?? null;
+        if (!item?.id) continue;
+        const id = String(item.id);
+        const anterior = existingData.get(id);
         // Item vindo de uma lista leve não traz as imagens em base64: sem
         // esta preservação, o salvamento em lote apagaria a imagem salva.
-        const dataFinal = preservarCamposPesados(item, atual, CAMPOS_IMAGEM_DEV);
-        if (atual && mesmoConteudo(dataFinal, atual)) {
-          finais[item.id] = versaoDoRegistro(atual);
+        const dataFinal = preservarCamposPesados(item, anterior, CAMPOS_IMAGEM_DEV);
+        if (anterior === undefined) {
+          operacoes.push({ tipo: "criar", id, data: { ...dataFinal, id } });
+          versoes[id] = 1;
           continue;
         }
-        if (atual && versaoDoRegistro(atual) !== esperada) {
-          throw new ErroTravaVersao(409, corpoConflito(item.id, versaoDoRegistro(atual)));
+        if (dadosEquivalentesSemVersao(dataFinal, anterior)) {
+          // Sem mudança de conteúdo: não grava, não sobe versão.
+          versoes[id] = versaoDoRegistro(anterior);
+          continue;
         }
-        if (!atual && esperada !== 0) {
-          throw new ErroTravaVersao(409, corpoConflito(item.id, null));
-        }
-        plano.push({ item, dataFinal, esperada, atual });
+        const base = conferirVersaoBase(anterior, versaoBaseDoPedido(item));
+        operacoes.push({ tipo: "atualizar", id, data: { ...dataFinal, id }, base });
+        versoes[id] = base + 1;
       }
-      for (const passo of plano) {
-        const r = await gravarComTrava(tx, {
-          id: passo.item.id,
-          userId: SHARED_USER,
-          dados: passo.dataFinal,
-          versaoEsperada: passo.esperada,
-          permitirCriar: true,
-        });
-        if (!r.ok) {
-          throw new ErroTravaVersao(
-            409,
-            corpoConflito(passo.item.id, r.motivo === "conflito" ? r.versaoAtual : null)
-          );
+      // 2ª passada — grava tudo, ainda dentro da transação. A
+      // atualização é CONDICIONAL na versão (0 linhas = outra
+      // gravação passou no meio → ErroVersao → a transação
+      // desfaz tudo e a rota responde 409).
+      for (const op of operacoes) {
+        if (op.tipo === "criar") {
+          const okIns = await inserirComTravaVersaoDrizzle(tx, empreendimentos, op.id, SHARED_USER, op.data);
+          if (!okIns) throw await novoConflitoApi(op.id, 0);
+        } else {
+          const okUpd = await gravarComTravaVersaoDrizzle(tx, empreendimentos, op.id, SHARED_USER, op.base, op.data);
+          if (!okUpd) throw await novoConflitoApi(op.id, op.base);
         }
-        finais[passo.item.id] = r.versao;
       }
-      return finais;
     });
     res.json({ ok: true, versoes });
   } catch (e: any) {
-    if (e instanceof ErroTravaVersao) return res.status(e.status).json(e.corpo);
+    if (responderErroVersaoApi(res, e)) return;
     res.status(500).json({ error: e?.message || "Failed to save empreendimentos" });
   }
 });
@@ -1132,182 +1168,6 @@ app.put("/api/vendas/:id", isAuthenticated, async (req: any, res) => {
   }
 });
 
-// EDITAR VENDA (25/12/2026): troca de lote, valores e nome. Tudo numa
-// transação com os registros lidos e travados agora — o mapa aberto no
-// aparelho nunca é gravado por cima do banco.
-app.post("/api/vendas/:id/editar", isAuthenticated, async (req: any, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  try {
-    const { patch, antes, confirmarOcupado } = req.body || {};
-    const saida = await db.transaction(async (tx) => {
-      const ler = async (tabela: string, id: string) => {
-        const r: any = await tx.execute(
-          sql`select data from ${sql.identifier(tabela)} where id = ${id} and user_id = ${SHARED_USER} for update`
-        );
-        return r.rows?.[0]?.data ?? null;
-      };
-      // Empreendimento travado ANTES da venda: duas trocas ao mesmo tempo
-      // esperam uma pela outra e a segunda já enxerga o lote ocupado.
-      const [previa] = await db.select().from(vendas)
-        .where(and(eq(vendas.id, req.params.id), eq(vendas.userId, SHARED_USER)));
-      const devId = (previa?.data as any)?.empreendimentoId;
-      const dev = devId ? await ler("empreendimentos", devId) : null;
-      const venda = await ler("vendas", req.params.id);
-      const linhas: any = devId
-        ? await tx.execute(sql`select data from vendas where user_id = ${SHARED_USER} and data->>'empreendimentoId' = ${devId}`)
-        : { rows: [] };
-      const r = aplicarEdicaoVenda({
-        venda,
-        dev,
-        vendas: linhas.rows.map((x: any) => x.data),
-        patch: patch || {},
-        antes,
-        confirmarOcupado: confirmarOcupado === true,
-        usuario: getRequestUser(req)?.email || null,
-        agora: new Date().toISOString(),
-      });
-      if (r.ok === false) return { r };
-      await tx.update(vendas).set({ data: r.venda })
-        .where(and(eq(vendas.id, req.params.id), eq(vendas.userId, SHARED_USER)));
-      if (r.dev) {
-        // Trava de versão: a escrita interna também sobe o _versao,
-        // senão uma tela antiga gravaria por cima sem conflito.
-        r.dev = { ...r.dev, _versao: versaoDoRegistro(dev) + 1 };
-        await tx.update(empreendimentos).set({ data: r.dev })
-          .where(and(eq(empreendimentos.id, devId), eq(empreendimentos.userId, SHARED_USER)));
-      }
-      // Correção do nome vale também no cadastro do cliente (é dele que
-      // saem o contrato e o cadastro); os demais dados não mudam.
-      let cliente: any = null;
-      if (r.venda.clienteNome !== venda.clienteNome && r.venda.clienteId) {
-        const atual = await ler("clientes", r.venda.clienteId);
-        if (atual) {
-          cliente = { ...atual, nome: r.venda.clienteNome };
-          await tx.update(clientes).set({ data: cliente })
-            .where(and(eq(clientes.id, r.venda.clienteId), eq(clientes.userId, SHARED_USER)));
-        }
-      }
-      return { r, cliente };
-    });
-    const { r } = saida;
-    if (r.ok === false) return res.status(r.status).json({ error: r.erro, codigo: r.codigo });
-    res.json({
-      ok: true,
-      venda: r.venda,
-      cliente: saida.cliente ? clienteParaLista(saida.cliente) : null,
-      empreendimento: r.dev ? empreendimentoParaLista(r.dev) : null,
-      trocou: r.trocou,
-      liberou: r.liberou,
-    });
-  } catch (e: any) {
-    console.error("[vendas/editar]", e?.message || e);
-    res.status(500).json({ error: "Não consegui salvar a edição. Nada foi alterado." });
-  }
-});
-
-// GEO CORRETOR DENTRO DO RUMO: passe de entrada para a conta com o MESMO
-// e-mail do usuário logado (lido do cadastro, nunca do pedido).
-app.post("/api/geo-corretor/passe", isAuthenticated, async (req: any, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  try {
-    const eu: any = await localUsersService.findById(getUserId(req));
-    const email = String(eu?.email || "").trim().toLowerCase();
-    if (!email) return res.status(403).json({ error: "Usuário não encontrado. Entre de novo no Rumo ao Milhão." });
-    const c: any = await db.execute(sql`select telefone from portal_acessos where lower(email) = ${email} limit 2`);
-    if (c.rows.length !== 1) {
-      return res.status(404).json({ error: `Não há conta no Geo Corretor com o e-mail ${email}.` });
-    }
-    const p = novoPasse();
-    await db.execute(sql`insert into portal_tokens (token_hash, tipo, telefone, expira_em)
-      values (${p.hash}, 'rumo', ${c.rows[0].telefone}, ${p.expiraEm})`);
-    // Passes velhos não servem para nada: limpa os de mais de um dia.
-    await db.execute(sql`delete from portal_tokens where tipo = 'rumo' and expira_em < now() - interval '1 day'`);
-    res.json({ passe: p.passe, url: process.env.GEO_CORRETOR_URL || GEO_CORRETOR_URL });
-  } catch (e: any) {
-    console.error("[geo-corretor/passe]", e?.message || e);
-    res.status(500).json({ error: "Não consegui abrir o Geo Corretor agora. Tente de novo." });
-  }
-});
-
-// MAPA DE RESERVAS: tabela própria, só mudanças — nunca grava no
-// empreendimento (o mapa oficial fica como está).
-const paraTelaMapaReservas = (x: any) => ({
-  empreendimentoId: x.empreendimento_id,
-  ligado: !!x.ligado,
-  lotes: x.lotes || {},
-});
-app.get("/api/mapas-reserva", isAuthenticated, isAdminUser, async (_req: any, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  try {
-    const r: any = await db.execute(sql`select empreendimento_id, ligado, lotes from mapas_reserva`);
-    res.json(r.rows.map(paraTelaMapaReservas));
-  } catch (e: any) {
-    res.status(500).json({ error: "Não consegui carregar os mapas de reservas." });
-  }
-});
-app.patch("/api/mapas-reserva/:id", isAuthenticated, async (req: any, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  try {
-    // Por enquanto só o ADM (Rafael, 25/12/2026).
-    const eu: any = await localUsersService.findById(getUserId(req)).catch(() => null);
-    if (!eu?.is_admin) {
-      return res.status(403).json({ error: "O Mapa de reservas é só para o administrador." });
-    }
-    const id = String(req.params.id);
-    const saida = await db.transaction(async (tx) => {
-      const [dev] = await tx.select().from(empreendimentos)
-        .where(and(eq(empreendimentos.id, id), eq(empreendimentos.userId, SHARED_USER)));
-      if (!dev) return null;
-      await tx.execute(sql`insert into mapas_reserva (empreendimento_id) values (${id}) on conflict do nothing`);
-      const r: any = await tx.execute(sql`select ligado, lotes from mapas_reserva where empreendimento_id = ${id} for update`);
-      const novo = aplicarMudanca(r.rows[0], req.body || {}, dev.data);
-      const g: any = await tx.execute(
-        sql`update mapas_reserva set ligado = ${novo.ligado}, lotes = ${JSON.stringify(novo.lotes)}::jsonb,
-              versao = versao + 1, atualizado_em = now(), atualizado_por = ${getRequestUser(req)?.email || null}
-            where empreendimento_id = ${id} returning empreendimento_id, ligado, lotes`
-      );
-      return { mapa: paraTelaMapaReservas(g.rows[0]), recusados: novo.recusados };
-    });
-    if (!saida) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    res.json(saida);
-  } catch (e: any) {
-    console.error("[mapas-reserva]", e?.message || e);
-    res.status(500).json({ error: "Não consegui salvar. Nada foi alterado." });
-  }
-});
-
-// Histórico das conversas de cadastro: cada um só vê as próprias.
-app.get("/api/conversas", isAuthenticated, async (req: any, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  try {
-    const tipo = String(req.query.tipo || "");
-    if (!(TIPOS_CONVERSA as readonly string[]).includes(tipo)) return res.status(400).json({ error: "Tipo inválido." });
-    const r: any = await db.execute(
-      sql`select data from conversas_cadastro where user_id = ${String(getUserId(req))} and tipo = ${tipo}
-          order by data->>'salvaEm' desc limit ${LIMITE_CONVERSAS}`
-    );
-    res.json(r.rows.map((x: any) => x.data));
-  } catch (e: any) {
-    res.status(500).json({ error: "Não consegui carregar o histórico." });
-  }
-});
-
-app.put("/api/conversas/:id", isAuthenticated, async (req: any, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  try {
-    const c = limparConversaRecebida(req.params.id, req.body, new Date().toISOString());
-    if (!c) return res.status(400).json({ error: "Conversa inválida." });
-    await db.execute(
-      sql`insert into conversas_cadastro (id, user_id, tipo, data)
-          values (${c.id}, ${String(getUserId(req))}, ${c.tipo}, ${JSON.stringify(c)}::jsonb)
-          on conflict (user_id, id) do update set data = excluded.data`
-    );
-    res.json({ ok: true });
-  } catch (e: any) {
-    res.status(500).json({ error: "Não consegui guardar a conversa." });
-  }
-});
-
 // Delete individual de uma venda
 app.delete("/api/vendas/:id", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -1370,21 +1230,25 @@ app.delete("/api/clientes/:id", isAuthenticated, async (req: any, res) => {
 });
 
 // Upsert individual de um empreendimento (sem mapaImagemBase64 — enviada via /mapa para evitar 413)
-// Etapa 1: exige `_versao` no pedido e grava com CAS — versão velha
-// (outra tela gravou antes) volta 409 e nada é sobrescrito. A
-// proteção de imagens/campos pesados abaixo é a de sempre, intacta.
 app.put("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const item = req.body;
     if (!item || !req.params.id) return res.status(400).json({ error: "Dados inválidos." });
-    const esperada = versaoDoPedido(item);
-    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
     // Preservar campos pesados existentes que não vêm no payload base (stripHeavy os remove)
     let dataToSave = item;
-    const existingData = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
-    if (existingData) {
-      const prev = existingData as any;
+    const [existing] = await dbEmp
+      .select()
+      .from(empreendimentos)
+      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
+    // ETAPA 1 DA AUDITORIA — REVISÃO (25/12/2026): a base da
+    // mescla é o estado FRESCO do banco (a leitura acima) e a
+    // versão que o cliente usou de base tem que bater com a
+    // atual — sem versão ou divergente, recusa sem gravar nada.
+    // Registro que ainda não existe = criação (nasce na v1).
+    const base = conferirVersaoBase(existing?.data ?? null, versaoBaseDoPedido(item));
+    if (existing?.data) {
+      const prev = existing.data as any;
       // Só tratar como "recorte" quando o cliente sinaliza explicitamente essa intenção.
       // A simples presença de mapaCrop/mapaPdfUrl residual no payload NÃO pode disparar limpeza.
       const isRecortado = item.mapaRecortado === true;
@@ -1415,93 +1279,72 @@ app.put("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
         // se perdia). O estado pré-corte fica guardado em mapaOriginalBackup.
         dataToSave.mapaRecortado = true;
       }
-      // Diff canônico: conteúdo idêntico ao banco não regrava nem sobe
-      // a versão (reenvio da mesma tela não vira conflito falso).
-      if (mesmoConteudo(dataToSave, prev)) {
-        return res.json({ ok: true, _versao: versaoDoRegistro(prev), versao: versaoDoRegistro(prev) });
-      }
     }
-    const r = await gravarComTrava(executorEmpreendimentos, {
-      id: req.params.id,
-      userId: SHARED_USER,
-      dados: { ...dataToSave, id: req.params.id },
-      versaoEsperada: esperada,
-      permitirCriar: true,
-    });
-    if (!r.ok) {
-      if (r.motivo === "nao-encontrado") return res.status(409).json(corpoConflito(req.params.id, null));
-      return res.status(409).json(corpoConflito(req.params.id, r.versaoAtual));
+    // Escrita CONDICIONAL na versão (a versão esperada vai na
+    // condição do UPDATE — 0 linhas = conflito → 409) e a
+    // resposta só sai DEPOIS da gravação confirmada, devolvendo
+    // a nova versão pro cliente adotar.
+    if (existing) {
+      const gravou = await gravarComTravaVersaoDrizzle(dbEmp, empreendimentos, req.params.id, SHARED_USER, base, { ...dataToSave, id: req.params.id });
+      if (!gravou) throw await novoConflitoApi(req.params.id, base);
+    } else {
+      const inseriu = await inserirComTravaVersaoDrizzle(dbEmp, empreendimentos, req.params.id, SHARED_USER, { ...dataToSave, id: req.params.id });
+      if (!inseriu) throw await novoConflitoApi(req.params.id, base);
     }
-    res.json({ ok: true, _versao: r.versao, versao: r.versao });
+    res.json({ ok: true, versaoRegistro: base + 1 });
   } catch (e: any) {
+    if (responderErroVersaoApi(res, e)) return;
     res.status(500).json({ error: e?.message || "Failed to upsert empreendimento" });
   }
 });
 
-// Rota separada para mapaPontos (bolinhas) — evita 413. Com trava:
-// `_versao` no corpo, CAS no UPDATE, nova versão na resposta.
+// Rota separada para mapaPontos (bolinhas) — evita 413
 app.put("/api/empreendimentos/:id/pontos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { mapaPontos } = req.body || {};
+    const { mapaPontos } = req.body;
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    const esperada = versaoDoPedido(req.body);
-    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
-    const existing = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
+    const [existing] = await dbEmp.select().from(empreendimentos)
+      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    const updatedData = { ...(existing as any), mapaPontos };
-    if (mesmoConteudo(updatedData, existing)) {
-      return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });
-    }
-    const r = await gravarComTrava(executorEmpreendimentos, {
-      id: req.params.id,
-      userId: SHARED_USER,
-      dados: updatedData,
-      versaoEsperada: esperada,
-    });
-    if (!r.ok) {
-      if (r.motivo === "nao-encontrado") return res.status(404).json({ error: "Empreendimento não encontrado." });
-      return res.status(409).json(corpoConflito(req.params.id, r.versaoAtual));
-    }
-    res.json({ ok: true, _versao: r.versao, versao: r.versao });
+    // ETAPA 1 — REVISÃO: base fresca + versão conferida; só o
+    // campo mapaPontos vem do pedido (patch) — o resto é o que
+    // está no banco. Escrita condicional; ok só depois de gravar.
+    const base = conferirVersaoBase(existing.data, versaoBaseDoPedido(req.body));
+    const updatedData = aplicarPatchPontos(existing.data, mapaPontos);
+    const gravou = await gravarComTravaVersaoDrizzle(dbEmp, empreendimentos, req.params.id, SHARED_USER, base, updatedData);
+    if (!gravou) throw await novoConflitoApi(req.params.id, base);
+    res.json({ ok: true, versaoRegistro: base + 1 });
   } catch (e: any) {
+    if (responderErroVersaoApi(res, e)) return;
     res.status(500).json({ error: e?.message || "Failed to update mapaPontos" });
   }
 });
 
-// Rota separada para lotesInfo — evita 413. Com trava (idem pontos).
+// Rota separada para lotesInfo — evita 413
 app.put("/api/empreendimentos/:id/lotes", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { lotesInfo } = req.body || {};
+    const { lotesInfo } = req.body;
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    const esperada = versaoDoPedido(req.body);
-    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
-    const existing = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
+    const [existing] = await dbEmp.select().from(empreendimentos)
+      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    const updatedData = { ...(existing as any), lotesInfo };
-    if (mesmoConteudo(updatedData, existing)) {
-      return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });
-    }
-    const r = await gravarComTrava(executorEmpreendimentos, {
-      id: req.params.id,
-      userId: SHARED_USER,
-      dados: updatedData,
-      versaoEsperada: esperada,
-    });
-    if (!r.ok) {
-      if (r.motivo === "nao-encontrado") return res.status(404).json({ error: "Empreendimento não encontrado." });
-      return res.status(409).json(corpoConflito(req.params.id, r.versaoAtual));
-    }
-    res.json({ ok: true, _versao: r.versao, versao: r.versao });
+    // ETAPA 1 — REVISÃO: base fresca + versão conferida; só o
+    // campo lotesInfo vem do pedido (patch). Escrita
+    // condicional; ok só depois de gravar.
+    const base = conferirVersaoBase(existing.data, versaoBaseDoPedido(req.body));
+    const updatedData = aplicarPatchLotesInfo(existing.data, lotesInfo);
+    const gravou = await gravarComTravaVersaoDrizzle(dbEmp, empreendimentos, req.params.id, SHARED_USER, base, updatedData);
+    if (!gravou) throw await novoConflitoApi(req.params.id, base);
+    res.json({ ok: true, versaoRegistro: base + 1 });
   } catch (e: any) {
+    if (responderErroVersaoApi(res, e)) return;
     res.status(500).json({ error: e?.message || "Failed to update lotesInfo" });
   }
 });
 
 // Upload separado da imagem do mapa (evita 413 — imagens base64 podem ter vários MB)
-// Com trava: `_versao` no corpo; versão velha é recusada ANTES da
-// conversão pra Storage e de novo no CAS do UPDATE.
 app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
@@ -1519,15 +1362,17 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       mapaImagemNaturalWidth,
       mapaImagemNaturalHeight,
       mapaOriginalBackup,
-    } = req.body || {};
+    } = req.body;
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
-    const esperada = versaoDoPedido(req.body);
-    if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
-    const existing = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
+    const [existing] = await dbEmp
+      .select()
+      .from(empreendimentos)
+      .where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    if (versaoDoRegistro(existing) !== esperada) {
-      return res.status(409).json(corpoConflito(req.params.id, versaoDoRegistro(existing)));
-    }
+    // ETAPA 1 — REVISÃO: versão conferida ANTES de qualquer
+    // conversão/upload — pedido recusado não gera efeito
+    // colateral. A escrita final é condicional na mesma versão.
+    const base = conferirVersaoBase(existing.data, versaoBaseDoPedido(req.body));
     // CORTE 1 DO EGRESS: imagem/PDF que chega em base64 (fallback do
     // aparelho quando o upload direto falha) é convertido pro Storage
     // AQUI — o JSON guarda só a URL, nunca mais o base64. Se a
@@ -1547,7 +1392,7 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
     // do PDF por causa de um recorte. mapaOriginalBackup guarda o estado pré-corte
     // (imagem original + pontos originais) para reeditar/restaurar.
     const updatedData = {
-      ...(existing as any),
+      ...(existing.data as any),
       ...(mapaImagemBase64 !== undefined ? { mapaImagemBase64: imgBase64Final ?? null } : {}),
       ...((mapaImagemUrl !== undefined || converteuImg) ? { mapaImagemUrl: imgUrlFinal } : {}),
       ...((mapaPdfUrl !== undefined || converteuPdf) ? { mapaPdfUrl: pdfUrlFinal } : {}),
@@ -1562,33 +1407,24 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       ...(mapaImagemNaturalHeight !== undefined ? { mapaImagemNaturalHeight } : {}),
       ...(mapaOriginalBackup !== undefined ? { mapaOriginalBackup } : {}),
     };
-    if (mesmoConteudo(updatedData, existing)) {
-      return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });
-    }
-    const r = await gravarComTrava(executorEmpreendimentos, {
-      id: req.params.id,
-      userId: SHARED_USER,
-      dados: updatedData,
-      versaoEsperada: esperada,
-    });
-    if (!r.ok) {
-      if (r.motivo === "nao-encontrado") return res.status(404).json({ error: "Empreendimento não encontrado." });
-      return res.status(409).json(corpoConflito(req.params.id, r.versaoAtual));
-    }
-    res.json({ ok: true, _versao: r.versao, versao: r.versao });
+    const gravou = await gravarComTravaVersaoDrizzle(dbEmp, empreendimentos, req.params.id, SHARED_USER, base, updatedData);
+    if (!gravou) throw await novoConflitoApi(req.params.id, base);
+    res.json({ ok: true, versaoRegistro: base + 1 });
   } catch (e: any) {
+    if (responderErroVersaoApi(res, e)) return;
     res.status(500).json({ error: e?.message || "Failed to update mapa imagem" });
   }
 });
 
-// Excluir empreendimento é SÓ por aqui (salvar nunca apaga — o POST
-// da lista não exclui quem ficou fora). Não existia nesta entrada
-// (produção); o server/server.ts já tinha a dele.
+// Exclusão de empreendimento — ÚNICA via de exclusão (o POST da
+// lista NÃO apaga mais nada; salvar nunca exclui). Esta rota
+// não existia neste arquivo: na produção (Vercel) o DELETE
+// caía em 404 e a exclusão pelo app não acontecia.
 app.delete("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const excluidos = await executorEmpreendimentos.excluir(req.params.id, SHARED_USER);
-    res.json({ ok: true, excluidos });
+    await dbEmp.delete(empreendimentos).where(and(eq(empreendimentos.id, req.params.id), eq(empreendimentos.userId, SHARED_USER)));
+    res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to delete empreendimento" });
   }
@@ -1841,7 +1677,7 @@ app.post('/api/admin/normalizar-cidades', isAuthenticated, async (_req: any, res
       
       if (cidadeNova !== cidadeOriginal) {
         await db.update(empreendimentos)
-          .set({ data: { ...d, cidade: cidadeNova, estado: 'Pará', _versao: versaoDoRegistro(d) + 1 } as any })
+          .set({ data: { ...d, cidade: cidadeNova, estado: 'Pará' } as any })
           .where(eq(empreendimentos.id, emp.id));
         console.log(`[normalizar] ${d.nome}: "${cidadeOriginal}" → "${cidadeNova}"`);
         atualizados++;
@@ -1907,9 +1743,8 @@ app.post('/api/admin/converter-mapa-base64/:id', async (req: any, res: any) => {
     const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/mapas/${nome}`;
     
     // Salvar URL no banco e limpar Base64
-    const newData = {
-      ...d,
-      _versao: versaoDoRegistro(d) + 1,
+    const newData = { 
+      ...d, 
       mapaImagemUrl: publicUrl,
       mapaImagemBase64: null,
       mapaImagemLeveBase64: null,
@@ -3104,11 +2939,19 @@ app.post("/api/resolve-maps-url", isAuthenticated, async (req: any, res: any) =>
     const { url } = req.body;
     if (!url) return res.status(400).json({ error: "URL não fornecida." });
 
-    // Leitor único (src/lib/localizacao.ts): pino exato, graus, decimal ou link longo
-    const direto = lerLocalizacao(url);
-    if (direto) return res.json({ ...direto, resolvedUrl: url });
-    // Só abre link do Google — não busca endereço qualquer pelo servidor.
-    if (!ehLinkGoogleMaps(url)) return res.json({ resolvedUrl: url, lat: null, lng: null, hint: "Não é um link do Google Maps." });
+    // Tentar extrair coords direto da URL antes de fazer fetch
+    const patterns = [
+      /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+      /\?q=(-?\d+\.\d+),(-?\d+\.\d+)/,
+      /ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
+      /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+      new RegExp('place/[^/]+/@(-?\\d+\\.\\d+),(-?\\d+\\.\\d+)'),
+    ];
+
+    for (const pat of patterns) {
+      const m = url.match(pat);
+      if (m) return res.json({ lat: parseFloat(m[1]), lng: parseFloat(m[2]), resolvedUrl: url });
+    }
 
     // Link encurtado: seguir redirect com diferentes user agents
     const userAgents = [
@@ -3131,13 +2974,14 @@ app.post("/api/resolve-maps-url", isAuthenticated, async (req: any, res: any) =>
         finalUrl = response.url;
         html = await response.text().catch(() => "");
 
-        // Tentar na URL final primeiro (o Google às vezes põe o link na página de consentimento)
-        const naUrl = lerLocalizacao(finalUrl) || lerLocalizacao(new URL(finalUrl).searchParams.get("continue") || new URL(finalUrl).searchParams.get("link"));
-        if (naUrl) return res.json({ ...naUrl, resolvedUrl: finalUrl });
+        // Tentar na URL final primeiro
+        for (const pat of patterns) {
+          const m = finalUrl.match(pat);
+          if (m) return res.json({ lat: parseFloat(m[1]), lng: parseFloat(m[2]), resolvedUrl: finalUrl });
+        }
 
         // Tentar no HTML
         const htmlPatterns = [
-          /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
           /@(-?\d+\.\d+),(-?\d+\.\d+)/,
           /center=(-?\d+\.\d+),(-?\d+\.\d+)/,
           /"lat":(-?\d+\.\d+),"lng":(-?\d+\.\d+)/,
