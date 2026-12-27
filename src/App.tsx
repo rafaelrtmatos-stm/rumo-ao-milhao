@@ -16517,7 +16517,7 @@ const EmpreendimentosSection = ({
               </div>
 
               {/* Tabs redesenhadas */}
-              <div className="flex border-b border-slate-100 bg-slate-50/50 px-2 gap-0.5 pt-1">
+              <div className="flex border-b border-slate-100 bg-slate-50/50 px-1 sm:px-2 gap-0.5 pt-1">
                 {[
                   { key: "cadastrar", icon: <Plus size={14}/>, label: "Novo" },
                   { key: "lotes", icon: <List size={14}/>, label: "Lotes", badge: totalLotesCount || null },
@@ -16536,13 +16536,13 @@ const EmpreendimentosSection = ({
                       if (key === "acoesMassa") { setBulkAvailTab("marcarIndisponiveis"); setBulkSelectedQuadras([]); setBulkLotesEspecificos({}); }
                       setLotRegTab(key as any);
                     }}
-                    className={`relative flex-1 flex flex-col items-center gap-0.5 py-2 px-1 rounded-t-lg text-[9px] font-bold transition-all ${
+                    className={`relative flex-1 basis-0 min-w-0 flex flex-col items-center gap-0.5 py-2 px-0.5 sm:px-1 rounded-t-lg text-[9px] font-bold transition-all ${
                       lotRegTab === key
                         ? "text-[#1a4a1a] border-b-2 border-[#1a4a1a] bg-white"
                         : "text-slate-400 hover:text-slate-600"
                     }`}>
                     {icon}
-                    <span>{label}</span>
+                    <span className="whitespace-nowrap">{label}</span>
                     {badge ? <span className="absolute top-1 right-1 bg-[#1a4a1a] text-white text-[7px] font-black px-1 py-0.5 rounded-full leading-none">{badge}</span> : null}
                   </button>
                 ))}
@@ -16900,20 +16900,20 @@ const EmpreendimentosSection = ({
                 return (
                   <>
                     {/* Barra de busca e contadores */}
-                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-100 flex flex-col gap-2">
-                      <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-                        <span>Total: <b className="text-slate-800">{allLotsInDev.length}</b> lotes</span>
-                        <div className="flex items-center gap-2">
+                    <div className="px-3 sm:px-4 py-2.5 bg-slate-50 border-b border-slate-100 flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[11px] font-bold text-slate-500">
+                        <span className="whitespace-nowrap">Total: <b className="text-slate-800">{allLotsInDev.length}</b> lotes</span>
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setLotRegTab("precos")}
-                            className="flex items-center gap-1 text-emerald-800 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 px-2 py-0.5 rounded-md text-[10px] font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
+                            className="flex items-center gap-1 whitespace-nowrap text-emerald-800 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 px-2 py-0.5 rounded-md text-[10px] font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
                             title="Ir para aba de Adicionar / Gerenciar Preços"
                           >
                             <DollarSign size={11} />
                             <span>Adicionar Preço</span>
                           </button>
-                          <span className="flex items-center gap-1 text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md text-[10px]">
+                          <span className="flex items-center gap-1 whitespace-nowrap text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md text-[10px]">
                             📍 {totalComBolinha} no mapa
                           </span>
                         </div>
