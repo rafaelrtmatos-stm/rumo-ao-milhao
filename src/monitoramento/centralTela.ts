@@ -153,3 +153,9 @@ export function bolaDoMapaPrincipal(d: CentralTela | null, dev: any, ponto: any)
   const cor = d.corretores.find((c) => c.id === l.c)?.cor || CINZA;
   return l.pdf ? { cor, metade: VERMELHO } : { cor };
 }
+
+export type Ordem = "crescente" | "decrescente";
+/** Ordem dos horários: contando, pela hora em que acaba; no histórico,
+ *  pela hora em que marcou. */
+export const ordenarHorarios = <T,>(itens: T[], hora: (x: T) => string, ordem: Ordem): T[] =>
+  [...itens].sort((a, b) => (+new Date(hora(a)) - +new Date(hora(b))) * (ordem === "crescente" ? 1 : -1));

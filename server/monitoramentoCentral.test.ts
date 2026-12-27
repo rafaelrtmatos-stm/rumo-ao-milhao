@@ -1,6 +1,6 @@
 import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type EntradaCentral } from "./monitoramentoCentral.js";
 import { extrairLotes, leituraIncerta, classificarMensagem } from "../src/monitoramento/motor.js";
-import { bolaDoMapaPrincipal, FILTRO_INICIAL, faixaDoPeriodo, juntarLotes, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
+import { bolaDoMapaPrincipal, FILTRO_INICIAL, faixaDoPeriodo, juntarLotes, ordenarHorarios, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
 
 let falhas = 0;
 const ok = (c: unknown, nome: string) => { if (c) console.log("ok", nome); else { falhas++; console.error("FALHOU", nome); } };
@@ -76,4 +76,7 @@ ok(partesDaMensagem("Lote 5 quadra 2/3 vendido").quadras.join() === "2,3", "sepa
 const lq = [{ id: "Z", data: { nome: "Z", mapaPontos: [p("2", "5", "disponivel"), p("3", "5", "disponivel")] } }];
 ok(sugestoesDaMensagem("Lote 5 quadra 2/3 vendido", [{ id: "Z", nome: "Z" }], lq).map((s) => s.rotulo).join() === "Quadra 2,Quadra 3,As duas", "botões da quadra dupla");
 ok(sugestoesDaMensagem("Lote 5 quadra 2 vendido", [{ id: "Z", nome: "Z" }], lq)[0].emp === "Z" && !sugestoesDaMensagem("Lote 9 quadra 2 vendido", [{ id: "Z", nome: "Z" }], lq).length, "só sugere mapa que tem o lote");
+const hs = [{ t: "2026-12-26T12:00:00Z" }, { t: "2026-12-25T12:00:00Z" }, { t: "2026-12-27T12:00:00Z" }];
+const dias = (o: "crescente" | "decrescente") => ordenarHorarios(hs, (x) => x.t, o).map((x) => x.t.slice(8, 10)).join();
+ok(dias("crescente") === "25,26,27" && dias("decrescente") === "27,26,25" && hs[0].t.startsWith("2026-12-26"), "horários crescente e decrescente, sem mexer na lista original");
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }

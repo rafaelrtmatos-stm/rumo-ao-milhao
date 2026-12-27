@@ -3,13 +3,13 @@
 // mapas recebidos e grupos. A Configuração é a segunda aba.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, History, Loader2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, History, Loader2, X } from "lucide-react";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch } from "../lib/authFetch";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, bolaDoPonto, contarPontos, faixaDoPeriodo, noPeriodo, pontosPorCorretor, porQuadra, ranking,
-  type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type PendenciaTela, type PontoCorretor,
+  FILTRO_INICIAL, PERIODOS, bolaDoPonto, contarPontos, faixaDoPeriodo, noPeriodo, ordenarHorarios, pontosPorCorretor, porQuadra, ranking,
+  type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor,
 } from "./centralTela";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { MapaToque, type Bola, type PontoMapa } from "./MapaToque";
@@ -206,15 +206,21 @@ function Relogio({ fim, aviso, aoZerar }: { fim: string; aviso: number; aoZerar:
   const perto = +new Date(fim) - agora <= aviso * 60_000;
   return <span role="timer" aria-label={`Vale até ${quandoCurto(fim)}`} className={`shrink-0 text-[13px] font-bold tabular-nums ${perto ? "text-red-700" : "text-amber-700"}`}>{relogioRegressivo(fim, agora)}</span>;
 }
+const CHAVE_ORDEM = "monitoramento-ordem-horarios";
+const ORDEM_INICIAL: Record<string, Ordem> = { contando: "crescente", historico: "decrescente" };
 function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) => void; aoZerar: () => void }) {
   const [qual, setQual] = useState("contando");
   const [grupo, setGrupo] = useState("");
   const [emp, setEmp] = useState("");
   const [p, setP] = useState({ periodo: "Tudo", de: "", ate: "" });
   const [abrePer, setAbrePer] = useState(false);
+  // Uma ordem para cada aba, lembrada neste aparelho.
+  const [ordens, setOrdens] = useState<Record<string, Ordem>>(() => { try { return { ...ORDEM_INICIAL, ...JSON.parse(localStorage.getItem(CHAVE_ORDEM) || "{}") }; } catch { return ORDEM_INICIAL; } });
+  const cresce = ordens[qual] === "crescente";
+  const virar = () => { const n = { ...ordens, [qual]: (cresce ? "decrescente" : "crescente") as Ordem }; setOrdens(n); try { localStorage.setItem(CHAVE_ORDEM, JSON.stringify(n)); } catch { /* sem espaço */ } };
   const agora = +new Date(d.agora), fx = faixaDoPeriodo(p, agora);
   const base = d.horarios.filter((h) => (!grupo || h.grupo === grupo) && (!emp || h.emp === emp) && noPeriodo(h.em, fx));
-  const contando = base.filter((h) => h.s === "contando").sort((a, b) => +new Date(a.fim) - +new Date(b.fim));
+  const contando = ordenarHorarios(base.filter((h) => h.s === "contando"), (h) => h.fim, ordens.contando);
   // No histórico, os lotes da mesma mensagem ficam numa linha só.
   const historico = useMemo(() => {
     const m = new Map<string, { h: HorarioTela; l: string[] }>();
@@ -224,8 +230,8 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
       const o = m.get(k) || { h, l: [] };
       o.l.push(h.l); m.set(k, o);
     }
-    return [...m.values()];
-  }, [base]);
+    return ordenarHorarios([...m.values()], (x) => x.h.em, ordens.historico);
+  }, [base, ordens.historico]);
   const texto = (h: HorarioTela, l: string) => `${nomeC(d, h.c)}: Q${h.q}, LT${l}-${semEtapa(nomeMapaDe(d, h.emp)) || "outro mapa"}`;
   const linha = (h: HorarioTela, l: string, direita: React.ReactNode, embaixo?: React.ReactNode) => (
     <button key={h.id} type="button" disabled={!h.msg} onClick={() => abrir({ jid: h.grupo, mensagemId: h.msg })}
@@ -247,6 +253,10 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
           {abrePer && <EscolhaPeriodo periodos={PERIODOS} valor={p.periodo} de={p.de} ate={p.ate} onMudar={(x) => setP({ ...p, ...x })} />}
         </div>
       )}
+      <button type="button" onClick={virar} className="w-full min-h-[44px] flex items-center gap-2 text-left text-sm text-slate-600 active:bg-slate-50 rounded-lg">
+        {cresce ? <ArrowUp size={18} className="text-slate-900" /> : <ArrowDown size={18} className="text-slate-900" />}
+        <span><b className="text-slate-900">{cresce ? "Crescente" : "Decrescente"}</b>: {qual === "contando" ? (cresce ? "acaba primeiro" : "acaba por último") : cresce ? "mais antigas primeiro" : "mais novas primeiro"}</span>
+      </button>
       {qual === "contando" ? (contando.length ? contando.map((h) => linha(h, h.l, <Relogio fim={h.fim} aviso={d.avisoMin} aoZerar={aoZerar} />)) : <p className="text-sm text-slate-500 py-3">Nenhuma reserva contando.</p>)
         : historico.length ? (
           <VerTodos itens={historico} primeiros={6} render={({ h, l }) => linha(h, porQuadra(l.map((x) => ({ q: h.q, l: x })))[0][1],
