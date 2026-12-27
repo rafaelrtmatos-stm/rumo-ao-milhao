@@ -3225,7 +3225,9 @@ const LotDashboard = ({
   onViewContract: (v: Venda) => void;
   onSaveDev: (d: Empreendimento) => void;
   canEditMap?: boolean;
-  /** Só para o ADM: cada corretor com a cor dele no mapa. */
+  /** Cada corretor com a cor dele no mapa — recurso das telas do
+   *  Monitoramento. Na aba Empreendimentos fica DESLIGADO (ordem do
+   *  Rafael, 27/12/2026): lá a bolinha é só cor de situação. */
   coresPorCorretor?: boolean;
   onMarkerSaved?: (quadra: string, lote: string, status: MapaLoteStatus, observacao: string) => void;
 }) => {
@@ -16409,7 +16411,6 @@ const EmpreendimentosSection = ({
               setSelectedDevForMap(updatedDev);
             }}
             canEditMap={canEditMap}
-            coresPorCorretor={isAdmin}
             onMarkerSaved={(quadra, lote, status, observacao) => {
               // Sincronizar Gerenciador de Lotes com o marcador criado/editado no mapa
               setLotRegDev(selectedDevForMap);
