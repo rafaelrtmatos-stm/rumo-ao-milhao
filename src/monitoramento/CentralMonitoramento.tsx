@@ -3,7 +3,7 @@
 // mapas recebidos e grupos. A Configuração é a segunda aba.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, Download, History, Loader2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, Download, History, Loader2, X } from "lucide-react";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch } from "../lib/authFetch";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
@@ -201,20 +201,23 @@ const SITUACAO: Record<HorarioTela["s"], [string, string]> = {
   contando: ["Contando", "text-amber-700"], vendido: ["Vendido", "text-red-700"], possivel: ["Possível venda", "text-violet-700"],
   vencida: ["Vencida", "text-slate-600"], outro: ["Ficou com outro", "text-slate-600"],
 };
-function Relogio({ fim, aviso, aoZerar }: { fim: string; aviso: number; aoZerar: () => void }) {
-  const agora = useAgora(1000), zerou = useRef(false);
-  useEffect(() => { if (agora >= +new Date(fim) && !zerou.current) { zerou.current = true; aoZerar(); } }, [agora, fim, aoZerar]);
+function Relogio({ fim, aviso }: { fim: string; aviso: number }) {
+  const agora = useAgora(1000);
   const perto = +new Date(fim) - agora <= aviso * 60_000;
   return <span role="timer" aria-label={`Vale até ${quandoCurto(fim)}`} className={`shrink-0 text-[13px] font-bold tabular-nums ${perto ? "text-red-700" : "text-amber-700"}`}>{relogioRegressivo(fim, agora)}</span>;
 }
 const CHAVE_ORDEM = "monitoramento-ordem-horarios";
 const ORDEM_INICIAL: Record<string, Ordem> = { contando: "crescente", historico: "decrescente" };
+const CHAVE_FECHADO = "monitoramento-horarios-fechado";
 function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) => void; aoZerar: () => void }) {
   const [qual, setQual] = useState("contando");
   const [grupo, setGrupo] = useState("");
   const [emp, setEmp] = useState("");
   const [p, setP] = useState({ periodo: "Tudo", de: "", ate: "" });
   const [abrePer, setAbrePer] = useState(false);
+  // Cartão encolhido: lembrado neste aparelho.
+  const [fechado, setFechado] = useState(() => { try { return localStorage.getItem(CHAVE_FECHADO) === "1"; } catch { return false; } });
+  const encolher = () => { const v = !fechado; setFechado(v); try { localStorage.setItem(CHAVE_FECHADO, v ? "1" : "0"); } catch { /* sem espaço */ } };
   // Uma ordem para cada aba, lembrada neste aparelho.
   const [ordens, setOrdens] = useState<Record<string, Ordem>>(() => { try { return { ...ORDEM_INICIAL, ...JSON.parse(localStorage.getItem(CHAVE_ORDEM) || "{}") }; } catch { return ORDEM_INICIAL; } });
   const cresce = ordens[qual] === "crescente";
@@ -222,6 +225,19 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
   const agora = +new Date(d.agora), fx = faixaDoPeriodo(p, agora);
   const base = d.horarios.filter((h) => (!grupo || h.grupo === grupo) && (!emp || h.emp === emp) && noPeriodo(h.em, fx));
   const contando = ordenarHorarios(base.filter((h) => h.s === "contando"), (h) => h.fim, ordens.contando);
+  const todasContando = d.horarios.filter((h) => h.s === "contando").length;
+  // Um prazo que acaba atualiza a tela mesmo com a reserva escondida.
+  const zerados = useRef(new Set<string>());
+  useEffect(() => {
+    const falta = d.horarios.filter((h) => h.s === "contando" && !zerados.current.has(`${h.id}|${h.fim}`));
+    if (!falta.length) return;
+    const primeiro = Math.min(...falta.map((h) => +new Date(h.fim)));
+    const t = setTimeout(() => {
+      for (const h of falta) if (+new Date(h.fim) <= Date.now() + 500) zerados.current.add(`${h.id}|${h.fim}`);
+      aoZerar();
+    }, Math.min(Math.max(0, primeiro - Date.now()), 2_000_000_000));
+    return () => clearTimeout(t);
+  }, [d.horarios, aoZerar]);
   // No histórico, os lotes da mesma mensagem ficam numa linha só.
   const historico = useMemo(() => {
     const m = new Map<string, { h: HorarioTela; l: string[] }>();
@@ -242,7 +258,12 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
     </button>
   );
   return (
-    <Cartao titulo="Horários das reservas">
+    <section className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 pt-4 pb-4">
+      <button type="button" aria-expanded={!fechado} onClick={encolher} className="-my-2.5 w-full min-h-[44px] flex items-center justify-between gap-3 text-left">
+        <span className="min-w-0 text-base font-bold text-slate-900">Horários das reservas{fechado && <span className="block text-[13px] font-normal text-slate-600">{todasContando} contando</span>}</span>
+        <ChevronDown size={22} className={`shrink-0 text-slate-600 ${fechado ? "" : "rotate-180"}`} />
+      </button>
+      {!fechado && <div className="mt-5">
       <Abas valor={qual} onMudar={setQual} itens={[{ v: "contando", t: `Contando ${contando.length}` }, { v: "historico", t: `Histórico ${historico.length}` }]} />
       <div className="grid grid-cols-2 gap-2 mt-3 mb-1">
         <Selecao nome="Grupo" valor={grupo} onMudar={setGrupo} opcoes={[{ v: "", t: "Todos" }, ...d.grupos.map((g) => ({ v: g.jid, t: g.nome }))]} />
@@ -258,13 +279,14 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
         {cresce ? <ArrowUp size={18} className="text-slate-900" /> : <ArrowDown size={18} className="text-slate-900" />}
         <span><b className="text-slate-900">{cresce ? "Crescente" : "Decrescente"}</b>: {qual === "contando" ? (cresce ? "acaba primeiro" : "acaba por último") : cresce ? "mais antigas primeiro" : "mais novas primeiro"}</span>
       </button>
-      {qual === "contando" ? (contando.length ? contando.map((h) => linha(h, h.l, <Relogio fim={h.fim} aviso={d.avisoMin} aoZerar={aoZerar} />)) : <p className="text-sm text-slate-500 py-3">Nenhuma reserva contando.</p>)
+      {qual === "contando" ? (contando.length ? <VerTodos key="contando" itens={contando} primeiros={6} render={(h) => linha(h, h.l, <Relogio fim={h.fim} aviso={d.avisoMin} />)} /> : <p className="text-sm text-slate-500 py-3">Nenhuma reserva contando.</p>)
         : historico.length ? (
-          <VerTodos itens={historico} primeiros={6} render={({ h, l }) => linha(h, porQuadra(l.map((x) => ({ q: h.q, l: x })))[0][1],
+          <VerTodos key="historico" itens={historico} primeiros={6} render={({ h, l }) => linha(h, porQuadra(l.map((x) => ({ q: h.q, l: x })))[0][1],
             <span className={`shrink-0 text-xs font-bold ${SITUACAO[h.s][1]}`}>{SITUACAO[h.s][0]}</span>,
             <><span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · prazo até {quandoCurto(h.fim)}</span>{h.texto && <span className="block text-xs text-slate-500 truncate">“{h.texto.replace(/\s+/g, " ")}”</span>}</>)} />
         ) : <p className="text-sm text-slate-500 py-3">Nada nesse filtro.</p>}
-    </Cartao>
+      </div>}
+    </section>
   );
 }
 
