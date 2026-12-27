@@ -8,9 +8,10 @@ import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch } from "../lib/authFetch";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, bolaDoPonto, contarPontos, faixaDoPeriodo, noPeriodo, ordenarHorarios, pontosPorCorretor, porQuadra, ranking,
+  FILTRO_INICIAL, PERIODOS, bolaDoPonto, contarPontos, diaDe, faixaDoPeriodo, noPeriodo, ordenarHorarios, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor,
 } from "./centralTela";
+import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { MapaToque, type Bola, type PontoMapa } from "./MapaToque";
 import { MarcarLote } from "./MarcarLote";
@@ -367,15 +368,25 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
   const [so, setSo] = useState("");
   const [toque, setToque] = useState<PontoMapa | null>(null);
   const [baixar, setBaixar] = useState(false);
+  const [per, setPer] = useState<Per>(PER_TUDO);
   const atual = devs.find((x) => x.id === id) || devs[0];
-  const pontos = useMemo(() => (atual ? pontosPorCorretor(atual.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida) : {}), [atual?.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida]);
+  const todos = useMemo(() => (atual ? pontosPorCorretor(atual.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida) : {}), [atual?.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida]);
+  const agora = +new Date(d.agora), fx = faixaDoPeriodo(per, agora), chaveFx = fx?.join();
+  // Dias que têm marcação ou venda neste mapa, do mais novo ao mais antigo.
+  const dias = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const p of Object.values(todos)) { const x = p.lote?.em ? diaDe(p.lote.em) : ""; if (x) m.set(x, (m.get(x) || 0) + 1); }
+    return [...m].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [todos]);
+  const pontos = useMemo(() => pontosNoPeriodo(todos, fx), [todos, chaveFx]);
+  const semData = fx ? Object.values(todos).filter((p) => (p.tipo === "vendido" || p.tipo === "semCorretor") && !p.lote?.em).length : 0;
   const cor = useCallback((c: string) => d.corretores.find((x) => x.id === c)?.cor || "#64748b", [d.corretores]);
   const chaveDe = (p: PontoCorretor) => (p.tipo === "vendido" && !p.c ? "semCorretor" : p.c || p.tipo);
   const bolas = useMemo(() => {
     const o: Record<string, Bola> = {};
-    for (const [k, p] of Object.entries(pontos)) o[k] = so && chaveDe(p) !== so ? { cor: "#e2e8f0" } : bolaDoPonto(p, cor);
+    for (const [k, p] of Object.entries(todos)) o[k] = !pontos[k] || (so && chaveDe(p) !== so) ? { cor: "#e2e8f0" } : bolaDoPonto(p, cor);
     return o;
-  }, [pontos, so, cor]);
+  }, [todos, pontos, so, cor]);
   if (!atual) return null;
   const n = contarPontos(pontos);
   const chip = (k: string, bola: Bola, t: string, x: string) => (
@@ -385,16 +396,19 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
     </button>
   );
   const info = (p: PontoMapa) => {
-    const s = pontos[p.k];
+    const s = todos[p.k];
     if (!s) return "";
     const quem = nomeC(d, s.c), em = s.lote?.em ? `, ${s.lote.fonte === "sistema" ? "em" : "marcou"} ${quandoCurto(s.lote.em)}` : "";
     return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado", livre: "livre" }[s.tipo];
   };
   return (
     <Cartao titulo="Mapa por corretor">
-      <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
-      <Opcao titulo="Mostrar reservas vencidas" texto="Desligado, elas voltam a azul"><Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} /></Opcao>
-      <div className="flex flex-wrap gap-2 my-2">
+      <div className="mon-filtros">
+        <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
+        <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setSo(""); setPer(p); }} />
+        <div className="shrink-0"><p className="text-xs text-slate-500">Reservas vencidas</p><div className="h-[44px] flex items-center"><Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} /></div></div>
+      </div>
+      <div className="mon-corretores">
         {d.corretores.filter((c) => n.porC.has(c.id)).map((c) => {
           const o = n.porC.get(c.id)!;
           return chip(c.id, { cor: c.cor, metade: "#e02020" }, c.nome, [o.vendido || "", o.possivel ? `${o.possivel} ?` : "", o.vencida ? `${o.vencida} venc.` : "", o.contando ? `${o.contando} cont.` : ""].filter(Boolean).join(" · "));
@@ -406,15 +420,46 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
       <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
         {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
       </div>
-      <div className="relative h-[380px] rounded-2xl overflow-hidden">
+      <div className="relative h-[270px] sm:h-[360px] rounded-2xl overflow-hidden">
         <MapaToque key={atual.id} dev={atual.dev} bolas={bolas} escolhidos={toque ? [toque.k] : []} onTocar={setToque} className="absolute inset-0" />
       </div>
+      {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
       <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}</> : "Toque em uma bolinha."}</p>
-      {d.admin && toque && ["semCorretor", "vendido", "possivel"].includes(pontos[toque.k]?.tipo) && (
-        <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={pontos[toque.k].tipo === "vendido" ? pontos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
+      {d.admin && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
+        <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
+      )}
+      {fx && (
+        <details key={chaveFx} className="mon-lista mt-1 border-t border-slate-200">
+          <summary className="min-h-[44px] flex items-center justify-between cursor-pointer text-sm font-bold text-slate-900"><span>Ver lotes por data ({Object.values(pontos).filter((p) => !so || p.c === so).length})</span><span className="mon-seta" aria-hidden="true">▾</span></summary>
+          {dias.map(([x]) => {
+            const doDia = Object.values(pontos).filter((p) => p.lote?.em && diaDe(p.lote.em) === x && (!so || p.c === so));
+            if (!doDia.length) return null;
+            return (
+              <div key={x} className="mb-2">
+                <p className="mt-2 rounded-lg bg-slate-100 px-2.5 py-1.5 text-sm font-bold text-slate-900">{tituloDoDia(x, agora)} ({doDia.length})</p>
+                {d.corretores.map((c) => {
+                  const meus = doDia.filter((p) => p.c === c.id);
+                  if (!meus.length) return null;
+                  return (
+                    <div key={c.id} className="flex items-start gap-2.5 py-2.5 border-b border-slate-100 last:border-0">
+                      <span className="w-4 h-4 mt-0.5 rounded-full border border-slate-300 shrink-0" style={{ background: c.cor }} />
+                      <div className="min-w-0 flex-1"><p className="text-sm font-semibold text-slate-900">{c.nome}</p>
+                        {([["contando", "Contando"], ["vendido", "Vendido"], ["possivel", "Possível venda"], ["vencida", "Reserva vencida"]] as const).map(([t, r]) => {
+                          const ls = meus.filter((p) => p.tipo === t).map((p) => p.lote!);
+                          return ls.length ? <p key={t} className="text-sm text-slate-600">{r}: {porQuadra(ls).map(([q, l]) => `${q}, LT ${l}`).join("; ")}</p> : null;
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+          {!n.porC.size && <p className="text-sm text-slate-500 py-2">Nenhum lote nesse período.</p>}
+        </details>
       )}
       <button type="button" aria-expanded={baixar} onClick={() => setBaixar((v) => !v)} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900 flex items-center justify-center gap-2"><Download size={16} />Baixar mapa</button>
-      {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={d.corretores.some((c) => c.id === so) ? so : ""} vencidasInicial={vencidas} />}
+      {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={d.corretores.some((c) => c.id === so) ? so : ""} vencidasInicial={vencidas} per={per} />}
     </Cartao>
   );
 }
@@ -438,17 +483,19 @@ function DeQuem({ d, atual, onSalvar }: { d: CentralTela; atual: string; onSalva
     </div>
   );
 }
-function Baixar({ d, dev, nome, soInicial, vencidasInicial }: { d: CentralTela; dev: any; nome: string; soInicial: string; vencidasInicial: boolean }) {
+function Baixar({ d, dev, nome, soInicial, vencidasInicial, per }: { d: CentralTela; dev: any; nome: string; soInicial: string; vencidasInicial: boolean; per: Per }) {
   const [forma, setForma] = useState<FormaMapa>("lista");
   const [vencidas, setVencidas] = useState(vencidasInicial);
   const [so, setSo] = useState(soInicial);
   const [indo, setIndo] = useState(false);
   const [erro, setErro] = useState("");
-  const pontos = useMemo(() => pontosPorCorretor(dev, d.lotes, forma !== "cliente" && vencidas, d.ajustes.mostrarDuvida), [dev, d, forma, vencidas]);
+  // O mapa de cliente mostra o que está livre agora: não usa o período.
+  const fx = forma === "cliente" ? null : faixaDoPeriodo(per, +new Date(d.agora));
+  const pontos = useMemo(() => pontosNoPeriodo(pontosPorCorretor(dev, d.lotes, forma !== "cliente" && vencidas, d.ajustes.mostrarDuvida), fx), [dev, d, forma, vencidas, fx?.join()]);
   const quem = d.corretores.filter((c) => Object.values(pontos).some((p) => p.c === c.id));
   const vai = async (tipo: "pdf" | "png") => {
     setIndo(true); setErro("");
-    try { await baixarMapa({ dev, titulo: nome, pontos, corretores: d.corretores, horarios: d.horarios, forma, vencidas, so: quem.some((c) => c.id === so) ? so : "" }, tipo); }
+    try { await baixarMapa({ dev, titulo: nome, pontos, corretores: d.corretores, horarios: d.horarios, forma, vencidas, so: quem.some((c) => c.id === so) ? so : "", periodo: fx ? nomeDoPeriodo(per) : "" }, tipo); }
     catch (e: any) { setErro(e?.message || "Não consegui montar o arquivo."); }
     setIndo(false);
   };
@@ -459,6 +506,7 @@ function Baixar({ d, dev, nome, soInicial, vencidasInicial }: { d: CentralTela; 
         <div><p className="text-xs text-slate-500 mb-1">Reservas vencidas</p><div className="flex gap-2"><Pilula on={vencidas} onClick={() => setVencidas(true)}>Mostrar</Pilula><Pilula on={!vencidas} onClick={() => setVencidas(false)}>Esconder</Pilula></div></div>
         <Selecao nome="Corretor" valor={so} onMudar={setSo} opcoes={[{ v: "", t: "Todos" }, ...quem.map((c) => ({ v: c.id, t: c.nome }))]} />
       </>}
+      {fx && <p className="text-xs text-slate-600">Vai sair com o período: <b>{nomeDoPeriodo(per)}</b>.</p>}
       {forma === "cliente" && <p className="text-xs text-slate-500">Só livre, reservado e vendido, sem nome de corretor.</p>}
       <div className="flex gap-2 items-center"><Pilula on disabled={indo} onClick={() => void vai("pdf")}>Baixar PDF</Pilula><Pilula disabled={indo} onClick={() => void vai("png")}>Baixar imagem</Pilula>{indo && <Loader2 size={18} className="animate-spin text-slate-500" />}</div>
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}

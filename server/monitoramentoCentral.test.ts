@@ -1,6 +1,6 @@
 import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type EntradaCentral } from "./monitoramentoCentral.js";
 import { extrairLotes, leituraIncerta, classificarMensagem } from "../src/monitoramento/motor.js";
-import { bolaDoMapaPrincipal, FILTRO_INICIAL, faixaDoPeriodo, juntarLotes, ordenarHorarios, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
+import { bolaDoMapaPrincipal, FILTRO_INICIAL, faixaDoPeriodo, juntarLotes, ordenarHorarios, pontosNoPeriodo, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
 
 let falhas = 0;
 const ok = (c: unknown, nome: string) => { if (c) console.log("ok", nome); else { falhas++; console.error("FALHOU", nome); } };
@@ -52,6 +52,11 @@ ok(faixaDoPeriodo({ periodo: "Ontem", de: "", ate: "" }, +new Date("2026-01-10T0
 ok(juntarLotes(["10", "2", "1", "3", "7", "8"]) === "1 a 3, 7, 8, 10", "junta lotes");
 const pts = pontosPorCorretor(linhas[0].data && { id: "A2", ...linhas[0].data }, c.lotes, true, true);
 ok(pts["1-3"].tipo === "semCorretor" && pts["1-4"].tipo === "vencida" && pontosPorCorretor({ id: "A2", ...linhas[0].data }, c.lotes, false, true)["1-4"].tipo === "livre", "bolinhas do mapa");
+{ // Período do mapa: vale o dia de Santarém; sem data só em "Tudo".
+  const p: any = { a: { tipo: "vendido", c: "x", lote: { em: "2026-12-26T02:00:00Z" } }, b: { tipo: "contando", c: "x", lote: { em: "2026-12-26T12:00:00Z" } }, c: { tipo: "vendido", c: "x", lote: { em: "" } }, d: { tipo: "livre", c: "" } };
+  const so = (de: string, ate: string) => Object.keys(pontosNoPeriodo(p, [de, ate])).join();
+  ok(so("2026-12-25", "2026-12-25") === "a" && so("2026-12-26", "2026-12-26") === "b" && so("2026-12-25", "2026-12-26") === "a,b" && Object.keys(pontosNoPeriodo(p, null)).length === 4, "mapa por período");
+}
 ok(normalizarCorretores([{ id: "a", nome: "A", cor: "red" }, { id: "a", nome: "B" }, { nome: "x" }]).length === 1, "corretores sem repetir");
 // Cores no mapa principal
 {

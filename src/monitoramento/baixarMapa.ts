@@ -15,6 +15,8 @@ export interface PedidoMapa {
   forma: FormaMapa;
   vencidas: boolean;
   so: string;
+  /** "23/12 a 25/12". Vazio = tudo. */
+  periodo?: string;
 }
 
 const F = "Inter,system-ui,sans-serif", MARGEM = 27;
@@ -120,7 +122,7 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
     pg = 0; y = 48;
     t(cliente ? `${p.titulo}: lotes disponíveis` : so ? `${p.titulo}: ${nome(so)}` : `${p.titulo}: reservas e vendas`, 27, y, 800, 25);
     y += 21;
-    t(`Atualizado em ${agora.slice(0, 5)}/${ano}${agora.slice(5)}. ${cliente ? "Consulte a disponibilidade antes de fechar." : `${p.vencidas ? "Com" : "Sem"} reservas vencidas.`}`, 27, y, 400, 12.5, "#56616f");
+    t(`Atualizado em ${agora.slice(0, 5)}/${ano}${agora.slice(5)}. ${cliente ? "Consulte a disponibilidade antes de fechar." : `${p.periodo ? `Período: ${p.periodo}. ` : ""}${p.vencidas ? "Com" : "Sem"} reservas vencidas.`}`, 27, y, 400, 12.5, "#56616f");
     y += 26;
     // Legenda com a conta de cada um.
     const n = new Map<string, { b: Bola; rotulo: string; n: number; o: number }>();
@@ -160,6 +162,7 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
       for (const q of pts) {
         const s = p.pontos[q.k];
         if (s) bola(MX + (q.X - X0) * k, y + (q.Y - Y0) * k, R0 * k, bolaDe(s), so && s.c !== so ? 0.12 : 1);
+        else if (p.periodo) bola(MX + (q.X - X0) * k, y + (q.Y - Y0) * k, R0 * k, { cor: "#cbd5e1" }, 0.8);
       }
       x.restore();
     }
@@ -274,7 +277,7 @@ export async function baixarMapa(p: PedidoMapa, tipo: "pdf" | "png"): Promise<vo
   await (document as any).fonts?.load?.(`700 14px Inter`).catch(() => undefined);
   const f = await folhaDoMapa(p, tipo === "png");
   const nomeC = p.corretores.find((c) => c.id === p.so)?.nome;
-  const arquivo = `Mapa ${p.titulo}${p.forma === "cliente" ? " - lotes livres" : nomeC ? ` - ${nomeC}` : ""}`.replace(/[^\p{L}\p{N} ._-]/gu, "").replace(/\s+/g, " ");
+  const arquivo = `Mapa ${p.titulo}${p.forma === "cliente" ? " - lotes livres" : `${nomeC ? ` - ${nomeC}` : ""}${p.periodo ? ` - ${p.periodo.replace(/\//g, "-")}` : ""}`}`.replace(/[^\p{L}\p{N} ._-]/gu, "").replace(/\s+/g, " ");
   if (tipo === "pdf") {
     const { jsPDF } = await import("jspdf");
     // Em faixas: cada uma cabe na memória do celular e o arquivo sai na

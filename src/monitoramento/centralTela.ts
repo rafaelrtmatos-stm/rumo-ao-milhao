@@ -110,6 +110,9 @@ export function pontosPorCorretor(dev: any, lotes: LoteTela[], vencidas: boolean
   }
   return saida;
 }
+/** Só os lotes marcados ou vendidos no período. "Tudo" (null) devolve todos. */
+export const pontosNoPeriodo = (ps: Record<string, PontoCorretor>, fx: [string, string] | null) =>
+  fx ? Object.fromEntries(Object.entries(ps).filter(([, p]) => p.lote?.em && noPeriodo(p.lote.em, fx))) : ps;
 export function bolaDoPonto(p: PontoCorretor, cor: (id: string) => string): Bola {
   switch (p.tipo) {
     case "vendido": return p.c ? { cor: cor(p.c), metade: VERMELHO } : { cor: VERMELHO, marca: "duvida" };
