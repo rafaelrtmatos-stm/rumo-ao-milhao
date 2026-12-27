@@ -27,6 +27,20 @@
 //   · mapa substituído não é lido (só o último vale);
 //   · leitura divergente (validarLeituraMapa reprova) NÃO toca
 //     em bolinha nenhuma — só registra o erro na versão;
+//   · APLICAÇÃO AUTOMÁTICA (27/12/2026, ordem do Rafael): leitura
+//     LIMPA (nenhuma marcação aberta sem leitura segura do lote,
+//     sem erro) aplica SOZINHA — a versão aplicada vira "oficial"
+//     em mon_mapas_versoes e as versões anteriores do mesmo
+//     empreendimento viram "substituída" (só a mais nova fica
+//     vigente). Leitura com INCERTEZA não aplica NADA: a versão
+//     fica pendente, sinalizada em leitura.pendenteConferencia
+//     (+ histórico "leitura_incerta"), pra conferência manual;
+//   · CÓPIA DE SEGURANÇA (27/12/2026): antes de gravar o cadastro
+//     numa aplicação, o estado atual (mapaPontos sem o histórico
+//     de cada bolinha + lotesInfo) fica guardado em mon_historico
+//     (entidade "empreendimento", ação "backup_pre_mapa",
+//     id determinístico por mapa) — dá pra recuperar o que a
+//     aplicação mudou;
 //   · versão já processada é no-op (replay do webhook não
 //     reprocessa);
 //   · NUNCA lança: qualquer falha vira { ok: false, motivo } +
@@ -413,6 +427,17 @@ export interface ResumoLeituraMapaServidor {
   incertos: number;
   /** Lotes livres que passaram a vendido por estarem vermelhos no PDF. */
   novosVendidos?: number;
+  /** Versões anteriores do empreendimento marcadas como
+   *  substituídas por esta aplicação (só a mais nova fica vigente). */
+  substituidas?: number;
+  /** A versão mais nova do empreendimento estava marcada como
+   *  substituída sem nenhuma mais nova por cima (anomalia) e foi
+   *  restaurada como vigente nesta aplicação. */
+  vigenteRestaurada?: boolean;
+  /** Retenção (decisão do Rafael, 27/12/2026): por empreendimento
+   *  ficam só a versão mais nova + 1 backup (a imediatamente
+   *  anterior); as mais antigas são apagadas (linha + PDF). */
+  retencao?: { apagadas: number; pdfsApagados: number };
   /** Quais lotes viraram vendidos por este PDF. */
   novosLotes?: string[];
   /** O PDF tem lotes diferentes dos do sistema. */
@@ -523,6 +548,410 @@ async function registrarFalhaLeitura(
     ator: "mapa_servidor",
     created_at: agoraISO,
   });
+}
+
+/**
+ * CÓPIA DE SEGURANÇA pré-aplicação (PURO): o estado do cadastro
+ * que uma aplicação de mapa pode mudar — status de cada bolinha
+ * (o ponto inteiro, MENOS o histórico dele: trilha de auditoria
+ * que só cresce e não é estado) e as fichas (lotesInfo). Vai pro
+ * detalhe de uma linha de mon_historico (ação "backup_pre_mapa")
+ * ANTES da gravação com a trava: se a aplicação precisar ser
+ * desfeita, o estado anterior está lá, lote a lote.
+ */
+export function montarBackupDoCadastro(
+  data: any,
+  mapaMensagemId: string,
+  agoraISO: string
+): Record<string, any> {
+  const pontos = Array.isArray(data?.mapaPontos) ? data.mapaPontos : [];
+  return {
+    mapaMensagemId,
+    geradoEm: agoraISO,
+    mapaPontos: pontos.map((p: any) => {
+      if (!p || typeof p !== "object") return p;
+      const { historico, ...resto } = p;
+      return resto;
+    }),
+    lotesInfo:
+      data?.lotesInfo && typeof data.lotesInfo === "object"
+        ? { ...data.lotesInfo }
+        : {},
+  };
+}
+
+/** Registra a leitura INCERTA (leu, mas tem marcação aberta sem
+ *  leitura segura do lote): NADA é aplicado e a versão fica
+ *  pendente, sinalizada em mon_mapas_versoes.leitura e no
+ *  documento da mensagem (pendenteConferencia — a derivação não
+ *  copia essa chave pra leitura, então ela é gravada nos dois
+ *  lugares à mão, como o erroLeitura) + mon_historico
+ *  ("leitura_incerta"). Não é erro de leitura: um erroLeitura
+ *  antigo sai, pra não mentir que a leitura falhou. Best-effort
+ *  por dentro, como o registro de falha. */
+async function registrarLeituraIncerta(
+  supabase: any,
+  userId: string,
+  linhaId: string,
+  incertos: number,
+  agoraISO: string,
+  doc?: any
+): Promise<void> {
+  const motivo = `${incertos} lote(s) de marcações abertas sem leitura segura`;
+  const carimbo = { incertos, motivo, em: agoraISO };
+  try {
+    const atual = await lerLeituraVersao(supabase, linhaId);
+    const leituraNova: Record<string, any> = {
+      ...atual,
+      pendenteConferencia: carimbo,
+      tentadoEm: agoraISO,
+      leitorVersao: VERSAO_LEITOR_MAPA,
+    };
+    delete leituraNova.erroLeitura;
+    await supabase
+      .from("mon_mapas_versoes")
+      .update({ leitura: leituraNova })
+      .eq("id", linhaId);
+  } catch {
+    /* best-effort */
+  }
+  if (doc && typeof doc === "object") {
+    try {
+      const docNovo: Record<string, any> = {
+        ...doc,
+        pendenteConferencia: carimbo,
+        tentadoEm: agoraISO,
+        leitorVersao: VERSAO_LEITOR_MAPA,
+      };
+      delete docNovo.erroLeitura;
+      await supabase
+        .from("mon_mensagens")
+        .update({ documento: docNovo })
+        .eq("id", linhaId);
+    } catch {
+      /* best-effort */
+    }
+  }
+  await gravarHistorico(supabase, {
+    id: `hist:mapa_versao:${linhaId}:leitura_incerta:${agoraISO}`,
+    user_id: userId,
+    entidade: "mapa_versao",
+    entidade_id: linhaId,
+    acao: "leitura_incerta",
+    detalhe: { incertos, motivo },
+    ator: "mapa_servidor",
+    created_at: agoraISO,
+  });
+}
+
+/**
+ * VIGÊNCIA (27/12/2026): depois que ESTA versão foi aplicada, as
+ * OUTRAS versões do mesmo empreendimento que ainda estavam
+ * vigentes (aguardando_aprovacao ou oficial) viram "substituida"
+ * em mon_mapas_versoes — só a mais nova fica vigente e a fila
+ * não acumula versão ativa do mesmo empreendimento. O documento
+ * de cada versão substituída acompanha (status "substituido",
+ * como a regra do mapa mais novo já fazia pros pendentes — os
+ * PROCESSADOS escapavam dela, porque a regra só olhava
+ * "pendente"), pra Fila de PDFs e pros mapas vigentes lerem o
+ * mesmo estado. Best-effort: devolve quantas substituiu.
+ *
+ * INVARIANTE (pergunta do Rafael, 27/12/2026): a versão MAIS
+ * NOVA de cada empreendimento é a vigente POR DEFINIÇÃO — ela
+ * jamais é substituída (nem aqui) e, se estiver marcada
+ * "substituida" sem nenhuma mais nova por cima (anomalia
+ * encontrada em 5 empreendimentos), a aplicação seguinte a
+ * RESTAURA (restaurarVigenteSubstituida abaixo).
+ */
+export interface VersaoResumoVigencia {
+  id: string;
+  status: string;
+  created_at?: string | null;
+}
+
+function compararVersoes(a: VersaoResumoVigencia, b: VersaoResumoVigencia): number {
+  const ca = String(a.created_at || "");
+  const cb = String(b.created_at || "");
+  if (ca !== cb) return ca < cb ? -1 : 1;
+  const ia = String(a.id);
+  const ib = String(b.id);
+  return ia < ib ? -1 : ia > ib ? 1 : 0;
+}
+
+/** Puro: qual versão DEVE ser a vigente do empreendimento — a
+ *  mais nova que não foi rejeitada (rejeição é decisão do admin
+ *  e continua valendo). Null se não há nenhuma utilizável. */
+export function versaoQueDeveSerVigente(
+  versoes: VersaoResumoVigencia[]
+): VersaoResumoVigencia | null {
+  const ordenadas = [...versoes].sort(compararVersoes);
+  for (let i = ordenadas.length - 1; i >= 0; i--) {
+    if (ordenadas[i].status !== "rejeitada") return ordenadas[i];
+  }
+  return null;
+}
+
+/** Puro: a anomalia — a versão que deve ser vigente está marcada
+ *  "substituida" sem nenhuma mais nova por cima. Devolve ela
+ *  (pra restaurar) ou null. */
+export function versaoSubstituidaParaRestaurar(
+  versoes: VersaoResumoVigencia[]
+): VersaoResumoVigencia | null {
+  const vigente = versaoQueDeveSerVigente(versoes);
+  return vigente && vigente.status === "substituida" ? vigente : null;
+}
+
+/** Puro: plano da RETENÇÃO (decisão do Rafael, 27/12/2026) —
+ *  por empreendimento ficam só a versão MAIS NOVA + 1 BACKUP
+ *  (a imediatamente anterior a ela); todas as mais antigas são
+ *  apagadas. A versão protegida (a que acabou de aplicar) nunca
+ *  entra na lista de apagar. */
+export function planoDeRetencao(
+  versoes: VersaoResumoVigencia[],
+  protegidaId?: string
+): { manter: string[]; apagar: string[] } {
+  const ordenadas = [...versoes].sort((a, b) => compararVersoes(b, a));
+  const manter = new Set<string>();
+  if (ordenadas[0]) manter.add(String(ordenadas[0].id));
+  if (ordenadas[1]) manter.add(String(ordenadas[1].id));
+  if (protegidaId) manter.add(protegidaId);
+  return {
+    manter: ordenadas.filter((v) => manter.has(String(v.id))).map((v) => String(v.id)),
+    apagar: ordenadas.filter((v) => !manter.has(String(v.id))).map((v) => String(v.id)),
+  };
+}
+
+async function listarVersoesDoEmpreendimento(
+  supabase: any,
+  userId: string,
+  empreendimento: string
+): Promise<any[]> {
+  const { data } = await supabase
+    .from("mon_mapas_versoes")
+    .select("id, status, created_at, leitura")
+    .eq("user_id", userId)
+    .eq("empreendimento_id", empreendimento);
+  return Array.isArray(data) ? data : [];
+}
+
+async function substituirVersoesAnteriores(
+  supabase: any,
+  userId: string,
+  empreendimento: string,
+  linhaId: string,
+  nomeArquivoNovo: string | null,
+  agoraISO: string
+): Promise<number> {
+  let substituidas = 0;
+  try {
+    const todas = await listarVersoesDoEmpreendimento(supabase, userId, empreendimento);
+    const vigente = versaoQueDeveSerVigente(todas);
+    const anteriores = todas.filter(
+      (v: any) =>
+        v.id !== linhaId &&
+        (v.status === "aguardando_aprovacao" || v.status === "oficial") &&
+        // A MAIS NOVA nunca é substituída: ela é a vigente por
+        // definição, mesmo quando quem aplicou foi uma mais antiga.
+        !(vigente && v.id === vigente.id)
+    );
+    for (const ant of anteriores) {
+      try {
+        const { error } = await supabase
+          .from("mon_mapas_versoes")
+          .update({ status: "substituida" })
+          .eq("id", ant.id);
+        if (error) continue;
+        substituidas++;
+        const { data: msg } = await supabase
+          .from("mon_mensagens")
+          .select("documento")
+          .eq("id", ant.id)
+          .maybeSingle();
+        const docAnt: any = msg?.documento;
+        if (
+          docAnt &&
+          typeof docAnt === "object" &&
+          docAnt.status !== "substituido"
+        ) {
+          await supabase
+            .from("mon_mensagens")
+            .update({
+              documento: {
+                ...docAnt,
+                status: "substituido",
+                substituidoEm: agoraISO,
+                substituidoPor: nomeArquivoNovo,
+              },
+            })
+            .eq("id", ant.id);
+        }
+        await gravarHistorico(supabase, {
+          id: `hist:mapa_versao:${ant.id}:substituida:${linhaId}`,
+          user_id: userId,
+          entidade: "mapa_versao",
+          entidade_id: ant.id,
+          acao: "substituida",
+          detalhe: { substituidaPor: linhaId },
+          ator: "mapa_servidor",
+          created_at: agoraISO,
+        });
+      } catch {
+        /* best-effort por versão */
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+  return substituidas;
+}
+
+/**
+ * SANEAMENTO DA VIGÊNCIA (27/12/2026): se a versão mais nova do
+ * empreendimento está marcada "substituida" sem nenhuma mais
+ * nova por cima (a anomalia dos 5 empreendimentos — Flor de
+ * Lótus, Mararu Ville, Mararu Ville 2, Rosa dos Ventos, Tapajós
+ * I), ela volta a ser vigente: "oficial" se já tinha sido
+ * aplicada/processada, senão "aguardando_aprovacao"; o documento
+ * acompanha (sai de "substituido" pra "processado"/"pendente",
+ * sem os carimbos da substituição). Roda dentro do fluxo de
+ * aplicação — é o fluxo novo que devolve a vigente a esses
+ * empreendimentos, sem tocar no banco por fora. Best-effort:
+ * devolve true se restaurou.
+ */
+async function restaurarVigenteSubstituida(
+  supabase: any,
+  userId: string,
+  empreendimento: string,
+  linhaAplicadaId: string,
+  agoraISO: string
+): Promise<boolean> {
+  try {
+    const versoes = await listarVersoesDoEmpreendimento(supabase, userId, empreendimento);
+    const alvo = versaoSubstituidaParaRestaurar(versoes);
+    if (!alvo || alvo.id === linhaAplicadaId) return false;
+    const leituraAlvo =
+      alvo.leitura && typeof alvo.leitura === "object" ? alvo.leitura : {};
+    const novoStatus =
+      leituraAlvo.aplicadoEm || leituraAlvo.processadoEm
+        ? "oficial"
+        : "aguardando_aprovacao";
+    const { error } = await supabase
+      .from("mon_mapas_versoes")
+      .update({
+        status: novoStatus,
+        leitura: { ...leituraAlvo, vigenteRestauradaEm: agoraISO },
+      })
+      .eq("id", alvo.id);
+    if (error) return false;
+    const { data: msg } = await supabase
+      .from("mon_mensagens")
+      .select("documento")
+      .eq("id", alvo.id)
+      .maybeSingle();
+    const docAnt: any = msg?.documento;
+    if (docAnt && typeof docAnt === "object" && docAnt.status === "substituido") {
+      const novoDoc: Record<string, any> = {
+        ...docAnt,
+        status: docAnt.processadoEm ? "processado" : "pendente",
+      };
+      delete novoDoc.substituidoEm;
+      delete novoDoc.substituidoPor;
+      await supabase
+        .from("mon_mensagens")
+        .update({ documento: novoDoc })
+        .eq("id", alvo.id);
+    }
+    await gravarHistorico(supabase, {
+      id: `hist:mapa_versao:${alvo.id}:vigente_restaurada:${linhaAplicadaId}`,
+      user_id: userId,
+      entidade: "mapa_versao",
+      entidade_id: alvo.id,
+      acao: "vigente_restaurada",
+      detalhe: { restauradaNaAplicacaoDe: linhaAplicadaId, novoStatus },
+      ator: "mapa_servidor",
+      created_at: agoraISO,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * RETENÇÃO DE MAPAS (decisão do Rafael, 27/12/2026): por
+ * empreendimento ficam só a versão MAIS NOVA (vigente) + 1
+ * BACKUP (a imediatamente anterior). Cada versão mais antiga
+ * que essas duas é APAGADA de verdade: a linha em
+ * mon_mapas_versoes e o arquivo PDF no bucket privado
+ * monitoramento-pdfs. Antes de apagar, fica o registro em
+ * mon_historico (versao_apagada_retencao, com a data de
+ * recebimento da versão). A cópia de segurança do CADASTRO
+ * (backup_pre_mapa) é outra coisa e continua existindo.
+ * Best-effort por versão: devolve quantas apagou (linhas/PDFs).
+ */
+async function aplicarRetencaoDeMapas(
+  supabase: any,
+  userId: string,
+  empreendimento: string,
+  linhaProtegidaId: string,
+  agoraISO: string
+): Promise<{ apagadas: number; pdfsApagados: number }> {
+  const resultado = { apagadas: 0, pdfsApagados: 0 };
+  try {
+    const versoes = await listarVersoesDoEmpreendimento(supabase, userId, empreendimento);
+    const plano = planoDeRetencao(versoes, linhaProtegidaId);
+    const porId = new Map(versoes.map((v: any) => [String(v.id), v]));
+    for (const id of plano.apagar) {
+      try {
+        const alvo = porId.get(id);
+        await gravarHistorico(supabase, {
+          id: `hist:mapa_versao:${id}:retencao:${linhaProtegidaId}`,
+          user_id: userId,
+          entidade: "mapa_versao",
+          entidade_id: id,
+          acao: "versao_apagada_retencao",
+          detalhe: {
+            recebidaEm: alvo?.created_at || null,
+            retencaoNaAplicacaoDe: linhaProtegidaId,
+          },
+          ator: "mapa_servidor",
+          created_at: agoraISO,
+        });
+        const { data: msg } = await supabase
+          .from("mon_mensagens")
+          .select("documento")
+          .eq("id", id)
+          .maybeSingle();
+        const docAnt: any = msg?.documento;
+        const bucket =
+          typeof docAnt?.bucket === "string" && docAnt.bucket
+            ? docAnt.bucket
+            : "monitoramento-pdfs";
+        const caminho =
+          typeof docAnt?.storagePath === "string" ? docAnt.storagePath : "";
+        if (caminho) {
+          try {
+            const remocao = await supabase.storage
+              .from(bucket)
+              .remove([caminho]);
+            if (remocao && !remocao.error) resultado.pdfsApagados++;
+          } catch {
+            /* PDF já fora do bucket não trava a retenção */
+          }
+        }
+        const { error } = await supabase
+          .from("mon_mapas_versoes")
+          .delete()
+          .eq("id", id);
+        if (!error) resultado.apagadas++;
+      } catch {
+        /* best-effort por versão */
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+  return resultado;
 }
 
 /**
@@ -773,6 +1202,42 @@ export async function processarMapaVersaoServidor(
     const vencidas = await lotesComReservaVencida(supabase, userId, nomeEmpreendimento);
     const guardados = await lotesGuardados(supabase, emp.id);
 
+    // ── PORTÃO DA LEITURA LIMPA (27/12/2026): aplicação
+    // automática é só de leitura LIMPA. Se qualquer marcação
+    // aberta está num lote sem leitura segura (fora da leitura
+    // ou precisaConferencia), a leitura é INCERTA: não aplica
+    // NADA (nem cadastro, nem transição de marcação), a versão
+    // fica pendente e sinalizada — quem decide é a conferência
+    // manual. A conta é a mesma do laço de reconciliação.
+    let incertosPre = 0;
+    for (const m of abertas) {
+      const lidaPre = leituraPorChave.get(chaveLote(m.quadra, m.lote));
+      if (!lidaPre || lidaPre.precisaConferencia) incertosPre++;
+    }
+    if (incertosPre > 0) {
+      await registrarLeituraIncerta(
+        supabase,
+        userId,
+        linhaId,
+        incertosPre,
+        agoraISO,
+        doc
+      );
+      return {
+        ok: false,
+        motivo: `leitura com incerteza: ${incertosPre} lote(s) de marcações abertas sem leitura segura — nada foi aplicado; o mapa fica pendente de conferência`,
+        ...RESUMO_VAZIO,
+        lidos: leitura.length,
+        incertos: incertosPre,
+      };
+    }
+
+    // Cópia de segurança PRÉ-aplicação, montada ANTES de qualquer
+    // decisão (o laço abaixo muta o cadastro em memória ao
+    // decidir): se a aplicação gravar o cadastro, é ESTE estado
+    // — o de antes dela — que vai pro mon_historico.
+    const backupPrevio = montarBackupDoCadastro(emp.data, linhaId, agoraISO);
+
     // Decide tudo sobre o cadastro mais novo, grava com a trava e SÓ
     // depois mexe nas marcações. Outra tela gravou no meio → relê e refaz.
     let transicoes: Array<{
@@ -782,6 +1247,7 @@ export async function processarMapaVersaoServidor(
     }> = [];
     let divergentes: string[] = [];
     let gravou = false;
+    let backupFeito = false;
     for (let tentativa = 0; tentativa < 6 && !gravou; tentativa++) {
       if (tentativa > 0) {
         await new Promise((ok) => setTimeout(ok, 60 * tentativa));
@@ -938,6 +1404,28 @@ export async function processarMapaVersaoServidor(
         gravou = true;
         break;
       }
+      // CÓPIA DE SEGURANÇA (27/12/2026): antes da PRIMEIRA
+      // gravação desta aplicação, o estado atual do cadastro
+      // fica guardado em mon_historico (recuperável). O id é
+      // determinístico por mapa e a escrita é ignoreDuplicates:
+      // retentativa por conflito de versão não duplica nem troca
+      // a cópia — vale a de antes da aplicação.
+      if (!backupFeito) {
+        backupFeito = true;
+        await gravarHistorico(supabase, {
+          id: `hist:empreendimento:${cadastro.id}:backup:${linhaId}`,
+          user_id: userId,
+          entidade: "empreendimento",
+          entidade_id: cadastro.id,
+          acao: "backup_pre_mapa",
+          detalhe: {
+            empreendimento: nomeEmpreendimento,
+            ...backupPrevio,
+          },
+          ator: "mapa_servidor",
+          created_at: agoraISO,
+        });
+      }
       const g = await gravarComTrava(criarExecutorSupabase(supabase), {
         id: cadastro.id,
         userId: "shared",
@@ -1012,6 +1500,7 @@ export async function processarMapaVersaoServidor(
     delete docSucesso.tentadoEm;
     delete docSucesso.substituidoEm;
     delete docSucesso.substituidoPor;
+    delete docSucesso.pendenteConferencia;
     const { error: erroMsg } = await supabase
       .from("mon_mensagens")
       .update({ documento: docSucesso })
@@ -1024,11 +1513,47 @@ export async function processarMapaVersaoServidor(
       leituraServidor: { ...resumo },
     };
     delete leituraSucesso.erroLeitura;
+    delete leituraSucesso.pendenteConferencia;
+    // APLICAÇÃO AUTOMÁTICA (27/12/2026): leitura limpa aplicada
+    // = a versão fica VIGENTE ("oficial" — o vocabulário que a
+    // tabela sempre teve e que a derivação protege de
+    // sobrescrita), com o carimbo de quando aplicou.
+    leituraSucesso.aplicadoEm = agoraISO;
     const { error: erroVersao } = await supabase
       .from("mon_mapas_versoes")
-      .update({ leitura: leituraSucesso })
+      .update({ status: "oficial", leitura: leituraSucesso })
       .eq("id", linhaId);
     if (erroVersao) throw new Error(erroVersao.message || String(erroVersao));
+    // SÓ O ÚLTIMO MAPA VIGENTE: aplicadas esta, as versões
+    // anteriores do mesmo empreendimento viram "substituída".
+    resumo.substituidas = await substituirVersoesAnteriores(
+      supabase,
+      userId,
+      nomeEmpreendimento,
+      linhaId,
+      typeof doc.nomeArquivo === "string" ? doc.nomeArquivo : null,
+      agoraISO
+    );
+    // A MAIS NOVA É A VIGENTE POR DEFINIÇÃO: se a mais nova do
+    // empreendimento estava "substituída" sem nada por cima
+    // (anomalia), esta aplicação a restaura.
+    resumo.vigenteRestaurada = await restaurarVigenteSubstituida(
+      supabase,
+      userId,
+      nomeEmpreendimento,
+      linhaId,
+      agoraISO
+    );
+    // RETENÇÃO: daqui pra frente, por empreendimento ficam só
+    // a mais nova + 1 backup; as mais antigas são apagadas
+    // (linha + PDF), com registro no histórico.
+    resumo.retencao = await aplicarRetencaoDeMapas(
+      supabase,
+      userId,
+      nomeEmpreendimento,
+      linhaId,
+      agoraISO
+    );
     await gravarHistorico(supabase, {
       id: `hist:mapa_versao:${linhaId}:lida`,
       user_id: userId,
