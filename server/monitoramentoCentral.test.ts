@@ -65,8 +65,8 @@ ok(normalizarCorretores([{ id: "a", nome: "A", cor: "red" }, { id: "a", nome: "B
   ok(lista.length === 1 && lista[0].nomes!.length === 3 && lista[0].cor === "#6b7280", "ela com três nomes é uma pessoa só, em cinza");
   const cc = montarCentral({ ...base, corretores: comODono(base.corretores.map(({ cor, ...x }) => x), [{ nome: "Ana Silva", jid }], [jid]), vermelhosPdf: [{ empreendimento: "VILA TESTE 2ª ETAPA", em: "2026-01-08T12:00:00Z", lotes: ["1-1", "1-3"] }] });
   const t: any = { ...tela, ...cc }, dev = { id: "A2", ...linhas[0].data }, b = (l: string) => bolaDoMapaPrincipal(t, dev, dev.mapaPontos.find((x) => x.lote === l));
-  ok(b("1")?.cor === "#6b7280" && b("1")?.metade, "dela e confirmado no PDF: metade cinza, metade vermelha");
-  ok(b("6")?.cor === "#6b7280" && !b("6")?.metade, "venda dela sem PDF: cinza inteira");
+  ok(b("1")?.cor === "#111827" && b("1")?.metade, "dela e confirmado no PDF: metade preta, metade vermelha");
+  ok(b("6")?.cor === "#111827" && !b("6")?.metade, "venda dela sem PDF: preta inteira");
   ok(b("5") && b("5")!.cor !== "#6b7280" && !b("5")!.metade, "reserva de outro: inteira na cor dele");
   ok(b("4") === null && b("3") === null, "livre e vendido sem corretor ficam como sempre");
   ok(bolaDoMapaPrincipal({ ...t, comPdf: [] }, dev, dev.mapaPontos[0]) === null, "mapa sem PDF não muda");

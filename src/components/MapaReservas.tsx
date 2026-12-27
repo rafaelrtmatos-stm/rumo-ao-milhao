@@ -284,7 +284,7 @@ export const EditorMapaReservas: React.FC<{
     if (!(k in mud) && salvo.lotes[k] === "reservado") return "cliente";
     return of === "reservado" ? "ocupado" : "livre";
   };
-  const COR: Record<Situacao, string> = { vendido: "#ef4444", ocupado: "#ef4444", livre: "#3b82f6", meu: "#facc15", cliente: "#7c3aed" };
+  const COR: Record<Situacao, string> = { vendido: "#ef4444", ocupado: "#ef4444", livre: "#3b82f6", meu: "#111827", cliente: "#7c3aed" };
 
   const tocar = (ev: React.PointerEvent) => {
     const i = toque.current;
@@ -405,7 +405,7 @@ export const EditorMapaReservas: React.FC<{
                   data-lote={p.k}
                   data-situacao={s}
                   className="absolute rounded-full border-white pointer-events-none"
-                  style={{ left: c.x - t / 2, top: c.y - t / 2, width: t, height: t, background: COR[s], borderWidth: Math.max(1, t * 0.12), boxShadow: p.k in mud ? "0 0 0 3px #111827" : undefined }}
+                  style={{ left: c.x - t / 2, top: c.y - t / 2, width: t, height: t, background: COR[s], borderWidth: Math.max(1, t * 0.12), boxShadow: p.k in mud ? "0 0 0 3px #facc15" : undefined }}
                 />
               );
             })}
@@ -424,7 +424,7 @@ export const EditorMapaReservas: React.FC<{
       </div>
       <div className="px-4 pt-3 border-t border-slate-200 shrink-0" style={{ paddingBottom: "max(0.9rem, env(safe-area-inset-bottom))" }}>
         <div className="flex gap-4 text-[13px] text-slate-600 mb-2.5 flex-wrap">
-          {[["#facc15", "Reservei (azul no site)"], ["#3b82f6", "Livre"], ["#ef4444", "Vendido ou reservado"], ...(temCliente ? [["#7c3aed", "Cliente reservou"]] : [])].map(([c, t]) => (
+          {[["#111827", "Reservei (azul no site)"], ["#3b82f6", "Livre"], ["#ef4444", "Vendido ou reservado"], ...(temCliente ? [["#7c3aed", "Cliente reservou"]] : [])].map(([c, t]) => (
             <span key={t} className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-full" style={{ background: c }} />{t}</span>
           ))}
         </div>

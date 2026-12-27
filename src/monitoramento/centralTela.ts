@@ -1,3 +1,4 @@
+import { COR_DO_DONO } from "./coresCorretor";
 // Contas da tela do Monitoramento (26/12/2026): filtros do ranking,
 // períodos e a bolinha de cada lote no mapa por corretor. Sem React.
 import type { Bola } from "./MapaToque";
@@ -143,6 +144,8 @@ export function contarPontos(ps: Record<string, PontoCorretor>) {
 /** Bolinha do mapa principal (26/12/2026): inteira na cor do corretor
  *  enquanto o PDF não confirma; confirmou, metade cor dele, metade
  *  vermelha. null = fica a cor de sempre. Só em mapa que recebe PDF. */
+export const PRETO = "#111827", AMARELO_OUTROS = "#facc15";
+
 export function bolaDoMapaPrincipal(d: CentralTela | null, dev: any, ponto: any): Bola | null {
   if (!d || !(d.comPdf || []).includes(String(dev?.id))) return null;
   const k = `${parte(ponto?.quadra)}-${parte(ponto?.lote)}`;
@@ -153,7 +156,8 @@ export function bolaDoMapaPrincipal(d: CentralTela | null, dev: any, ponto: any)
   // ainda não tenha virado: já é de alguém.
   if (!ocupado && l.s !== "contando") return null;
   if (l.s === "possivel") return { cor: VERMELHO };
-  const cor = d.corretores.find((c) => c.id === l.c)?.cor || CINZA;
+  // No mapa principal: preta é a sua, amarela é de outro corretor (27/12/2026).
+  const cor = d.corretores.find((c) => c.id === l.c)?.cor === COR_DO_DONO ? PRETO : AMARELO_OUTROS;
   return l.pdf ? { cor, metade: VERMELHO } : { cor };
 }
 
