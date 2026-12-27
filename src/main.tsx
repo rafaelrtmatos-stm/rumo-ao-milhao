@@ -1,3 +1,4 @@
+import { apagarCopia } from "./lib/copiaMonitoramento";
 import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
@@ -117,6 +118,7 @@ export function clearAuthToken() {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem('token');
   } catch {}
+  apagarCopia();
 }
 
 export { authFetch } from "./lib/authFetch";

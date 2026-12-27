@@ -8691,7 +8691,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           .eq("user_id", dono).gte("ocorrida_em", desde(400)).order("ocorrida_em", { ascending: false }).limit(5000),
         supabase.from("vendas").select("id, empreendimentoId:data->>empreendimentoId, quadra:data->>quadra, lote:data->>numeroLote, vendedor:data->>vendedor, status:data->>status, data:data->>dataVenda").limit(10000),
         supabase.from("mon_mensagens")
-          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos")
+          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos, salvo:documento->>arquivoSalvo")
           .eq("user_id", dono).eq("tipo_midia", "documento").gte("recebida_em", desde(45)).not("documento", "is", null).order("recebida_em", { ascending: false }).limit(300),
         supabase.from("mon_mensagens")
           .select("id, grupo_jid, remetente_nome, recebida_em, texto_original, motivo:resultado->>motivo")
@@ -8773,6 +8773,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           id: d.id, emp: l?.id || "", nome: tituloMapa(l?.data?.nome || d.emp), em: d.recebida_em, arquivo: d.arquivo,
           grupo: nomes.get(d.grupo_jid) || "", vermelhos: Array.isArray(d.vermelhos) ? d.vermelhos.length : 0,
           erro: !Array.isArray(d.vermelhos) && d.versao ? "não consegui ler" : "",
+          salvo: d.salvo === "true",
         }];
       });
       const historico = Object.entries(decisoes)

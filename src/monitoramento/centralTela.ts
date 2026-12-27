@@ -19,7 +19,7 @@ export interface CentralTela {
   empreendimentos: { id: string; nome: string }[];
   /** Mapas que já tiveram um PDF lido. */
   comPdf?: string[];
-  mapas: { id: string; emp: string; nome: string; em: string; arquivo: string; grupo: string; vermelhos: number; erro: string }[];
+  mapas: { id: string; emp: string; nome: string; em: string; arquivo: string; grupo: string; vermelhos: number; erro: string; salvo?: boolean }[];
   grupos: GrupoTela[]; ajustes: AjustesTela; prazoHoras: number; avisoMin: number;
 }
 

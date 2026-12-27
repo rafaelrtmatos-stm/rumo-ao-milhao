@@ -1,0 +1,11 @@
+import { apagarCopia, guardarCopia, pegarCopia, usuarioDoToken } from "./copiaMonitoramento.js";
+const m = new Map<string, string>();
+(globalThis as any).localStorage = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+const ok = (c: unknown, t: string) => { if (!c) { console.error("FALHOU", t); process.exit(1); } console.log("ok", t); };
+const d = { agora: new Date().toISOString(), lotes: [], horarios: [] };
+ok(usuarioDoToken(`a.${btoa(JSON.stringify({ id: "u1" }))}.c`) === "u1" && usuarioDoToken(null) === "" && usuarioDoToken("x") === "", "usuário do token");
+guardarCopia("u1", d); ok(pegarCopia("u1")?.agora === d.agora, "volta a mesma tela"); ok(!pegarCopia("u1"), "sai do aparelho ao abrir");
+guardarCopia("u1", d); ok(!pegarCopia("u2") && m.size === 0, "outro usuário não vê");
+guardarCopia("u1", d); ok(!pegarCopia("u1", Date.now() + 4 * 86_400_000), "velha demais");
+guardarCopia("", d); ok(m.size === 0, "sem usuário não guarda");
+guardarCopia("u1", d); apagarCopia(); ok(m.size === 0, "sair da conta apaga");

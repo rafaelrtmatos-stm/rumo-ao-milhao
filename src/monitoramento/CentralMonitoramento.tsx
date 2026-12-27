@@ -5,7 +5,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, Download, History, Loader2, X } from "lucide-react";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
-import { authFetch } from "../lib/authFetch";
+import { authFetch, getAuthToken } from "../lib/authFetch";
+import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
   FILTRO_INICIAL, PERIODOS, bolaDoPonto, contarPontos, diaDe, faixaDoPeriodo, noPeriodo, ordenarHorarios, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking,
@@ -27,11 +28,15 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   onAbrirWhatsapp?: () => void;
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
 }) {
-  const [d, setD] = useState<CentralTela | null>(null);
+  const usuario = usuarioDoToken(getAuthToken());
+  const [d, setD] = useState<CentralTela | null>(() => pegarCopia<CentralTela>(usuario));
+  // Mostrando a última tela guardada, até o servidor responder.
+  const [antiga, setAntiga] = useState(!!d);
+  useEffect(() => { if (d) guardarCopia(usuario, d); }, [d, usuario]);
   const [erro, setErro] = useState("");
   const [aba, setAba] = useState("painel");
   const [marcando, setMarcando] = useState(false);
-  const ocupado = useRef(0);
+  const ocupado = useRef(0), mostrado = useRef(0);
 
   const carregar = useCallback(async () => {
     const vez = ++ocupado.current;
@@ -39,7 +44,7 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
       const resp = await authFetch("/api/monitoramento/central");
       const j = await resp.json().catch(() => ({}));
       if (!resp.ok || !j?.ok) throw new Error(j?.error || `Erro ${resp.status}`);
-      if (vez === ocupado.current) { setD(j as CentralTela); setErro(""); }
+      if (vez > mostrado.current) { mostrado.current = vez; setD(j as CentralTela); setAntiga(false); setErro(""); }
     } catch (e: any) {
       if (vez === ocupado.current) setErro(e?.message || "Não consegui carregar.");
     }
@@ -72,7 +77,8 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   return (
     <div className="space-y-3">
       {d.admin && <Abas valor={aba} onMudar={setAba} itens={[{ v: "painel", t: "Painel" }, { v: "config", t: "Configuração" }]} />}
-      {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
+      {antiga && <p role="status" className="text-center text-xs text-slate-600">{erro ? "Não consegui atualizar." : "Atualizando…"} Dados de {quandoCurto(d.agora)}.</p>}
+      {erro && !antiga && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
       {aba === "config" && d.admin ? <ConfigMonitoramento d={d} mandar={mandar} /> : (
         <>
           <button type="button" onClick={() => setMarcando(true)} className="w-full min-h-[52px] rounded-2xl bg-[#4d7c2a] text-white text-base font-bold active:opacity-90">+ Marcar lote</button>
@@ -404,6 +410,7 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
   }, [todos, pontos, so, cor]);
   if (!atual) return null;
   const n = contarPontos(pontos);
+  const pdf = d.mapas.filter((m) => m.emp === atual.id).sort((a, b) => +new Date(b.em) - +new Date(a.em))[0];
   const chip = (k: string, bola: Bola, t: string, x: string) => (
     <button key={k} type="button" aria-pressed={so === k} onClick={() => setSo(so === k ? "" : k)}
       className={`min-h-[40px] flex items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold ${so === k ? "border-[#1f3010] bg-[#eef4e8] border-2" : "border-slate-300 bg-white"} text-slate-900`}>
@@ -423,6 +430,7 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setSo(""); setPer(p); }} />
         <div className="shrink-0"><p className="text-xs text-slate-500">Reservas vencidas</p><div className="h-[44px] flex items-center"><Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} /></div></div>
       </div>
+      <p className="mb-2 text-[13px] text-slate-600">{pdf ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdf.em)}</b>, {pdf.erro || (pdf.vermelhos ? "lido" : "recebido")} e {pdf.salvo === false ? "ainda não guardado" : "guardado no sistema"}.</> : "Nenhum PDF nos últimos 45 dias."}</p>
       <div className="mon-corretores">
         {d.corretores.filter((c) => n.porC.has(c.id)).map((c) => {
           const o = n.porC.get(c.id)!;
