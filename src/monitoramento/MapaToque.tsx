@@ -20,6 +20,8 @@ export interface Bola {
 }
 export interface MapaToqueRef {
   mostrar: (k: string, margemEmbaixo: number) => void;
+  /** Aproxima e põe o lote no meio. */
+  focar: (k: string) => void;
 }
 
 export function pontosDoMapa(dev: any): PontoMapa[] {
@@ -53,8 +55,12 @@ export const MapaToque = forwardRef<MapaToqueRef, {
   bolas: Record<string, Bola>;
   escolhidos?: string[];
   onTocar?: (p: PontoMapa) => void;
+  /** Toque longe das bolinhas (0 a 100, da imagem). */
+  onVazio?: (x: number, y: number) => void;
+  /** Texto dentro da bolinha. */
+  rotulos?: Record<string, string>;
   className?: string;
-}>(({ dev, bolas, escolhidos, onTocar, className }, ref) => {
+}>(({ dev, bolas, escolhidos, onTocar, onVazio, rotulos, className }, ref) => {
   const pontos = useMemo(() => pontosDoMapa(dev), [dev]);
   const [natural, setNatural] = useState<[number, number]>([Number(dev?.mapaImagemNaturalWidth) || 0, Number(dev?.mapaImagemNaturalHeight) || 0]);
   const altura = natural[0] && natural[1] ? (1000 * natural[1]) / natural[0] : 700;
@@ -118,6 +124,8 @@ export const MapaToque = forwardRef<MapaToqueRef, {
 
   const tocarRef = useRef(onTocar);
   tocarRef.current = onTocar;
+  const vazioRef = useRef(onVazio);
+  vazioRef.current = onVazio;
   useEffect(() => {
     const B = area.current;
     if (!B) return;
@@ -165,6 +173,7 @@ export const MapaToque = forwardRef<MapaToqueRef, {
         if (d < dist) { dist = d; melhor = p; }
       }
       if (melhor) tocarRef.current(melhor);
+      else if (x >= 0 && x <= 1000 && y >= 0 && y <= altura) vazioRef.current?.(x / 10, (y * 100) / altura);
     };
     const larga = (e: PointerEvent) => { P.delete(e.pointerId); };
     const roda = (e: WheelEvent) => {
@@ -194,6 +203,15 @@ export const MapaToque = forwardRef<MapaToqueRef, {
   }, [pontos, altura, raio]);
 
   useImperativeHandle(ref, () => ({
+    focar: (k) => {
+      const p = pontos.find((q) => q.k === k), c = area.current?.getBoundingClientRect();
+      if (!p || !c?.width) return;
+      const s = v.current;
+      s.e = Math.max(s.e, 15 / raio);
+      s.x = p.x * 10 - c.width / s.e / 2;
+      s.y = (p.y * altura) / 100 - c.height / s.e / 2;
+      pintar();
+    },
     mostrar: (k, margem) => {
       const p = pontos.find((q) => q.k === k), c = area.current?.getBoundingClientRect();
       if (!p || !c) return;
@@ -219,6 +237,7 @@ export const MapaToque = forwardRef<MapaToqueRef, {
           <g key={p.k + i} data-lote={p.k} transform={`translate(${p.x * 10} ${(p.y * altura) / 100})`}>
             <g style={{ transform: "scale(var(--b,1))" }}>
               <DesenhoBola bola={bolas[p.k] || { cor: "#94a3b8" }} r={raio} escolhida={marcados.has(p.k)} />
+              {rotulos?.[p.k] && <text y={raio * 0.36} fontSize={raio * (rotulos[p.k].length > 2 ? 0.8 : 1.02)} fontWeight={800} fill="#fff" textAnchor="middle">{rotulos[p.k]}</text>}
             </g>
           </g>
         ))}

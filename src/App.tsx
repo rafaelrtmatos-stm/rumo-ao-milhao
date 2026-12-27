@@ -148,6 +148,7 @@ import MapaGlobalDashboard, { MapaGlobalHandle } from "./components/MapaGlobalDa
 import ConsumoPainel from "./components/ConsumoPainel";
 import PickLocationMap from "./components/PickLocationMap";
 import { lerLocalizacao, ehLinkGoogleMaps, linkDoPonto, aplicarLocalizacao } from "./lib/localizacao";
+import { chave as chaveMapaLido } from "./lib/mapaLimpo";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "./lib/mapaPaesTiles";
@@ -167,6 +168,7 @@ const MonitoramentoApp = React.lazy(() =>
   import("./monitoramento/MonitoramentoApp").then((m) => ({ default: m.MonitoramentoApp }))
 );
 // ABA WHATSAPP (22/12/2026): seção dedicada, também sob demanda.
+const LerMapaLimpo = React.lazy(() => import("./components/LerMapaLimpo"));
 const WhatsappApp = React.lazy(() => import("./whatsapp/WhatsappApp"));
 import { contarAlertasPendentes } from "./monitoramento/dados";
 import { ColorPickerModal } from "./components/ColorPickerModal";
@@ -4362,10 +4364,7 @@ const LotDashboard = ({
   const [loadingPdfMap, setLoadingPdfMap] = useState<boolean>(false);
 
   // Detecção automática de bolinhas via IA
-  const [detectandoBolinhas, setDetectandoBolinhas] = useState(false);
-  const [detectPreview, setDetectPreview] = useState<any[]>([]);
-  const [showDetectModal, setShowDetectModal] = useState(false);
-  const [bolinhaSelIdx, setBolinhaSelIdx] = useState<number|null>(null);
+  const [lerMapa, setLerMapa] = useState<{ inicial: { arquivo: File; pagina: number } | null } | null>(null);
 
   // Estado pendente: alteracoes nao salvas (null = sem edicao pendente)
   const [mapPendingPontos, setMapPendingPontos] = useState<any[] | null>(null);
@@ -5948,6 +5947,49 @@ const LotDashboard = ({
     return;
   };
 
+  // Mapa lido pela IA e conferido por ele: imagem, bolinhas e lotes de uma vez.
+  const salvarMapaLido = async (pontos: any[], saem: string[], novo: { blob: Blob; arquivo: File | null; pagina: number } | null) => {
+    let next: any = { ...localDev, mapaPontos: pontos };
+    if (novo) {
+      const local = URL.createObjectURL(novo.blob);
+      try {
+        const [nw, nh] = await new Promise<[number, number]>((certo, erro) => {
+          const i = new Image();
+          i.onload = () => certo([i.naturalWidth, i.naturalHeight]);
+          i.onerror = () => erro(new Error("Não consegui abrir o mapa novo."));
+          i.src = local;
+        });
+        const pdf = novo.arquivo?.type === "application/pdf" ? novo.arquivo : null;
+        const url = pdf || !novo.arquivo
+          ? await uploadMapaBlob(novo.blob, localDev.id, undefined, "webp", "image/webp")
+          : await uploadMapaImagem(novo.arquivo, localDev.id);
+        if (!/^https?:|^\//.test(url || "")) throw new Error("O mapa novo não foi guardado. Tente de novo.");
+        precacheMapaUrl(url);
+        next = {
+          ...next,
+          mapaImagemUrl: url, mapaImagemBase64: "", mapaImagemLeveBase64: await gerarImagemLeve(local, 900, 0.4),
+          mapaImagemMedResBase64: "", mapaImagemHighResBase64: "", mapaPdfOriginalBase64: "",
+          mapaPdfUrl: "", mapaPdfOriginalName: pdf?.name || "", mapaPdfPagina: novo.pagina,
+          mapaAltaResolucao: true, mapaMarkerReferenceWidth: nw > nh ? 1123 : 794,
+          mapaOrientacao: nw > nh ? "landscape" : "portrait", mapaImagemNaturalWidth: nw, mapaImagemNaturalHeight: nh,
+        };
+      } finally { URL.revokeObjectURL(local); }
+    }
+    const fora = new Set(saem), lotesInfo = { ...(next.lotesInfo || {}) };
+    for (const p of ((localDev as any).mapaPontos || []) as any[]) {
+      if (fora.has(chaveMapaLido(p.quadra, p.lote))) next = { ...next, ...removeLotFromLotesPorQuadra(next, p.quadra, p.lote) };
+    }
+    for (const k of Object.keys(lotesInfo)) {
+      const i = k.indexOf("-");
+      if (fora.has(chaveMapaLido(k.slice(0, i), k.slice(i + 1)))) delete lotesInfo[k];
+    }
+    const pronto: any = ensureLotsExistBatch({ ...next, lotesInfo } as Empreendimento, pontos.map((p) => ({ quadra: p.quadra, lote: p.lote })));
+    // O total acompanha os lotes que ficaram.
+    pronto.totalLotes = Object.values(pronto.lotesPorQuadra || {}).reduce((t: number, e: any) => t + getLotesDeQuadra(e).length, 0) || pontos.length;
+    persistDev(pronto as Empreendimento);
+    setMode("mapa");
+  };
+
   const handleImageUploadFile = async (file: File, pdfPage = 1) => {
     if (!file) return;
     const allowedImages = ["image/png", "image/jpeg", "image/jpg", "image/webp"];
@@ -6908,6 +6950,13 @@ const LotDashboard = ({
   // Renderizador centralizado de modais compartilhados (disponível no PC, Mobile Pro e Mobile Lite)
   const renderModaisCompartilhados = () => (
     <>
+      {/* ── LER MAPA LIMPO (27/12/2026) ── */}
+      {lerMapa && canEditMap && (
+        <React.Suspense fallback={null}>
+          <LerMapaLimpo dev={localDev} inicial={lerMapa.inicial} onFechar={() => setLerMapa(null)} onSalvar={salvarMapaLido}
+            abrirPdf={async (f, pagina) => (await renderPdfPageToBlob(await f.arrayBuffer(), 3.0, pagina)).blob} />
+        </React.Suspense>
+      )}
       {/* SELETOR DE CORES HEX / TABELA MODAL */}
       {colorPickerConfig.isOpen && (
         <ColorPickerModal
@@ -12320,6 +12369,12 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                 <Crop size={12} className="text-amber-600" />
                 Recortar
               </button>
+              {/* Ler mapa limpo */}
+              <button type="button" onClick={() => setLerMapa({ inicial: null })}
+                className="flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 text-[#2d5016] active:scale-95">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                Ler mapa
+              </button>
             </>)}
           </div>
         </div>
@@ -12585,122 +12640,10 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
               </button>
               {/* Auto — sempre visível na aba Mapa */}
               {(localDev?.mapaImagemBase64 || localDev?.mapaImagemUrl) && (
-                <button
-                  onClick={async () => {
-                    setDetectandoBolinhas(true);
-                    try {
-                      // Detecção por cor RGB via Canvas — sem API externa
-                      const imgSrc = localDev.mapaImagemBase64 || localDev.mapaImagemUrl || '';
-                      await new Promise<void>((resolve, reject) => {
-                        const img = new window.Image();
-                        img.crossOrigin = 'anonymous';
-                        img.onload = () => {
-                          const canvas = document.createElement('canvas');
-                          canvas.width = img.width;
-                          canvas.height = img.height;
-                          const ctx = canvas.getContext('2d')!;
-                          ctx.drawImage(img, 0, 0);
-                          const { width: W, height: H } = canvas;
-                          const data = ctx.getImageData(0, 0, W, H).data;
-                          const bolinhasDetect: any[] = [];
-                          const step = 4;
-                          const yMin = Math.round(H * 0.05);
-                          const yMax = Math.round(H * 0.95);
-
-                          // Função: verifica se há texto preto próximo a um pixel (legenda)
-                          // Texto preto = pixels com r<80, g<80, b<80 em alta densidade
-                          const temTextoProximo = (cx: number, cy: number, raio: number) => {
-                            let pixelsEscuros = 0;
-                            for (let dy = -raio; dy <= raio; dy += 2) {
-                              for (let dx = 4; dx <= raio * 3; dx += 2) { // só à direita (texto fica à direita da bolinha)
-                                const px = cx + dx, py = cy + dy;
-                                if (px < 0 || px >= W || py < 0 || py >= H) continue;
-                                const pi = (py * W + px) * 4;
-                                const pr = data[pi], pg = data[pi+1], pb = data[pi+2];
-                                if (pr < 80 && pg < 80 && pb < 80) pixelsEscuros++;
-                              }
-                            }
-                            return pixelsEscuros > 8; // muitos pixels pretos = texto de legenda
-                          };
-
-                          // Função: verifica se bolinha está alinhada horizontalmente com outra
-                          // (bolinhas de legenda ficam na mesma linha, isoladas)
-                          const estaEmLinhaLegenda = (cx: number, cy: number, todas: any[]) => {
-                            // Se há outra bolinha muito próxima horizontalmente (mesmo Y, X diferente)
-                            // e ambas têm texto à direita = legenda
-                            return todas.some(b2 => {
-                              const bx = Math.round(b2.xPercent / 100 * W);
-                              const by = Math.round(b2.yPercent / 100 * H);
-                              const mesmaLinha = Math.abs(by - cy) < 8;
-                              const ladoALado = Math.abs(bx - cx) > 20 && Math.abs(bx - cx) < W * 0.15;
-                              return mesmaLinha && ladoALado;
-                            });
-                          };
-
-                          for (let y = yMin; y < yMax; y += step) {
-                            for (let x = 0; x < W; x += step) {
-                              const i = (y * W + x) * 4;
-                              const r = data[i], g = data[i+1], b = data[i+2];
-                              const isBlue = b > 130 && r < 110 && b > g + 40;
-                              const isRed  = r > 160 && b < 80  && r > g + 60;
-                              if (!isBlue && !isRed) continue;
-                              const xp = parseFloat((x / W * 100).toFixed(1));
-                              const yp = parseFloat((y / H * 100).toFixed(1));
-                              const dup = bolinhasDetect.some(b2 => Math.abs(b2.xPercent - xp) < 1.5 && Math.abs(b2.yPercent - yp) < 1.5);
-                              if (!dup) bolinhasDetect.push({ xPercent: xp, yPercent: yp, quadra: '', lote: '', color: isBlue ? 'azul' : 'vermelho', _x: x, _y: y });
-                            }
-                          }
-
-                          // Filtrar bolinhas de legenda:
-                          // Regra 1: tem texto preto imediatamente à direita
-                          // Regra 2: está alinhada horizontalmente com pouquíssimas outras bolinhas (legenda tem 2-3 bolinhas em linha)
-                          const filtradas = bolinhasDetect.filter(b => {
-                            const cx = b._x, cy = b._y;
-                            // Se tem texto preto à direita = é legenda
-                            if (temTextoProximo(cx, cy, 12)) return false;
-                            return true;
-                          }).map(({ _x, _y, ...rest }) => rest); // remover campos temporários
-
-                          // Chamar servidor para identificar quadra/lote via Claude Vision
-                          setDetectPreview(filtradas);
-                          setShowDetectModal(true);
-                          resolve();
-                          // Em background: pedir ao servidor para identificar quadra/lote
-                          if (filtradas.length > 0) {
-                            // Usar URL se disponível, senão base64 (mais leve)
-                            const imgPayload = localDev.mapaImagemUrl || imgSrc;
-                            fetch('/api/detectar-bolinhas', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                imageBase64: imgPayload,
-                                bolinhas: filtradas.map((b: any, i: number) => ({ index: i, xPercent: b.xPercent, yPercent: b.yPercent }))
-                              })
-                            }).then(r => r.json()).then((data: any) => {
-                              if (data.resultados?.length) {
-                                setDetectPreview((prev: any[]) => prev.map((b: any, i: number) => {
-                                  const res = data.resultados.find((r: any) => r.index === i);
-                                  return res ? { ...b, quadra: res.quadra || '', lote: res.lote || '' } : b;
-                                }));
-                              }
-                            }).catch(() => {}); // silencioso se falhar
-                          }
-                        };
-                        img.onerror = reject;
-                        img.src = imgSrc;
-                      });
-                    } catch(e) {
-                      alert('Erro ao detectar: ' + (e as any).message);
-                    }
-                    setDetectandoBolinhas(false);
-                  }}
-                  disabled={detectandoBolinhas}
-                  className="flex-1 py-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1 bg-violet-600 text-white disabled:opacity-60">
-                  {detectandoBolinhas ? (
-                    <><div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"/><span>IA...</span></>
-                  ) : (
-                    <><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/></svg><span>Auto</span></>
-                  )}
+                <button type="button" onClick={() => setLerMapa({ inicial: null })}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1 bg-violet-600 text-white">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                  Ler mapa
                 </button>
               )}
             </div>
@@ -13590,74 +13533,10 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
               )}
               {/* Auto */}
               {mapaImagem && (
-                <button onClick={async () => {
-                    setDetectandoBolinhas(true);
-                    try {
-                      const imgSrc = (localDev.mapaImagemBase64 || localDev.mapaImagemUrl || '') as string;
-                      await new Promise<void>((resolve, reject) => {
-                        const img = new window.Image();
-                        img.crossOrigin = 'anonymous';
-                        img.onload = () => {
-                          const canvas = document.createElement('canvas');
-                          canvas.width = img.width; canvas.height = img.height;
-                          const ctx = canvas.getContext('2d')!;
-                          ctx.drawImage(img, 0, 0);
-                          const { width: W, height: H } = canvas;
-                          const data = ctx.getImageData(0, 0, W, H).data;
-                          const bolinhasDetect: any[] = [];
-                          const step = 4;
-                          const yMin = Math.round(H * 0.05), yMax = Math.round(H * 0.95);
-                          const temTextoProximo = (cx: number, cy: number, raio: number) => {
-                            let n = 0;
-                            for (let dy = -raio; dy <= raio; dy += 2)
-                              for (let dx = 4; dx <= raio*3; dx += 2) {
-                                const px = cx+dx, py = cy+dy;
-                                if (px<0||px>=W||py<0||py>=H) continue;
-                                const pi=(py*W+px)*4;
-                                if (data[pi]<80&&data[pi+1]<80&&data[pi+2]<80) n++;
-                              }
-                            return n > 8;
-                          };
-                          for (let y = yMin; y < yMax; y += step) {
-                            for (let x = 0; x < W; x += step) {
-                              const i=(y*W+x)*4, r=data[i], g=data[i+1], b=data[i+2];
-                              const isBlue=b>130&&r<110&&b>g+40, isRed=r>160&&b<80&&r>g+60;
-                              if (!isBlue&&!isRed) continue;
-                              const xp=parseFloat((x/W*100).toFixed(1)), yp=parseFloat((y/H*100).toFixed(1));
-                              const dup=bolinhasDetect.some(b2=>Math.abs(b2.xPercent-xp)<1.5&&Math.abs(b2.yPercent-yp)<1.5);
-                              if (!dup) bolinhasDetect.push({xPercent:xp,yPercent:yp,quadra:'',lote:'',color:isBlue?'azul':'vermelho',_x:x,_y:y});
-                            }
-                          }
-                          const filtradas = bolinhasDetect.filter(b=>!temTextoProximo(b._x,b._y,12)).map(({_x,_y,...rest})=>rest);
-                          setDetectPreview(filtradas);
-                          setShowDetectModal(true);
-                          resolve();
-                          if (filtradas.length > 0) {
-                            const imgPayload = (localDev as any).mapaImagemUrl || imgSrc;
-                            fetch('/api/detectar-bolinhas', {
-                              method:'POST', headers:{'Content-Type':'application/json'},
-                              body:JSON.stringify({imageBase64:imgPayload, bolinhas:filtradas.map((b:any,i:number)=>({index:i,xPercent:b.xPercent,yPercent:b.yPercent}))})
-                            }).then(r=>r.json()).then((d:any)=>{
-                              if (d.resultados?.length) setDetectPreview((prev:any[])=>prev.map((b:any,i:number)=>{
-                                const res=d.resultados.find((r:any)=>r.index===i);
-                                return res?{...b,quadra:res.quadra||'',lote:res.lote||''}:b;
-                              }));
-                            }).catch(()=>{});
-                          }
-                        };
-                        img.onerror = reject;
-                        img.src = imgSrc;
-                      });
-                    } catch(e) { alert('Erro ao detectar: '+(e as any).message); }
-                    setDetectandoBolinhas(false);
-                  }}
-                  disabled={detectandoBolinhas}
-                  className={`flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 bg-violet-600 text-white disabled:opacity-60`}>
-                  {detectandoBolinhas
-                    ? <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"/>
-                    : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/></svg>
-                  }
-                  {detectandoBolinhas ? "IA..." : "Auto"}
+                <button type="button" onClick={() => setLerMapa({ inicial: null })}
+                  className="flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 bg-violet-600 text-white">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                  Ler mapa
                 </button>
               )}
             </div>
@@ -14365,91 +14244,6 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
       )}
     </AnimatePresence>
 
-      {/* ── MODAL DETECÇÃO AUTOMÁTICA DE BOLINHAS ── */}
-      {showDetectModal && (
-        <div className="fixed inset-0 z-[700] flex flex-col" style={{background:'#000'}}>
-          {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 bg-black flex-shrink-0">
-            <div>
-              <p className="text-sm font-black text-white">{detectPreview.length} bolinhas detectadas</p>
-              <p className="text-[10px] text-slate-400">Toque para selecionar · vermelho = remover</p>
-            </div>
-            <button onClick={() => { setShowDetectModal(false); setDetectPreview([]); setBolinhaSelIdx(null); }}
-              className="p-2 rounded-xl bg-slate-800 text-slate-300">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            </button>
-          </div>
-          {/* Mapa rolável com bolinhas clicáveis */}
-          <div className="flex-1 overflow-auto relative" style={{touchAction:'pan-x pan-y'}}>
-            <div className="relative" style={{minHeight:'100%'}}>
-              {(localDev?.mapaImagemBase64 || localDev?.mapaImagemUrl) && (
-                <img src={localDev.mapaImagemBase64 || localDev.mapaImagemUrl}
-                  style={{width:'100%', display:'block'}} alt="mapa"/>
-              )}
-              {detectPreview.map((b, i) => (
-                <div key={i}
-                  onClick={() => setBolinhaSelIdx(bolinhaSelIdx === i ? null : i)}
-                  style={{
-                    position:'absolute',
-                    left: b.xPercent + '%',
-                    top: b.yPercent + '%',
-                    width: bolinhaSelIdx === i ? 20 : 14,
-                    height: bolinhaSelIdx === i ? 20 : 14,
-                    borderRadius:'50%',
-                    background: bolinhaSelIdx === i ? '#ef4444' : '#8b5cf6',
-                    border: '2px solid rgba(255,255,255,0.9)',
-                    boxShadow: bolinhaSelIdx === i ? '0 0 10px rgba(239,68,68,0.8)' : '0 0 6px rgba(139,92,246,0.6)',
-                    transform:'translate(-50%,-50%)',
-                    zIndex: bolinhaSelIdx === i ? 20 : 5,
-                    cursor:'pointer',
-                    transition:'all 0.15s',
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-          {/* Rodapé */}
-          <div className="flex-shrink-0 bg-black border-t border-slate-800 px-4 py-3">
-            {bolinhaSelIdx !== null && detectPreview[bolinhaSelIdx] && (
-              <div className="flex gap-2 mb-3 items-center">
-                <div className="w-4 h-4 rounded-full bg-red-500 flex-shrink-0"/>
-                <input placeholder="Quadra" value={detectPreview[bolinhaSelIdx]?.quadra || ''}
-                  onChange={e => setDetectPreview(p => p.map((x,j) => j===bolinhaSelIdx ? {...x, quadra:e.target.value} : x))}
-                  className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none text-center placeholder-slate-500"/>
-                <input placeholder="Lote" value={detectPreview[bolinhaSelIdx]?.lote || ''}
-                  onChange={e => setDetectPreview(p => p.map((x,j) => j===bolinhaSelIdx ? {...x, lote:e.target.value} : x))}
-                  className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none text-center placeholder-slate-500"/>
-                <button onClick={() => { setDetectPreview(p => p.filter((_,j)=>j!==bolinhaSelIdx)); setBolinhaSelIdx(null); }}
-                  className="px-3 py-2 bg-red-600 rounded-xl text-white text-xs font-black flex-shrink-0">
-                  🗑 Remover
-                </button>
-              </div>
-            )}
-            <div className="flex gap-3">
-              <button onClick={() => { setShowDetectModal(false); setDetectPreview([]); setBolinhaSelIdx(null); }}
-                className="flex-1 py-3 rounded-2xl border border-slate-700 text-sm font-bold text-slate-300">
-                Cancelar
-              </button>
-              <button onClick={async () => {
-                const novosPontos = detectPreview.map(b => ({
-                  id: 'auto_' + Date.now() + '_' + Math.random().toString(36).slice(2,8),
-                  xPercent: b.xPercent, yPercent: b.yPercent,
-                  quadra: b.quadra || '', lote: b.lote || '', status: 'disponivel',
-                  // sem linhaSeqId nem grupoId — cada bolinha é independente
-                }));
-                const pontosAtuais = (localDev as any).mapaPontos || [];
-                const updated = { ...localDev, mapaPontos: [...pontosAtuais, ...novosPontos] };
-                await onSaveDev(updated as any);
-                setShowDetectModal(false); setDetectPreview([]); setBolinhaSelIdx(null);
-              }}
-                className="flex-1 py-3 rounded-2xl bg-violet-600 text-sm font-black text-white active:scale-95 transition-all">
-                ✓ Confirmar {detectPreview.length}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ── MODAL UPLOAD MAPA ── */}
       {mapaUploadModal && (
         <div className="fixed inset-0 z-[600] flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -14532,7 +14326,12 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                 <p className="text-xs text-slate-400 text-center mt-1">{mapUploadProgress}%</p>
               </div>
             )}
-            <div className="flex gap-3 px-4 pb-5 pt-2 border-t border-slate-100">
+            <div className="px-4 pt-3 border-t border-slate-100">
+              <button type="button" disabled={mapaUploadLoading || !mapaUploadFiles[mapaUploadPageIdx]}
+                onClick={() => { setLerMapa({ inicial: { arquivo: mapaUploadFiles[mapaUploadPageIdx], pagina: mapaUploadPdfPage } }); cancelarModalUpload(); }}
+                className="w-full min-h-[46px] rounded-xl bg-[#e8f1dd] text-sm font-bold text-[#1a4a1a] disabled:opacity-40">Ler os lotes automaticamente</button>
+            </div>
+            <div className="flex gap-3 px-4 pb-5 pt-3">
               <button onClick={cancelarModalUpload} className="flex-1 py-3 rounded-xl border border-slate-200 text-sm font-bold text-slate-600 active:scale-95 transition-all">Cancelar</button>
               <button onClick={() => aplicarMapaUpload(false)} disabled={mapaUploadLoading} className="flex-1 py-3 rounded-xl border border-[#1a4a1a] text-sm font-bold text-[#1a4a1a] active:scale-95 transition-all disabled:opacity-40">Aplicar</button>
               <button onClick={() => aplicarMapaUpload(true)} disabled={mapaUploadLoading} className="flex-1 py-3 rounded-xl bg-[#1a4a1a] text-sm font-bold text-white active:scale-95 transition-all disabled:opacity-40">OK</button>

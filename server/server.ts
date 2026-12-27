@@ -1,3 +1,4 @@
+import { rotaLerMapa } from "./mapaLimpo.js";
 import express from "express";
 import { createServer } from "http";
 import path from "path";
@@ -1660,6 +1661,8 @@ app.post("/api/transcrever-audio", isAuthenticated, async (req, res) => {
     res.status(500).json({ error: "Erro interno ao transcrever o áudio." });
   }
 });
+
+app.post("/api/mapa-limpo/ler", isAuthenticated, rotaLerMapa);
 
 app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
   try {

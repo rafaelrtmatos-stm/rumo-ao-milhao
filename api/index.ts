@@ -1,3 +1,4 @@
+import { rotaLerMapa } from "../server/mapaLimpo.js";
 import express from "express";
 import session from "express-session";
 import connectPgSimple from "connect-pg-simple";
@@ -1869,6 +1870,8 @@ app.post("/api/transcrever-audio", isAuthenticated, async (req, res) => {
   }
 });
 
+app.post("/api/mapa-limpo/ler", isAuthenticated, rotaLerMapa);
+
 app.post("/api/gemini/analyze-map", isAuthenticated, async (req, res) => {
   try {
     const { base64Data, mimeType } = req.body;
@@ -2769,80 +2772,6 @@ app.post('/api/external/upload-documento', autenticarApiKey, async (req: any, re
 });
 
 // ── DETECÇÃO DE BOLINHAS VIA CLAUDE VISION ──
-app.post("/api/detectar-bolinhas", async (req: any, res: any) => {
-  try {
-    const { imageBase64, bolinhas } = req.body;
-    if (!imageBase64 || !bolinhas?.length) {
-      return res.status(400).json({ error: "imageBase64 e bolinhas são obrigatórios" });
-    }
-
-    const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-    if (!ANTHROPIC_API_KEY) {
-      return res.status(500).json({ error: "ANTHROPIC_API_KEY não configurada" });
-    }
-
-    // Montar prompt com posições das bolinhas
-    const listaBolinhas = bolinhas.map((b: any, i: number) =>
-      "Bolinha " + (i+1) + ": posicao x=" + b.xPercent + "%, y=" + b.yPercent + "%"
-    ).join("\n");
-
-    const prompt = [
-      "Esta e uma planta de loteamento. Abaixo estao as posicoes (em % da imagem) de bolinhas coloridas que representam lotes.",
-      "",
-      "Para cada bolinha, identifique o numero do LOTE e a QUADRA escritos mais proximos dela na planta.",
-      "",
-      listaBolinhas,
-      "",
-      'Responda APENAS com JSON valido, sem texto extra:',
-      '{"resultados": [{"index": 0, "quadra": "A", "lote": "1"}, ...]}',
-      "",
-      "Se nao conseguir identificar, use \"\" para quadra e lote.",
-      "Analise cuidadosamente os numeros escritos proximos a cada bolinha."
-    ].join("\n");
-
-    const mediaType = imageBase64.startsWith('data:image/png') ? 'image/png' : 
-                      imageBase64.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png';
-    const base64Data = imageBase64.replace(/^data:image\/\w+;base64,/, '');
-
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 4000,
-        messages: [{
-          role: 'user',
-          content: [
-            { type: 'image', source: { type: 'base64', media_type: mediaType, data: base64Data } },
-            { type: 'text', text: prompt }
-          ]
-        }]
-      })
-    });
-
-    if (!response.ok) {
-      const err = await response.text();
-      console.error('[detectar-bolinhas] Claude error:', err);
-      return res.status(500).json({ error: 'Erro na API Claude: ' + response.status });
-    }
-
-    const data = await response.json() as any;
-    const txt = data.content?.[0]?.text || '';
-    const jsonMatch = txt.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return res.status(500).json({ error: 'Resposta inválida do Claude' });
-
-    const parsed = JSON.parse(jsonMatch[0]);
-    res.json(parsed);
-  } catch (e: any) {
-    console.error('[detectar-bolinhas] erro:', e.message);
-    res.status(500).json({ error: e.message });
-  }
-});
-
 // ─── Nome de arquivo padrão dos contratos (regra do Rafael, 21/12/2026) ───
 // Parcelado: C_<parcelas>_L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAA>.docx
 // À vista:   R__L<lote>_Q<quadra>_<DOIS_PRIMEIROS_NOMES>_<DDMESAA>.docx
