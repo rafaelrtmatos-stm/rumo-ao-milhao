@@ -1312,6 +1312,14 @@ export async function processarMapaVersaoServidor(
           ...extra,
         });
         bolinhaMudou = true;
+        // A ficha do lote acompanha a bolinha, senão o valor antigo volta depois.
+        const fichas: Record<string, any> = (cadastro.data as any)?.lotesInfo || {};
+        const alvo = chaveLote(ponto.quadra, ponto.lote);
+        for (const k of Object.keys(fichas)) {
+          const [q, ...l] = k.split("-");
+          if (chaveLote(q, l.join("-")) !== alvo) continue;
+          fichas[k] = { ...fichas[k], status: novoStatus === "indisponivel" ? "vendido" : novoStatus };
+        }
       };
       const transicionar = (
         m: any,

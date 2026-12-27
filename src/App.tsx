@@ -1199,9 +1199,19 @@ function applyLotesInfoPatchToEmpreendimento(dev: Empreendimento, info: Record<s
     vendaPorLote.set(`${String(v.quadra).toUpperCase()}|${String(v.numeroLote).toUpperCase()}`, v);
   });
 
+  // Só mexe nos lotes que este salvamento mudou: a ficha antiga de um lote não
+  // pode passar por cima da bolinha (lotes vendidos voltavam a ficar livres).
+  const umSo = Object.keys(info || {}).length === 1;
+  const mudados = new Set<string>();
+  Object.entries(info || {}).forEach(([rawKey, rawInfo]: [string, any]) => {
+    const [quadra, ...resto] = rawKey.toUpperCase().split("-");
+    const chave = getLotInfoKey(findQuadraName(nextDev, quadra) || normalizeLotText(quadra), normalizeLotText(resto.join("-")));
+    if (umSo || rawInfo?.status !== (dev.lotesInfo || {})[chave]?.status) mudados.add(chave);
+  });
+
   const nextMapaPontos = ((nextDev as any).mapaPontos || []).map((ponto: any) => {
     const key = getLotInfoKey(ponto.quadra, ponto.lote);
-    const changed = nextLotesInfo[key];
+    const changed = mudados.has(key) ? nextLotesInfo[key] : undefined;
     if (!changed?.status) return ponto;
     const venda = vendaPorLote.get(`${String(ponto.quadra).toUpperCase()}|${String(ponto.lote).toUpperCase()}`);
     return {
