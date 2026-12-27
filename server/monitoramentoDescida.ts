@@ -14,6 +14,17 @@
 //   bolinha já reservada/vendida por OUTRO → NÃO sobrescreve;
 //     vira alerta de duplicidade/divergência em mon_alertas
 //     (mesmos ids e textos da derivação — replay não duplica);
+//   EXCEÇÃO (regra do Rafael, 27/12/2026): marcação de VENDA de
+//     outro corretor sobre lote cuja reserva ativa é do PRÓPRIO
+//     Rafael (a mensagem que originou a reserva é dele — deMim)
+//     → a reserva dele CAI e a bolinha vira VENDIDO na hora, com
+//     o vendedor = quem marcou; a marcação dele é liberada com
+//     encerradaPor "venda_no_grupo", a do vendedor é confirmada,
+//     e o alerta de duplicidade é gravado explicando a queda.
+//     Lote com venda/contrato amarrado (vendaId/contratoReservaId)
+//     NÃO vira: segue o alerta de hoje. Os demais casos (reserva
+//     de outro corretor, marcação sem a palavra venda, ele mesmo
+//     marcando) seguem exatamente como estavam;
 //   reservada pelo MESMO corretor → mantém, sem tocar em nada;
 //   mensagem APAGADA (ou editada pra outra classificação) →
 //     desfaz a aplicação dela: a bolinha volta a disponivel se
@@ -53,6 +64,7 @@ interface ResultadoGravado {
   lotes?: string[];
   empreendimento?: string;
   origem?: string;
+  deMim?: boolean;
   clienteNome?: string;
   etiqueta?: {
     empreendimento?: string;
@@ -76,6 +88,8 @@ export interface ResumoDescida {
   mantidas: string[];
   duplicidades: string[];
   divergencias: string[];
+  /** Reservas do Rafael derrubadas por venda no grupo (27/12/2026). */
+  vendasNoGrupo: string[];
   semBolinha: string[];
   semCadastro: boolean;
   desfeitas: string[];
@@ -88,6 +102,7 @@ function resumoVazio(): ResumoDescida {
     mantidas: [],
     duplicidades: [],
     divergencias: [],
+    vendasNoGrupo: [],
     semBolinha: [],
     semCadastro: false,
     desfeitas: [],
@@ -174,7 +189,7 @@ async function outraMarcacaoAtiva(
 ): Promise<MarcacaoDoLoteMon | null> {
   const { data } = await supabase
     .from("mon_marcacoes")
-    .select("mensagem_id, cliente_nome, corretor_nome, ocorrida_em")
+    .select("id, mensagem_id, cliente_nome, corretor_nome, ocorrida_em, data")
     .eq("user_id", userId)
     .eq("empreendimento_id", empreendimento)
     .eq("chave", chave)
@@ -197,6 +212,9 @@ async function outraMarcacaoAtiva(
       String(linhas[0].mensagem_id || ""),
     clienteNome: linhas[0].cliente_nome ?? null,
     corretorNome: linhas[0].corretor_nome ?? null,
+    marcacaoId: linhas[0].id,
+    linhaId: linhas[0].mensagem_id,
+    data: linhas[0].data ?? null,
   };
 }
 
@@ -232,6 +250,44 @@ function historicoProvaAplicacao(
       h.chave === chave &&
       h.para === "reservado"
   );
+}
+
+/** A bolinha guarda a prova de que ESTA mensagem a vendeu pela
+ *  regra da venda no grupo sobre a reserva dele? (replay da mesma
+ *  mensagem não reaplica nem realerta) */
+function historicoProvaVendaNoGrupo(
+  ponto: any,
+  mensagemWhatsId: string,
+  chave: string
+): boolean {
+  if (!Array.isArray(ponto?.historico)) return false;
+  return ponto.historico.some(
+    (h: any) =>
+      h &&
+      h.origem === "monitoramento" &&
+      h.mensagemId === mensagemWhatsId &&
+      h.chave === chave &&
+      h.para === "vendido" &&
+      h.motivo === "venda_no_grupo"
+  );
+}
+
+/** A mensagem que originou a marcação detentora é do PRÓPRIO
+ *  Rafael? Critério: `resultado.deMim` da linha de origem — o
+ *  mesmo usado em reservaDeOutro.ts (26/12/2026). */
+async function mensagemEhDele(
+  supabase: Supa,
+  userId: string,
+  linhaId: string
+): Promise<boolean> {
+  if (!linhaId) return false;
+  const { data } = await supabase
+    .from("mon_mensagens")
+    .select("resultado")
+    .eq("user_id", userId)
+    .eq("id", linhaId)
+    .maybeSingle();
+  return (data as any)?.resultado?.deMim === true;
 }
 
 function historicoDaBolinha(
@@ -289,6 +345,50 @@ function alertaDuplicidadeDoItem(params: {
         mensagemIds: [detentor.mensagemId, linha.mensagem_id],
         grupoJid: linha.grupo_jid,
         corretores: [detentor.corretorNome || null, linha.remetente_nome || null],
+      },
+      estado: "pendente",
+      created_at: linha.recebida_em,
+    },
+    historico: historicoDaBolinha(userId, alertaId, linha, "duplicidade"),
+  };
+}
+
+/**
+ * Alerta da regra da venda no grupo (27/12/2026): mesmo id e tipo
+ * do alerta de duplicidade (é assim que ele enxerga o caso), mas
+ * o resumo conta o que aconteceu de verdade — a reserva dele
+ * caiu e o lote ficou vendido, com o nome de quem vendeu.
+ */
+function alertaVendaNoGrupo(params: {
+  userId: string;
+  linha: LinhaMensagemMon;
+  empreendimento: string;
+  quadra: string;
+  lote: string;
+  chave: string;
+  detentor: MarcacaoDoLoteMon;
+  vendedor: string;
+}): { alerta: Record<string, any>; historico: Record<string, any> } {
+  const { userId, linha, empreendimento, quadra, lote, chave, detentor, vendedor } =
+    params;
+  const alertaId = `dup:${normalizarTexto(empreendimento)}:${chave}`;
+  const quemReservou = detentor.corretorNome || "Rafael";
+  return {
+    alerta: {
+      id: alertaId,
+      user_id: userId,
+      tipo: "duplicidade",
+      empreendimento_id: empreendimento,
+      quadra,
+      lote,
+      chave,
+      resumo: `Venda no grupo sobre a reserva do Rafael: ${vendedor || "outro corretor"} marcou VENDIDO o lote (Quadra ${quadra}, Lote ${lote}) que estava reservado por ${quemReservou}. Pela regra dele (27/12/2026), a reserva caiu e o lote ficou vendido na hora, com o vendedor ${vendedor || "que marcou"}.`,
+      evidencias: {
+        mensagemIds: [detentor.mensagemId, linha.mensagem_id],
+        grupoJid: linha.grupo_jid,
+        corretores: [detentor.corretorNome || null, linha.remetente_nome || null],
+        regra: "venda_no_grupo",
+        reservaCaida: true,
       },
       estado: "pendente",
       created_at: linha.recebida_em,
@@ -368,6 +468,9 @@ export async function aplicarDescidaDaMensagem(
       chave: string;
       data: Record<string, any>;
     }> = [];
+    // Regra da venda no grupo (27/12/2026): carimbos e o alerta só
+    // rodam DEPOIS do cadastro gravado com a trava (Etapa 1).
+    const pendentesPosGravacao: Array<() => Promise<void>> = [];
 
     const itens: Array<{
       quadra: string;
@@ -446,6 +549,34 @@ export async function aplicarDescidaDaMensagem(
           continue;
         }
 
+        // Já vendi ESTE lote por ESTA mensagem pela regra da
+        // venda no grupo (prova no histórico da bolinha): replay
+        // não reaplica nem realerta — só completa o carimbo de
+        // confirmação da marcação, se ele ainda estiver aberto.
+        if (historicoProvaVendaNoGrupo(ponto, linha.mensagem_id, item.chave)) {
+          if (
+            marcacao.estado === "aguardando_confirmacao" ||
+            marcacao.estado === "em_negociacao"
+          ) {
+            await supabase
+              .from("mon_marcacoes")
+              .update({
+                estado: "confirmada",
+                confirmada_em: marcacao.confirmada_em || agoraISO,
+                data: {
+                  ...(marcacao.data || {}),
+                  vendaNoGrupo:
+                    (marcacao.data as any)?.vendaNoGrupo ?? { em: agoraISO },
+                },
+                updated_at: agoraISO,
+              })
+              .eq("user_id", userId)
+              .eq("id", item.marcacaoId);
+          }
+          resumo.mantidas.push(item.chave);
+          continue;
+        }
+
         const statusAtual = statusNormalizado(ponto.status) || "disponivel";
         // Reserva vencida não segura o lote: quem marcar agora fica com ele.
         const vencida = reservaVencidaDoPonto(ponto);
@@ -504,6 +635,99 @@ export async function aplicarDescidaDaMensagem(
             meuCorretor !== ""
           ) {
             resumo.mantidas.push(item.chave);
+            continue;
+          }
+          // REGRA DO RAFAEL (27/12/2026): marcação de VENDA de
+          // outro corretor sobre a reserva ativa DELE → a reserva
+          // cai e o lote fica VENDIDO na hora. Só vale quando:
+          // a marcação nova é de venda (a dele continua valendo
+          // pra marcação comum — duplicidade de sempre); a
+          // reserva detentora é dele (mensagem de origem deMim);
+          // a mensagem nova NÃO é dele; e o lote não tem venda
+          // nem contrato amarrado no cadastro.
+          if (
+            (marcacao as any).tipo === "venda" &&
+            detentor &&
+            detentor.marcacaoId &&
+            detentor.linhaId &&
+            r.deMim !== true &&
+            !ponto.vendaId &&
+            !ponto.contratoReservaId &&
+            (await mensagemEhDele(supabase, userId, detentor.linhaId))
+          ) {
+            ponto.status = "vendido";
+            ponto.atualizadoEm = agoraISO;
+            if (!Array.isArray(ponto.historico)) ponto.historico = [];
+            ponto.historico.push({
+              tipo: "alteracao_status",
+              de: "reservado",
+              para: "vendido",
+              usuario: corretor || "Monitoramento (grupo)",
+              data: eventoISO,
+              origem: "monitoramento",
+              motivo: "venda_no_grupo",
+              mensagemId: linha.mensagem_id,
+              chave: item.chave,
+              reservaCaidaDe: detentor.corretorNome || null,
+              reservaMensagemId: detentor.mensagemId,
+              ...(marcacao.cliente_nome
+                ? { clienteNome: marcacao.cliente_nome }
+                : {}),
+            });
+            cadastroMudou = true;
+            const { alerta, historico } = alertaVendaNoGrupo({
+              userId,
+              linha,
+              empreendimento,
+              quadra: item.quadra,
+              lote: item.lote,
+              chave: item.chave,
+              detentor,
+              vendedor: corretor,
+            });
+            const marcacaoVendedor = marcacao;
+            const marcacaoDele = detentor;
+            pendentesPosGravacao.push(async () => {
+              await gravarDerivacaoMonitoramento(supabase, {
+                marcacoes: [],
+                alertas: [alerta],
+                mapas: [],
+                historico: [historico],
+              });
+              await supabase
+                .from("mon_marcacoes")
+                .update({
+                  estado: "confirmada",
+                  confirmada_em: agoraISO,
+                  data: {
+                    ...(marcacaoVendedor.data || {}),
+                    vendaNoGrupo: {
+                      em: agoraISO,
+                      sobreReservaDe: marcacaoDele.corretorNome || null,
+                      reservaMensagemId: marcacaoDele.mensagemId,
+                    },
+                  },
+                  updated_at: agoraISO,
+                })
+                .eq("user_id", userId)
+                .eq("id", item.marcacaoId);
+              await supabase
+                .from("mon_marcacoes")
+                .update({
+                  estado: "liberada",
+                  data: {
+                    ...(marcacaoDele.data || {}),
+                    encerradaEm: agoraISO,
+                    encerradaPor: "venda_no_grupo",
+                    vendaDoCorretor: corretor || null,
+                    vendaMensagemId: linha.mensagem_id,
+                  },
+                  updated_at: agoraISO,
+                })
+                .eq("user_id", userId)
+                .eq("id", marcacaoDele.marcacaoId);
+            });
+            resumo.vendasNoGrupo.push(item.chave);
             continue;
           }
           if (
@@ -635,6 +859,15 @@ export async function aplicarDescidaDaMensagem(
             .eq("user_id", userId)
             .eq("id", pendente.marcacaoId);
           resumo.aplicadas.push(pendente.chave);
+        }
+        for (const pos of pendentesPosGravacao) {
+          try {
+            await pos();
+          } catch (e) {
+            resumo.erros.push(
+              `venda no grupo: ${e instanceof Error ? e.message : String(e)}`
+            );
+          }
         }
       }
     }
