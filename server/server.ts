@@ -12,7 +12,6 @@ import { localUsersService } from "./localUsersService.js";
 import { createContratosRouter, handleAssinarOgPage } from "./contratosApi.js";
 import { createMonitoramentoRouter } from "./monitoramentoWebhook.js";
 import { createAgenteRouter } from "./agenteRouter.js";
-import { createVercelConsumoRouter } from "./vercelConsumo.js";
 import { createConsumoPainelRouter } from "./consumoPainel.js";
 import { createReservasSiteRouter } from "./reservasSite.js";
 import { supabase } from "./supabase.js";
@@ -734,8 +733,6 @@ app.use(
 // As rotas de conexão/grupos do MESMO router exigem ADMIN: a
 // identidade resolvida (JWT via verifyToken ou sessão) é
 // repassada como resolvedor, igual ao router de Contratos acima.
-// PAINEL DE CONSUMO DA VERCEL (server/vercelConsumo.ts): também
-// só admin, com o mesmo resolvedor.
 // ============================================================
 const resolverUsuarioAdmin = (req: any) => {
   const token = extractToken(req);
@@ -750,7 +747,6 @@ const resolverUsuarioAdmin = (req: any) => {
 };
 app.use("/api", createMonitoramentoRouter(resolverUsuarioAdmin));
 app.use("/api", createAgenteRouter(resolverUsuarioAdmin));
-app.use("/api", createVercelConsumoRouter(resolverUsuarioAdmin));
 app.use("/api", createConsumoPainelRouter(resolverUsuarioAdmin));
 app.use("/api", createReservasSiteRouter(resolverUsuarioAdmin));
 

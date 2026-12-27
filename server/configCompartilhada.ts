@@ -6,8 +6,6 @@
 // Usado por:
 // - Monitoramento: seleção de grupos que o webhook pode ler
 //   (server/monitoramentoWebhook.ts).
-// - Painel de consumo da Vercel: dia de início do ciclo do
-//   Rafael + snapshots diários de leitura (server/vercelConsumo.ts).
 //
 // A escrita é read-modify-write SÓ da chave pedida (mesmo padrão
 // do contador de recibos em /api/recibo/proximo-numero): as outras
