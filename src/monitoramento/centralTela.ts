@@ -12,7 +12,7 @@ export interface PendenciaTela {
 }
 export interface GrupoTela { jid: string; nome: string; ler: boolean; pdf: boolean; emps: string[] }
 export interface AjustesTela { rankingPerde: boolean; mostrarDuvida: boolean; contarDuvida: boolean; bolinhasPdf: boolean; grupos: Record<string, { ler: boolean; pdf: boolean; emps: string[] }> }
-export interface HistoricoTela { id: string; r: string; em: string; por: string; lote: string; titulo: string; mapa: string; rotulo: string }
+export interface HistoricoTela { id: string; r: string; em: string; por: string; lote: string; titulo: string; mapa: string; rotulo: string; fixo?: boolean }
 export interface CentralTela {
   admin: boolean; agora: string;
   corretores: CorretorTela[]; lotes: LoteTela[]; horarios: HorarioTela[]; pendencias: PendenciaTela[]; historico: HistoricoTela[];

@@ -319,8 +319,8 @@ function Precisa({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: 
   return (
     <Cartao chave="precisa" resumo={d.pendencias.length ? `${d.pendencias.length} ${d.pendencias.length > 1 ? "pendências" : "pendência"}` : "Tudo resolvido"}
       tituloFechado={<>Precisa de você {selo}</>}
-      titulo={hist ? "Resolvidos" : <>Precisa de você {selo}</>}
-      extra={<button type="button" aria-label={hist ? "Voltar para a lista" : "Ver resolvidos"} aria-pressed={hist} onClick={() => setHist((v) => !v)} className="w-11 h-11 shrink-0 rounded-xl border border-slate-300 bg-white flex items-center justify-center text-slate-700">{hist ? <X size={18} /> : <History size={18} />}</button>}>
+      titulo={hist ? "Histórico" : <>Precisa de você {selo}</>}
+      extra={<button type="button" aria-label={hist ? "Voltar para a lista" : "Ver histórico"} aria-pressed={hist} onClick={() => setHist((v) => !v)} className="w-11 h-11 shrink-0 rounded-xl border border-slate-300 bg-white flex items-center justify-center text-slate-700">{hist ? <X size={18} /> : <History size={18} />}</button>}>
       {feito && (
         <p role="status" className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50 px-3 py-1.5 mb-2 text-sm font-semibold text-emerald-900">
           <span>✓ Salvo: {feito.t}</span>
@@ -331,8 +331,8 @@ function Precisa({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: 
         grupos.length ? <VerTodos itens={grupos} primeiros={8} render={({ ids, h }) => (
           <div key={h.lote} className="py-2.5 border-t border-slate-100 first:border-t-0 flex items-center justify-between gap-3">
             <div className="min-w-0"><p className="text-sm font-semibold text-slate-900 break-words">{h.titulo || h.lote}</p><p className="text-xs text-slate-500">{[h.mapa, h.rotulo, quandoCurto(h.em)].filter(Boolean).join(" · ")}</p>{erro?.id === ids[0] && <p role="alert" className="text-xs font-semibold text-red-700">{erro.t}</p>}</div>
-            <Pilula disabled={!!salvando} onClick={() => void decidir({ ids, titulo: "", mapa: "" }, null, "")}>Desfazer</Pilula>
-          </div>)} /> : <p className="text-sm text-slate-500">Nada resolvido ainda.</p>
+            {!h.fixo && <Pilula disabled={!!salvando} onClick={() => void decidir({ ids, titulo: "", mapa: "" }, null, "")}>Desfazer</Pilula>}
+          </div>)} /> : <p className="text-sm text-slate-500">Nada no histórico ainda.</p>
       ) : d.pendencias.length ? <VerTodos itens={d.pendencias} primeiros={3} render={(p) => (
         <ItemPendencia key={p.id} p={p} d={d} ocupado={salvando === p.ids[0]} erro={erro?.id === p.ids[0] ? erro.t : ""} decidir={decidir} pdf={pdf} abrir={abrir} />)} />
         : <p className="text-sm text-slate-500">Tudo resolvido.</p>}
@@ -351,7 +351,7 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
   const campo = "mt-0.5 block w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900";
   return (
     <div className="py-3 border-t border-slate-100 first:border-t-0">
-      <span className={`inline-block rounded-md px-1.5 py-0.5 text-[11px] font-bold ${ETIQUETA[p.t][1]}`}>{ehPdf ? "PDF" : ETIQUETA[p.t][0]}</span>
+      <span className={`inline-block rounded-md px-1.5 py-0.5 text-[11px] font-bold ${ETIQUETA[p.t][1]}`}>{ehPdf ? "PDF" : p.id.startsWith("mapa:") ? "Mapa mudou" : ETIQUETA[p.t][0]}</span>
       <p className="mt-1 text-sm text-slate-900 break-words"><b>{p.titulo}</b>{p.mapa && ` · ${p.mapa}`}</p>
       <p className="text-xs text-slate-500 break-words">{p.detalhe}{p.t === "msg" && `${p.detalhe ? " · " : ""}${quandoCurto(p.em)}`}</p>
       <div className="mt-2 flex flex-wrap gap-2 items-center">

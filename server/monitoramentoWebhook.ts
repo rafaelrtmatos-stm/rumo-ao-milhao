@@ -186,6 +186,7 @@ import { nomeDoCorretor, tituloMapa } from "../src/monitoramento/marcarTexto.js"
 import { rankingDeCorretores, reservasDeAgora, type MarcacaoResumo } from "../src/monitoramento/resumoSimples.js";
 import { vencerReservas } from "./monitoramentoVencimento.js";
 import { lerMapaPendente } from "./monitoramentoMapasPendentes.js";
+import { avisosDeMapa } from "./avisoMapa.js";
 import { limparPdfsVelhos } from "./limpezaPdfs.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
@@ -8698,7 +8699,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           .eq("user_id", dono).gte("ocorrida_em", desde(400)).order("ocorrida_em", { ascending: false }).limit(5000),
         supabase.from("vendas").select("id, empreendimentoId:data->>empreendimentoId, quadra:data->>quadra, lote:data->>numeroLote, vendedor:data->>vendedor, status:data->>status, data:data->>dataVenda").limit(10000),
         supabase.from("mon_mensagens")
-          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos, salvo:documento->>arquivoSalvo")
+          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos, salvo:documento->>arquivoSalvo, mudanca:documento->leituraServidor->mudanca, novosLotes:documento->leituraServidor->novosLotes, novos:documento->leituraServidor->novosVendidos")
           .eq("user_id", dono).eq("tipo_midia", "documento").gte("recebida_em", desde(45)).not("documento", "is", null).order("recebida_em", { ascending: false }).limit(300),
         supabase.from("mon_mensagens")
           .select("id, grupo_jid, remetente_nome, recebida_em, texto_original, motivo:resultado->>motivo")
@@ -8770,6 +8771,13 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         });
       }
 
+      const avisos = avisosDeMapa(mapasPdf.flatMap((d) => {
+        const l = d.emp && jids.includes(d.grupo_jid) ? encontrarEmpreendimento(linhas, d.emp) : null;
+        return l ? [{
+          id: d.id, jid: d.grupo_jid, em: d.recebida_em, emp: l.id, nome: tituloMapa(l.data.nome), erro: d.erro || "",
+          mudanca: d.mudanca || null, novosLotes: Array.isArray(d.novosLotes) ? d.novosLotes : null, novos: Number(d.novos) || 0,
+        }] : [];
+      }), decisoes);
       const vistos = new Set<string>();
       const mapas = mapasPdf.flatMap((d) => {
         const l = d.emp ? encontrarEmpreendimento(linhas, d.emp) : null;
@@ -8793,8 +8801,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           const k = listaCorretores.find((y) => y.id === x.id);
           return { id: x.id, nome: x.nome, cor: x.cor, ...(u.isAdmin ? { nomes: k?.nomes || [x.nomeOriginal], jids: k?.jids || x.jids, antigos: k?.antigos || [], dono: !!k?.dono } : {}) };
         }),
-        pendencias: u.isAdmin ? [...c.pendencias.filter((p) => p.t === "dup"), ...pendMsg, ...c.pendencias.filter((p) => p.t === "pos")] : [],
-        historico: u.isAdmin ? historico : [],
+        pendencias: u.isAdmin ? [...avisos.pendencias, ...c.pendencias.filter((p) => p.t === "dup"), ...pendMsg, ...c.pendencias.filter((p) => p.t === "pos")] : [],
+        historico: u.isAdmin ? [...historico, ...avisos.historico].sort((a, b) => +new Date(b.em) - +new Date(a.em)) : [],
         empreendimentos: comMapa.filter((l) => !c.absorvidos.includes(l.id)).map((l) => ({ id: l.id, nome: tituloMapa(l.data.nome) })).sort((a, b) => a.nome.localeCompare(b.nome, "pt", { numeric: true })),
         mapas, grupos, ajustes, prazoHoras: prazo, avisoMin: estado.config.avisoReservaMin,
       });
@@ -8807,7 +8815,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   router.post("/monitoramento/central/decidir", async (req: any, res: any) => {
     const u = exigirAdmin(req, res);
     if (!u) return;
-    const ids: string[] = (Array.isArray(req.body?.ids) ? req.body.ids : []).filter((x: unknown): x is string => typeof x === "string" && /^(dup|pos|msg|pdf|dono):/.test(x)).slice(0, 200);
+    const ids: string[] = (Array.isArray(req.body?.ids) ? req.body.ids : []).filter((x: unknown): x is string => typeof x === "string" && /^(dup|pos|msg|pdf|dono|mapa):/.test(x)).slice(0, 200);
     const r: string | null = typeof req.body?.r === "string" ? req.body.r : null;
     if (!ids.length) return res.status(400).json({ error: "Nada para salvar." });
     const supabase = clienteServicoSupabase();

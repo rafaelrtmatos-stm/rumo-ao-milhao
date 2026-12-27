@@ -84,6 +84,7 @@ import {
   lerPeloGabarito,
   nomeDeArquivoNaoEMapa,
 } from "./mapaBolinhas.js";
+import { mudancaDoMapa, type MudancaMapa } from "./avisoMapa.js";
 import { gabaritosDoMapa } from "./gabaritosMapa.js";
 
 const require = createRequire(import.meta.url);
@@ -412,6 +413,10 @@ export interface ResumoLeituraMapaServidor {
   incertos: number;
   /** Lotes livres que passaram a vendido por estarem vermelhos no PDF. */
   novosVendidos?: number;
+  /** Quais lotes viraram vendidos por este PDF. */
+  novosLotes?: string[];
+  /** O PDF tem lotes diferentes dos do sistema. */
+  mudanca?: MudancaMapa | null;
 }
 
 export interface DepsProcessarMapa {
@@ -748,7 +753,7 @@ export async function processarMapaVersaoServidor(
     }
 
     // ── g) reconciliação das marcações abertas ──────────────
-    const resumo: typeof RESUMO_VAZIO & { novosVendidos?: number } = {
+    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca"> = {
       ...RESUMO_VAZIO,
       lidos: leitura.length,
     };
@@ -788,7 +793,7 @@ export async function processarMapaVersaoServidor(
         emp = denovo[0] as NonNullable<typeof emp>;
       }
       const cadastro = emp;
-      Object.assign(resumo, { ...RESUMO_VAZIO, lidos: leitura.length, novosVendidos: 0 });
+      Object.assign(resumo, { ...RESUMO_VAZIO, lidos: leitura.length, novosVendidos: 0, novosLotes: [] });
       transicoes = [];
       divergentes = [];
       const estadoVivo = new Map<string, string>(
@@ -922,6 +927,7 @@ export async function processarMapaVersaoServidor(
               mapaMensagemId: linhaId,
             });
             resumo.novosVendidos = (resumo.novosVendidos || 0) + 1;
+            resumo.novosLotes!.push(l.chave);
           } else if (l.statusFinal === "disponivel" && s === "vendido" && !mexidoDepois) {
             divergentes.push(l.chave);
           }
@@ -975,6 +981,13 @@ export async function processarMapaVersaoServidor(
           created_at: mapaRecebidoEm,
         },
         { onConflict: "id", ignoreDuplicates: true }
+      );
+    }
+
+    if (!deps.renderizar) {
+      resumo.mudanca = mudancaDoMapa(
+        (emp.data.mapaPontos as any[]).map((p) => chaveLote(p?.quadra, p?.lote)),
+        leitura.map((l) => l.chave)
       );
     }
 

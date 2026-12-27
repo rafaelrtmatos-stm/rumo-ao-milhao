@@ -124,7 +124,7 @@ export function identificarCorretores(
   return { lista: lista.map((c) => ({ id: c.id, nome: c.nome, cor: cores[c.id], nomeOriginal: c.nome, jids: c.jids })), achar };
 }
 
-const cmpLote = (a: string, b: string) => a.localeCompare(b, "pt", { numeric: true });
+export const cmpLote = (a: string, b: string) => a.localeCompare(b, "pt", { numeric: true });
 export function juntaLotes(ls: string[]): string {
   const n = [...new Set(ls)].sort(cmpLote);
   if (n.length > 2 && n.every((x) => /^\d+$/.test(x)) && Number(n[n.length - 1]) - Number(n[0]) === n.length - 1) return `${n[0]} a ${n[n.length - 1]}`;
