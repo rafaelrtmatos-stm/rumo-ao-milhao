@@ -2,7 +2,7 @@
 // Rodar: ./node_modules/.bin/tsx server/leituraPdfGrupo.test.ts [pdf real do Paes]
 import fs from "node:fs";
 import { acharBolinhas, fotoDoPdf, lerPeloEncaixe, lerPeloGabarito, nomeDeArquivoNaoEMapa, type Foto } from "./mapaBolinhas.js";
-import { gabaritoDoMapa } from "./gabaritosMapa.js";
+import { gabaritoDoMapa, gabaritosDoMapa } from "./gabaritosMapa.js";
 import { escolherMapaPendente, lerMapaPendente } from "./monitoramentoMapasPendentes.js";
 import { reservaVencidaVendeu } from "./mapaLeituraServidor.js";
 import { mapaDeDiaPosteriorMs } from "../src/monitoramento/reservas.js";
@@ -150,6 +150,14 @@ ok(rv(R, ["7-2"]) && !rv(R, []) && !rv(R, ["7-2"], ["7-2"]) && !rv({ ...R, contr
 const semCad = (tentadoEm: string) => [d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 99, tentadoEm, erroLeitura: 'empreendimento "PAES" não encontrado no cadastro' })];
 ok(escolherMapaPendente(semCad("2026-12-24T15:52:00Z"), Date.parse("2026-12-24T16:10:00Z"))?.id === "b" && escolherMapaPendente(semCad("2026-12-24T16:05:00Z"), Date.parse("2026-12-24T16:10:00Z")) === null, "cadastro não achado: tenta de novo depois de 10 minutos");
 ok(!mapaDeDiaPosteriorMs(Date.parse("2026-12-23T20:00:00Z"), Date.parse("2026-12-24T01:30:00Z")) && mapaDeDiaPosteriorMs(Date.parse("2026-12-24T01:30:00Z"), Date.parse("2026-12-24T11:00:00Z")), "dia seguinte pelo horário de Santarém");
+
+{ // Cumaru redesenhada em 26/12/2026: cada PDF encaixa só no seu desenho.
+  const [novo, velho] = gabaritosDoMapa("1797970011360");
+  const bol = (g: typeof novo) => g.map((p, i) => ({ x: p.x, y: p.y, cor: (i ? "disponivel" : "vendido") as any }));
+  const n = lerPeloGabarito(bol(novo), novo, 0.627), v = lerPeloGabarito(bol(velho), velho, 0.627);
+  ok(novo.length === 119 && velho.length === 123 && new Set(novo.map((p) => `${p.quadra}-${p.lote}`)).size === 119, "119 lotes no desenho novo, 123 no antigo");
+  ok(n.ok && v.ok && !lerPeloGabarito(bol(novo), velho, 0.627).ok && !lerPeloGabarito(bol(velho), novo, 0.627).ok, "um desenho não é lido pelo outro");
+}
 
 // Com o PDF real na mão, confere o caminho inteiro no banco simulado.
 async function comPdfReal(caminho: string) {

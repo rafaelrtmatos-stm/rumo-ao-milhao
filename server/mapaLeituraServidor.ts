@@ -84,7 +84,7 @@ import {
   lerPeloGabarito,
   nomeDeArquivoNaoEMapa,
 } from "./mapaBolinhas.js";
-import { gabaritoDoMapa } from "./gabaritosMapa.js";
+import { gabaritosDoMapa } from "./gabaritosMapa.js";
 
 const require = createRequire(import.meta.url);
 
@@ -674,9 +674,9 @@ export async function processarMapaVersaoServidor(
       if (!foto) return falhar("o PDF não tem a foto do mapa");
       const bolinhas = acharBolinhas(foto);
       const proporcao = foto.altura / foto.largura;
-      const gabarito = gabaritoDoMapa(emp.id);
-      const lido = gabarito
-        ? lerPeloGabarito(bolinhas, gabarito, proporcao)
+      const tentativas = gabaritosDoMapa(emp.id).map((g) => lerPeloGabarito(bolinhas, g, proporcao));
+      const lido = tentativas.length
+        ? tentativas.find((t) => t.ok) || tentativas[0]
         : lerPeloEncaixe(
             bolinhas,
             pontosBrutos.map((p: any) => ({
