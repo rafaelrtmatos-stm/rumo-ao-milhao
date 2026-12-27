@@ -14,6 +14,7 @@ L.Icon.Default.mergeOptions({
   shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png",
 });
 import { initSyncListeners } from "./syncService";
+import { guardarCodigoDoLink } from "./components/ReservaNaVenda";
 
 // Inicializa listeners de sync offline/online ao carregar o app
 initSyncListeners();
@@ -396,6 +397,7 @@ function isContratosPublicPath(pathname: string): boolean {
   );
 }
 
+guardarCodigoDoLink();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
     {isContratosPublicPath(window.location.pathname) ? (

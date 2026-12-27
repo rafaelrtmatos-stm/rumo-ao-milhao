@@ -155,6 +155,8 @@ import { recorteDosLotes } from "./lib/recorteMapa";
 import { formatarTamanhoLote } from "./lib/tamanhoLote";
 // (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
 import ReservaPublica from "./components/ReservaPublica";
+import { FaixaDaReserva, PerguntaDaReserva, buscarReserva, buscarReservaDoLote, buscarTrocadas, fecharReserva, pegarCodigoDoLink, type PerguntaReserva } from "./components/ReservaNaVenda";
+import { chavesDosLotes, dadosDaReserva, diferencas, juntarPessoa, mesmaPessoa, quandoReservou, type ReservaSite } from "./lib/reservaCliente";
 import { CropMapModal } from "./components/CropMapModal";
 import { bolaDoMapaPrincipal } from "./monitoramento/centralTela";
 import { LegendaCorretores, useDonosDosLotes } from "./components/DonosDosLotes";
@@ -19610,6 +19612,8 @@ const VendasSection = ({
   onGerarContratoUnificado,
   onGoToContractsRecibo,
   initialSaleData,
+  reservaAbrir,
+  onReservaAberta,
   onSaveDev,
   vendedores = [],
   clients = [],
@@ -19633,6 +19637,9 @@ const VendasSection = ({
   ) => void;
   onGoToContractsRecibo?: (v: Venda) => void;
   initialSaleData?: Partial<Venda>;
+  /** Reserva do site aberta pelo link da mensagem. */
+  reservaAbrir?: ReservaSite | null;
+  onReservaAberta?: () => void;
   onSaveDev: (d: Empreendimento) => void;
   vendedores?: Vendedor[];
   clients?: Cliente[];
@@ -20004,6 +20011,16 @@ const VendasSection = ({
     onGerarContratoUnificado(prefill, origemLote);
   };
   const vendasFormRef = useRef<HTMLFormElement>(null);
+  const [reserva, setReserva] = useState<ReservaSite | null>(null);
+  const [decisaoReserva, setDecisaoReserva] = useState<"" | "manter" | "trocar">("");
+  const [pergunta, setPergunta] = useState<PerguntaReserva | null>(null);
+  /** A venda foi salva: a reserva daquele lote fecha com quem ficou. */
+  const encerrarReserva = (v: Venda) => {
+    if (!reserva || editingEntry) return;
+    const lotes = chavesDosLotes(v.quadra, v.numeroLote).filter((k) => reserva.lotes.includes(k));
+    if (!lotes.length || v.empreendimentoId !== reserva.empreendimento_id) return;
+    void fecharReserva(reserva.codigo, mesmaPessoa(dadosDaReserva(reserva), clientData) ? "vendida" : "trocada", v.id, lotes);
+  };
   const [showNovoDev, setShowNovoDev] = useState(false);
   const [novoDevData, setNovoDevData] = useState({ nome: "", comunidade: "", quadras: "", totalLotes: 0 });
   const [cpfErr, setCpfErr] = useState<string | null>(null);
@@ -20751,6 +20768,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     const savedVenda = await onSaveVenda(vendaComDocs as Venda, clienteComDocs);
     setPendingMissingLotSale(null);
     if (!savedVenda) return;
+    encerrarReserva(savedVenda);
     setLastSavedVenda(savedVenda);
   };
 
@@ -20797,6 +20815,13 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         "CPF do segundo comprador inválido — confira os números digitados e tente de novo."
       );
       return;
+    }
+    // Cliente digitado à mão num lote reservado para outro: pergunta antes.
+    if (reserva && !decisaoReserva && !editingEntry && !modoContratoAtivo) {
+      if (!mesmaPessoa(dadosDaReserva(reserva), clientData)) {
+        decidirReserva(reserva, { ...clientData }, () => {});
+        return;
+      }
     }
     if (hasSecondBuyer && secondBuyerData?.rg && rgStatus(secondBuyerData.rg) === "invalid") {
       setRg2Err("RG inválido ou incompleto");
@@ -21001,6 +21026,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         const saved = await onSaveVenda(venda, clienteBase);
         if (!saved) { faltou = `Q${quadra} L${lote}`; break; }
         lastVenda = saved;
+        encerrarReserva(saved);
         salvos.push(`Q${quadra} L${lote}`);
       }
       setPendingSoldLotSale(null);
@@ -21664,9 +21690,81 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     (modoContratoAtivo ? "contrato" : "venda") +
     (loteFixoConversa ? `_${initialSaleData?.empreendimentoId}_${loteFixoConversa.quadra}_${loteFixoConversa.lote}` : "");
   const preencherFormularioDaConversa = (parsed: Record<string, any>) => {
-    aplicarDadosChat(snapshotChatDoFormulario(), parsed);
     setShowColarVenda(false);
+    void conferirReserva(parsed, (d) => aplicarDadosChat(snapshotChatDoFormulario(), d));
   };
+
+  // ── VENDA EM CIMA DA RESERVA (26/12/2026) ─────────────────────
+  // O cliente reservou no site: a venda continua com os dados dele. Se
+  // o Rafael colar ou escolher outra pessoa, o sistema pergunta quem fica.
+  const nomeDoEmp = (id?: string) => developments.find((d) => d.id === id)?.nome || "";
+  const loteDaReserva = (r: ReservaSite) => {
+    const porQ = new Map<string, string[]>();
+    for (const k of r.lotes) { const i = k.indexOf("-"); porQ.set(k.slice(0, i), [...(porQ.get(k.slice(0, i)) || []), k.slice(i + 1)]); }
+    return [...porQ].map(([q, l]) => `Quadra ${q}, ${l.length > 1 ? "Lotes" : "Lote"} ${l.join(", ")}`).join("; ") || nomeDoEmp(r.empreendimento_id);
+  };
+  const zerarCliente = () => {
+    setClientData({ nome: "", nacionalidade: "Brasileira", genero: "M", rg: "", cpf: "", estadoCivil: "solteiro", profissao: "", nascimento: "", cep: "", endereco: "", numero: "", bairro: "", cidade: "", estado: "", telefone1: "", telefone2: "" });
+    setCpfMatch(null); setCpfDuplicates([]);
+  };
+  const continuarReserva = (r: ReservaSite) => {
+    setPergunta(null); setReserva(r); setDecisaoReserva("manter");
+    zerarCliente();
+    aplicarDadosChat({}, { ...dadosDaReserva(r, nomeDoEmp(r.empreendimento_id)), empreendimentoId: r.empreendimento_id });
+  };
+  const venderParaOutro = () => { setPergunta(null); setDecisaoReserva("trocar"); zerarCliente(); };
+  /** Decide entre os dados novos e os de quem reservou, e só então aplica. */
+  const decidirReserva = (r: ReservaSite, novo: Record<string, any>, aplicar: (d: Record<string, any>) => void) => {
+    const dela = dadosDaReserva(r), usar = (d: Record<string, any>, como: "manter" | "trocar") => { setPergunta(null); setReserva(r); setDecisaoReserva(como); aplicar(d); };
+    if (mesmaPessoa(dela, novo)) {
+      const difs = diferencas(dela, novo);
+      const juntos = (fica: string[]) => usar({ ...novo, ...juntarPessoa(dela, novo, fica) }, "manter");
+      if (!difs.length) return juntos([]);
+      return setPergunta({ tipo: "dados", quem: r.nome, difs, usar: juntos, fechar: () => setPergunta(null) });
+    }
+    setPergunta({ tipo: "quem", quem: r.nome, novo: String(novo.nome || ""), lote: loteDaReserva(r), quando: quandoReservou(r.criada_em), manter: () => continuarReserva(r), trocar: () => usar(novo, "trocar"), fechar: () => setPergunta(null) });
+  };
+  const conferirReserva = async (novo: Record<string, any>, aplicar: (d: Record<string, any>) => void) => {
+    if (editingEntry || modoContratoAtivo || !novo.nome) return aplicar(novo);
+    const emp = (novo.empreendimento && sugerirEmpreendimentoPorNome(String(novo.empreendimento), developments).match?.id) || saleData.empreendimentoId || "";
+    const grupos = (Array.isArray(novo.gruposQuadras) ? novo.gruposQuadras : []).flatMap((g: any) => chavesDosLotes(g?.quadra, (g?.lotes || []).join(",")));
+    const chaves = novo.lote ? [...chavesDosLotes(novo.quadra || saleData.quadra, [novo.lote, ...(novo.lotesExtras || [])].join(",")), ...grupos] : chavesDosLotes(saleData.quadra, saleData.numeroLote);
+    if (!emp || !chaves.length) return aplicar(novo);
+    const r = await buscarReservaDoLote(emp, chaves);
+    if (!r) return aplicar(novo);
+    if (decisaoReserva === "trocar" && reserva?.codigo === r.codigo) return aplicar(novo);
+    decidirReserva(r, novo, aplicar);
+  };
+  const escolherCliente = (c: Cliente) => {
+    const por = (d: Record<string, any>) => setClientData((prev) => ({ ...prev, ...d, nome: textoMaiusculo(d.nome) }));
+    if (!reserva || decisaoReserva === "trocar") return por(c);
+    decidirReserva(reserva, c, por);
+  };
+  const abrirReservaRef = useRef(continuarReserva);
+  abrirReservaRef.current = continuarReserva;
+  useEffect(() => {
+    if (!reservaAbrir || !developments.length) return;
+    abrirReservaRef.current(reservaAbrir);
+    onReservaAberta?.();
+  }, [reservaAbrir, developments.length]);
+  // Lote reservado escolhido no mapa ou digitado: avisa quem reservou.
+  const chavesDaTela = chavesDosLotes(saleData.quadra, saleData.numeroLote).join(",");
+  const telaReserva = useRef({ clientData, decisaoReserva, reserva });
+  telaReserva.current = { clientData, decisaoReserva, reserva };
+  useEffect(() => {
+    if (editingEntry || modoContratoAtivo) { setReserva(null); return; }
+    if (!saleData.empreendimentoId || !chavesDaTela) { if (telaReserva.current.reserva) { setReserva(null); setDecisaoReserva(""); } return; }
+    let vale = true;
+    const emp = saleData.empreendimentoId;
+    const t = setTimeout(async () => {
+      const r = await buscarReservaDoLote(emp, chavesDaTela.split(","));
+      const agora = telaReserva.current;
+      if (!vale || r?.codigo === agora.reserva?.codigo) return;
+      setReserva(r); setDecisaoReserva("");
+      if (r && !agora.clientData.nome) setPergunta({ tipo: "lote", quem: r.nome, lote: loteDaReserva(r), quando: quandoReservou(r.criada_em), continuar: () => abrirReservaRef.current(r), outro: venderParaOutro, fechar: () => setPergunta(null) });
+    }, 700);
+    return () => { vale = false; clearTimeout(t); };
+  }, [saleData.empreendimentoId, chavesDaTela, editingEntry, modoContratoAtivo]);
 
   const chatPreenchidosCount = CHAT_CAMPOS.filter((c) => chatCampoPreenchido(chatDados, c.chave)).length;
 
@@ -21745,6 +21843,10 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
 
   return (
     <div className="space-y-8 pb-32 lg:pb-0">
+      {pergunta && <PerguntaDaReserva key={pergunta.tipo} p={pergunta} />}
+      {reserva && !editingEntry && !modoContratoAtivo && (
+        <FaixaDaReserva quem={reserva.nome} lote={loteDaReserva(reserva)} quando={quandoReservou(reserva.criada_em)} estado={decisaoReserva} continuar={() => continuarReserva(reserva)} outro={venderParaOutro} />
+      )}
       <AnimatePresence>
         {pendingMissingLotSale && (
           <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 app-sheet-safe bg-slate-900/50 backdrop-blur-md">
@@ -22573,7 +22675,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                             key={c.id}
                             type="button"
                             onMouseDown={() => {
-                              setClientData({ ...clientData, ...c, nome: textoMaiusculo(c.nome) });
+                              escolherCliente(c);
                               setShowNameDropdown(false);
                               setShowCpfDropdown(false);
                             }}
@@ -22691,7 +22793,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                           key={c.id}
                           type="button"
                           onMouseDown={() => {
-                            setClientData({ ...clientData, ...c, nome: textoMaiusculo(c.nome) });
+                            escolherCliente(c);
                             setShowCpfDropdown(false);
                             setShowNameDropdown(false);
                           }}
@@ -22723,7 +22825,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => { setClientData({ ...clientData, ...cpfMatch }); setCpfMatch(null); }}
+                      onClick={() => { escolherCliente(cpfMatch); setCpfMatch(null); }}
                       className="text-[10px] font-bold uppercase tracking-widest bg-blue-600 text-white px-3 py-1.5 rounded-lg hover:bg-blue-700 transition-colors"
                     >
                       Usar dados existentes
@@ -22753,7 +22855,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                         <span className="text-amber-800 font-semibold">{c.nome}</span>
                         <button
                           type="button"
-                          onClick={() => setClientData({ ...clientData, ...c })}
+                          onClick={() => escolherCliente(c)}
                           className="text-[9px] font-bold uppercase tracking-widest bg-amber-600 text-white px-2 py-1 rounded-lg hover:bg-amber-700 transition-colors"
                         >
                           Usar este
@@ -24760,6 +24862,9 @@ const HistoricoVendasSection = ({
   const [cadastroVenda, setCadastroVenda] = useState<Venda | null>(null);
   const [excluirVenda, setExcluirVenda] = useState<Venda | null>(null);
   const [copiado, setCopiado] = useState(false);
+  // Quem tinha reservado no site e perdeu o lote para esta venda.
+  const [trocadas, setTrocadas] = useState<Record<string, string>>({});
+  useEffect(() => { let vivo = true; void buscarTrocadas().then((t) => vivo && setTrocadas(t)); return () => { vivo = false; }; }, []);
 
   const brl = (v: number) =>
     new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v || 0);
@@ -24922,6 +25027,7 @@ const HistoricoVendasSection = ({
                     <p className="text-xs text-slate-500 truncate">
                       {nomeDev(v)} · Q{v.quadra} L{v.numeroLote}
                     </p>
+                    {trocadas[v.id] && <p className="text-xs text-amber-800">Estava reservado para {trocadas[v.id]}</p>}
                   </div>
                   <div className="flex flex-col items-end gap-1 shrink-0">
                     {cancelada ? (
@@ -34309,6 +34415,18 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     setSection("vendas");
   };
 
+  // Link "Continuar a venda" da mensagem de reserva (26/12/2026).
+  const [reservaDoLink, setReservaDoLink] = useState<ReservaSite | null>(null);
+  useEffect(() => {
+    const codigo = pegarCodigoDoLink();
+    if (!codigo) return;
+    buscarReserva(codigo).then((r) => {
+      if (r.situacao !== "aberta") return alert(`A reserva de ${r.nome} já virou venda. Veja no Histórico de Vendas.`);
+      handleStartSale({ empreendimentoId: r.empreendimento_id });
+      setReservaDoLink(r);
+    }).catch((e) => alert(e?.status === 404 ? "Não achei os dados dessa reserva. Abra a Nova Venda e cole a mensagem do cliente em Cadastro Colado." : `${e?.message || "Não consegui abrir a reserva."} Abra o link de novo.`));
+  }, []);
+
   /** Marcar lote: o que está reservado por ele abre a Nova Venda. */
   const cadastrarVendaDoMapa = (empreendimentoId: string, quadra: string, lotes: string[]) =>
     handleStartSale({ empreendimentoId, quadra, numeroLote: lotes.join(", ") });
@@ -34914,6 +35032,8 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onGerarContratoUnificado={handleGerarContratoUnificado}
             onGoToContractsRecibo={handleGoToContractsRecibo}
             initialSaleData={prefilledSale}
+            reservaAbrir={reservaDoLink}
+            onReservaAberta={() => setReservaDoLink(null)}
             modoAbertura={vendasAbertura}
             onModoAberturaConsumido={() => setVendasAbertura({ modo: "venda", nonce: 0 })}
             onModoFormularioChange={setVendasModoTitulo}
