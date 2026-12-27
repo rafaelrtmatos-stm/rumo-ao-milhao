@@ -186,6 +186,7 @@ import { nomeDoCorretor, tituloMapa } from "../src/monitoramento/marcarTexto.js"
 import { rankingDeCorretores, reservasDeAgora, type MarcacaoResumo } from "../src/monitoramento/resumoSimples.js";
 import { vencerReservas } from "./monitoramentoVencimento.js";
 import { lerMapaPendente } from "./monitoramentoMapasPendentes.js";
+import { limparPdfsVelhos } from "./limpezaPdfs.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
 
@@ -2150,7 +2151,7 @@ async function processarMapaMon(
   }
 }
 
-let proximaTarefa = 0;
+let proximaTarefa = 0, proximaLimpeza = 0;
 /** Serviço de casa do Monitoramento, no máximo uma vez por minuto: roda
  *  junto com as mensagens que chegam (o servidor não tem relógio
  *  próprio). Nunca lança. */
@@ -2172,6 +2173,12 @@ async function tarefasDoMonitoramento(prazoReservaHoras?: number): Promise<void>
     if (!mapa) {
       const v = await vencerReservas(supabase, userId, { prazoHoras: prazoReservaHoras });
       for (const e of v.erros) registrarFalhaPersistencia("vencimento", e);
+    }
+    // Ficam 2 PDFs por empreendimento: o último lido e o anterior.
+    if (Date.now() >= proximaLimpeza) {
+      proximaLimpeza = Date.now() + 10 * 60_000;
+      const l = await limparPdfsVelhos(supabase, userId, process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO);
+      for (const e of l.erros) registrarFalhaPersistencia("limpeza_pdf", e);
     }
   } catch (e) {
     registrarFalhaPersistencia("tarefas", e);
