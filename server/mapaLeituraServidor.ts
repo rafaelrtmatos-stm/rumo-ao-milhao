@@ -35,6 +35,27 @@
 //     vigente). Leitura com INCERTEZA não aplica NADA: a versão
 //     fica pendente, sinalizada em leitura.pendenteConferencia
 //     (+ histórico "leitura_incerta"), pra conferência manual;
+//   · O MAPA É A LEI (acréscimo do Rafael, 27/12/2026): a
+//     aplicação SUBSTITUI o status de cada lote lido pelo status
+//     do mapa — vermelho → vendido; azul → disponível, inclusive
+//     devolvendo a disponível lote vendido por outro caminho
+//     (fica o alerta de divergência pra ele enxergar o que
+//     voltou) — mantendo o ARQUIVO ORIGINAL do cadastro
+//     (mapaImagemUrl/mapaPdfUrl e o desenho nunca são tocados;
+//     só a camada de status muda). Lote fora da leitura não é
+//     tocado; o que mudou no cadastro DEPOIS que o mapa chegou
+//     vale mais que ele (o mapa é o retrato de quando foi
+//     enviado);
+//   · VERMELHO MATA A RESERVA (27/12/2026): lote reservado lido
+//     VERMELHO vira vendido e a reserva cai no mesmo ato — nunca
+//     vendido e reservado ao mesmo tempo. Vale pra qualquer
+//     reserva SEM marcação aberta (vencida ou no prazo, guardada
+//     no Mapa de reservas ou com contrato). Lote COM marcação
+//     aberta é do laço de reconciliação (confirma pelo vermelho
+//     de mapa de dia posterior; as exceções do próprio Rafael —
+//     marcação de hoje com mapa de hoje, e a dele dentro do
+//     prazo — seguem valendo lá). Lote reservado lido AZUL não
+//     muda aqui: o azul da reserva é do ciclo de vida dela;
 //   · CÓPIA DE SEGURANÇA (27/12/2026): antes de gravar o cadastro
 //     numa aplicação, o estado atual (mapaPontos sem o histórico
 //     de cada bolinha + lotesInfo) fica guardado em mon_historico
@@ -427,6 +448,12 @@ export interface ResumoLeituraMapaServidor {
   incertos: number;
   /** Lotes livres que passaram a vendido por estarem vermelhos no PDF. */
   novosVendidos?: number;
+  /** Lotes reservados que viraram vendido pelo vermelho do
+   *  mapa (regra 2, 27/12/2026: o vermelho mata a reserva). */
+  reservasCaidas?: string[];
+  /** Lotes vendidos que voltaram a disponível pelo azul do
+   *  mapa (regra 1, 27/12/2026: o mapa é a lei). */
+  revertidos?: string[];
   /** Versões anteriores do empreendimento marcadas como
    *  substituídas por esta aplicação (só a mais nova fica vigente). */
   substituidas?: number;
@@ -1182,7 +1209,7 @@ export async function processarMapaVersaoServidor(
     }
 
     // ── g) reconciliação das marcações abertas ──────────────
-    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca"> = {
+    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca" | "reservasCaidas" | "revertidos"> = {
       ...RESUMO_VAZIO,
       lidos: leitura.length,
     };
@@ -1198,9 +1225,6 @@ export async function processarMapaVersaoServidor(
     if (erroMarc) throw new Error(erroMarc.message || String(erroMarc));
     const abertas: any[] = Array.isArray(marcacoes) ? marcacoes : [];
     const idsDoRafael = await idsEnviadosPelaConta(supabase, abertas);
-
-    const vencidas = await lotesComReservaVencida(supabase, userId, nomeEmpreendimento);
-    const guardados = await lotesGuardados(supabase, emp.id);
 
     // ── PORTÃO DA LEITURA LIMPA (27/12/2026): aplicação
     // automática é só de leitura LIMPA. Se qualquer marcação
@@ -1246,6 +1270,8 @@ export async function processarMapaVersaoServidor(
       campos: Record<string, any>;
     }> = [];
     let divergentes: string[] = [];
+    let reservasCaidas: string[] = [];
+    let revertidosMapa: string[] = [];
     let gravou = false;
     let backupFeito = false;
     for (let tentativa = 0; tentativa < 6 && !gravou; tentativa++) {
@@ -1262,6 +1288,8 @@ export async function processarMapaVersaoServidor(
       Object.assign(resumo, { ...RESUMO_VAZIO, lidos: leitura.length, novosVendidos: 0, novosLotes: [] });
       transicoes = [];
       divergentes = [];
+      reservasCaidas = [];
+      revertidosMapa = [];
       const estadoVivo = new Map<string, string>(
         abertas.map((m: any) => [m.id, m.estado])
       );
@@ -1372,31 +1400,63 @@ export async function processarMapaVersaoServidor(
         }
       }
 
-      // O PDF é a base: livre no sistema e vermelho no PDF vira vendido.
-      // O contrário (vendido aqui, livre no PDF) NUNCA muda: só avisa. O que
-      // mudou aqui depois do PDF vale mais que ele.
-      if (!deps.renderizar) {
-        for (const l of leitura) {
-          const [q, lt] = l.chave.split("-");
-          const ponto = acharPonto(cadastro.data, q, lt);
-          if (!ponto) continue;
-          const s = statusNormalizado(ponto.status) || "disponivel";
-          const mexidoDepois = new Date(ponto.atualizadoEm || 0).getTime() > mapaEmMs;
-          // Reserva que venceu e está vermelha no PDF: vendeu (26/12/2026).
-          // Menos a que ele guardou no Mapa de reservas ou tem contrato.
-          const venceu =
-            reservaVencidaVendeu(ponto, l.chave, vencidas, guardados) &&
-            !abertas.some((m: any) => chaveLote(m.quadra, m.lote) === l.chave);
-          if (l.statusFinal === "vendido" && (s === "disponivel" || venceu) && !mexidoDepois) {
+      // O MAPA É A LEI (27/12/2026): cada lote LIDO tem o status
+      // substituído pelo status do mapa — vermelho → vendido,
+      // azul → disponível — e a base do cadastro (mapaImagemUrl/
+      // mapaPdfUrl, o desenho) NUNCA é tocada: só a camada de
+      // status muda. Lote fora da leitura (ou sem leitura
+      // segura) não é tocado. O que mudou no cadastro DEPOIS que
+      // o mapa chegou vale mais que ele.
+      for (const l of leitura) {
+        if (l.precisaConferencia) continue;
+        const [q, lt] = l.chave.split("-");
+        const ponto = acharPonto(cadastro.data, q, lt);
+        if (!ponto) continue;
+        const s = statusNormalizado(ponto.status) || "disponivel";
+        const mexidoDepois = new Date(ponto.atualizadoEm || 0).getTime() > mapaEmMs;
+        if (mexidoDepois) continue;
+        if (statusEhVermelho(l.statusFinal)) {
+          if (s === "disponivel") {
             mudarBolinha(ponto, "vendido", {
               origem: "monitoramento_mapa",
               mapaMensagemId: linhaId,
             });
             resumo.novosVendidos = (resumo.novosVendidos || 0) + 1;
             resumo.novosLotes!.push(l.chave);
-          } else if (l.statusFinal === "disponivel" && s === "vendido" && !mexidoDepois) {
-            divergentes.push(l.chave);
+          } else if (
+            s === "reservado" &&
+            !abertas.some((m: any) => chaveLote(m.quadra, m.lote) === l.chave)
+          ) {
+            // VERMELHO MATA A RESERVA (27/12/2026): qualquer
+            // reserva sem marcação aberta cai no mesmo ato —
+            // vencida ou no prazo, guardada no Mapa de reservas
+            // ou com contrato. Com marcação aberta, quem decide
+            // é o laço de reconciliação acima.
+            mudarBolinha(ponto, "vendido", {
+              origem: "monitoramento_mapa",
+              mapaMensagemId: linhaId,
+              motivo: "reserva_caiu_mapa_vermelho",
+            });
+            resumo.novosVendidos = (resumo.novosVendidos || 0) + 1;
+            resumo.novosLotes!.push(l.chave);
+            reservasCaidas.push(l.chave);
           }
+        } else if (
+          l.statusFinal === "disponivel" &&
+          (s === "vendido" || s === "indisponivel")
+        ) {
+          // AZUL DEVOLVE (27/12/2026): vendido por outro caminho
+          // e livre no mapa novo volta a disponível. O alerta de
+          // divergência continua, pra ele enxergar o que voltou.
+          // (Reservado lido azul NÃO muda aqui: o azul da reserva
+          // é do ciclo de vida dela, no laço acima.)
+          mudarBolinha(ponto, "disponivel", {
+            origem: "monitoramento_mapa",
+            mapaMensagemId: linhaId,
+            motivo: "mapa_azul_reverteu_venda",
+          });
+          divergentes.push(l.chave);
+          revertidosMapa.push(l.chave);
         }
       }
 
@@ -1435,6 +1495,8 @@ export async function processarMapaVersaoServidor(
       gravou = g.ok;
     }
     if (!gravou) throw new Error("o mapa estava sendo alterado em outra tela");
+    resumo.reservasCaidas = reservasCaidas;
+    resumo.revertidos = revertidosMapa;
 
     for (const t of transicoes) {
       const { error } = await supabase
@@ -1463,7 +1525,7 @@ export async function processarMapaVersaoServidor(
           quadra: null,
           lote: null,
           chave: null,
-          resumo: `${divergentes.length} lote(s) vendidos no sistema aparecem livres no PDF. Nada mudou: ${divergentes.join(", ")}.`,
+          resumo: `${divergentes.length} lote(s) vendidos no sistema aparecem livres no PDF e voltaram a disponível (o mapa é a lei): ${divergentes.join(", ")}.`,
           evidencias: { mapaMensagemId: linhaId, lotes: divergentes },
           estado: "pendente",
           created_at: mapaRecebidoEm,
@@ -1569,40 +1631,6 @@ export async function processarMapaVersaoServidor(
   } catch (e: any) {
     // ── j) qualquer exceção vira falha registrada ───────────
     return falhar(e?.message || String(e));
-  }
-}
-
-/** Puro: reserva vencida pode virar vendida pelo vermelho do PDF? */
-export function reservaVencidaVendeu(ponto: any, chave: string, vencidas: Set<string>, guardados: Set<string>): boolean {
-  return statusNormalizado(ponto?.status) === "reservado" && vencidas.has(chave) && !guardados.has(chave) && !ponto.contratoReservaId && !ponto.vendaId;
-}
-
-/** Lotes com reserva do grupo que passou do prazo. */
-async function lotesComReservaVencida(supabase: any, userId: string, empreendimento: string): Promise<Set<string>> {
-  try {
-    const { data } = await supabase
-      .from("mon_marcacoes")
-      .select("quadra, lote, data")
-      .eq("user_id", userId)
-      .eq("empreendimento_id", empreendimento)
-      .eq("estado", "liberada");
-    return new Set(
-      (data || [])
-        .filter((m: any) => m.data?.encerradaPor === "prazo_vencido")
-        .map((m: any) => chaveLote(m.quadra, m.lote))
-    );
-  } catch {
-    return new Set();
-  }
-}
-
-/** Lotes que ele separou para si no Mapa de reservas. */
-async function lotesGuardados(supabase: any, empreendimentoId: string): Promise<Set<string>> {
-  try {
-    const { data } = await supabase.from("mapas_reserva").select("lotes").eq("empreendimento_id", empreendimentoId);
-    return new Set((data || []).flatMap((r: any) => Object.keys(r.lotes || {}).filter((k) => r.lotes[k] === "livre")));
-  } catch {
-    return new Set();
   }
 }
 
