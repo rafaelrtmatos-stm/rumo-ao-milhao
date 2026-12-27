@@ -1,6 +1,6 @@
 // ============================================================
-// Painel de consumo (26/12/2026): Supabase e VM do WhatsApp. A Vercel
-// continua em vercelConsumo.ts. Só o administrador vê.
+// Painel de consumo (26/12/2026): Supabase e VM do WhatsApp.
+// Só o administrador vê.
 // A VM manda os próprios números a cada 5 minutos, com uma chave que só
 // serve para isso (tabela painel_vm, que só o servidor lê).
 // ============================================================

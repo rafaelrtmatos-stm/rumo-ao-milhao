@@ -1,5 +1,5 @@
-// Nova conversa, integrante do grupo, envio individual, fotos aos poucos,
-// links e consumo da Vercel (26/12/2026). WhatsApp SIMULADO: nada sai.
+// Nova conversa, integrante do grupo, envio individual, fotos aos poucos
+// e links (26/12/2026). WhatsApp SIMULADO: nada sai.
 // Rodar com:  npx tsx server/whatsappContatos.test.ts
 import fs from "fs";
 import http from "http";
@@ -52,7 +52,6 @@ const express = (await import("express")).default;
 const { createMonitoramentoRouter, extrairMensagensEvolution } = await import("./monitoramentoWebhook.js");
 const c = await import("./whatsappContatos.js");
 const { separarLinks } = await import("../src/whatsapp/links.js");
-const { agregarCobrancasVercel, explicarRecusaVercel } = await import("./vercelConsumo.js");
 const app = express(); app.use(express.json());
 app.use("/api", createMonitoramentoRouter((q: any) => ({ id: q.headers.x === "n" ? "u2" : "u1", email: "a@b", isAdmin: q.headers.x !== "n" }) as any));
 const srv = app.listen(0); await new Promise((r) => srv.once("listening", r));
@@ -110,13 +109,6 @@ teste("javascript: não vira link", L("javascript:alert(1)") === "");
 // Conversa pelo código interno, com telefone ao lado
 const x = extrairMensagensEvolution({ data: { key: { id: "1", remoteJid: LID, remoteJidAlt: ANA, fromMe: false }, message: { conversation: "oi" }, messageTimestamp: 1 } });
 teste("mensagem @lid entra na conversa do telefone", x[0]?.grupoJid === ANA, JSON.stringify(x));
-
-// Vercel
-const linha = (n: string, q: any, u: any, id = "p1") => JSON.stringify({ ServiceName: n, ConsumedQuantity: q, ConsumedUnit: u, Tags: { ProjectId: id } });
-const v = agregarCobrancasVercel([linha("Edge Requests", 10, "Requests"), linha("Edge Requests", 5, "Requests"), linha("Fast Data Transfer", 2, "GB"), linha("Edge Requests", 99, "Requests", "p2"), linha("Pro", null, null), ""].join("\n"), "p1")!;
-teste("consumo soma só o projeto", v.valores.cdn_requests === 15 && v.valores.fast_data_transfer === 2e9, JSON.stringify(v));
-teste("sem consumo não inventa zero", agregarCobrancasVercel("") === null);
-teste("recusa diz o motivo", /plano grátis/.test(explicarRecusaVercel(404)) && /token/.test(explicarRecusaVercel(401)));
 
 console.log(`\n${total - falhas}/${total}`);
 process.exit(falhas ? 1 : 0);

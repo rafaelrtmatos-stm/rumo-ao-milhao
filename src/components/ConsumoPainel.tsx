@@ -1,11 +1,10 @@
-// Painel de consumo: Supabase, VM do WhatsApp e Vercel (26/12/2026).
+// Painel de consumo: Supabase e VM do WhatsApp (26/12/2026).
 // Configurações → Integrações, só administrador.
 import React, { useCallback, useEffect, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
 
 const GUARDADO = "rumo_consumo_painel_v1";
-const USO_VERCEL = "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fusage&title=Usage";
 const num = (n: number, casas = 0) => n.toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas });
 export function tamanho(b: number): string {
   const mb = b / 1024 / 1024;
@@ -45,22 +44,21 @@ export default function ConsumoPainel() {
   const [d, setD] = useState<any>(() => { try { return JSON.parse(localStorage.getItem(GUARDADO) || "null"); } catch { return null; } });
   const [lendo, setLendo] = useState(false), [erro, setErro] = useState("");
   const [comando, setComando] = useState(""), [aviso, setAviso] = useState("");
-  const [mudarDia, setMudarDia] = useState(false), [dia, setDia] = useState("21");
 
   const carregar = useCallback(async () => {
     setLendo(true);
     setErro("");
     const ler = async (rota: string) => { const r = await authFetch(rota); if (!r.ok) throw new Error(); return r.json(); };
-    const [p, v] = await Promise.allSettled([ler("/api/consumo/painel"), ler("/api/vercel/consumo")]);
-    if (p.status === "rejected" && v.status === "rejected") setErro("Não consegui ler agora. Confira a internet e toque em Atualizar.");
-    else {
+    try {
+      const p = await ler("/api/consumo/painel");
       setD((antes: any) => {
-        const novo = { ...antes, ...(p.status === "fulfilled" ? p.value : {}), ...(v.status === "fulfilled" ? { vercel: v.value } : {}) };
+        const novo = { ...antes, ...p };
+        delete novo.vercel;
         try { localStorage.setItem(GUARDADO, JSON.stringify(novo)); } catch { /* sem espaço */ }
         return novo;
       });
-      if (v.status === "fulfilled") setDia(String(v.value?.ciclo?.diaInicio ?? 21));
-      if (p.status === "rejected") setErro("Não consegui ler o Supabase e a VM agora.");
+    } catch {
+      setErro("Não consegui ler o Supabase e a VM agora.");
     }
     setLendo(false);
   }, []);
@@ -76,19 +74,11 @@ export default function ConsumoPainel() {
     } catch (e: any) { setAviso(e?.message || "Não consegui agora. Tente de novo."); }
   };
   const copiar = () => navigator.clipboard.writeText(comando).then(() => setAviso("Copiado. Cole no terminal da VM e aperte Enter."), () => setAviso("Não consegui copiar. Segure o texto para copiar."));
-  const salvarDia = async () => {
-    const r = await authFetch("/api/vercel/consumo/ciclo", { method: "POST", body: JSON.stringify({ diaInicio: Number(dia) }) }).catch(() => null);
-    if (!r?.ok) { setAviso("O dia precisa ser de 1 a 28."); return; }
-    setAviso(""); setMudarDia(false); void carregar();
-  };
 
-  const s = d?.supabase, vm = d?.vm, v = d?.vercel;
-  const metricas = (v?.metricas || []).filter((m: any) => m.valor !== null && m.valor !== undefined && m.limite);
-  const valor = (m: any, x: number) => (m.unidade === "bytes" ? `${num(x / 1e9, x < 1e10 ? 1 : 0)} GB` : m.unidade === "horas" ? `${num(x, x < 10 ? 1 : 0)} h` : num(x));
+  const s = d?.supabase, vm = d?.vm;
   const cheios = [
     ...(s ? [["Os arquivos do Supabase estão", s.arquivos, "Quando encher, fotos e PDFs novos podem parar de salvar."], ["O banco do Supabase está", s.banco, "Quando encher, o sistema pode parar de salvar."]] : []),
     ...(vm ? [["O disco da VM está", { usado: vm.disco, limite: vm.discoTotal }, "Quando encher, o WhatsApp pode parar."], ["A memória da VM está", { usado: vm.mem, limite: vm.memTotal }, "Se passar disso, o WhatsApp pode travar."]] : []),
-    ...metricas.map((m: any) => [`${m.rotulo}, na Vercel, está`, { usado: m.valor, limite: m.limite }, "Se passar do limite, a Vercel pode pausar o sistema."]),
   ].map(([t, x, f]: any) => ({ t, p: Math.round((x.usado / x.limite) * 100), f })).filter((x) => x.p >= 70);
 
   return (
@@ -141,21 +131,7 @@ export default function ConsumoPainel() {
             <p className="text-[13.5px] text-slate-600 mt-2">Não mande esse comando para ninguém: ele tem a chave da sua VM.</p>
           </>
         )}
-        {aviso && !mudarDia && <p className="text-[14px] text-slate-800 mt-2" role="status">{aviso}</p>}
-      </Cartao>
-
-      <Cartao titulo="Vercel" lado={v?.ciclo?.rotulo ? `Ciclo ${v.ciclo.rotulo}` : undefined}>
-        {metricas.map((m: any) => <React.Fragment key={m.chave}><Barra nome={m.rotulo} usado={m.valor} limite={m.limite} texto={`${valor(m, m.valor)} de ${valor(m, m.limite)}`} /></React.Fragment>)}
-        {(v?.erro || v?.aviso || v?.mensagem) && <p className="text-[14.5px] text-slate-700 mt-2 leading-relaxed">{v.erro || v.aviso || v.mensagem}</p>}
-        <a href={USO_VERCEL} target="_blank" rel="noopener noreferrer" className={BOTAO} style={{ backgroundColor: "#1f3010" }}>Abrir o consumo na Vercel</a>
-        {mudarDia ? (
-          <div className="flex items-center gap-2 mt-3">
-            <label className="text-[14.5px] text-slate-800 flex-1" htmlFor="dia-ciclo">O ciclo começa no dia</label>
-            <input id="dia-ciclo" type="number" min={1} max={28} value={dia} onChange={(e) => setDia(e.target.value)} className="w-20 min-h-[44px] rounded-lg border border-slate-300 px-3 text-[16px]" />
-            <button type="button" onClick={() => void salvarDia()} className="min-h-[44px] px-3 text-[14.5px] font-semibold text-slate-900">Salvar</button>
-          </div>
-        ) : <button type="button" onClick={() => { setAviso(""); setMudarDia(true); }} className="block mx-auto mt-1 min-h-[44px] px-3 text-[14.5px] font-semibold text-slate-700">Mudar o dia do ciclo</button>}
-        {aviso && mudarDia && <p className="text-[14px] text-red-700" role="alert">{aviso}</p>}
+        {aviso && <p className="text-[14px] text-slate-800 mt-2" role="status">{aviso}</p>}
       </Cartao>
     </div>
   );
