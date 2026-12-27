@@ -3,7 +3,7 @@
 // mapas recebidos e grupos. A Configuração é a segunda aba.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, ChevronDown, Download, History, Loader2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, History, Loader2, X } from "lucide-react";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch } from "../lib/authFetch";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
@@ -158,7 +158,8 @@ function Ranking({ d }: { d: CentralTela }) {
     );
   };
   return (
-    <Cartao titulo={<>Ranking <span className="font-medium text-slate-500">· vendidos</span></>}>
+    <Cartao chave="ranking" titulo={<>Ranking <span className="font-medium text-slate-500">· vendidos</span></>}
+      resumo={linhas[0]?.total ? `1º ${linhas[0].c.nome}, ${linhas[0].total} ${linhas[0].total > 1 ? "vendidos" : "vendido"}${f.periodo === "Tudo" ? "" : ` (${botoes[1][2].toLowerCase()})`}` : "Nenhum vendido"}>
       <div className="grid grid-cols-2 gap-2">
         {botoes.map(([k, t, v, a]) => <BotaoFiltro key={k} nome={t} valor={v} aberto={aberto === k} ativo={a} onClick={() => setAberto(aberto === k ? "" : k)} />)}
       </div>
@@ -208,16 +209,12 @@ function Relogio({ fim, aviso }: { fim: string; aviso: number }) {
 }
 const CHAVE_ORDEM = "monitoramento-ordem-horarios";
 const ORDEM_INICIAL: Record<string, Ordem> = { contando: "crescente", historico: "decrescente" };
-const CHAVE_FECHADO = "monitoramento-horarios-fechado";
 function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) => void; aoZerar: () => void }) {
   const [qual, setQual] = useState("contando");
   const [grupo, setGrupo] = useState("");
   const [emp, setEmp] = useState("");
   const [p, setP] = useState({ periodo: "Tudo", de: "", ate: "" });
   const [abrePer, setAbrePer] = useState(false);
-  // Cartão encolhido: lembrado neste aparelho.
-  const [fechado, setFechado] = useState(() => { try { return localStorage.getItem(CHAVE_FECHADO) === "1"; } catch { return false; } });
-  const encolher = () => { const v = !fechado; setFechado(v); try { localStorage.setItem(CHAVE_FECHADO, v ? "1" : "0"); } catch { /* sem espaço */ } };
   // Uma ordem para cada aba, lembrada neste aparelho.
   const [ordens, setOrdens] = useState<Record<string, Ordem>>(() => { try { return { ...ORDEM_INICIAL, ...JSON.parse(localStorage.getItem(CHAVE_ORDEM) || "{}") }; } catch { return ORDEM_INICIAL; } });
   const cresce = ordens[qual] === "crescente";
@@ -258,12 +255,7 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
     </button>
   );
   return (
-    <section className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 pt-4 pb-4">
-      <button type="button" aria-expanded={!fechado} onClick={encolher} className="-my-2.5 w-full min-h-[44px] flex items-center justify-between gap-3 text-left">
-        <span className="min-w-0 text-base font-bold text-slate-900">Horários das reservas{fechado && <span className="block text-[13px] font-normal text-slate-600">{todasContando} contando</span>}</span>
-        <ChevronDown size={22} className={`shrink-0 text-slate-600 ${fechado ? "" : "rotate-180"}`} />
-      </button>
-      {!fechado && <div className="mt-5">
+    <Cartao chave="horarios" titulo="Horários das reservas" resumo={`${todasContando} contando`}>
       <Abas valor={qual} onMudar={setQual} itens={[{ v: "contando", t: `Contando ${contando.length}` }, { v: "historico", t: `Histórico ${historico.length}` }]} />
       <div className="grid grid-cols-2 gap-2 mt-3 mb-1">
         <Selecao nome="Grupo" valor={grupo} onMudar={setGrupo} opcoes={[{ v: "", t: "Todos" }, ...d.grupos.map((g) => ({ v: g.jid, t: g.nome }))]} />
@@ -285,8 +277,7 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
             <span className={`shrink-0 text-xs font-bold ${SITUACAO[h.s][1]}`}>{SITUACAO[h.s][0]}</span>,
             <><span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · prazo até {quandoCurto(h.fim)}</span>{h.texto && <span className="block text-xs text-slate-500 truncate">“{h.texto.replace(/\s+/g, " ")}”</span>}</>)} />
         ) : <p className="text-sm text-slate-500 py-3">Nada nesse filtro.</p>}
-      </div>}
-    </section>
+    </Cartao>
   );
 }
 
@@ -318,10 +309,12 @@ function Precisa({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: 
     return [...m.values()];
   }, [d.historico]);
   if (!d.pendencias.length && !grupos.length && !feito) return null;
+  const selo = d.pendencias.length > 0 && <span className="ml-1 rounded-full bg-red-600 text-white text-xs px-2 py-0.5">{d.pendencias.length}</span>;
   return (
-    <Cartao
-      titulo={<>{hist ? "Resolvidos" : "Precisa de você"} {!hist && d.pendencias.length > 0 && <span className="ml-1 rounded-full bg-red-600 text-white text-xs px-2 py-0.5">{d.pendencias.length}</span>}</>}
-      extra={<button type="button" aria-label={hist ? "Voltar para a lista" : "Ver resolvidos"} aria-pressed={hist} onClick={() => setHist((v) => !v)} className="w-11 h-11 -mt-2 rounded-xl border border-slate-300 bg-white flex items-center justify-center text-slate-700">{hist ? <X size={18} /> : <History size={18} />}</button>}>
+    <Cartao chave="precisa" resumo={d.pendencias.length ? `${d.pendencias.length} ${d.pendencias.length > 1 ? "pendências" : "pendência"}` : "Tudo resolvido"}
+      tituloFechado={<>Precisa de você {selo}</>}
+      titulo={hist ? "Resolvidos" : <>Precisa de você {selo}</>}
+      extra={<button type="button" aria-label={hist ? "Voltar para a lista" : "Ver resolvidos"} aria-pressed={hist} onClick={() => setHist((v) => !v)} className="w-11 h-11 shrink-0 rounded-xl border border-slate-300 bg-white flex items-center justify-center text-slate-700">{hist ? <X size={18} /> : <History size={18} />}</button>}>
       {feito && (
         <p role="status" className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50 px-3 py-1.5 mb-2 text-sm font-semibold text-emerald-900">
           <span>✓ Salvo: {feito.t}</span>
@@ -424,7 +417,7 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
     return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado", livre: "livre" }[s.tipo];
   };
   return (
-    <Cartao titulo="Mapa por corretor">
+    <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`}>
       <div className="mon-filtros">
         <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setSo(""); setPer(p); }} />
@@ -545,7 +538,7 @@ function Mapas({ d, aoErrar }: { d: CentralTela; aoErrar: (t: string) => void })
     else { aba?.close(); aoErrar(j?.error || "Não consegui abrir o PDF."); }
   };
   return (
-    <Cartao titulo="Mapas recebidos">
+    <Cartao chave="mapas" titulo="Mapas recebidos" resumo={d.mapas.length ? `${d.mapas.length} ${d.mapas.length > 1 ? "mapas" : "mapa"}, último em ${quandoCurto(d.mapas[0].em)}` : "Nenhum"}>
       {d.mapas.length ? <VerTodos itens={d.mapas} primeiros={4} render={(m) => (
         <div key={m.id} className="py-2 border-t border-slate-100 first:border-t-0 flex items-center justify-between gap-3">
           <div className="min-w-0"><p className="text-sm font-bold text-slate-900">{m.nome}</p><p className="text-xs text-slate-500">{quandoCurto(m.em)}{m.vermelhos ? ` · ${m.vermelhos} vendidos` : m.erro ? ` · ${m.erro}` : ""}</p></div>
@@ -592,7 +585,7 @@ function Grupos({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: (
   };
   const nomes = (g: GrupoTela) => g.emps.map((e) => semEtapa(nomeMapaDe(d, e))).filter(Boolean);
   return (
-    <Cartao titulo={<>Grupos monitorados <span className="font-medium text-slate-500">· {d.grupos.length}</span></>}>
+    <Cartao chave="grupos" titulo={<>Grupos monitorados <span className="font-medium text-slate-500">· {d.grupos.length}</span></>}>
       {d.grupos.map((g) => (
         <div key={g.jid} className="border-t border-slate-100 first:border-t-0 py-2.5">
           <div className="flex items-center justify-between gap-3">

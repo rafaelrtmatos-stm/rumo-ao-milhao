@@ -36,22 +36,22 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
   return (
     <>
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
-      <Cartao titulo="WhatsApp"><ConexaoWhatsappLive /></Cartao>
-      <Cartao titulo="Reserva">
+      <Cartao chave="config-whatsapp" titulo="WhatsApp"><ConexaoWhatsappLive /></Cartao>
+      <Cartao chave="config-reserva" titulo="Reserva">
         <Opcao titulo="Tempo da reserva" texto="Vale para as próximas marcações">{passo("o tempo", `${d.prazoHoras}h`, () => void salvar({ prazoHoras: Math.max(1, d.prazoHoras - 1) }), () => void salvar({ prazoHoras: Math.min(168, d.prazoHoras + 1) }))}</Opcao>
         <Opcao titulo="Avisar antes de vencer" texto="Só na sua tela do Monitoramento">{passo("o aviso", `${d.avisoMin} min`, () => void salvar({ avisoMin: Math.max(0, d.avisoMin - 15) }), () => void salvar({ avisoMin: Math.min(720, d.avisoMin + 15) }))}</Opcao>
       </Cartao>
-      <Cartao titulo="Ranking">
+      <Cartao chave="config-ranking" titulo="Ranking">
         <Opcao titulo="Perde ponto se não sair no mapa" texto="Depois que a reserva vence"><Chave on={d.ajustes.rankingPerde} disabled={ocupado} nome="Perde ponto se não sair no mapa" onMudar={(v) => aj({ rankingPerde: v })} /></Opcao>
         <Opcao titulo="Mostrar “?” de possível venda" texto="Saiu vendido e só ele marcou"><Chave on={d.ajustes.mostrarDuvida} disabled={ocupado} nome="Mostrar possível venda" onMudar={(v) => aj({ mostrarDuvida: v })} /></Opcao>
         <Opcao titulo="Contar o “?” como venda" texto="Se desligado, espera você confirmar"><Chave on={d.ajustes.contarDuvida} disabled={ocupado} nome="Contar possível venda" onMudar={(v) => aj({ contarDuvida: v })} /></Opcao>
       </Cartao>
-      <Cartao titulo="Mapa e bolinhas">
+      <Cartao chave="config-bolinhas" titulo="Mapa e bolinhas">
         <Opcao titulo="Atualizar bolinhas pelo PDF" texto="Quando chega mapa novo no grupo"><Chave on={d.ajustes.bolinhasPdf} disabled={ocupado} nome="Atualizar bolinhas pelo PDF" onMudar={(v) => aj({ bolinhasPdf: v })} /></Opcao>
         <Opcao titulo="Ignorar tabela de preço" texto="Não conta como mapa">{fixo}</Opcao>
         <Opcao titulo="Vendido nunca volta a livre sozinho" texto="Só você libera">{fixo}</Opcao>
       </Cartao>
-      <Cartao titulo="Corretores">
+      <Cartao chave="config-corretores" titulo="Corretores">
         {d.corretores.map((c) => (
           <LinhaCorretor key={c.id + c.nome + c.cor} c={c} ocupado={ocupado} escolhendo={!!juntar} marcado={!!juntar?.includes(c.id)}
             onMarcar={() => setJuntar((j) => (j!.includes(c.id) ? j!.filter((x) => x !== c.id) : [...j!, c.id]))}

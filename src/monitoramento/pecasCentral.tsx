@@ -3,14 +3,26 @@ import React, { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { DesenhoBola, type Bola } from "./MapaToque";
 
-export const Cartao = ({ titulo, extra, children }: { titulo: React.ReactNode; extra?: React.ReactNode; children: React.ReactNode }) => (
-  <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-    <div className="flex items-start justify-between gap-2 mb-3 min-h-[28px]">
-      <h3 className="text-base font-bold text-slate-900">{titulo}</h3>{extra}
-    </div>
-    {children}
-  </section>
-);
+/** Quadro que encolhe para uma linha; `chave` lembra neste aparelho. */
+export function Cartao({ chave, titulo, tituloFechado, resumo, extra, children }: { chave: string; titulo: React.ReactNode; tituloFechado?: React.ReactNode; resumo?: React.ReactNode; extra?: React.ReactNode; children: React.ReactNode }) {
+  const guarda = `monitoramento-${chave}-fechado`;
+  const [fechado, setFechado] = useState(() => { try { return localStorage.getItem(guarda) === "1"; } catch { return false; } });
+  const virar = () => { const v = !fechado; setFechado(v); try { localStorage.setItem(guarda, v ? "1" : "0"); } catch { /* sem espaço */ } };
+  return (
+    <section className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2">
+      <div className="flex items-center gap-2">
+        <h3 className="min-w-0 flex-1">
+          <button type="button" aria-expanded={!fechado} onClick={virar} className="w-full min-h-[44px] flex items-center justify-between gap-3 text-left">
+            <span className="min-w-0 text-base font-bold text-slate-900">{(fechado && tituloFechado) || titulo}{fechado && resumo && <span className="block text-[13px] font-normal text-slate-600 truncate">{resumo}</span>}</span>
+            <ChevronDown size={22} aria-hidden="true" className={`shrink-0 text-slate-600 ${fechado ? "" : "rotate-180"}`} />
+          </button>
+        </h3>
+        {!fechado && extra}
+      </div>
+      {!fechado && <div className="pt-1.5 pb-2">{children}</div>}
+    </section>
+  );
+}
 export function Chave({ on, nome, onMudar, disabled }: { on: boolean; nome: string; onMudar: (v: boolean) => void; disabled?: boolean }) {
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={nome} disabled={disabled} onClick={() => onMudar(!on)}
