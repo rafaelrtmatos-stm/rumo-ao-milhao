@@ -160,6 +160,7 @@ import { FaixaDaReserva, PerguntaDaReserva, buscarReserva, buscarReservaDoLote, 
 import { chavesDosLotes, dadosDaReserva, diferencas, juntarPessoa, mesmaPessoa, quandoReservou, type ReservaSite } from "./lib/reservaCliente";
 import { CropMapModal } from "./components/CropMapModal";
 import { bolaDoMapaPrincipal } from "./monitoramento/centralTela";
+import { quemReservou } from "./monitoramento/quemReservou";
 import { LegendaCorretores, useDonosDosLotes } from "./components/DonosDosLotes";
 import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from "./components/MapaLeafletViewer";
 // ABERTURA RÁPIDA: Monitoramento carrega sob demanda (chunk separado) —
@@ -10736,6 +10737,41 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
     );
   };
 
+  // Bloco "Reservado por" da ficha da bolinha (pedido do Rafael,
+  // 27/12/2026): ao tocar numa bolinha RESERVADA, o pop-up mostra
+  // PRIMEIRO o nome de quem reservou (e o cliente, quando a marcação
+  // tem); a opção de mudar o status vem depois, na área "Situação
+  // do lote". O nome sai do histórico da bolinha/ficha — ver
+  // monitoramento/quemReservou.ts. Reserva sem autor registrado
+  // mostra o que houver (data/origem), sem inventar nome.
+  const renderQuemReservou = (ponto: any) => {
+    if (normalizeMapaStatus(ponto.status) !== "reservado") return null;
+    const info = localDev.lotesInfo?.[getLotInfoKey(ponto.quadra, ponto.lote)];
+    let nomeMon: string | null = null;
+    if (central) {
+      const parte = (v: unknown) => String(v ?? "").trim().toUpperCase().replace(/^0+(?=\d)/, "");
+      const lt = central.lotes.find((l) => l.emp === String(localDev.id) && l.k === `${parte(ponto.quadra)}-${parte(ponto.lote)}`);
+      if (lt?.c) nomeMon = central.corretores.find((c) => c.id === lt.c)?.nome || null;
+    }
+    const q = quemReservou(ponto, info, nomeMon);
+    return (
+      <div className="p-3 bg-yellow-50 rounded-2xl text-sm text-yellow-800 space-y-0.5">
+        {q?.nome ? (
+          <p>Reservado por: <strong>{q.nome}</strong></p>
+        ) : (
+          <p>Este lote está reservado.</p>
+        )}
+        {q?.clienteNome && <p>Cliente: <strong>{q.clienteNome}</strong></p>}
+        {q?.data && (
+          <p className="text-xs">
+            Reserva em {formatDateBR(q.data)}{q.origem === "monitoramento" ? " · via Monitoramento" : ""}
+          </p>
+        )}
+        <p className="text-xs">Ainda não possui venda oficial.</p>
+      </div>
+    );
+  };
+
   const renderSelectedPointModal = () => {
     if (!selectedPoint) return null;
     const ponto = selectedPoint;
@@ -10775,10 +10811,8 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
             </div>
           )}
 
-          {/* Reservado sem venda */}
-          {!temVenda && ponto.status === "reservado" && (
-            <div className="p-3 bg-yellow-50 rounded-2xl text-sm text-yellow-800">Este lote está reservado, mas ainda não possui venda oficial.</div>
-          )}
+          {/* Reservado sem venda — quem reservou vem ANTES das ações */}
+          {!temVenda && ponto.status === "reservado" && renderQuemReservou(ponto)}
 
           {/* Indisponível sem venda */}
           {!temVenda && ponto.status === "indisponivel" && (
@@ -12150,6 +12184,9 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                   ✕
                 </button>
               </div>
+
+              {/* Reservado: quem reservou, antes das ações/status */}
+              {statusSel === "reservado" && !vendaSel && renderQuemReservou(selectedPoint)}
 
               {/* Informações Financeiras */}
               {precoSel?.preco ? (
