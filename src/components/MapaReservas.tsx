@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Link2, Minus, Pencil, Plus, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Link2, Minus, Pencil, Plus, X } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
 import { RESPIRO_TOPO_IOS, ehAppInstaladoIos } from "../whatsapp/areaSegura";
 import {
+  CONFIG_MAPA_PADRAO,
   chaveReserva,
+  classificarPontoCliente,
+  normalizarConfigMapa,
   statusOficial,
   vendidoNoOficial,
+  type ConfigMapaReservas,
   type MapaReservas,
   type MudancaMapaReservas,
 } from "../../server/mapaReservas";
@@ -21,7 +25,7 @@ export const PAGINA_DO_MAPA: Record<string, string> = {
 export const linkDoMapa = (devId: string): string | null =>
   PAGINA_DO_MAPA[devId] ? SITE + PAGINA_DO_MAPA[devId] : null;
 
-const VAZIO = { ligado: false, lotes: {} as MapaReservas["lotes"] };
+const VAZIO = { ligado: false, lotes: {} as MapaReservas["lotes"], config: CONFIG_MAPA_PADRAO };
 
 export function useMapasReserva(ativo: boolean) {
   const [mapas, setMapas] = useState<Record<string, MapaReservas>>({});
@@ -105,12 +109,12 @@ function BotaoLink({ devId }: { devId: string }) {
   );
 }
 
-function Chave({ ligado, disabled, onClick }: { ligado: boolean; disabled: boolean; onClick: () => void }) {
+function Chave({ ligado, disabled, onClick, rotulo }: { ligado: boolean; disabled: boolean; onClick: () => void; rotulo?: string }) {
   return (
     <button
       role="switch"
       aria-checked={ligado}
-      aria-label="Mapa de reservas no site"
+      aria-label={rotulo || "Mapa de reservas no site"}
       disabled={disabled}
       onClick={onClick}
       className="h-11 w-16 shrink-0 flex items-center justify-center disabled:opacity-40"
@@ -122,7 +126,27 @@ function Chave({ ligado, disabled, onClick }: { ligado: boolean; disabled: boole
   );
 }
 
-/** Faixa no cartão do empreendimento: ligar/desligar, copiar link, editar. */
+const OPCOES: { chave: keyof ConfigMapaReservas; titulo: string; descricao: string }[] = [
+  {
+    chave: "automatico",
+    titulo: "Automático",
+    descricao: "O site se monta sozinho do mapa oficial: livre fica azul, vendido e reserva de outro corretor ficam vermelhos, a sua reserva ativa fica preta.",
+  },
+  {
+    chave: "venderMeusReservados",
+    titulo: "Vender meus reservados",
+    descricao: "As suas reservas ativas aparecem azuis no site e o cliente pode comprar. Essa venda nunca é anunciada no grupo.",
+  },
+  {
+    chave: "reservarAutomatico",
+    titulo: "Reservar automático",
+    descricao: "Cliente reservou lote livre pelo site: o sistema marca, posta a marcação no grupo e manda o cartão Pix com o valor da entrada pro WhatsApp dele.",
+  },
+];
+
+/** Faixa no cartão do empreendimento: barrinha que encolhe. Fechada,
+ *  resume o que está ligado; aberta, mostra as três opções do pacote
+ *  automático (27/12/2026), os números de hoje e o grupo do mapa. */
 export const FaixaMapaReservas: React.FC<{
   dev: Empreendimento;
   ctl: ControleMapas;
@@ -133,6 +157,17 @@ export const FaixaMapaReservas: React.FC<{
 }> = ({ dev, ctl, podeEditar, onEditar, outraEtapa, onOutraEtapa }) => {
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState("");
+  const [aberto, setAberto] = useState(false);
+  const [grupos, setGrupos] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!aberto || grupos !== null) return;
+    let vivo = true;
+    authFetch(`/api/mapas-reserva/${encodeURIComponent(dev.id)}/grupos`)
+      .then((r) => (r.ok ? r.json() : { grupos: [] }))
+      .then((j) => { if (vivo) setGrupos((j.grupos || []).map((g: any) => g.nome || g.jid)); })
+      .catch(() => { if (vivo) setGrupos([]); });
+    return () => { vivo = false; };
+  }, [aberto, grupos, dev.id]);
   if (!((dev as any).mapaPontos || []).length) return null;
   if (outraEtapa) {
     return (
@@ -148,11 +183,21 @@ export const FaixaMapaReservas: React.FC<{
     );
   }
   const m = ctl.mapas[dev.id] || VAZIO;
+  const cfg = normalizarConfigMapa(m.config);
   const { livres, reservados } = contarMapa(dev, m.lotes);
+  // Números de hoje no modo Automático: a mesma classificação do site.
+  const auto = { livres: 0, meus: 0, outros: 0 };
+  for (const p of ((dev as any).mapaPontos || []) as any[]) {
+    const c = classificarPontoCliente(p);
+    if (c === "livre") auto.livres++;
+    else if (c === "dele") auto.meus++;
+    else if (c === "outro") auto.outros++;
+  }
   const temPagina = !!linkDoMapa(dev.id);
   const alternar = async () => {
     setErro("");
-    if (!m.ligado && livres === 0) return setErro("Escolha os lotes antes de ligar: sem nenhum azul, o site mostraria tudo vermelho.");
+    if (!m.ligado && !cfg.automatico && livres === 0) return setErro("Escolha os lotes antes de ligar: sem nenhum azul, o site mostraria tudo vermelho.");
+    if (!m.ligado && cfg.automatico && auto.livres === 0 && auto.meus === 0) return setErro("Não há lote livre nem reserva sua no mapa oficial: o site mostraria tudo vermelho.");
     setOcupado(true);
     try {
       await ctl.mudar(dev.id, { ligado: !m.ligado });
@@ -161,21 +206,36 @@ export const FaixaMapaReservas: React.FC<{
     }
     setOcupado(false);
   };
+  const alternarOpcao = async (chave: keyof ConfigMapaReservas) => {
+    setErro("");
+    setOcupado(true);
+    try {
+      await ctl.mudar(dev.id, { config: { [chave]: !cfg[chave] } });
+    } catch (e: any) {
+      setErro(e.message);
+    }
+    setOcupado(false);
+  };
+  const ligadas = OPCOES.filter((o) => cfg[o.chave]).map((o) => o.titulo);
+  const resumo = ctl.estado === "erro"
+    ? "Não consegui carregar."
+    : !temPagina
+      ? "O site deste empreendimento ainda não está pronto."
+      : !m.ligado
+        ? "Desligado. O site mostra o oficial."
+        : cfg.automatico
+          ? `Ligado no Automático. ${lotesTxt(auto.livres)} entram sozinhos${auto.meus ? `, ${auto.meus} reservado${auto.meus === 1 ? "" : "s"} seu${auto.meus === 1 ? "" : "s"}` : ""}.`
+          : `Ligado. O site mostra ${lotesTxt(livres)}${reservados ? ` e ${reservados} reservado${reservados === 1 ? "" : "s"}` : ""}.`;
   return (
     <div className="px-5 pb-3">
       <div className={`rounded-2xl border p-3 ${m.ligado ? "bg-blue-50 border-blue-200" : "bg-slate-50 border-slate-200"}`}>
         <div className="flex items-center gap-2">
           <div className="flex-1 min-w-0">
             <p className="text-[15px] font-bold text-slate-800">Mapa de reservas</p>
-            <p className="text-[13px] text-slate-500 leading-snug">
-              {ctl.estado === "erro"
-                ? "Não consegui carregar."
-                : !temPagina
-                  ? "O site deste empreendimento ainda não está pronto."
-                  : m.ligado
-                    ? `Ligado. O site mostra ${lotesTxt(livres)}${reservados ? ` e ${reservados} reservado${reservados === 1 ? "" : "s"}` : ""}.`
-                    : "Desligado. O site mostra o oficial."}
-            </p>
+            <p className="text-[13px] text-slate-500 leading-snug">{resumo}</p>
+            {m.ligado && ligadas.length > 0 && (
+              <p className="text-[12px] text-blue-800 leading-snug mt-0.5">Opções ligadas: {ligadas.join(" · ")}</p>
+            )}
           </div>
           <Chave ligado={m.ligado} disabled={!podeEditar || !temPagina || ocupado || ctl.estado !== "ok"} onClick={alternar} />
         </div>
@@ -186,7 +246,34 @@ export const FaixaMapaReservas: React.FC<{
               <Pencil size={15} /> Editar
             </button>
           )}
+          <button onClick={() => setAberto(!aberto)} aria-expanded={aberto} className="h-11 px-3 rounded-xl bg-white border border-slate-200 text-slate-700 text-[13px] font-bold flex items-center justify-center gap-1.5 active:scale-95">
+            {aberto ? <ChevronUp size={15} /> : <ChevronDown size={15} />} Opções
+          </button>
         </div>
+        {aberto && (
+          <div className="mt-3 pt-3 border-t border-blue-100 space-y-3">
+            {!m.ligado && <p className="text-[12px] text-slate-500 leading-snug">As opções só valem com o Mapa de reservas ligado.</p>}
+            {OPCOES.map((o) => (
+              <div key={o.chave} className="flex items-start gap-2">
+                <div className="flex-1 min-w-0">
+                  <p className="text-[14px] font-bold text-slate-800">{o.titulo}</p>
+                  <p className="text-[12px] text-slate-500 leading-snug">{o.descricao}</p>
+                </div>
+                <Chave rotulo={o.titulo} ligado={cfg[o.chave]} disabled={!podeEditar || ocupado || ctl.estado !== "ok"} onClick={() => alternarOpcao(o.chave)} />
+              </div>
+            ))}
+            <div className="rounded-xl bg-white/70 border border-blue-100 p-2.5 space-y-1">
+              <p className="text-[12px] text-slate-600 leading-snug">
+                <b>Hoje:</b> {cfg.automatico
+                  ? `${lotesTxt(auto.livres)} entram sozinhos · ${auto.meus} reservado${auto.meus === 1 ? "" : "s"} seus · ${auto.outros} de outros corretores.`
+                  : `${lotesTxt(livres)} no mapa · ${reservados} reservado${reservados === 1 ? "" : "s"} por clientes.`}
+              </p>
+              <p className="text-[12px] text-slate-600 leading-snug">
+                <b>Grupo deste mapa:</b> {grupos === null ? "carregando…" : grupos.length ? grupos.join(", ") : "nenhum grupo liberado encontrado — a marcação automática não tem onde postar."}
+              </p>
+            </div>
+          </div>
+        )}
         {erro && <p role="alert" className="text-[13px] text-red-700 mt-2">{erro}</p>}
       </div>
     </div>
