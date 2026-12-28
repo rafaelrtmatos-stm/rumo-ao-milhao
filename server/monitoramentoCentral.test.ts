@@ -84,4 +84,24 @@ ok(sugestoesDaMensagem("Lote 5 quadra 2 vendido", [{ id: "Z", nome: "Z" }], lq)[
 const hs = [{ t: "2026-12-26T12:00:00Z" }, { t: "2026-12-25T12:00:00Z" }, { t: "2026-12-27T12:00:00Z" }];
 const dias = (o: "crescente" | "decrescente") => ordenarHorarios(hs, (x) => x.t, o).map((x) => x.t.slice(8, 10)).join();
 ok(dias("crescente") === "25,26,27" && dias("decrescente") === "27,26,25" && hs[0].t.startsWith("2026-12-26"), "horários crescente e decrescente, sem mexer na lista original");
+// ── Aba "Reservas vencidas" (27/12/2026): só a vencida SEM destino ──
+const hor = (x: ReturnType<typeof montarCentral>, id: string) => x.horarios.find((y) => y.id === id);
+ok(hor(c, "m4")?.semDestino === true && hor(c, "m4")?.s === "vencida", "venceu e o lote ficou livre = vencida sem destino");
+ok(!hor(c, "m3")?.semDestino, "venceu, mas o lote saiu vendido (possível) = fora das vencidas");
+ok(!hor(c, "m2")?.semDestino, "venceu, mas o lote vendeu pela marcação de outro = fora das vencidas");
+ok(!hor(c, "m5")?.semDestino && !hor(c, "m1")?.semDestino, "contando e confirmada nunca são vencidas sem destino");
+const base2: EntradaCentral = {
+  ...base, vendas: [], decisoes: { "dono:A2|1-3": { r: "", em: "" } },
+  linhas: [{ id: "A2", data: { nome: "VILA TESTE 2ª ETAPA", mapaPontos: [p("1", "1", "disponivel"), p("1", "2", "reservado"), p("1", "3", "vendido")] } }],
+  marcacoes: [
+    marca("r1", "1", "Beto", "2026-01-05T10:00:00Z", "liberada"),
+    marca("r2", "1", "Ana Silva", "2026-01-09T10:00:00Z", "aguardando_confirmacao", { expira_em: "2026-01-11T10:00:00Z" }),
+    marca("r3", "2", "Beto", "2026-01-05T10:00:00Z", "liberada"),
+    marca("r4", "3", "Beto", "2026-01-05T10:00:00Z", "liberada"),
+  ] as any,
+};
+const c2 = montarCentral(base2);
+ok(!hor(c2, "r1")?.semDestino && hor(c2, "r2")?.s === "contando", "venceu e outro reservou de novo (contando) = fora das vencidas");
+ok(!hor(c2, "r3")?.semDestino && hor(c2, "r3")?.s === "vencida", "lote reservado no mapa sem marcação nova = fora das vencidas (o s sozinho diria vencida)");
+ok(!hor(c2, "r4")?.semDestino, "lote vendido, decidido sem corretor = fora das vencidas");
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }
