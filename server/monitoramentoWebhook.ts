@@ -620,6 +620,103 @@ export function extrairApagadasEvolution(body: any): MensagemEvolution[] {
   return saida;
 }
 
+/**
+ * AVISO DE MENSAGEM EDITADA (correção 28/12/2026): nas versões
+ * atuais a Evolution DESVIA a mensagem editada do messages.upsert
+ * e a entrega num evento PRÓPRIO, "messages.edited"
+ * (MESSAGES_EDITED) — o upsert com protocolMessage MESSAGE_EDIT
+ * (extrairMensagensEvolution) era o formato antigo. Sem ler este
+ * evento, a edição nunca chegava ao reprocessamento e o sistema
+ * ficava com a PRIMEIRA versão da marcação pra sempre (relato do
+ * Rafael, 28/12/2026: corretor edita "Lote 16 Quadra 2" pra
+ * "Lote 12 Quadra 16" e o mapa não muda; na base de produção só
+ * constava UMA mensagem com o selo de editada — a de 23/12, do
+ * formato antigo). Aqui o evento vira o mesmo item de edição do
+ * upsert, em dois formatos:
+ *   (a) data.message.protocolMessage MESSAGE_EDIT — alvo em
+ *       protocolMessage.key.id, texto novo em editedMessage;
+ *   (b) a mensagem editada "cheia" — key.id É o id da mensagem
+ *       ORIGINAL e message.conversation/extendedTextMessage
+ *       traz o texto NOVO direto.
+ * Defensivo: "messages.update" carregando protocolMessage
+ * MESSAGE_EDIT em update.message (formato de outras versões)
+ * também é aceito. Qualquer outro evento → lista vazia.
+ */
+export function extrairEdicoesEvolution(body: any): MensagemEvolution[] {
+  const evento = String(body?.event || "").toLowerCase().replace(/_/g, ".");
+  if (evento !== "messages.edited" && evento !== "messages.update") return [];
+  const data = body?.data;
+  const itens = Array.isArray(data) ? data : data ? [data] : [];
+  const saida: MensagemEvolution[] = [];
+  const textoDe = (msg: any): string => {
+    if (typeof msg?.conversation === "string") return msg.conversation;
+    if (typeof msg?.extendedTextMessage?.text === "string")
+      return msg.extendedTextMessage.text;
+    return "";
+  };
+  const montar = (
+    key: any,
+    item: any,
+    alvoId: string,
+    novoTexto: string
+  ): MensagemEvolution | null => {
+    const alt = String(key?.remoteJidAlt || key?.senderPn || "");
+    const remoteJid: string =
+      String(key?.remoteJid || "").endsWith("@lid") && alt.endsWith("@s.whatsapp.net")
+        ? alt
+        : key?.remoteJid || "";
+    const ehGrupo = remoteJid.endsWith("@g.us");
+    const ehCliente = remoteJid.endsWith("@s.whatsapp.net");
+    if (!key?.id || !alvoId || !novoTexto || (!ehGrupo && !ehCliente)) return null;
+    const ts = Number(item?.messageTimestamp) || Math.floor(Date.now() / 1000);
+    return {
+      mensagemId: key.id,
+      grupoJid: remoteJid,
+      remetenteJid: key.participant || key.remoteJid,
+      remetenteNome: item?.pushName || undefined,
+      texto: novoTexto,
+      tipoMidia: "texto",
+      dataHora: new Date(ts * 1000),
+      deMim: key.fromMe === true,
+      ehCliente,
+      edicao: { alvoId, novoTexto },
+    };
+  };
+  for (const item of itens) {
+    // Formato em update.message (messages.update de outras versões).
+    const protoUpdate = item?.update?.message?.protocolMessage;
+    if (protoUpdate && (protoUpdate.type === "MESSAGE_EDIT" || protoUpdate.type === 14)) {
+      const alvoId =
+        typeof protoUpdate.key?.id === "string" ? protoUpdate.key.id : "";
+      const m = montar(
+        item?.key || item?.update?.key || {},
+        item,
+        alvoId,
+        textoDe(protoUpdate.editedMessage)
+      );
+      if (m) saida.push(m);
+      continue;
+    }
+    if (evento !== "messages.edited") continue;
+    const key = item?.key ?? {};
+    const msg = item?.message ?? {};
+    const proto = msg.protocolMessage;
+    if (proto && (proto.type === "MESSAGE_EDIT" || proto.type === 14)) {
+      // (a) protocolMessage dentro do evento de edição.
+      const alvoId = typeof proto.key?.id === "string" ? proto.key.id : "";
+      const m = montar(key, item, alvoId, textoDe(proto.editedMessage));
+      if (m) saida.push(m);
+      continue;
+    }
+    if (proto) continue; // REVOKE e afins não são edição (apagada tem o caminho dela)
+    // (b) mensagem cheia: o id do evento é o da ORIGINAL e o
+    // texto da mensagem já é o novo.
+    const m = montar(key, item, typeof key.id === "string" ? key.id : "", textoDe(msg));
+    if (m) saida.push(m);
+  }
+  return saida;
+}
+
 /** Quantos eventos de cada nome chegaram e não foram usados (diagnóstico). */
 const eventosNaoUsados: Record<string, number> = {};
 
@@ -3219,15 +3316,20 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       return res.json({ ok: true, ignorado: "evento_nao_monitorado", evento });
     }
     const apagadas = extrairApagadasEvolution(req.body);
+    // Edição (28/12/2026): a Evolution atual entrega a mensagem
+    // editada no evento messages.edited — sem extrair aqui, o
+    // portão abaixo a descartava como "evento_nao_monitorado" e
+    // a marcação ficava com o texto original pra sempre.
+    const edicoes = apagadas.length ? [] : extrairEdicoesEvolution(req.body);
     // Recibos e ligações (26/12/2026): não são mensagem — gravam e saem.
-    const recibos = apagadas.length ? [] : extrairRecibos(req.body);
+    const recibos = apagadas.length || edicoes.length ? [] : extrairRecibos(req.body);
     if (recibos.length) await extras.gravarRecibos(recibos).catch(() => {});
     const ligacoes = extrairLigacoes(req.body);
     if (ligacoes.length) await extras.tratarLigacoes(ligacoes).catch(() => {});
     if (recibos.length || ligacoes.length) {
       return res.json({ ok: true, recibos: recibos.length, ligacoes: ligacoes.length });
     }
-    if (evento && evento !== "messages.upsert" && apagadas.length === 0) {
+    if (evento && evento !== "messages.upsert" && apagadas.length === 0 && edicoes.length === 0) {
       const nome = String(evento).slice(0, 40);
       eventosNaoUsados[nome] = (eventosNaoUsados[nome] || 0) + 1;
       return res.json({ ok: true, ignorado: "evento_nao_monitorado", evento });
@@ -3237,7 +3339,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     // mesmo carimbo do indicador (com freio de 1 gravação/minuto).
     await registrarConexaoAberta();
 
-    const mensagens = apagadas.length ? apagadas : extrairMensagensEvolution(req.body);
+    const mensagens = apagadas.length
+      ? apagadas
+      : edicoes.length
+        ? edicoes
+        : extrairMensagensEvolution(req.body);
     const resultados: any[] = [];
     let clientesRegistradas = 0;
 

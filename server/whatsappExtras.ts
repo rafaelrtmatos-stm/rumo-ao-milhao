@@ -68,7 +68,7 @@ export function extrairLigacoes(body: any): Ligacao[] {
   return saida;
 }
 
-const EVENTOS = ["MESSAGES_UPDATE", "MESSAGES_DELETE", "CALL"];
+const EVENTOS = ["MESSAGES_UPDATE", "MESSAGES_DELETE", "CALL", "MESSAGES_EDITED"];
 /** Monta o novo cadastro do aviso da Evolution com os eventos que faltam,
  *  sem mexer no resto. null = não falta nada ou não é seguro mexer. */
 export function webhookComEventos(atual: any, segredo: string): { corpo: any } | { motivo: string } {

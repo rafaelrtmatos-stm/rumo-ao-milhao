@@ -37,8 +37,8 @@ const lig = x.extrairLigacoes({ event: "call", data: [{ id: "L1", from: LID, cal
 teste("ligação com telefone; de grupo não avisa", lig.length === 1 && lig[0].jid === ANA && lig[0].fase === "tocando");
 const w = { enabled: true, url: "https://r.app/api/monitoramento/webhook", headers: { "x-monitoramento-secret": "seg" }, events: ["MESSAGES_UPSERT"], webhookByEvents: false, webhookBase64: true };
 const nw: any = x.webhookComEventos(w, "seg");
-teste("eventos que faltam entram sem mexer no resto", nw.corpo.webhook.url === w.url && nw.corpo.webhook.headers === w.headers && nw.corpo.webhook.base64 === true && nw.corpo.webhook.events.join() === "MESSAGES_UPSERT,MESSAGES_UPDATE,MESSAGES_DELETE,CALL");
-teste("sem ver o segredo não mexe", (x.webhookComEventos({ ...w, headers: null }, "seg") as any).motivo === "segredo_nao_visivel" && (x.webhookComEventos(null, "seg") as any).motivo === "sem_cadastro" && (x.webhookComEventos({ ...w, events: ["MESSAGES_UPDATE", "MESSAGES_DELETE", "CALL"] }, "seg") as any).motivo === "completo");
+teste("eventos que faltam entram sem mexer no resto", nw.corpo.webhook.url === w.url && nw.corpo.webhook.headers === w.headers && nw.corpo.webhook.base64 === true && nw.corpo.webhook.events.join() === "MESSAGES_UPSERT,MESSAGES_UPDATE,MESSAGES_DELETE,CALL,MESSAGES_EDITED");
+teste("sem ver o segredo não mexe", (x.webhookComEventos({ ...w, headers: null }, "seg") as any).motivo === "segredo_nao_visivel" && (x.webhookComEventos(null, "seg") as any).motivo === "sem_cadastro" && (x.webhookComEventos({ ...w, events: ["MESSAGES_UPDATE", "MESSAGES_DELETE", "CALL", "MESSAGES_EDITED"] }, "seg") as any).motivo === "completo");
 
 // ── Banco e WhatsApp de mentira
 const agora = new Date().toISOString();
