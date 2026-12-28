@@ -8,6 +8,19 @@ export const PALETA_CORRETOR = [
 /** Cinza é só dele: "a minha é cinza" (26/12/2026). */
 export const COR_DO_DONO = "#6b7280";
 
+/** Cor de EXIBIÇÃO do dono: na tela a cor dele é PRETA (decisão dele
+ *  de 27/12/2026 — "a minha cor, que seria preta"); o cinza de
+ *  COR_DO_DONO é só a CHAVE de identidade dele na configuração.
+ *  É o mesmo valor do PRETO de centralTela.ts (mapa principal). */
+export const COR_EXIBICAO_DONO = "#111827";
+
+/** Cor de exibição de um corretor a partir da cor guardada na
+ *  configuração: a do dono vira PRETO; as demais ficam como estão. */
+export function corDeExibicaoDoCorretor(cor: string | null | undefined): string | null {
+  if (!cor) return null;
+  return cor.toLowerCase() === COR_DO_DONO.toLowerCase() ? COR_EXIBICAO_DONO : cor;
+}
+
 /** Cor de cada corretor: a escolhida na Configuração manda; as outras
  *  saem da paleta, na ordem da lista, sem repetir enquanto der. */
 export function coresDosCorretores(chaves: string[], escolhidas: Record<string, string> = {}): Record<string, string> {
