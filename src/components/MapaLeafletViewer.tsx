@@ -96,6 +96,15 @@ interface MapaLeafletViewerProps {
    *  (z 9990 × contexto do modal do app z 100). Só é renderizado
    *  enquanto a tela cheia está ativa. */
   fsChildren?: React.ReactNode;
+  /** Popupzinho encostado numa bolinha (28/12/2026): vindo com o id
+   *  de um ponto e um texto, o viewer abre um popup do Leaflet colado
+   *  naquela bolinha, só com esse texto — no Ver Mapa é o nome de
+   *  quem reservou o lote. null (ou sumir) fecha. Como é um popup do
+   *  próprio mapa, acompanha pan/zoom e aparece na tela cheia. */
+  avisoBolinha?: { pontoId: string; texto: string } | null;
+  /** O popup fechou por fora (toque no fundo do mapa): quem chamou
+   *  limpa o aviso pra um novo toque no mesmo lote reabrir. */
+  onAvisoBolinhaFechado?: () => void;
 }
 
 export default function MapaLeafletViewer({
@@ -117,6 +126,8 @@ export default function MapaLeafletViewer({
   minAltura = 320,
   controles = true,
   fsChildren,
+  avisoBolinha = null,
+  onAvisoBolinhaFechado,
 }: MapaLeafletViewerProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const elRef = useRef<HTMLDivElement>(null);
@@ -140,6 +151,13 @@ export default function MapaLeafletViewer({
   const autoFitRef = useRef(true);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  // Popupzinho da bolinha (avisoBolinha): a instância aberta e a
+  // assinatura do aviso já mostrado, pra não fechar/reabrir à toa
+  // quando o pai re-renderiza com os mesmos pontos.
+  const avisoPopupRef = useRef<L.Popup | null>(null);
+  const avisoAtualRef = useRef<string>("");
+  const onAvisoFechadoRef = useRef(onAvisoBolinhaFechado);
+  onAvisoFechadoRef.current = onAvisoBolinhaFechado;
   // Convenção do site (vale para tiles e imagem): latitude NEGATIVA —
   // lat = -(y da imagem), lng = x da imagem. Com latitude positiva o
   // Leaflet pede tiles com y negativo e o mapa de tiles fica em branco.
@@ -424,6 +442,63 @@ export default function MapaLeafletViewer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapEpoch, dims]);
+
+  // Popupzinho encostado na bolinha (avisoBolinha): abre um popup do
+  // Leaflet na posição do ponto, só com o texto vindo de quem chamou.
+  // Trocar de ponto fecha o anterior sozinho (o Leaflet só deixa um
+  // popup aberto); tocar no fundo do mapa fecha pelo closeOnClick
+  // padrão e o "remove" avisa quem chamou pra limpar o estado.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !dims) return;
+    const fechar = () => {
+      if (avisoPopupRef.current) map.closePopup(avisoPopupRef.current);
+      avisoAtualRef.current = "";
+    };
+    if (!avisoBolinha) {
+      fechar();
+      return;
+    }
+    const assinatura = `${avisoBolinha.pontoId}|${avisoBolinha.texto}`;
+    if (avisoAtualRef.current === assinatura && avisoPopupRef.current) return;
+    const p = pontos.find((x) => String(x.id) === avisoBolinha.pontoId);
+    if (!p) {
+      fechar();
+      return;
+    }
+    const W = dims.w * coordS;
+    const H = dims.h * coordS;
+    const ll = L.latLng(-((p.y / 100) * H), (p.x / 100) * W);
+    const texto = avisoBolinha.texto
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+    const popup = L.popup({
+      closeButton: false,
+      className: "aviso-bolinha-popup",
+      offset: [0, -4],
+      maxWidth: 240,
+    })
+      .setLatLng(ll)
+      .setContent(
+        `<div style="font-size:13px;font-weight:700;color:#1e293b;white-space:nowrap;">${texto}</div>`
+      );
+    popup.on("remove", () => {
+      // Só limpa/avisa se quem saiu é o popup corrente — na troca de
+      // ponto, o popup novo já tomou o lugar e o antigo sai em
+      // silêncio, sem apagar o aviso novo de quem chamou.
+      if (avisoPopupRef.current === popup) {
+        avisoPopupRef.current = null;
+        avisoAtualRef.current = "";
+        onAvisoFechadoRef.current?.();
+      }
+    });
+    avisoPopupRef.current = popup;
+    avisoAtualRef.current = assinatura;
+    popup.openOn(map);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [avisoBolinha, pontos, dims, mapEpoch]);
 
   // (Re)desenha as bolinhas no canvas do Leaflet — sem tocar no DOM do React.
   useEffect(() => {
