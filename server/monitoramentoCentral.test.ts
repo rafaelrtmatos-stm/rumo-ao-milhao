@@ -123,4 +123,25 @@ ok(cC.canceladas.includes("A2|1-7"), "cancelada em lote livre entra no conjunto 
 ok(cC.canceladas.includes("A2|1-3"), "cancelada em lote vendido também fica guardada (a linha é da bolinha de hoje)");
 ok(!lote(cC, "7"), "cancelada não segura o lote (sem situação na central)");
 ok(!cC.canceladas.some((x) => x.endsWith("|1-4")), "vencida por prazo NÃO é cancelada");
+
+// ── Trilha de editadas/apagadas (28/12/2026) ─────────────────────
+// Os eventos brutos de mon_historico viram eventos resolvidos pro
+// empreendimento canônico, com de/para separados por quadra e lote.
+// Empreendimento desconhecido não entra — nada é inventado.
+const cE = montarCentral({
+  ...base,
+  eventos: [
+    { acao: "editada", em: "2026-01-09T15:02:00Z", detalhe: { empreendimento: "VILA TESTE 2ª ETAPA", deChaves: ["1-2"], paraChaves: ["1-3"], corretorNome: "Beto", marcadaEm: "2026-01-09T14:47:00Z", tipoMarcacao: "marcacao" } },
+    { acao: "apagada", em: "2026-01-09T16:40:00Z", detalhe: { empreendimento: "VILA TESTE 2ª ETAPA", deChaves: ["1-4"], paraChaves: [], corretorNome: "Beto", marcadaEm: "2026-01-09T15:37:00Z", tipoMarcacao: "venda" } },
+    { acao: "editada", em: "2026-01-09T17:00:00Z", detalhe: { empreendimento: "MAPA QUE NAO EXISTE", deChaves: ["1-1"], paraChaves: ["1-2"] } },
+    { acao: "registrada", em: "2026-01-09T18:00:00Z", detalhe: { empreendimento: "VILA TESTE 2ª ETAPA", deChaves: ["1-1"], paraChaves: [] } },
+  ],
+});
+ok(cE.eventos.length === 2, "trilha: só editada/apagada com empreendimento conhecido entram");
+ok(cE.eventos[0].tipo === "apagada" && cE.eventos[1].tipo === "editada", "trilha: eventos do mais novo pro mais antigo");
+const evEd = cE.eventos.find((x) => x.tipo === "editada")!;
+ok(evEd.emp === "A2" && evEd.de[0].q === "1" && evEd.de[0].l === "2" && evEd.para[0].q === "1" && evEd.para[0].l === "3" && evEd.por === "Beto" && evEd.marcadaEm.startsWith("2026-01-09T14:47"), "trilha: edição resolvida com de/para, quem marcou e quando marcou");
+const evAp = cE.eventos.find((x) => x.tipo === "apagada")!;
+ok(evAp.de[0].l === "4" && evAp.para.length === 0 && evAp.tipoMarcacao === "venda", "trilha: apagada sem destino, com o tipo da marcação original");
+ok(montarCentral(base).eventos.length === 0, "trilha: sem eventos brutos, lista vazia");
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }

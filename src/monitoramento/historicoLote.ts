@@ -14,7 +14,11 @@
 //      usuário/cliente/data/origem, contratos gerados e vínculos
 //      anteriores liberados;
 //   4. a marca de divergência da bolinha (mapa azul × venda
-//      confirmada), quando existe.
+//      confirmada), quando existe;
+//   5. a trilha de editadas/apagadas (central.eventos, de
+//      mon_historico): a mensagem da marcação editada ou apagada
+//      no grupo, com a hora do evento e a marcação original
+//      riscada — registro que fica mesmo com a mensagem sumida.
 // A reserva aberta PELO SITE entra pela tela (é uma leitura ao vivo
 // da mesma reserva que a continuação da venda usa) e é juntada com
 // ordenarHistoricoLote.
@@ -28,7 +32,9 @@ export type TipoEntradaHistoricoLote =
   | "divergencia"
   | "contrato"
   | "liberacao"
-  | "site";
+  | "site"
+  | "editada"
+  | "apagada";
 
 export interface EntradaHistoricoLote {
   tipo: TipoEntradaHistoricoLote;
@@ -36,6 +42,15 @@ export interface EntradaHistoricoLote {
   detalhe: string;
   /** ISO (ou data) de quando aconteceu; null quando não há registro. */
   quando: string | null;
+  /** Selo em pílula antes do título (prévia 28/12/2026): "✎ EDITADA"
+   *  ou "🗑 APAGADA". */
+  selo?: string;
+  /** Caixa de destaque da entrada: âmbar (editada) ou vermelha
+   *  (apagada), como na prévia aprovada. */
+  destaque?: "ambar" | "vermelho";
+  /** Entrada que não vale mais (a marcação original depois da
+   *  edição/exclusão): riscada e acinzentada. */
+  riscado?: boolean;
 }
 
 const parte = (v: unknown) =>
@@ -255,6 +270,93 @@ export function montarHistoricoLote(args: {
             : null,
         ]),
         quando: h.dataLiberacao || h.dataVenda || null,
+      });
+    }
+  }
+
+  // 6) Trilha de editadas/apagadas (central.eventos, de
+  //    mon_historico): a mensagem da marcação foi editada ou apagada
+  //    no grupo. No lote que PASSOU A VALER, a entrada EDITADA vem
+  //    com a marcação original riscada ("valia Quadra A, Lote B");
+  //    no lote que a marcação DEIXOU (edição ou exclusão), a entrada
+  //    conta a saída e a marcação original entra riscada — quem
+  //    marcou e quando marcou ficam guardados mesmo com a mensagem
+  //    sumida do WhatsApp.
+  const rotulosLotes = (lista: { q: string; l: string }[]) =>
+    lista.map((x) => `Quadra ${x.q}, Lote ${x.l}`).join("; ");
+  const ehEste = (x: { q: string; l: string }) =>
+    parte(x.q) === parte(ponto.quadra) && parte(x.l) === parte(ponto.lote);
+  const entradaOriginalRiscada = (
+    ev: NonNullable<CentralTela["eventos"]>[number]
+  ): EntradaHistoricoLote => ({
+    tipo: "marcacao",
+    titulo:
+      ev.tipoMarcacao === "venda"
+        ? "Venda marcada no grupo"
+        : "Reserva no grupo",
+    detalhe: juntar([
+      ev.por ? `por ${ev.por}` : null,
+      "mensagem no grupo de vendas",
+    ]),
+    quando: ev.marcadaEm || null,
+    riscado: true,
+  });
+  for (const ev of central?.eventos || []) {
+    if (ev.emp !== empId) continue;
+    const emDe = (ev.de || []).some(ehEste);
+    const emPara = (ev.para || []).some(ehEste);
+    if (!emDe && !emPara) continue;
+    if (ev.tipo === "apagada") {
+      entradas.push({
+        tipo: "apagada",
+        selo: "🗑 APAGADA",
+        destaque: "vermelho",
+        titulo: "Marcação apagada",
+        detalhe:
+          "a mensagem foi apagada no grupo; a marcação foi desfeita e o lote liberado",
+        quando: ev.em || null,
+      });
+      entradas.push(entradaOriginalRiscada(ev));
+    } else if (emPara && !emDe) {
+      entradas.push({
+        tipo: "editada",
+        selo: "✎ EDITADA",
+        destaque: "ambar",
+        titulo: "Mensagem editada",
+        detalhe: `passou a valer Quadra ${ponto.quadra}, Lote ${ponto.lote}`,
+        quando: ev.em || null,
+      });
+      if (ev.de?.length) {
+        entradas.push({
+          tipo: "editada",
+          titulo: "Marcação original",
+          detalhe: `valia ${rotulosLotes(ev.de)}`,
+          quando: ev.marcadaEm || null,
+          riscado: true,
+        });
+      }
+    } else if (emDe && !emPara) {
+      entradas.push({
+        tipo: "editada",
+        selo: "✎ EDITADA",
+        destaque: "ambar",
+        titulo: "Mensagem editada",
+        detalhe: juntar([
+          "a marcação deste lote foi desfeita pela edição",
+          ev.para?.length ? `passou a valer ${rotulosLotes(ev.para)}` : null,
+          "a bolinha voltou a livre",
+        ]),
+        quando: ev.em || null,
+      });
+      entradas.push(entradaOriginalRiscada(ev));
+    } else {
+      entradas.push({
+        tipo: "editada",
+        selo: "✎ EDITADA",
+        destaque: "ambar",
+        titulo: "Mensagem editada",
+        detalhe: "a mensagem desta marcação foi editada — o lote não mudou",
+        quando: ev.em || null,
       });
     }
   }

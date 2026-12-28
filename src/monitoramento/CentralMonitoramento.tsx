@@ -10,7 +10,7 @@ import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, faixaDoPeriodo, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking,
+  FILTRO_INICIAL, PERIODOS, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
@@ -550,7 +550,29 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     const s = todos[p.k];
     if (!s) return "";
     const quem = nomeC(d, s.c), em = s.lote?.em ? `, ${s.lote.fonte === "sistema" ? "em" : "marcou"} ${quandoCurto(s.lote.em)}` : "";
-    return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando${bloqueioDoPonto(p.k) === "reserva_outro" ? " — não pode iniciar venda" : ""}`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado", livre: "livre" }[s.tipo];
+    const base = { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando${bloqueioDoPonto(p.k) === "reserva_outro" ? " — não pode iniciar venda" : ""}`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado", livre: "livre" }[s.tipo];
+    // Trilha (28/12/2026): lote livre porque a mensagem da marcação
+    // foi APAGADA no grupo — a linha diz isso, não só "livre".
+    const achado = eventoDoLote(d.eventos, atual.id, p.quadra, p.lote);
+    if (achado?.ev.tipo === "apagada" && s.tipo === "livre" && (!s.lote?.em || achado.ev.em >= s.lote.em)) {
+      return "livre — marcação apagada no grupo";
+    }
+    return base;
+  };
+  // Selo da trilha na linha de informação (prévia aprovada,
+  // 28/12/2026): quando o fato mais recente relevante do lote é a
+  // edição ou a exclusão da mensagem da marcação, a linha ganha a
+  // pílula "✎ EDITADA 15:02" (âmbar) ou "APAGADA 16:40" (vermelha).
+  // Marcação mais nova que o evento esconde o selo.
+  const seloInfo = (p: PontoMapa): { rotulo: string; classe: string } | null => {
+    const s = todos[p.k];
+    if (!s) return null;
+    const achado = eventoDoLote(d.eventos, atual.id, p.quadra, p.lote);
+    if (!achado || (s.lote?.em && achado.ev.em < s.lote.em)) return null;
+    const hora = horaDoEvento(achado.ev.em, d.agora);
+    return achado.ev.tipo === "editada"
+      ? { rotulo: `✎ EDITADA ${hora}`, classe: "bg-amber-500 text-white" }
+      : { rotulo: `APAGADA ${hora}`, classe: "bg-red-600 text-white" };
   };
   // Seleção múltipla: os pontos escolhidos, na ordem dos toques.
   const itensSel = sel.map((k) => pontoDeSel.get(k)).filter(Boolean) as PontoMapa[];
@@ -743,7 +765,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
         </button>
       </div>
       {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
-      <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}</> : "Toque em uma bolinha."}</p>
+      <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}{(() => { const selo = seloInfo(toque); return selo ? <> <span className={`inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-black uppercase tracking-wide ${selo.classe}`}>{selo.rotulo}</span></> : null; })()}</> : "Toque em uma bolinha."}</p>
       {d.admin && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
         <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
       )}

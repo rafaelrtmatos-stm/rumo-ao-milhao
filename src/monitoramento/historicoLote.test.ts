@@ -13,6 +13,7 @@ import {
   montarHistoricoLote,
   ordenarHistoricoLote,
 } from "./historicoLote";
+import { eventoDoLote, horaDoEvento } from "./centralTela";
 
 let falhas = 0;
 let total = 0;
@@ -165,6 +166,74 @@ ok(
   ok(a.length === 1 && a[0].titulo.includes("vencida"), "9. marcação vencida aparece como reserva vencida");
   const b = montarHistoricoLote({ ponto: { quadra: "9", lote: "5", status: "disponivel", historico: [], reservaVencida: { corretor: "Daniel Andrade", data: "2026-12-26T10:00:00.000Z" } }, empId: EMP });
   ok(b.length === 1 && b[0].detalhe.includes("Daniel Andrade"), "9. sem a central, a reserva vencida guardada na bolinha aparece");
+}
+
+// ── 11) Trilha EDITADA: o lote que passou a valer ────────────────
+{
+  const ev = {
+    emp: EMP, tipo: "editada", em: "2026-12-28T18:02:00.000Z",
+    de: [{ q: "2", l: "16" }], para: [{ q: "16", l: "12" }],
+    por: "Daniel Andrade", marcadaEm: "2026-12-28T17:47:00.000Z", tipoMarcacao: "marcacao",
+  };
+  const central = {
+    ...centralBase,
+    eventos: [ev],
+    horarios: [{ id: "m1", emp: EMP, q: "16", l: "12", c: "c-daniel", em: "2026-12-28T17:47:00.000Z", fim: "2026-12-29T17:47:00.000Z", s: "contando", grupo: "g", msg: "x", texto: "" }],
+  };
+  const es = montarHistoricoLote({ ponto: { quadra: "16", lote: "12", status: "reservado", historico: [] }, central, empId: EMP });
+  const ed = es.find((e) => e.tipo === "editada" && e.destaque === "ambar");
+  ok(!!ed && ed.selo === "✎ EDITADA" && ed.quando === ev.em, "11. lote novo: a entrada EDITADA abre com selo âmbar e a hora da edição");
+  ok(!!ed && ed.detalhe.includes("passou a valer Quadra 16, Lote 12"), "11. lote novo: o detalhe diz o que passou a valer");
+  const risc = es.find((e) => e.riscado);
+  ok(!!risc && risc.titulo === "Marcação original" && risc.detalhe.includes("valia Quadra 2, Lote 16") && risc.quando === ev.marcadaEm, "11. lote novo: a marcação original entra riscada, com o lote antigo e a hora da postagem");
+  ok(es.some((e) => e.tipo === "marcacao" && !e.riscado), "11. lote novo: a marcação movida segue no histórico como marcação normal");
+  ok(es[0] === ed, "11. lote novo: a edição é o fato mais novo e vem primeiro");
+}
+
+// ── 12) Trilha EDITADA: o lote que a marcação deixou ────────────
+{
+  const ev = {
+    emp: EMP, tipo: "editada", em: "2026-12-28T18:02:00.000Z",
+    de: [{ q: "2", l: "16" }], para: [{ q: "16", l: "12" }],
+    por: "Daniel Andrade", marcadaEm: "2026-12-28T17:47:00.000Z", tipoMarcacao: "marcacao",
+  };
+  const central = { ...centralBase, eventos: [ev] };
+  const es = montarHistoricoLote({ ponto: { quadra: "2", lote: "16", status: "disponivel", historico: [] }, central, empId: EMP });
+  const ed = es.find((e) => e.tipo === "editada" && e.destaque === "ambar");
+  ok(!!ed && ed.detalhe.includes("desfeita pela edição") && ed.detalhe.includes("passou a valer Quadra 16, Lote 12") && ed.detalhe.includes("voltou a livre"), "12. lote antigo: a entrada conta a saída pela edição e a volta a livre");
+  const risc = es.find((e) => e.riscado);
+  ok(!!risc && risc.titulo === "Reserva no grupo" && risc.detalhe.includes("por Daniel Andrade") && risc.quando === ev.marcadaEm, "12. lote antigo: a marcação original riscada guarda quem marcou e quando");
+}
+
+// ── 13) Trilha APAGADA: registro completo mesmo sem a mensagem ──
+{
+  const ev = {
+    emp: EMP, tipo: "apagada", em: "2026-12-28T19:40:00.000Z",
+    de: [{ q: "9", l: "20" }], para: [],
+    por: "Rafael Sousa", marcadaEm: "2026-12-28T18:37:00.000Z", tipoMarcacao: "marcacao",
+  };
+  const central = { ...centralBase, eventos: [ev] };
+  const es = montarHistoricoLote({ ponto: { quadra: "9", lote: "20", status: "disponivel", historico: [] }, central, empId: EMP });
+  const ap = es.find((e) => e.tipo === "apagada");
+  ok(!!ap && ap.destaque === "vermelho" && ap.selo === "🗑 APAGADA" && ap.quando === ev.em && ap.detalhe.includes("lote liberado"), "13. apagada: a entrada vermelha diz a hora em que apagou e que o lote liberou");
+  const risc = es.find((e) => e.riscado);
+  ok(!!risc && risc.detalhe.includes("Rafael Sousa") && risc.quando === ev.marcadaEm, "13. apagada: quem marcou e quando marcou ficam guardados na original riscada");
+  ok(es[0] === ap, "13. apagada: é o fato mais novo do lote");
+  const outro = montarHistoricoLote({ ponto: { quadra: "9", lote: "21", status: "disponivel", historico: [] }, central, empId: EMP });
+  ok(outro.length === 0, "13. o evento não vaza pro lote vizinho");
+}
+
+// ── 14) Selo da linha de informação: papel do lote e hora curta ──
+{
+  const evs: any[] = [
+    { emp: EMP, tipo: "editada", em: "2026-12-28T18:02:00.000Z", de: [{ q: "2", l: "16" }], para: [{ q: "16", l: "12" }], por: "Daniel Andrade", marcadaEm: "2026-12-28T17:47:00.000Z" },
+    { emp: EMP, tipo: "editada", em: "2026-12-28T18:35:00.000Z", de: [{ q: "16", l: "12" }], para: [{ q: "16", l: "12" }], por: "Daniel Andrade", marcadaEm: "2026-12-28T17:47:00.000Z" },
+  ];
+  ok(eventoDoLote(evs, EMP, "2", "16")?.papel === "de", "14. no lote antigo, o papel é 'de'");
+  ok(eventoDoLote(evs, EMP, "16", "12")?.ev.em === "2026-12-28T18:35:00.000Z" && eventoDoLote(evs, EMP, "16", "12")?.papel === "ambos", "14. o evento mais novo manda; lote que ficou é 'ambos'");
+  ok(eventoDoLote(evs, EMP, "9", "9") === null, "14. lote fora dos eventos não tem selo");
+  ok(horaDoEvento("2026-12-28T18:02:00.000Z", "2026-12-28T21:00:00.000Z") === "15:02", "14. no mesmo dia de Santarém, o selo mostra só a hora");
+  ok(horaDoEvento("2026-12-27T18:02:00.000Z", "2026-12-28T21:00:00.000Z") === "27/12 15:02", "14. em outro dia, o selo mostra dia e hora");
 }
 
 // ── 10) Ordenação da linha do tempo ──────────────────────────────
