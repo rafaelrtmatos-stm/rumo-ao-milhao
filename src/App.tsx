@@ -34768,7 +34768,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
    *  maquinário da ficha do lote — updateLoteStatusInEmpreendimento
    *  (bolinha + ficha, a lista única), pontos pela fila do dbService
    *  com trava de versão e o empreendimento pelo saveDev. */
-  const marcarStatusDosLotesDoMonitoramento = async (devId: string, lotes: { quadra: string; lote: string }[], status: "disponivel" | "reservado" | "indisponivel") => {
+  const marcarStatusDosLotesDoMonitoramento = async (devId: string, lotes: { quadra: string; lote: string }[], status: "disponivel" | "reservado" | "indisponivel", opcoes?: { aguardandoGrupo?: boolean }) => {
     const dev = developments.find((d) => String(d.id) === String(devId));
     if (!dev || !lotes.length) throw new Error("Não achei esse mapa.");
     // Quem está marcando: o nome do cadastro de usuários (o rótulo
@@ -34781,12 +34781,28 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       nextDev = updateLoteStatusInEmpreendimento(nextDev, sales, l.quadra, l.lote, status, { origem: "monitoramento", removerVinculoAtivo: status === "disponivel", usuario: rotuloQuemMarca });
     }
     // O registro da troca (de → para, quem, quando) no histórico do
-    // ponto, igual ao que a ficha do lote grava.
+    // ponto, igual ao que a ficha do lote grava. No fluxo do botão
+    // Reservar do Monitoramento (28/12/2026), a entrada leva o
+    // carimbo aguardandoGrupo — é ele que a descida reconhece pra
+    // FUNDIR a marcação postada no grupo com esta reserva — e ela
+    // entra mesmo sem troca de status (reserva vencida renovada: a
+    // bolinha já estava "reservado", mas a reserva é nova). Reservar
+    // também aposenta o carimbo de reserva vencida do ponto.
     const chaves = new Set(lotes.map((l) => getLotInfoKey(l.quadra, l.lote)));
     const pontos = ((nextDev as any).mapaPontos || []).map((p: any) => {
       const chave = getLotInfoKey(p.quadra, p.lote);
-      if (!chaves.has(chave) || antes.get(chave) === status) return p;
-      return { ...p, historico: [...(p.historico || []), { tipo: "alteracao_status", de: antes.get(chave), para: status, usuario: rotuloQuemMarca, data: new Date().toISOString() }] };
+      if (!chaves.has(chave)) return p;
+      const renovando = !!(opcoes?.aguardandoGrupo && status === "reservado");
+      if (antes.get(chave) === status && !renovando) return p;
+      const base: any = { ...p };
+      if (renovando) delete base.reservaVencida;
+      return {
+        ...base,
+        historico: [...(p.historico || []), {
+          tipo: "alteracao_status", de: antes.get(chave), para: status, usuario: rotuloQuemMarca, data: new Date().toISOString(),
+          ...(renovando ? { aguardandoGrupo: true, ...(p.reservaVencida ? { eraReservaVencidaDe: p.reservaVencida.corretor || null } : {}) } : {}),
+        }],
+      };
     });
     let versao: number;
     try {

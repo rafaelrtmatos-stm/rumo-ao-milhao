@@ -1,6 +1,7 @@
 // Rodar: npx tsx server/reservaAutomatica.test.ts
 import {
   montarTextosMarcacao,
+  planoPostagemReserva,
   rotuloLotes,
   valorEntradaDaMensagem,
   normalizarTelefoneBr,
@@ -25,6 +26,23 @@ t("duas quadras = duas mensagens", montarTextosMarcacao([{ quadra: "37", lote: "
 t("5 linhas exatas", montarTextosMarcacao([{ quadra: "37", lote: "9" }], "Paes de Carvalho")[0].split("\n").length === 5);
 t("rótulo", rotuloLotes([{ quadra: "37", lote: "9" }]) === "Quadra 37 · Lote 9" &&
   rotuloLotes([{ quadra: "37", lote: "11" }, { quadra: "37", lote: "12" }]) === "Quadra 37 · Lotes 11 e 12");
+
+// ── Reservar pelo Monitoramento (28/12/2026): a mesma marcação
+// com a 4ª linha "Reservado" e o plano de postagem por quadra ──
+t("reservado: 4ª linha troca pra Reservado", montarTextosMarcacao([{ quadra: "37", lote: "9" }], "Paes de Carvalho", "Reservado")[0] ===
+  "Lote 9\nQuadra 37\nPaes de Carvalho\nReservado\nRafael Tavares");
+t("reservado: padrão segue Vendido", montarTextosMarcacao([{ quadra: "37", lote: "9" }], "Paes de Carvalho")[0].split("\n")[3] === "Vendido");
+{
+  const plano = planoPostagemReserva(
+    [{ quadra: "10", lote: "15" }, { quadra: "9", lote: "2" }, { quadra: "10", lote: "14" }, { quadra: "10", lote: "9" }],
+    "Paes de Carvalho"
+  );
+  t("plano: uma entrada por quadra, quadras em ordem numérica", plano.length === 2 && plano[0].quadra === "9" && plano[1].quadra === "10", plano.map((p) => p.quadra));
+  t("plano: lotes da quadra ordenados e agrupados no texto", plano[1].texto ===
+    "Lote 9, 14 e 15\nQuadra 10\nPaes de Carvalho\nReservado\nRafael Tavares", plano[1].texto);
+  t("plano: os lotes de cada entrada são os da quadra", plano[1].lotes.map((l) => l.lote).join() === "9,14,15" && plano[0].lotes.map((l) => l.lote).join() === "2");
+  t("plano: todo texto tem 5 linhas com Reservado na 4ª", plano.every((p) => p.texto.split("\n").length === 5 && p.texto.split("\n")[3] === "Reservado"));
+}
 
 // ── Entrada e telefone ────────────────────────────────────────
 t("entrada da mensagem", valorEntradaDaMensagem("ENTRADA: R$ 500,00 + 100x DE R$ 300,00") === 500);

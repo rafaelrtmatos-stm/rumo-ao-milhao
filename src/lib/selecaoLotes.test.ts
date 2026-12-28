@@ -30,7 +30,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { agruparPorQuadra, alternarSelecao, bloqueioParaVenda, dividirSelecaoParaVenda, grupoPrincipal, resumoSituacaoSelecao } from "./selecaoLotes";
+import { agruparPorQuadra, alternarSelecao, bloqueioParaReserva, bloqueioParaVenda, dividirSelecaoParaReserva, dividirSelecaoParaVenda, grupoPrincipal, motivoBloqueioReserva, resumoSituacaoSelecao } from "./selecaoLotes";
 
 const aqui = dirname(fileURLToPath(import.meta.url));
 const raiz = join(aqui, "..");
@@ -137,8 +137,8 @@ ok(funcMon.includes("updateLoteStatusInEmpreendimento") && funcMon.includes("sal
   "7. Opções do Monitoramento gravam pelo maquinário da ficha (duas listas + pontos com trava de versão)");
 ok(funcMon.includes('origem: "monitoramento"'), "7. a troca fica registrada como vinda do Monitoramento");
 ok(app.includes("onMarcarStatusLotes={marcarStatusDosLotesDoMonitoramento}") && monApp.includes("onMarcarStatusLotes={onMarcarStatusLotes}")
-  && central.includes("onMarcarStatusLotes ? async (devId, lotes, status)"),
-  "7. a função desce App → MonitoramentoApp → Central, sem caminho novo de gravação");
+  && central.includes("onMarcarStatusLotes ? async (devId, lotes, status, opcoes)"),
+  "7. a função desce App → MonitoramentoApp → Central, sem caminho novo de gravação (28/12: repassa as opções do Reservar)");
 
 // ── 8) Ver Mapa: seleção igual à do Monitoramento (28/12/2026) ──
 const branchLeaflet = entre(app, "const cacheKeyLeaflet", "const ballSize");
@@ -215,6 +215,42 @@ ok(app.includes("nomesPorEmail={nomesPorEmail}") && app.includes("nomesPorEmail?
   "12. o mapa de e-mail→nome do cadastro de usuários desce App → Empreendimentos → LotDashboard");
 ok(app.includes("const resolverNomeDeRotulo") && app.includes("const rotuloLogado"),
   "12. LotDashboard resolve o rótulo do logado (e-mail → nome) na leitura e na escrita do histórico");
+
+// ── 13) Reservar pelo Monitoramento (28/12/2026, prévia aprovada) ─
+ok(bloqueioParaReserva({ vendido: true, reservado: false, reservaDoOperador: null }) === "vendido",
+  "13. vendido não pode ser reservado");
+ok(bloqueioParaReserva({ vendido: false, provavelVenda: true, reservado: false, reservaDoOperador: null }) === "vendido",
+  "13. provável venda no mapa (vermelho no PDF) também fica de fora");
+ok(bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: false }) === "reserva_outro",
+  "13. reservado por OUTRO corretor fica de fora");
+ok(bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: null }) === "reserva_outro",
+  "13. reservado sem autor registrado fica de fora (não é comprovado dele)");
+ok(bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: true }) === "ja_dele",
+  "13. já reservado por ele não precisa de reserva nova");
+ok(bloqueioParaReserva({ vendido: false, reservado: false, reservaDoOperador: null }) === null,
+  "13. lote livre pode ser reservado");
+const divReserva = dividirSelecaoParaReserva([
+  { rotulo: "livre", bloqueio: bloqueioParaReserva({ vendido: false, reservado: false, reservaDoOperador: null }) },
+  { rotulo: "dele", bloqueio: bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: true }) },
+  { rotulo: "outro", bloqueio: bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: false }) },
+  { rotulo: "vendido", bloqueio: bloqueioParaReserva({ vendido: true, reservado: false, reservaDoOperador: null }) },
+]);
+ok(eq(divReserva.permitidos.map((l) => l.rotulo), ["livre"]) && eq(divReserva.barrados.map((l) => l.rotulo), ["dele", "outro", "vendido"]),
+  "13. a divisão da reserva: só o livre entra; dele/outro/vendido ficam de fora, na ordem");
+ok(motivoBloqueioReserva("vendido") === "já vendido" && motivoBloqueioReserva("reserva_outro") === "reservado por outro corretor" && motivoBloqueioReserva("ja_dele") === "já reservado por você",
+  "13. os motivos do bloqueio, do jeito que a tela mostra");
+ok(barra.includes("onReservar") && barra.includes("Reservar"),
+  "13. barra: o botão Reservar existe atrás da prop onReservar (só onde ela é passada)");
+ok(central.includes("onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}"),
+  "13. Monitoramento: Reservar só pro admin, com gravação e postagem ligadas");
+ok(central.includes("Reservar estes lotes?") && central.includes("Confirmar reserva") && central.includes("Ficam de fora:"),
+  "13. Monitoramento: o cartão de confirmação mostra quem entra e quem fica de fora e por quê");
+ok(central.includes("aguardandoGrupo: true") && central.includes("/api/monitoramento/reservar-grupo"),
+  "13. Monitoramento: grava com o carimbo aguardandoGrupo e posta pela rota do servidor");
+ok(central.includes("Reserva feita, mas a mensagem do grupo falhou") && central.includes("Tentar postar de novo"),
+  "13. Monitoramento: falha parcial é honesta e oferece tentar o post de novo");
+ok(app.includes("aguardandoGrupo?: boolean") && app.includes("eraReservaVencidaDe"),
+  "13. App: a gravação da reserva carimba o histórico do ponto (fusão) e aposenta a vencida");
 
 console.log(`\n${total - falhas}/${total} PASS`);
 if (falhas) process.exit(1);

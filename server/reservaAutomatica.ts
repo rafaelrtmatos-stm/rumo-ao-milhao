@@ -48,16 +48,39 @@ export function listaDeLotes(lotes: string[]): string {
 
 export interface LoteQl { quadra: string; lote: string }
 
-/** Uma mensagem por quadra, 5 linhas, sem nenhuma linha a mais. */
-export function montarTextosMarcacao(lotes: LoteQl[], nomeGrupo: string): string[] {
+/** Uma mensagem por quadra, 5 linhas, sem nenhuma linha a mais.
+ *  A 4ª linha é a situação: "Vendido" (padrão, o Reservar
+ *  automático) ou "Reservado" (o botão Reservar do mapa do
+ *  Monitoramento, 28/12/2026 — a mesma marcação, outra situação). */
+export function montarTextosMarcacao(lotes: LoteQl[], nomeGrupo: string, situacao: "Vendido" | "Reservado" = "Vendido"): string[] {
   const porQuadra = new Map<string, string[]>();
   for (const l of lotes) {
     const q = String(l.quadra);
     porQuadra.set(q, [...(porQuadra.get(q) || []), String(l.lote)]);
   }
   return [...porQuadra.entries()].map(
-    ([q, ls]) => `Lote ${listaDeLotes(ls)}\nQuadra ${q}\n${nomeGrupo}\nVendido\nRafael Tavares`
+    ([q, ls]) => `Lote ${listaDeLotes(ls)}\nQuadra ${q}\n${nomeGrupo}\n${situacao}\nRafael Tavares`
   );
+}
+
+/** O plano de postagem da RESERVA pelo mapa do Monitoramento
+ *  (28/12/2026): os lotes ordenados (quadra e lote, numérico) e,
+ *  pra cada quadra, o texto de 5 linhas com "Reservado" e os lotes
+ *  dela — é o que a rota manda, um texto por quadra em cada grupo
+ *  do empreendimento. Conta pura, testável sem servidor. */
+export function planoPostagemReserva(
+  lotes: LoteQl[],
+  nomeGrupo: string
+): { quadra: string; lotes: LoteQl[]; texto: string }[] {
+  const cmp = (a: string, b: string) => a.localeCompare(b, "pt", { numeric: true });
+  const ordenados = [...lotes].sort((x, y) => cmp(String(x.quadra), String(y.quadra)) || cmp(String(x.lote), String(y.lote)));
+  const textos = montarTextosMarcacao(ordenados, nomeGrupo, "Reservado");
+  const porQuadra = new Map<string, LoteQl[]>();
+  for (const l of ordenados) {
+    const q = String(l.quadra);
+    porQuadra.set(q, [...(porQuadra.get(q) || []), l]);
+  }
+  return [...porQuadra.entries()].map(([quadra, ls], i) => ({ quadra, lotes: ls, texto: textos[i] }));
 }
 
 /** Rótulo dos lotes pro cartão Pix: "Quadra 37 · Lote 9",
