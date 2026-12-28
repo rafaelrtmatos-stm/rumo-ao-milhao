@@ -1,0 +1,57 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Seleção múltipla de bolinhas nos mapas internos (pedido do Rafael,
+// 27/12/2026, prévias aprovadas sobre o mapa real): no Monitoramento
+// (Mapa por corretor) e no Ver Mapa (Empreendimentos), tocar nas
+// bolinhas vai marcando várias, e a barra embaixo — igual à do cliente —
+// traz os lotes em chips, "Iniciar venda" de um lado e "Opções"
+// (Marcar como disponível / reservado / vendido) do outro.
+//
+// Aqui ficam só as contas puras da seleção (sem React, sem gravação):
+// alternar um item, agrupar por quadra para a Nova Venda e o resumo de
+// situações do cabeçalho da barra. A gravação de status segue pelo
+// maquinário de sempre (updateLoteStatusInEmpreendimento +
+// dbService.salvarPontosEmpreendimento), nos chamadores.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface LoteSelecionado {
+  quadra: string;
+  lote: string;
+}
+
+export type SituacaoSelecao = "disponivel" | "reservado" | "vendido";
+
+/** Toca numa bolinha: se já estava escolhida, sai; senão, entra no fim. */
+export function alternarSelecao<T>(selecao: T[], item: T): T[] {
+  return selecao.includes(item) ? selecao.filter((x) => x !== item) : [...selecao, item];
+}
+
+/** Agrupa os lotes escolhidos por quadra, na ordem em que as quadras
+ *  apareceram na seleção (a Nova Venda abre por quadra). */
+export function agruparPorQuadra<T extends LoteSelecionado>(lotes: T[]): { quadra: string; lotes: T[] }[] {
+  const grupos: { quadra: string; lotes: T[] }[] = [];
+  for (const l of lotes) {
+    const g = grupos.find((x) => x.quadra === l.quadra);
+    if (g) g.lotes.push(l);
+    else grupos.push({ quadra: l.quadra, lotes: [l] });
+  }
+  return grupos;
+}
+
+/** O grupo que abre a Nova Venda: a quadra com mais lotes escolhidos;
+ *  empatou, vale a primeira da seleção. */
+export function grupoPrincipal<T extends LoteSelecionado>(grupos: { quadra: string; lotes: T[] }[]): { quadra: string; lotes: T[] } | null {
+  let melhor: { quadra: string; lotes: T[] } | null = null;
+  for (const g of grupos) if (!melhor || g.lotes.length > melhor.lotes.length) melhor = g;
+  return melhor;
+}
+
+/** Resumo de situações do cabeçalho da barra: "2 disponíveis + 1 reservado". */
+export function resumoSituacaoSelecao(situacoes: SituacaoSelecao[]): string {
+  const conta = (s: SituacaoSelecao) => situacoes.filter((x) => x === s).length;
+  const parte = (n: number, um: string, muitos: string) => (n ? `${n} ${n === 1 ? um : muitos}` : "");
+  return [
+    parte(conta("disponivel"), "disponível", "disponíveis"),
+    parte(conta("reservado"), "reservado", "reservados"),
+    parte(conta("vendido"), "vendido", "vendidos"),
+  ].filter(Boolean).join(" + ");
+}
