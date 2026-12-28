@@ -104,4 +104,23 @@ const c2 = montarCentral(base2);
 ok(!hor(c2, "r1")?.semDestino && hor(c2, "r2")?.s === "contando", "venceu e outro reservou de novo (contando) = fora das vencidas");
 ok(!hor(c2, "r3")?.semDestino && hor(c2, "r3")?.s === "vencida", "lote reservado no mapa sem marcação nova = fora das vencidas (o s sozinho diria vencida)");
 ok(!hor(c2, "r4")?.semDestino, "lote vendido, decidido sem corretor = fora das vencidas");
+// ── Reservas canceladas (28/12/2026): o conjunto de chaves ────────
+// A marcação cancelada não segura o lote (sem LoteCentral), mas a
+// chave fica no conjunto que a classificação do mapa usa pra separar
+// os livres que já tiveram uma reserva cancelada. O conjunto guarda
+// TODA marcação cancelada do mapa (lote livre ou não); quem decide a
+// linha da classificação é a bolinha de hoje (teste do cliente).
+const baseC: EntradaCentral = {
+  ...base,
+  linhas: [
+    { id: "A2", data: { nome: "VILA TESTE 2ª ETAPA", mapaPontos: [...["1", "2", "3", "4", "5", "6"].map((l) => p("1", l, l === "4" ? "disponivel" : l === "5" ? "reservado" : "vendido")), p("1", "7", "disponivel")] } },
+    linhas[1],
+  ],
+  marcacoes: [...base.marcacoes, marca("m7", "7", "Beto", "2026-01-06T10:00:00Z", "cancelada")] as any,
+};
+const cC = montarCentral(baseC);
+ok(cC.canceladas.includes("A2|1-7"), "cancelada em lote livre entra no conjunto das canceladas");
+ok(cC.canceladas.includes("A2|1-3"), "cancelada em lote vendido também fica guardada (a linha é da bolinha de hoje)");
+ok(!lote(cC, "7"), "cancelada não segura o lote (sem situação na central)");
+ok(!cC.canceladas.some((x) => x.endsWith("|1-4")), "vencida por prazo NÃO é cancelada");
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }

@@ -3,14 +3,14 @@
 // mapas recebidos e grupos. A Configuração é a segunda aba.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, Download, History, Loader2, Maximize2, Minimize2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, Download, Filter, History, Loader2, Maximize2, Minimize2, X } from "lucide-react";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem } from "../lib/telaCheia";
 import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, bolaDoPonto, contarPontos, diaDe, faixaDoPeriodo, noPeriodo, ordenarHorarios, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking,
+  FILTRO_INICIAL, PERIODOS, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, faixaDoPeriodo, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
@@ -433,7 +433,15 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   }).sort((a, b) => d.lotes.filter((l) => l.emp === b.id).length - d.lotes.filter((l) => l.emp === a.id).length), [d, developments]);
   const [id, setId] = useState("");
   const [vencidas, setVencidas] = useState(true);
-  const [so, setSo] = useState("");
+  // Filtro de corretores (28/12/2026, desenho C aprovado): lista
+  // suspensa de múltipla escolha no lugar da fileira de chips que
+  // rolava pro lado. null = todos visíveis, como sempre foi.
+  const [marcados, setMarcados] = useState<string[] | null>(null);
+  const [listaC, setListaC] = useState(false);
+  // Atalho "Só reservas vencidas": filtra a vista do mapa pras
+  // bolinhas de reserva vencida; convive com o botão de cima (que é
+  // a camada que liga/desliga as vencidas no mapa).
+  const [soVencidas, setSoVencidas] = useState(false);
   const [toque, setToque] = useState<PontoMapa | null>(null);
   // Seleção múltipla (27/12/2026): tocar vai marcando várias bolinhas
   // e a barra embaixo traz chips, Iniciar venda e Opções.
@@ -486,22 +494,42 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // Primeira pessoa (regra dele, 27/12/2026): a cor de exibição de
   // quem marcou — a dele é PRETA pra ele; a dos outros, a de cada um.
   const cor = useCallback((c: string) => corDeExibicaoDoCorretor(d.corretores.find((x) => x.id === c)?.cor) || "#64748b", [d.corretores]);
-  const chaveDe = (p: PontoCorretor) => (p.tipo === "vendido" && !p.c ? "semCorretor" : p.c || p.tipo);
+  const marcadosSet = useMemo(() => (marcados ? new Set(marcados) : null), [marcados]);
   const bolas = useMemo(() => {
     const o: Record<string, Bola> = {};
-    for (const [k, p] of Object.entries(todos)) o[k] = !pontos[k] || (so && chaveDe(p) !== so) ? { cor: "#e2e8f0" } : bolaDoPonto(p, cor);
+    for (const [k, p] of Object.entries(todos)) o[k] = !pontos[k] || !pontoVisivelNoFiltro(p, marcadosSet, soVencidas) ? { cor: "#e2e8f0" } : bolaDoPonto(p, cor);
     return o;
-  }, [todos, pontos, so, cor]);
+  }, [todos, pontos, marcadosSet, soVencidas, cor]);
   const pontoDeSel = useMemo(() => new Map(pontosDoMapa(atual?.dev).map((p) => [p.k, p])), [atual?.dev]);
   if (!atual) return null;
   const n = contarPontos(pontos);
   const pdf = d.mapas.filter((m) => m.emp === atual.id).sort((a, b) => +new Date(b.em) - +new Date(a.em))[0];
-  const chip = (k: string, bola: Bola, t: string, x: string) => (
-    <button key={k} type="button" aria-pressed={so === k} onClick={() => setSo(so === k ? "" : k)}
-      className={`min-h-[40px] flex items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold ${so === k ? "border-[#1f3010] bg-[#eef4e8] border-2" : "border-slate-300 bg-white"} text-slate-900`}>
-      <MiniBola bola={bola} />{t} <span className="text-slate-500">{x}</span>
-    </button>
-  );
+  // Corretores com marcação neste mapa (os mesmos da antiga fileira
+  // de chips) e as contagens de cada um, no formato de sempre.
+  const listaCorretores = d.corretores.filter((c) => n.porC.has(c.id));
+  const contagemC = (c: (typeof listaCorretores)[number]) => {
+    const o = n.porC.get(c.id)!;
+    return [o.vendido || "", o.possivel ? `${o.possivel} ?` : "", o.vencida ? `${o.vencida} venc.` : "", o.contando ? `${o.contando} cont.` : ""].filter(Boolean).join(" · ");
+  };
+  const alternarCorretor = (cid: string) => {
+    const todosIds = listaCorretores.map((c) => c.id);
+    setMarcados((atualM) => {
+      const base = atualM ?? todosIds;
+      const novo = base.includes(cid) ? base.filter((x) => x !== cid) : [...base, cid];
+      // Tudo marcado (ou nada) = sem filtro, como sempre foi.
+      return !novo.length || novo.length === todosIds.length ? null : novo;
+    });
+  };
+  // Classificação do mapa inteiro (não do período): as linhas fecham
+  // no total de lotes — é o retrato do mapa, não do recorte de datas.
+  const classif = useMemo(() => classificacaoDoMapa(todos, canceladasDoMapa(d, atual.id)), [todos, d, atual.id]);
+  const linhasClassif: { rotulo: string; n: number; bola: Bola | "x" }[] = [
+    { rotulo: "Vendidos", n: classif.vendidos, bola: { cor: "#e02020" } },
+    { rotulo: "Reservados (contando)", n: classif.contando, bola: { cor: "#ffc400" } },
+    { rotulo: "Reservas vencidas", n: classif.vencidas, bola: { cor: "#ffc400", marca: "vencida" } },
+    { rotulo: "Reservas canceladas", n: classif.canceladas, bola: "x" },
+    { rotulo: "Livres", n: classif.livres, bola: { cor: "#1f5ee9" } },
+  ];
   // Bloqueio pro "Iniciar venda" da seleção (regra do Rafael,
   // 28/12/2026, a mesma do Ver Mapa — conta pura em lib/selecaoLotes):
   // vendido não entra; reserva contando de OUTRO corretor também
@@ -645,22 +673,65 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   return (
     <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`}>
       <div className="mon-filtros">
-        <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); setSel([]); setErroSel(""); setConfirmandoReserva(false); setAvisoReserva(""); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
-        <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setSo(""); setPer(p); }} />
+        <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setMarcados(null); setListaC(false); setSoVencidas(false); setToque(null); setSel([]); setErroSel(""); setConfirmandoReserva(false); setAvisoReserva(""); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
+        <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setMarcados(null); setPer(p); }} />
         <div className="shrink-0"><p className="text-xs text-slate-500">Reservas vencidas</p><div className="h-[44px] flex items-center"><Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} /></div></div>
       </div>
       <p className="mb-2 text-[13px] text-slate-600">{pdf ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdf.em)}</b>, {pdf.erro || (pdf.vermelhos ? "lido" : "recebido")} e {pdf.salvo === false ? "ainda não guardado" : "guardado no sistema"}.</> : "Nenhum PDF nos últimos 45 dias."}</p>
-      <div className="mon-corretores">
-        {d.corretores.filter((c) => n.porC.has(c.id)).map((c) => {
-          const o = n.porC.get(c.id)!;
-          return chip(c.id, { cor: cor(c.id), metade: "#e02020" }, c.nome, [o.vendido || "", o.possivel ? `${o.possivel} ?` : "", o.vencida ? `${o.vencida} venc.` : "", o.contando ? `${o.contando} cont.` : ""].filter(Boolean).join(" · "));
-        })}
-        {n.sem > 0 && chip("semCorretor", { cor: "#e02020", marca: "duvida" }, "Vendido, sem corretor", String(n.sem))}
-        {n.reservado > 0 && chip("reservado", { cor: "#64748b" }, "Reservado", String(n.reservado))}
-        {n.livre > 0 && chip("livre", { cor: "#1f5ee9" }, "Livre", String(n.livre))}
+      <div className="mb-1">
+        <p className="text-xs text-slate-500 mb-1">Corretores</p>
+        <button type="button" aria-expanded={listaC} onClick={() => setListaC((v) => !v)}
+          className="w-full min-h-[52px] rounded-2xl bg-[#5da23a] px-4 flex items-center gap-2.5 text-white shadow active:opacity-90">
+          <Filter size={20} aria-hidden="true" className="shrink-0" />
+          <span className="flex-1 text-left text-[15px] font-extrabold">Filtrar corretores</span>
+          <span className="min-w-[32px] h-8 px-2 rounded-full bg-white text-[#2f5d1f] text-[15px] font-black flex items-center justify-center">{marcados ? marcados.length : listaCorretores.length}</span>
+        </button>
+        {listaC && (
+          <div className="mt-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 pb-3">
+            {listaCorretores.map((c) => (
+              <label key={c.id} className="flex items-center gap-2.5 min-h-[48px] border-b border-slate-200/70 cursor-pointer">
+                <input type="checkbox" checked={!marcados || marcados.includes(c.id)} onChange={() => alternarCorretor(c.id)} className="w-5 h-5 shrink-0 accent-[#4d7c2a]" />
+                <MiniBola bola={{ cor: cor(c.id), metade: "#e02020" }} />
+                <span className="flex-1 min-w-0 text-sm font-semibold text-slate-900">{c.nome}</span>
+                <span className="text-xs text-slate-500">{contagemC(c)}</span>
+              </label>
+            ))}
+            {!listaCorretores.length && <p className="text-sm text-slate-500 py-3">Nenhum corretor marcou neste mapa.</p>}
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => setMarcados(null)} className="flex-1 min-h-[44px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900">Limpar</button>
+              <button type="button" onClick={() => setListaC(false)} className="flex-1 min-h-[44px] rounded-full bg-[#1f3010] text-white text-sm font-bold">Pronto</button>
+            </div>
+          </div>
+        )}
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
         {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
+      </div>
+      <button type="button" aria-pressed={soVencidas} onClick={() => setSoVencidas((v) => !v)}
+        className={`w-full flex items-center gap-3 rounded-2xl border-2 px-4 py-3 mb-3 text-left active:opacity-90 ${soVencidas ? "border-[#b8860b] bg-[#fff3d6]" : "border-[#e8b400] bg-[#fffaf0]"}`}>
+        <MiniBola bola={{ cor: "#ffc400", marca: "vencida" }} />
+        <span className="flex-1 min-w-0">
+          <span className="block text-[15px] font-bold text-slate-900">Só reservas vencidas</span>
+          <span className="block text-[13px] text-slate-500">{soVencidas ? "Mostrando só as vencidas — toca pra voltar ao mapa todo" : `Toca pra ver no mapa só as bolinhas de reserva vencida (${classif.vencidas})`}</span>
+        </span>
+        <ChevronRight size={22} aria-hidden="true" className="shrink-0 text-[#b8860b]" />
+      </button>
+      <div className="mb-3 rounded-2xl border border-slate-200 overflow-hidden">
+        <p className="px-4 pt-3 pb-1 text-sm font-bold text-slate-900">Classificação do mapa</p>
+        {linhasClassif.map((l) => (
+          <div key={l.rotulo} className="flex items-center gap-2.5 px-4 py-2.5 border-b border-slate-100 text-sm text-slate-700">
+            {l.bola === "x"
+              ? <span aria-hidden="true" className="w-5 h-5 shrink-0 rounded-full bg-[#8a97a5] text-white text-[11px] font-black flex items-center justify-center">✕</span>
+              : <MiniBola bola={l.bola} />}
+            <span className="flex-1">{l.rotulo}</span>
+            <b className="text-slate-900">{l.n}</b>
+          </div>
+        ))}
+        <div className="flex items-center gap-2.5 px-4 py-2.5 bg-[#eef7e8] text-sm font-extrabold text-[#234d17]">
+          <MiniBola bola={{ cor: "#1f5ee9" }} />
+          <span className="flex-1">Total livres (livres + vencidas + canceladas)</span>
+          <b>{classif.totalLivres}</b>
+        </div>
       </div>
       <div ref={fsRef} className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
         style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))" } : undefined}>
@@ -728,9 +799,9 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       </div>
       {fx && (
         <details key={chaveFx} className="mon-lista mt-1 border-t border-slate-200">
-          <summary className="min-h-[44px] flex items-center justify-between cursor-pointer text-sm font-bold text-slate-900"><span>Ver lotes por data ({Object.values(pontos).filter((p) => !so || p.c === so).length})</span><span className="mon-seta" aria-hidden="true">▾</span></summary>
+          <summary className="min-h-[44px] flex items-center justify-between cursor-pointer text-sm font-bold text-slate-900"><span>Ver lotes por data ({Object.values(pontos).filter((p) => pontoVisivelNoFiltro(p, marcadosSet, false)).length})</span><span className="mon-seta" aria-hidden="true">▾</span></summary>
           {dias.map(([x]) => {
-            const doDia = Object.values(pontos).filter((p) => p.lote?.em && diaDe(p.lote.em) === x && (!so || p.c === so));
+            const doDia = Object.values(pontos).filter((p) => p.lote?.em && diaDe(p.lote.em) === x && pontoVisivelNoFiltro(p, marcadosSet, false));
             if (!doDia.length) return null;
             return (
               <div key={x} className="mb-2">
@@ -757,7 +828,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
         </details>
       )}
       <button type="button" aria-expanded={baixar} onClick={() => setBaixar((v) => !v)} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900 flex items-center justify-center gap-2"><Download size={16} />Baixar mapa</button>
-      {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={d.corretores.some((c) => c.id === so) ? so : ""} vencidasInicial={vencidas} per={per} />}
+      {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={marcados && marcados.length === 1 && d.corretores.some((c) => c.id === marcados[0]) ? marcados[0] : ""} vencidasInicial={vencidas} per={per} />}
     </Cartao>
   );
 }
