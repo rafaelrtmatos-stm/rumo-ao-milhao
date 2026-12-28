@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Link2, Minus, Pencil, Plus, X } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
+import { GestosMapa, rolagemParaFracao, type AcaoGesto, type CtxGestos } from "../lib/pincaMapa";
 import { RESPIRO_TOPO_IOS, ehAppInstaladoIos } from "../whatsapp/areaSegura";
 import {
   CONFIG_MAPA_PADRAO,
@@ -295,7 +296,8 @@ export const EditorMapaReservas: React.FC<{
   const [alt, setAlt] = useState(0);
   const [larg, setLarg] = useState(0);
   const areaRef = useRef<HTMLDivElement>(null);
-  const toque = useRef<{ x: number; y: number } | null>(null);
+  const caixaRef = useRef<HTMLDivElement>(null);
+  const gestos = useRef(new GestosMapa());
 
   const d = dev as any;
   const pontos = useMemo(
@@ -339,22 +341,29 @@ export const EditorMapaReservas: React.FC<{
   });
   const bola = Math.max(zoom < 0.5 ? 5 : 8, ((Number(d.mapaMarkerSizePercent) || 51) / 100) * 15 * (boxH / 600));
 
-  // Abre com o primeiro lote escolhido à vista; o zoom mantém o centro.
-  const centro = useRef<{ x: number; y: number } | null>(null);
+  // Âncora do zoom: a fração do mapa (fx, fy) que deve ficar sob o
+  // deslocamento (ox, oy) dentro da área visível. ox/oy null = centro
+  // da tela (botões +/− e abertura, como sempre foi). Na PINÇA, ox/oy
+  // são o meio dos dedos — o zoom acontece exatamente onde ele mirou
+  // (correção do Rafael, 28/12/2026).
+  const ancora = useRef<{ fx: number; fy: number; ox: number | null; oy: number | null } | null>(null);
   useEffect(() => {
     const el = areaRef.current;
     if (!el || !alt || !pontos.length) return;
-    if (!centro.current) {
+    if (!ancora.current) {
+      // Abre com o primeiro lote escolhido à vista, no centro.
       const p = pontos.find((q) => salvo.lotes[q.k]) || pontos[0];
       const c = px(p);
-      centro.current = { x: c.x / boxW, y: c.y / boxH };
+      ancora.current = { fx: c.x / boxW, fy: c.y / boxH, ox: null, oy: null };
     }
-    el.scrollTo(centro.current.x * boxW - el.clientWidth / 2, centro.current.y * boxH - el.clientHeight / 2);
+    const a = ancora.current;
+    const r = rolagemParaFracao(a.fx, a.fy, boxW, boxH, a.ox ?? el.clientWidth / 2, a.oy ?? el.clientHeight / 2);
+    el.scrollTo(r.left, r.top);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoom, alt]);
   const mudarZoom = (n: number) => {
     const el = areaRef.current;
-    if (el) centro.current = { x: (el.scrollLeft + el.clientWidth / 2) / boxW, y: (el.scrollTop + el.clientHeight / 2) / boxH };
+    if (el) ancora.current = { fx: (el.scrollLeft + el.clientWidth / 2) / boxW, fy: (el.scrollTop + el.clientHeight / 2) / boxH, ox: null, oy: null };
     // De 1 para cima soma; abaixo disso, multiplica, senão o passo é grande.
     const novo = n > 0 ? (zoom < 1 ? Math.min(1, zoom * 1.8) : zoom + n) : zoom <= 1 ? zoom / 1.8 : Math.max(1, zoom + n);
     setZoom(Math.min(4, Math.max(zoomMin, novo)));
@@ -373,16 +382,17 @@ export const EditorMapaReservas: React.FC<{
   };
   const COR: Record<Situacao, string> = { vendido: "#ef4444", ocupado: "#ef4444", livre: "#3b82f6", meu: "#111827", cliente: "#7c3aed" };
 
-  const tocar = (ev: React.PointerEvent) => {
-    const i = toque.current;
-    toque.current = null;
-    if (!i || Math.hypot(ev.clientX - i.x, ev.clientY - i.y) > 8) return;
-    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-    const x = ev.clientX - r.left, y = ev.clientY - r.top;
+  // Toque de escolha (a máquina de gestos já separou toque de arrasto
+  // e de pinça: aqui só chega toque curto e quase parado).
+  const tocarEm = (clientX: number, clientY: number) => {
+    const caixa = caixaRef.current;
+    if (!caixa) return;
+    const r = caixa.getBoundingClientRect();
+    const x = clientX - r.left, y = clientY - r.top;
     if (zoom < 0.6) {
       // De longe os lotes ficam menores que o dedo: aproxima ali em vez
       // de arriscar marcar o vizinho.
-      centro.current = { x: x / boxW, y: y / boxH };
+      ancora.current = { fx: x / boxW, fy: y / boxH, ox: null, oy: null };
       setZoom(1);
       return setAviso("Aproximei para você escolher o lote certo. Agora toque nele.");
     }
@@ -412,6 +422,44 @@ export const EditorMapaReservas: React.FC<{
           : `${nome} escolhido. Pode tocar em mais lotes.`,
     );
   };
+
+  // ── Gestos: pinça ancorada no meio dos dedos, arrasto e toque ──
+  // A área tem touch-action:none e TODOS os gestos passam pela
+  // máquina GestosMapa (src/lib/pincaMapa.ts): sem isso, o navegador
+  // assumia o gesto pra rolar a página e a pinça nunca chegava aqui.
+  const ctxGestos = (): CtxGestos | null => {
+    const el = areaRef.current;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { zoom, zoomMin, zoomMax: 4, boxW, boxH, scrollLeft: el.scrollLeft, scrollTop: el.scrollTop, areaLeft: r.left, areaTop: r.top };
+  };
+  const aplicarAcao = (a: AcaoGesto | null) => {
+    if (!a) return;
+    const el = areaRef.current;
+    if (a.tipo === "zoom") {
+      ancora.current = { fx: a.fx, fy: a.fy, ox: a.ox, oy: a.oy };
+      setZoom(a.zoom);
+    } else if (a.tipo === "rolar") {
+      if (el) { el.scrollLeft = a.left; el.scrollTop = a.top; }
+    } else if (a.tipo === "toque") {
+      tocarEm(a.x, a.y);
+    }
+  };
+  const aoDescer = (ev: React.PointerEvent) => {
+    const ctx = ctxGestos();
+    if (!ctx) return;
+    try { (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId); } catch { /* sem captura, o gesto segue pelo alvo */ }
+    gestos.current.descer(ev.pointerId, ev.clientX, ev.clientY, ctx);
+  };
+  const aoMover = (ev: React.PointerEvent) => {
+    const ctx = ctxGestos();
+    if (ctx) aplicarAcao(gestos.current.mover(ev.pointerId, ev.clientX, ev.clientY, ctx));
+  };
+  const aoSubir = (ev: React.PointerEvent) => {
+    const ctx = ctxGestos();
+    if (ctx) aplicarAcao(gestos.current.subir(ev.pointerId, ev.clientX, ev.clientY, ctx));
+  };
+  const aoCancelar = (ev: React.PointerEvent) => gestos.current.cancelar(ev.pointerId);
 
   const qtd = Object.keys(mud).length;
   const meus = pontos.filter((p) => situacao(p.k) === "meu").length;
@@ -460,13 +508,12 @@ export const EditorMapaReservas: React.FC<{
       </div>
       <p role="status" className="px-4 py-2 text-[14px] text-blue-900 bg-blue-50 border-b border-blue-100 shrink-0 min-h-[44px] flex items-center">{aviso}</p>
       <div className="flex-1 min-h-0 relative">
-        <div ref={areaRef} className="absolute inset-0 overflow-auto bg-slate-200 flex">
+        <div ref={areaRef} className="absolute inset-0 overflow-auto bg-slate-200 flex" style={{ touchAction: "none" }}
+          onPointerDown={aoDescer} onPointerMove={aoMover} onPointerUp={aoSubir} onPointerCancel={aoCancelar}>
           <div
+            ref={caixaRef}
             className="relative overflow-hidden cursor-pointer select-none shrink-0 m-auto"
             style={{ width: boxW, height: boxH }}
-            onPointerDown={(e) => { toque.current = { x: e.clientX, y: e.clientY }; }}
-            onPointerCancel={() => { toque.current = null; }}
-            onPointerUp={tocar}
           >
             {d.mapaImagemUrl && (
               <img
@@ -500,7 +547,7 @@ export const EditorMapaReservas: React.FC<{
         </div>
         <div className="absolute right-3 bottom-3 flex flex-col gap-2 items-end">
           {zoomMin < 0.999 && (
-            <button onClick={() => { const longe = zoom > zoomMin + 0.001; const el = areaRef.current; if (el && !longe) centro.current = { x: (el.scrollLeft + el.clientWidth / 2) / boxW, y: 0.5 }; setZoom(longe ? zoomMin : 1); }}
+            <button onClick={() => { const longe = zoom > zoomMin + 0.001; const el = areaRef.current; if (el && !longe) ancora.current = { fx: (el.scrollLeft + el.clientWidth / 2) / boxW, fy: 0.5, ox: null, oy: null }; setZoom(longe ? zoomMin : 1); }}
               className="h-12 px-4 rounded-full bg-white shadow-lg text-slate-800 text-[14px] font-bold">
               {zoom > zoomMin + 0.001 ? "Ver mapa inteiro" : "Aproximar"}
             </button>
