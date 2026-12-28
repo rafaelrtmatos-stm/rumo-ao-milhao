@@ -254,6 +254,21 @@ img, video, canvas, svg, iframe {
   z-index: 0;
   isolation: isolate;
 }
+
+/* Popupzinho da bolinha reservada no Ver Mapa (28/12/2026): só o
+   nome de quem reservou, encostado na bolinha — a caixa padrão do
+   popup do Leaflet encolhe pro texto caber justo. */
+.aviso-bolinha-popup .leaflet-popup-content-wrapper {
+  border-radius: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+.aviso-bolinha-popup .leaflet-popup-content {
+  margin: 7px 12px;
+  line-height: 1.25;
+}
+.aviso-bolinha-popup .leaflet-popup-tip {
+  box-shadow: none;
+}
 .app-map-viewer,
 .app-map-frame {
   z-index: 0;

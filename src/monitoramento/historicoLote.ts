@@ -1,0 +1,274 @@
+// Histórico do lote no painel (ficha) que o Ver Mapa abre ao tocar
+// na bolinha (decisão do Rafael, 28/12/2026): clicou na bolinha,
+// aparecem as opções do lote e — se alguém vendeu ou reservou — o
+// HISTÓRICO dele: quem vendeu/reservou, quando, o cliente e a origem.
+//
+// NENHUMA fonte nova: a linha do tempo é montada só do que o sistema
+// já guarda —
+//   1. a venda registrada (sales): comprador, vendedor, data;
+//   2. as marcações do Monitoramento daquele lote (central.horarios,
+//      vindas de mon_marcacoes): quem marcou, quando, o desfecho e o
+//      prazo quando a reserva está contando;
+//   3. o histórico da bolinha (mapaPontos[].historico) e o da ficha
+//      (lotesInfo[].historicoStatus): trocas de situação com
+//      usuário/cliente/data/origem, contratos gerados e vínculos
+//      anteriores liberados;
+//   4. a marca de divergência da bolinha (mapa azul × venda
+//      confirmada), quando existe.
+// A reserva aberta PELO SITE entra pela tela (é uma leitura ao vivo
+// da mesma reserva que a continuação da venda usa) e é juntada com
+// ordenarHistoricoLote.
+import type { CentralTela } from "./centralTela";
+
+export type TipoEntradaHistoricoLote =
+  | "venda"
+  | "reserva"
+  | "marcacao"
+  | "status"
+  | "divergencia"
+  | "contrato"
+  | "liberacao"
+  | "site";
+
+export interface EntradaHistoricoLote {
+  tipo: TipoEntradaHistoricoLote;
+  titulo: string;
+  detalhe: string;
+  /** ISO (ou data) de quando aconteceu; null quando não há registro. */
+  quando: string | null;
+}
+
+const parte = (v: unknown) =>
+  String(v ?? "").trim().toUpperCase().replace(/^0+(?=\d)/, "");
+
+const rotuloStatus = (s: unknown): string => {
+  const t = String(s ?? "").trim().toLowerCase();
+  if (t === "disponivel") return "Disponível";
+  if (t === "reservado") return "Reservado";
+  if (t === "vendido") return "Vendido";
+  if (t === "indisponivel" || t === "bloqueado") return "Indisponível";
+  return t ? t[0].toUpperCase() + t.slice(1) : "—";
+};
+
+const ehMonitoramento = (origem: unknown) =>
+  /monitoramento/i.test(String(origem ?? ""));
+
+const rotuloOrigem = (origem: unknown): string | null => {
+  const o = String(origem ?? "").trim();
+  if (!o) return null;
+  if (o === "monitoramento") return "via Monitoramento (grupo)";
+  if (o === "monitoramento_mapa") return "pela leitura do mapa do grupo";
+  if (o === "mapa") return "no mapa (manual)";
+  if (o === "site") return "pelo site";
+  return o;
+};
+
+/** "2026-12-27" → "27/12/2026"; ISO com hora → "27/12/2026 às 12:03"
+ *  (horário de Santarém). Data inválida volta como veio. */
+export function formatarQuandoHistorico(iso?: string | null): string {
+  const bruto = String(iso ?? "").trim();
+  if (!bruto) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(bruto)) {
+    const [a, m, d] = bruto.split("-");
+    return `${d}/${m}/${a}`;
+  }
+  const data = new Date(bruto);
+  if (Number.isNaN(data.getTime())) return bruto;
+  return data.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "America/Santarem",
+  }).replace(", ", " às ");
+}
+
+/** Mais novo primeiro; sem data vai pro fim. Não mexe no original. */
+export function ordenarHistoricoLote(
+  entradas: EntradaHistoricoLote[]
+): EntradaHistoricoLote[] {
+  const tempo = (e: EntradaHistoricoLote) => {
+    const t = e.quando ? +new Date(e.quando) : NaN;
+    return Number.isFinite(t) ? t : -Infinity;
+  };
+  return [...entradas].sort((a, b) => tempo(b) - tempo(a));
+}
+
+export function montarHistoricoLote(args: {
+  ponto: any;
+  info?: any;
+  venda?: any | null;
+  central?: CentralTela | null;
+  empId: string;
+}): EntradaHistoricoLote[] {
+  const { ponto, info, venda, central, empId } = args;
+  if (!ponto) return [];
+  const entradas: EntradaHistoricoLote[] = [];
+  const juntar = (partes: (string | null | undefined | false)[]) =>
+    partes.filter(Boolean).join(" · ");
+
+  // 1) Venda registrada.
+  if (venda) {
+    const cliente = venda.clienteNome || ponto.clienteNome || null;
+    entradas.push({
+      tipo: "venda",
+      titulo: venda.status === "cancelado" ? "Venda cancelada" : "Vendido",
+      detalhe: juntar([
+        venda.vendedor ? `por ${venda.vendedor}` : null,
+        cliente ? `cliente ${cliente}` : null,
+      ]),
+      quando: venda.dataVenda || ponto.dataVenda || null,
+    });
+  }
+
+  // 2) Divergência ATUAL (mapa azul × venda confirmada).
+  const div = ponto.divergencia;
+  const temDivergenciaAtual = div?.tipo === "mapa_azul_venda_confirmada";
+  if (temDivergenciaAtual) {
+    entradas.push({
+      tipo: "divergencia",
+      titulo: "Divergência no mapa do grupo",
+      detalhe: juntar([
+        "o mapa leu este lote como disponível",
+        div.corretor
+          ? `${div.fonte === "venda" ? "a venda" : "a marcação confirmada"} de ${div.corretor} vale — o lote segue vendido e protegido`
+          : "a venda confirmada vale — o lote segue vendido e protegido",
+      ]),
+      quando: div.mapaChegouEm || null,
+    });
+  }
+
+  // 3) Marcações do Monitoramento deste lote (mon_marcacoes via central).
+  const horarios = (central?.horarios || []).filter(
+    (h) =>
+      h.emp === empId &&
+      parte(h.q) === parte(ponto.quadra) &&
+      parte(h.l) === parte(ponto.lote)
+  );
+  const temMarcacoes = horarios.length > 0;
+  for (const h of horarios) {
+    const nome =
+      central?.corretores.find((c) => c.id === h.c)?.nome || "Corretor";
+    const titulo =
+      h.s === "contando"
+        ? "Reserva no grupo — contando"
+        : h.s === "vendido"
+          ? "Venda marcada no grupo"
+          : h.s === "possivel"
+            ? "Marcação no grupo — aguardando confirmação"
+            : h.s === "vencida"
+              ? "Reserva no grupo — vencida"
+              : "Marcação no grupo — encerrada";
+    entradas.push({
+      tipo: "marcacao",
+      titulo,
+      detalhe: juntar([
+        `por ${nome}`,
+        h.s === "contando" && h.fim
+          ? `prazo até ${formatarQuandoHistorico(h.fim)}`
+          : null,
+        "mensagem no grupo de vendas",
+      ]),
+      quando: h.em || null,
+    });
+  }
+
+  // 4) Histórico da bolinha + historicoStatus da ficha, sem duplicar.
+  //    A troca de status vinda do Monitoramento NÃO entra de novo
+  //    quando as marcações (item 3) já contam o mesmo fato — sem a
+  //    central carregada, ela é o único registro e entra normal.
+  const vistos = new Set<string>();
+  const historicos: any[] = [
+    ...(Array.isArray(ponto.historico) ? ponto.historico : []),
+    ...(Array.isArray(info?.historicoStatus)
+      ? info.historicoStatus.map((h: any) => ({
+          tipo: "alteracao_status",
+          para: h.novoStatus,
+          usuario: h.usuario,
+          clienteNome: h.clienteNome,
+          data: h.data,
+          origem: h.origem,
+        }))
+      : []),
+  ];
+  for (const h of historicos) {
+    if (!h || typeof h !== "object") continue;
+    if (h.tipo === "alteracao_status") {
+      const chaveDup = `${h.data || ""}|${h.para || ""}|${h.usuario || ""}`;
+      if (vistos.has(chaveDup)) continue;
+      vistos.add(chaveDup);
+      if (ehMonitoramento(h.origem) && temMarcacoes) continue;
+      entradas.push({
+        tipo: h.para === "reservado" ? "reserva" : "status",
+        titulo: h.de
+          ? `Situação: ${rotuloStatus(h.de)} → ${rotuloStatus(h.para)}`
+          : `Situação: ${rotuloStatus(h.para)}`,
+        detalhe: juntar([
+          h.usuario ? `por ${h.usuario}` : null,
+          h.clienteNome ? `cliente ${h.clienteNome}` : null,
+          rotuloOrigem(h.origem),
+        ]),
+        quando: h.data || null,
+      });
+    } else if (h.tipo === "contrato_gerado") {
+      entradas.push({
+        tipo: "contrato",
+        titulo: "Contrato gerado",
+        detalhe: juntar([
+          h.numeroContrato ? `nº ${h.numeroContrato}` : null,
+          h.clienteNome ? `cliente ${h.clienteNome}` : null,
+          h.usuario ? `por ${h.usuario}` : null,
+          "o lote segue livre (contrato não marca venda)",
+        ]),
+        quando: h.data || null,
+      });
+    } else if (h.tipo === "divergencia_mapa_azul") {
+      if (temDivergenciaAtual && div?.mapaMensagemId === h.mapaMensagemId)
+        continue;
+      entradas.push({
+        tipo: "divergencia",
+        titulo: "Divergência no mapa do grupo",
+        detalhe: juntar([
+          "o mapa leu este lote como disponível",
+          h.corretor ? `a venda de ${h.corretor} seguiu valendo` : null,
+        ]),
+        quando: h.data || null,
+      });
+    } else if (h.tipo === "divergencia_resolvida") {
+      entradas.push({
+        tipo: "divergencia",
+        titulo: "Divergência resolvida",
+        detalhe: "o mapa seguinte leu o lote como vendido e confirmou a venda",
+        quando: h.data || null,
+      });
+    } else if (h.clienteAnterior || h.dataLiberacao) {
+      const nome = h.clienteAnterior || h.clienteNome || null;
+      entradas.push({
+        tipo: "liberacao",
+        titulo: h.dataLiberacao ? "Vínculo anterior liberado" : "Vínculo anterior",
+        detalhe: juntar([
+          nome ? `${nome} comprou` : null,
+          h.dataVenda ? `em ${formatarQuandoHistorico(h.dataVenda)}` : null,
+          h.dataLiberacao
+            ? `liberado em ${formatarQuandoHistorico(h.dataLiberacao)}`
+            : null,
+        ]),
+        quando: h.dataLiberacao || h.dataVenda || null,
+      });
+    }
+  }
+
+  // 5) Reserva vencida guardada na bolinha — só quando as marcações
+  //    do Monitoramento não estão na tela pra contar o mesmo fato.
+  if (!temMarcacoes && ponto.reservaVencida?.corretor) {
+    entradas.push({
+      tipo: "reserva",
+      titulo: "Reserva vencida (Monitoramento)",
+      detalhe: `era de ${ponto.reservaVencida.corretor}`,
+      quando: ponto.reservaVencida.data || null,
+    });
+  }
+
+  return ordenarHistoricoLote(entradas).slice(0, 12);
+}

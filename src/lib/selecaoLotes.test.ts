@@ -1,12 +1,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// Teste da SELEÇÃO MÚLTIPLA DE BOLINHAS nos dois mapas internos
-// (rodada 27/12/2026, prévias aprovadas sobre o mapa real): tocar nas
-// bolinhas vai escolhendo várias — no Monitoramento (Mapa por
-// corretor) e no Ver Mapa (Empreendimentos) — e a barra embaixo,
-// igual à do cliente, traz os lotes em chips, "Iniciar venda" de um
-// lado e "Opções" (Marcar como disponível / reservado / vendido) do
-// outro. A gravação de status é a da ficha do lote (as duas listas),
-// sem caminho novo.
+// Teste da SELEÇÃO MÚLTIPLA DE BOLINHAS (rodada 27/12/2026, prévias
+// aprovadas sobre o mapa real): tocar nas bolinhas vai escolhendo
+// várias e a barra embaixo, igual à do cliente, traz os lotes em
+// chips, "Iniciar venda" de um lado e "Opções" (Marcar como
+// disponível / reservado / vendido) do outro. A gravação de status é
+// a da ficha do lote (as duas listas), sem caminho novo.
+//
+// ATUALIZAÇÃO 28/12/2026 (decisão do Rafael, com print): a seleção
+// por toque SAIU do Ver Mapa ("essa opção de ficar tocando lote não
+// precisa") — lá, tocar na bolinha abre o painel (ficha) do lote com
+// as opções e o histórico; bolinha RESERVADA mostra só um popupzinho
+// com o nome de quem reservou. A seleção múltipla segue valendo no
+// Monitoramento (Mapa por corretor), que é o que as seções 5–6
+// conferem; as seções 7–9 conferem o novo comportamento do Ver Mapa.
 //
 // Rodar: ./node_modules/.bin/tsx src/lib/selecaoLotes.test.ts
 //
@@ -100,34 +106,49 @@ ok(app.includes("onMarcarStatusLotes={marcarStatusDosLotesDoMonitoramento}") && 
   && central.includes("onMarcarStatusLotes ? async (devId, lotes, status)"),
   "6. a função desce App → MonitoramentoApp → Central, sem caminho novo de gravação");
 
-// ── 7) Ver Mapa: tocar seleciona, a barra trabalha sobre a seleção ─
-const branchLeaflet = entre(app, "const barraSelecaoMapa", "const ballSize");
-ok(entre(app, "const renderMapa", "const ballSize").includes("selecionado: selMapaIds.includes(String(ponto.id))"),
-  "7. Ver Mapa: a bolinha escolhida vai marcada pro desenho (halo + ✓)");
-ok(branchLeaflet.includes("alternarSelecao(s, p.id)"),
-  "7. Ver Mapa: tocar na bolinha marca/desmarca (seleção múltipla)");
-ok(branchLeaflet.includes("<BarraSelecaoLotes") && branchLeaflet.includes("resumoSituacaoSelecao"),
-  "7. Ver Mapa: a barra aparece embaixo do mapa, com o resumo de situações");
-ok(branchLeaflet.includes("fsChildren={barraSelecaoMapa"),
-  "7. Ver Mapa: em tela cheia a barra vai junto, dentro do mapa");
+// ── 7) Ver Mapa: SEM seleção por toque (decisão do Rafael, 28/12/2026) ─
+const branchLeaflet = entre(app, "const cacheKeyLeaflet", "const ballSize");
+ok(!app.includes("selMapaIds"),
+  "7. Ver Mapa: o estado de seleção por toque saiu do App");
+ok(!branchLeaflet.includes("<BarraSelecaoLotes"),
+  "7. Ver Mapa: a barra de seleção não aparece mais neste mapa");
+ok(central.includes("<BarraSelecaoLotes"),
+  "7. Monitoramento: a barra continua lá, intacta");
+ok(!branchLeaflet.includes("selecionado: selMapaIds"),
+  "7. Ver Mapa: a bolinha não vai mais marcada como selecionada pro desenho");
+ok(branchLeaflet.includes("setSelectedPoint({ ...ponto, venda })"),
+  "7. Ver Mapa: tocar numa bolinha livre/vendida abre o painel (ficha) do lote");
+ok(branchLeaflet.includes("fsChildren={selectedPoint ? renderSelectedPointModal() : undefined}"),
+  "7. Ver Mapa: em tela cheia o painel abre dentro do mapa (fsChildren)");
 
-// ── 8) Iniciar venda e as marcações em lote no Ver Mapa ──────────
-const vendaSel = entre(app, "iniciarVendaDosSelecionados", "// Sincronizar dados da bolinha selecionada");
-ok(vendaSel.includes("grupoPrincipal(grupos)") && vendaSel.includes('numeroLote: principal.lotes.map((l) => l.lote).join(", ")'),
-  "8. Ver Mapa: Iniciar venda abre a Nova Venda com os lotes da quadra principal");
-ok(vendaSel.includes("lotesAdicionais"), "8. Ver Mapa: as outras quadras vão como lotes adicionais");
-const loteStatus = entre(app, "alterarStatusDosSelecionados", "iniciarVendaDosSelecionados");
-ok(loteStatus.includes("pontoComNovoStatus") && loteStatus.includes("salvarPontosEmpreendimento") && loteStatus.includes("updateLoteStatusInEmpreendimento"),
-  "8. Ver Mapa: as marcações em lote usam a mesma gravação da ficha (duas listas)");
-ok(loteStatus.includes('novoStatus === "reservado" && (p.vendaId') || loteStatus.includes("novoStatus === \"reservado\" && (p.vendaId"),
-  "8. Ver Mapa: lote com venda não vira reservado em lote (libera antes)");
+// ── 8) Ver Mapa: bolinha RESERVADA mostra só o nome de quem reservou ─
+ok(branchLeaflet.includes('normalizeMapaStatus(ponto.status) === "reservado"') && branchLeaflet.includes("setAvisoReservadoMapa"),
+  "8. Ver Mapa: lote reservado (sem venda) vai pro popupzinho, não pro painel");
+ok(branchLeaflet.includes("quemReservou(ponto, info, nomeCorretorDoMonitoramento(ponto.quadra, ponto.lote))"),
+  "8. o nome do popupzinho sai das mesmas fontes da ficha (quemReservou)");
+ok(branchLeaflet.includes("avisoBolinha={avisoReservadoMapa"),
+  "8. Ver Mapa: o aviso desce pro viewer como popup ancorado na bolinha");
+ok(viewer.includes("avisoBolinha") && viewer.includes("L.popup(") && viewer.includes("aviso-bolinha-popup"),
+  "8. Leaflet: o popupzinho é um popup do próprio mapa (acompanha pan/zoom e a tela cheia)");
+
+// ── 9) O painel do lote: opções e histórico ─────────────────────
+const modal = entre(app, "const renderSelectedPointModal", "RENDER PRINCIPAL");
+ok(modal.includes("Iniciar venda deste lote"),
+  "9. painel: Iniciar venda do lote");
+ok(modal.includes("renderSituacaoLote(ponto, temVenda)"),
+  "9. painel: a área de situação (disponível/reservado/indisponível) está no painel");
+const situacao = entre(app, "const renderSituacaoLote", "const nomeCorretorDoMonitoramento");
+ok(situacao.includes("Marcar como disponível") && situacao.includes("Marcar como reservado") && situacao.includes("Marcar como indisponível"),
+  "9. painel: as três marcações de status");
+const altPonto = entre(app, "const alterarStatusPonto", "// Sincronizar dados da bolinha selecionada");
+ok(altPonto.includes("salvarPontosEmpreendimento") && altPonto.includes("updateLoteStatusInEmpreendimento"),
+  "9. painel: trocar o status grava nas duas listas, com trava de versão");
 ok(app.includes("const pontoComNovoStatus") && entre(app, "const montarPontosComStatus", "const marcarPonto").includes("pontoComNovoStatus(p, status, venda)"),
-  "8. a ficha de um lote e o lote usam a MESMA transformação de ponto");
-
-// ── 9) O desenho da escolhida no Leaflet ─────────────────────────
-ok(viewer.includes("selecionado?: boolean") && viewer.includes('fillColor: "#16a34a"') && viewer.includes('"✓"'),
-  "9. Leaflet: ponto selecionado desenha o halo verde e o selo ✓");
-ok(viewer.includes("${p.selecionado ? 1 : 0}"), "9. Leaflet: trocar a seleção redesenha as bolinhas (assinatura)");
+  "9. a ficha usa a mesma transformação de ponto do restante do sistema");
+ok(modal.includes("montarHistoricoLote") && modal.includes("Histórico do lote"),
+  "9. painel: o histórico do lote é montado das fontes do sistema (historicoLote)");
+ok(viewer.includes('texto: "?"') && viewer.includes("p.divergencia"),
+  "9. Leaflet: o selo de divergência (?) segue desenhado na bolinha");
 
 console.log(`\n${total - falhas}/${total} PASS`);
 if (falhas) process.exit(1);
