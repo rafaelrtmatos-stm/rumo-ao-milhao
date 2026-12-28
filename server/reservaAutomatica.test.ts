@@ -6,6 +6,7 @@ import {
   normalizarTelefoneBr,
   processarReservaAutomatica,
   renderizarCartaoPix,
+  prepararFontesDoCartao,
   dadosDoCartao,
   montarSvgCartaoPix,
   type DepsAutomatico,
@@ -175,6 +176,12 @@ const entradaBase = { codigo: "abc123abc123abc123abc123", empreendimentoId: EMP,
     t("SVG tem a arte aprovada", svg.includes("IMOBILIÁRIA GEO FLORESTAL") && svg.includes("Pagamento via Pix") &&
       svg.includes("Pagamento da entrada") && svg.includes("Chave Pix (CNPJ)") &&
       svg.includes("60.659.875/0001-21") && svg.includes("D SOUZA DE ANDRADE IMOVEIS"), svg.slice(0, 200));
+    // Sem fonte configurada o texto sai em quadradinhos na Vercel:
+    // a preparação aponta o fontconfig pras Liberation do pdfjs-dist.
+    prepararFontesDoCartao();
+    const { existsSync, readFileSync } = await import("fs");
+    const conf = process.env.FONTCONFIG_FILE || "";
+    t("fontes do cartão preparadas (fontconfig)", !!conf && existsSync(conf) && readFileSync(conf, "utf8").includes("standard_fonts") && readFileSync(conf, "utf8").includes("Liberation Sans"), conf);
     // Cartão completo gerado: PNG válido nas dimensões da arte.
     const img = await renderizarCartaoPix(dados);
     const buf = Buffer.from(img.base64, "base64");
