@@ -158,5 +158,74 @@ ok(app.includes("Reservado por:"), "8c. o bloco mostra 'Reservado por:'");
   ok(iQuem > -1 && iSituacao > -1 && iQuem < iSituacao, "8e. gaveta do modo Simples: nome ANTES da troca de status");
 }
 
+// ── 9) Reposta sem autor NÃO apaga o nome (caso real, Paes 2 Q9) ──
+// A reserva do próprio Rafael foi reposta no histórico por uma
+// entrada com usuario null; o nome está na entrada logo abaixo.
+{
+  const ponto = {
+    status: "reservado",
+    historico: [
+      { tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "Rafael Tavares Corretor", data: "2026-12-26T22:40:58.000Z", origem: "monitoramento", mensagemId: "ABC" },
+      { tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: null, data: "2026-12-27T11:43:11.416Z", texto: "reserva do corretor Rafael Tavares Corretor reposta conforme Monitoramento" },
+    ],
+  };
+  const q = quemReservou(ponto);
+  ok(q?.nome === "Rafael Tavares Corretor", "9. reposta sem autor: o nome vem da entrada original da mesma reserva");
+}
+
+// ── 10) A reposta não rouba o nome do ciclo anterior ────────────
+{
+  const ponto = {
+    status: "reservado",
+    historico: [
+      { tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "Corretor A", data: "2026-12-01T10:00:00.000Z" },
+      { tipo: "alteracao_status", de: "reservado", para: "disponivel", usuario: "Corretor A", data: "2026-12-02T10:00:00.000Z" },
+      { tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: null, data: "2026-12-03T10:00:00.000Z" },
+    ],
+  };
+  const q = quemReservou(ponto);
+  ok(q !== null && q.nome === null, "10. reserva nova sem autor: NÃO herda o nome da reserva anterior");
+}
+
+// ── 11) Reserva manual dele: `usuario` é o e-mail do logado ────
+// Com o resolvedor (cadastro de usuários), sai o nome; sem ele,
+// e-mail nunca é exibido como nome.
+{
+  const ponto = {
+    status: "reservado",
+    historico: [
+      { tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "rafaelrtmatos@gmail.com", data: "2026-12-20T10:00:00.000Z", origem: "mapa" },
+    ],
+  };
+  const resolver = (r: string) => (r.toLowerCase() === "rafaelrtmatos@gmail.com" ? "Rafael Tavares Matos" : null);
+  ok(quemReservou(ponto, undefined, null, resolver)?.nome === "Rafael Tavares Matos", "11a. e-mail do logado resolvido pro nome do cadastro de usuários");
+  ok(quemReservou(ponto)?.nome === null, "11b. sem resolvedor: e-mail não vira nome");
+}
+
+// ── 12) Histórico sem nome: a camada do Monitoramento decide ────
+{
+  const ponto = {
+    status: "reservado",
+    historico: [
+      { tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: null, data: "2026-12-10T10:00:00.000Z", origem: "monitoramento" },
+    ],
+  };
+  const q = quemReservou(ponto, undefined, "Max Igor");
+  ok(q?.nome === "Max Igor" && q?.origem === "monitoramento", "12. histórico sem nome: usa o nome da camada do Monitoramento");
+}
+
+// ── 13) Reposta sem autor no historicoStatus da ficha ───────────
+{
+  const ponto = { status: "reservado", historico: [] };
+  const info = {
+    status: "reservado",
+    historicoStatus: [
+      { statusAnterior: "disponivel", novoStatus: "reservado", usuario: "Daniel Andrade", data: "2026-12-21T09:00:00.000Z", origem: "monitoramento" },
+      { statusAnterior: "disponivel", novoStatus: "reservado", usuario: null, data: "2026-12-27T11:43:11.416Z", origem: "monitoramento" },
+    ],
+  };
+  ok(quemReservou(ponto, info)?.nome === "Daniel Andrade", "13. ficha: reposta sem autor não apaga o nome");
+}
+
 console.log(`\n${total - falhas}/${total} passaram`);
 if (falhas) process.exit(1);
