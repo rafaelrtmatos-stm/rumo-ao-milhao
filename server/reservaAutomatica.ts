@@ -152,61 +152,76 @@ export function montarLegendaPix(d: DadosCartaoPix): string {
   );
 }
 
-/** Desenha o cartão (canvas do servidor). Se o canvas não estiver
- *  disponível no ambiente, devolve o QR sozinho (via "qr") — a
- *  legenda carrega valor, chave e beneficiário do mesmo jeito. */
-export async function renderizarCartaoPix(d: DadosCartaoPix): Promise<{ base64: string; via: "cartao" | "qr" }> {
+/** Escapa texto pro SVG. */
+function escSvg(s: string): string {
+  return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** Largura estimada de um texto (fator por caractere conforme o
+ *  peso), pra encolher a fonte até caber — o mesmo espírito do
+ *  ajuste que o canvas fazia com measureText. */
+function fonteQueCabe(texto: string, tamInicial: number, maxLarg: number, negrito: boolean): number {
+  const fator = negrito ? 0.6 : 0.5;
+  let tam = tamInicial;
+  while (tam > 14 && texto.length * tam * fator > maxLarg) tam -= 2;
+  return tam;
+}
+
+/** A arte do cartão em SVG (640×720), réplica da prévia aprovada
+ *  pelo Rafael em 28/12/2026: faixa verde com o nome fantasia,
+ *  "Pagamento via Pix", "Pagamento da entrada", o QR no meio
+ *  dentro da caixinha, a chave formatada e o beneficiário — tudo
+ *  lido da fonte única (pixFonte). O valor vai dentro do QR. */
+export function montarSvgCartaoPix(d: DadosCartaoPix, qrBase64: string): string {
+  const W = 640, H = 720;
+  const titulo = (d.pix.nomeCartao || d.pix.nomeBeneficiario || "").toUpperCase();
+  const beneficiario = (d.pix.nomeBeneficiario || "").toUpperCase();
+  const chaveFmt = formatarChavePix(d.pix.chave);
+  const ehCnpj = chaveFmt.replace(/\D/g, "").length === 14 && chaveFmt.includes("/");
+  const fTitulo = fonteQueCabe(titulo, 40, 600, true);
+  const fChave = fonteQueCabe(chaveFmt, 33, 600, true);
+  const fBenef = fonteQueCabe(beneficiario, 22, 600, false);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <rect width="${W}" height="${H}" fill="#ffffff"/>
+  <rect width="${W}" height="121" fill="#14532D"/>
+  <text x="320" y="60" font-family="sans-serif" font-size="${fTitulo}" font-weight="bold" fill="#ffffff" text-anchor="middle">${escSvg(titulo)}</text>
+  <text x="320" y="97" font-family="sans-serif" font-size="26" fill="#ffffff" text-anchor="middle">Pagamento via Pix</text>
+  <text x="320" y="170" font-family="sans-serif" font-size="34" font-weight="bold" fill="#14213D" text-anchor="middle">Pagamento da entrada</text>
+  <text x="320" y="207" font-family="sans-serif" font-size="21" fill="#64748B" text-anchor="middle">Escaneie o QR Code com o app do seu banco</text>
+  <rect x="149" y="244" width="342" height="339" fill="#ffffff" stroke="#D1D5DB" stroke-width="2"/>
+  <image x="170" y="263" width="300" height="300" href="data:image/png;base64,${qrBase64}"/>
+  <text x="320" y="640" font-family="sans-serif" font-size="26" font-weight="bold" fill="#14213D" text-anchor="middle">${ehCnpj ? "Chave Pix (CNPJ)" : "Chave Pix"}</text>
+  <text x="320" y="675" font-family="sans-serif" font-size="${fChave}" font-weight="bold" fill="#14213D" text-anchor="middle">${escSvg(chaveFmt)}</text>
+  <text x="320" y="705" font-family="sans-serif" font-size="${fBenef}" fill="#475569" text-anchor="middle">${escSvg(beneficiario)}</text>
+</svg>`;
+}
+
+export type CarregadorSharp = () => Promise<any>;
+const carregarSharpPadrao: CarregadorSharp = async () => (await import("sharp")).default;
+
+/** Desenha o cartão completo (sharp + SVG, decisão do Rafael de
+ *  28/12/2026). Se o sharp não estiver disponível no ambiente ou
+ *  o desenho falhar/travar, devolve o QR sozinho (via "qr") — a
+ *  legenda carrega valor, chave e beneficiário do mesmo jeito e o
+ *  pagamento nunca deixa de sair por causa da arte. */
+export async function renderizarCartaoPix(
+  d: DadosCartaoPix,
+  carregarSharp: CarregadorSharp = carregarSharpPadrao
+): Promise<{ base64: string; via: "cartao" | "qr" }> {
   const QRCode = (await import("qrcode")).default;
-  const qrBuf: Buffer = await QRCode.toBuffer(d.payload, { width: 520, margin: 2 });
   try {
-    // Se o módulo nativo travar ao carregar no servidor, o cartão cai
-    // pro QR sozinho em vez de pendurar o pedido (visto no ar: a
-    // conferência da arte estourou os 30s da função).
-    const { createCanvas, loadImage } = await Promise.race([
-      import("canvas"),
-      new Promise<never>((_, rejeita) => setTimeout(() => rejeita(new Error("canvas_lento")), 8000)),
+    const qrCartao: Buffer = await QRCode.toBuffer(d.payload, { width: 600, margin: 1 });
+    const png = await Promise.race([
+      (async () => {
+        const sharp = await carregarSharp();
+        const svg = montarSvgCartaoPix(d, qrCartao.toString("base64"));
+        return (await sharp(Buffer.from(svg)).png().toBuffer()) as Buffer;
+      })(),
+      new Promise<never>((_, rejeita) => setTimeout(() => rejeita(new Error("cartao_lento")), 10000)),
     ]);
-    const W = 840, H = 1240;
-    const cv = createCanvas(W, H);
-    const ctx: any = cv.getContext("2d");
-    const centro = (texto: string, y: number, fonte: string, cor: string, maxLarg = W - 80) => {
-      let tam = Number((fonte.match(/(\d+)px/) || [])[1] || 32);
-      ctx.font = fonte;
-      while (ctx.measureText(texto).width > maxLarg && tam > 16) {
-        tam -= 2;
-        ctx.font = fonte.replace(/(\d+)px/, `${tam}px`);
-      }
-      ctx.fillStyle = cor;
-      ctx.textAlign = "center";
-      ctx.fillText(texto, W / 2, y);
-    };
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, W, H);
-    // Faixa verde da marca
-    ctx.fillStyle = "#0B5A34";
-    ctx.fillRect(0, 0, W, 168);
-    centro("GEO FLORESTAL", 82, "bold 58px sans-serif", "#ffffff");
-    centro(
-      `IMOBILIÁRIA · ${d.pix.cidade.normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase()}`,
-      132, "25px sans-serif", "rgba(255,255,255,0.85)"
-    );
-    centro("Pagamento da entrada", 252, "bold 42px sans-serif", "#14213d");
-    centro(`${d.empreendimentoNome} · ${d.lotesRotulo}`, 296, "28px sans-serif", "#64748b");
-    centro(formatarValorPix(d.valor), 386, "bold 68px sans-serif", "#0B5A34");
-    // QR dentro de uma caixinha com borda
-    ctx.strokeStyle = "#e2e8f0";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(W / 2 - 290, 424, 580, 580);
-    const qrImg = await loadImage(qrBuf);
-    ctx.drawImage(qrImg, W / 2 - 260, 454, 520, 520);
-    const chaveFmt = formatarChavePix(d.pix.chave);
-    const ehCnpj = chaveFmt.replace(/\D/g, "").length === 14 && chaveFmt.includes("/");
-    centro(ehCnpj ? "Chave Pix (CNPJ)" : "Chave Pix", 1058, "24px sans-serif", "#64748b");
-    centro(chaveFmt, 1104, "bold 36px sans-serif", "#14213d");
-    if (d.pix.nomeCartao) centro(nomeExibicao(d.pix.nomeCartao), 1158, "bold 32px sans-serif", "#14213d");
-    centro(ehCnpj ? `CNPJ ${chaveFmt}` : chaveFmt, 1198, "26px sans-serif", "#64748b");
-    return { base64: (cv as any).toBuffer("image/png").toString("base64"), via: "cartao" };
+    return { base64: png.toString("base64"), via: "cartao" };
   } catch {
+    const qrBuf: Buffer = await QRCode.toBuffer(d.payload, { width: 520, margin: 2 });
     return { base64: qrBuf.toString("base64"), via: "qr" };
   }
 }
