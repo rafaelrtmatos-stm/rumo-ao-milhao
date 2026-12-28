@@ -162,6 +162,7 @@ import { CropMapModal } from "./components/CropMapModal";
 import { bolaDoMapaPrincipal } from "./monitoramento/centralTela";
 import { quemReservou } from "./monitoramento/quemReservou";
 import { formatarQuandoHistorico, montarHistoricoLote, ordenarHistoricoLote } from "./monitoramento/historicoLote";
+import { agruparHistoricoPorDia, filtrarPeriodoHistorico, iniciaisDoCorretor, montarHistoricoEmpreendimento, ordenarHistoricoEmpreendimento, partesDoQuandoHistorico, rotuloLotesHistorico, totaisHistorico } from "./monitoramento/historicoEmpreendimento";
 import { LegendaCorretores, useDonosDosLotes } from "./components/DonosDosLotes";
 import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from "./components/MapaLeafletViewer";
 // ABERTURA RÁPIDA: Monitoramento carrega sob demanda (chunk separado) —
@@ -3305,6 +3306,12 @@ const LotDashboard = ({
     return resolverNomeDeRotulo(rotulo) || rotulo;
   };
   const [mode, setMode] = useState<"mapa" | "global" | "quadradinhos" | "precos" | "historico">((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).mapaPdfUrl || (dev as any).mapaPdfOriginalBase64 || (dev as any).temMapaImagem ? "mapa" : "quadradinhos");
+  // Aba HISTÓRICO (28/12/2026): ordenar por tempo — mais recentes,
+  // mais antigas ou período personalizado (De/Até + Aplicar).
+  const [histModo, setHistModo] = useState<"recentes" | "antigas" | "personalizado">("recentes");
+  const [histDe, setHistDe] = useState("");
+  const [histAte, setHistAte] = useState("");
+  const [histPeriodo, setHistPeriodo] = useState<{ de: string; ate: string } | null>(null);
   // colorMode: "status" = cores por disponível/reservado/indisponível; "preco" = cores por faixa de preço
   // A tabela e cores de preços só aparecem na aba Preços (mode === "precos")
   const colorMode: "status" | "preco" = mode === "precos" ? "preco" : "status";
@@ -4166,7 +4173,7 @@ const LotDashboard = ({
   // API do motor Leaflet do mapa (visualização). Quando presente, os botões
   // externos legados de zoom/encaixe delegam para o Leaflet.
   const leafletApiRef = useRef<MapaLeafletApi | null>(null);
-  const central = useDonosDosLotes(coresPorCorretor);
+  const central = useDonosDosLotes(coresPorCorretor || mode === "historico");
   // Cache dos pontos do Leaflet: recomputar o array a cada render do painel
   // criava uma identidade nova sempre, e o viewer redesenhava TODAS as
   // bolinhas canvas (1.272 na Bela Vista) a cada render — inclusive nos
@@ -11599,116 +11606,186 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
   // padrão do Histórico de Vendas: mais recente primeiro, canceladas
   // marcadas em vermelho e FORA das somas, totais no topo.
   const renderHistoricoClientes = () => {
+    // ABA HISTÓRICO (desenho aprovado pelo Rafael, 28/12/2026): quem
+    // vendeu NESTE empreendimento, das duas fontes sem duplicar —
+    // vendas lançadas no sistema + marcações do Monitoramento que
+    // viraram venda — ordenável por tempo (mais recentes / mais
+    // antigas / período personalizado), com o total do período no
+    // topo. A conta mora em historicoEmpreendimento.ts (pura, com
+    // teste); aqui é só a tela.
     const brlHist = (v: number) =>
-      new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v || 0);
-    const fmtDataHist = (d?: string) => {
-      if (!d) return "";
-      try {
-        return new Date(d.length <= 10 ? d + "T12:00:00" : d).toLocaleDateString("pt-BR", {
-          day: "2-digit", month: "2-digit", year: "numeric",
-        });
-      } catch { return d; }
+      new Intl.NumberFormat("pt-BR", {
+        style: "currency",
+        currency: "BRL",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      }).format(v || 0);
+    const fmtDiaInput = (iso: string) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
     };
-    const nomeClienteHist = (v: Venda) =>
-      v.clienteNome || clients.find((c) => c.id === v.clienteId)?.nome || "Cliente";
 
-    const vendasDoDev = sales
-      .filter((v) => v.empreendimentoId === localDev.id)
-      .sort((a, b) => {
-        const da = (a.dataVenda || "") + ((a as any).createdAt || "");
-        const db = (b.dataVenda || "") + ((b as any).createdAt || "");
-        return db.localeCompare(da);
-      });
-    const ativas = vendasDoDev.filter((v) => v.status !== "cancelado");
-    const qtdCanceladas = vendasDoDev.length - ativas.length;
-    const clientesUnicos = new Set(
-      ativas.map((v) => (v.clienteId || nomeClienteHist(v)).toLowerCase())
-    ).size;
-    const totalVendas = ativas.reduce((s, v) => s + (Number(v.valorLote) || 0), 0);
+    // Cliente por lote, da ficha (bolinha e lotesInfo): é daqui que a
+    // linha de marcação sem venda lançada tira o cliente, quando há.
+    const clientePorLote: Record<string, string> = {};
+    ((localDev as any).mapaPontos || []).forEach((p: any) => {
+      if (p?.clienteNome) clientePorLote[getLotInfoKey(p.quadra, p.lote)] = p.clienteNome;
+    });
+    Object.entries(localDev.lotesInfo || {}).forEach(([k, info]: [string, any]) => {
+      if (!info?.clienteNome) return;
+      const idx = k.lastIndexOf("-");
+      if (idx > 0) clientePorLote[getLotInfoKey(k.slice(0, idx), k.slice(idx + 1))] = info.clienteNome;
+    });
+
+    const resultado = montarHistoricoEmpreendimento({
+      empId: String(localDev.id),
+      vendas: sales as any[],
+      central,
+      clientePorLote,
+      nomeClientePorId: (id) => clients.find((c) => c.id === id)?.nome || null,
+    });
+    const periodoAtivo = histModo === "personalizado" ? histPeriodo : null;
+    const base = periodoAtivo
+      ? filtrarPeriodoHistorico(resultado.linhas, periodoAtivo.de, periodoAtivo.ate)
+      : resultado.linhas;
+    const ordenadas = ordenarHistoricoEmpreendimento(base, histModo === "antigas" ? "antigas" : "recentes");
+    const totais = totaisHistorico(ordenadas);
+    const grupos = agruparHistoricoPorDia(ordenadas);
+
+    const chip = (ativo: boolean) =>
+      `px-3.5 py-2 rounded-full text-[13px] font-bold border transition-all active:scale-95 ${
+        ativo
+          ? "bg-[#14532d] text-white border-[#14532d] shadow-sm"
+          : "bg-white text-slate-700 border-slate-300 hover:border-slate-400"
+      }`;
 
     return (
       <div className="space-y-3">
-        {/* Totais do empreendimento */}
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4">
-          <div className="flex items-center gap-2 mb-3">
-            <span className="w-8 h-8 rounded-xl bg-[#1a4a1a]/10 flex items-center justify-center">
-              <History size={16} className="text-[#1a4a1a]" />
-            </span>
-            <p className="text-sm font-black text-slate-900">Histórico de clientes</p>
+        {/* Ordenar por tempo */}
+        <p className="text-[11px] font-black uppercase tracking-widest text-slate-400">Ordenar por tempo</p>
+        <div className="flex flex-wrap gap-2 -mt-1.5">
+          <button type="button" className={chip(histModo === "recentes")}
+            onClick={() => { setHistModo("recentes"); setHistPeriodo(null); }}>
+            Mais recentes ↓
+          </button>
+          <button type="button" className={chip(histModo === "antigas")}
+            onClick={() => { setHistModo("antigas"); setHistPeriodo(null); }}>
+            Mais antigas ↑
+          </button>
+          <button type="button" className={chip(histModo === "personalizado")}
+            onClick={() => setHistModo("personalizado")}>
+            Personalizado
+          </button>
+        </div>
+
+        {/* Período personalizado: De / Até + Aplicar */}
+        {histModo === "personalizado" && (
+          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-3.5 space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">De</span>
+                <input type="date" value={histDe} onChange={(e) => setHistDe(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-800 bg-white" />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Até</span>
+                <input type="date" value={histAte} onChange={(e) => setHistAte(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-800 bg-white" />
+              </label>
+            </div>
+            <button type="button"
+              onClick={() => setHistPeriodo(histDe || histAte ? { de: histDe, ate: histAte } : null)}
+              className="w-full py-2.5 rounded-xl bg-[#22a722] hover:bg-[#1d941d] text-white text-sm font-black active:scale-[0.98] transition-all">
+              Aplicar período
+            </button>
           </div>
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="rounded-xl bg-slate-50 py-2.5">
-              <p className="text-base font-black text-slate-900 leading-none">{clientesUnicos}</p>
-              <p className="text-[9px] font-bold text-slate-400 mt-1 uppercase tracking-wide">Clientes</p>
-            </div>
-            <div className="rounded-xl bg-slate-50 py-2.5">
-              <p className="text-base font-black text-slate-900 leading-none">{ativas.length}</p>
-              <p className="text-[9px] font-bold text-slate-400 mt-1 uppercase tracking-wide">Vendas</p>
-            </div>
-            <div className="rounded-xl bg-emerald-50 py-2.5 px-1">
-              <p className="text-[13px] font-black text-[#1a4a1a] leading-none truncate">{brlHist(totalVendas)}</p>
-              <p className="text-[9px] font-bold text-slate-400 mt-1 uppercase tracking-wide">Total vendido</p>
-            </div>
-          </div>
-          {qtdCanceladas > 0 && (
-            <p className="text-[11px] font-semibold text-red-400 mt-2.5">
-              {qtdCanceladas} venda{qtdCanceladas === 1 ? "" : "s"} cancelada{qtdCanceladas === 1 ? "" : "s"} — fora das somas
+        )}
+
+        {/* Total do período */}
+        <div className="rounded-2xl border border-emerald-900/10 bg-[#e9f6ec] p-4">
+          <p className="text-[11px] font-black uppercase tracking-widest text-[#14532d]">
+            {periodoAtivo
+              ? `Período: ${periodoAtivo.de ? fmtDiaInput(periodoAtivo.de) : "…"} a ${periodoAtivo.ate ? fmtDiaInput(periodoAtivo.ate) : "…"}`
+              : "Todo o período"}
+          </p>
+          <p className="text-lg font-black text-slate-900 mt-1">
+            {totais.vendas} venda{totais.vendas === 1 ? "" : "s"} · {totais.lotes} lote{totais.lotes === 1 ? "" : "s"}
+          </p>
+          {totais.comValor > 0 && (
+            <p className="text-[13px] font-semibold text-slate-600">
+              Total {brlHist(totais.total)} · Entradas {brlHist(totais.entradas)}
+            </p>
+          )}
+          {totais.comValor > 0 && totais.comValor < totais.vendas && (
+            <p className="text-[11px] font-semibold text-slate-400 mt-1">
+              Valores só das {totais.comValor} vendas lançadas no sistema — marcação de grupo não tem valor.
+            </p>
+          )}
+          {resultado.canceladas > 0 && (
+            <p className="text-[11px] font-semibold text-red-400 mt-1">
+              {resultado.canceladas} venda{resultado.canceladas === 1 ? "" : "s"} cancelada{resultado.canceladas === 1 ? "" : "s"} — fora da lista e das somas
             </p>
           )}
         </div>
 
-        {/* Lista de clientes/vendas */}
-        {vendasDoDev.length === 0 ? (
+        {/* Lista de quem vendeu, agrupada por dia */}
+        {resultado.linhas.length === 0 ? (
           <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-8 text-center">
             <History size={30} className="mx-auto text-slate-300 mb-2" />
             <p className="text-sm font-bold text-slate-500">Nenhuma venda neste empreendimento ainda</p>
-            <p className="text-xs text-slate-400 mt-1">As vendas feitas aqui aparecem nesta lista.</p>
+            <p className="text-xs text-slate-400 mt-1">As vendas lançadas e as marcações confirmadas no grupo aparecem aqui.</p>
+          </div>
+        ) : ordenadas.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-8 text-center">
+            <History size={30} className="mx-auto text-slate-300 mb-2" />
+            <p className="text-sm font-bold text-slate-500">Nenhuma venda neste período</p>
+            <p className="text-xs text-slate-400 mt-1">Ajuste as datas ou volte pra “Todo o período”.</p>
           </div>
         ) : (
-          vendasDoDev.map((v) => {
-            const cancelada = v.status === "cancelado";
-            const preVenda = v.status === "rascunho" || (v as any).origemReserva === "site_publico";
-            return (
-              <div key={v.id}
-                className={`bg-white rounded-2xl border shadow-sm p-3.5 ${cancelada ? "border-red-200 bg-red-50/40" : "border-slate-200/90"}`}>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className={`text-sm font-bold truncate ${cancelada ? "text-red-700 line-through" : "text-slate-800"}`}>
-                      {nomeClienteHist(v)}
-                    </p>
-                    <p className="text-[11px] text-slate-500 font-semibold">
-                      Quadra {v.quadra} · Lote {v.numeroLote}
-                      {v.dataVenda ? ` · ${fmtDataHist(v.dataVenda)}` : ""}
-                    </p>
+          grupos.map((g) => (
+            <div key={g.dia || "sem-data"} className="space-y-2">
+              <p className="text-[13px] font-black text-slate-500 pt-1">
+                {g.dia ? fmtDiaInput(g.dia) : "Sem data registrada"}
+              </p>
+              {g.linhas.map((l) => {
+                const partes = partesDoQuandoHistorico(l.quando);
+                return (
+                  <div key={l.id} className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-3.5 flex gap-3">
+                    <div className="w-11 h-11 rounded-full bg-[#14532d] text-white flex items-center justify-center font-black text-[13px] shrink-0">
+                      {iniciaisDoCorretor(l.corretor)}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-[15px] font-bold text-slate-900 truncate">{l.corretor}</p>
+                        <div className="text-right shrink-0 leading-tight">
+                          <p className="text-[13px] font-black text-slate-900">{partes.diaCurto}</p>
+                          {partes.hora && <p className="text-[11px] font-semibold text-slate-400">{partes.hora}</p>}
+                        </div>
+                      </div>
+                      <p className="text-[13px] text-slate-500 font-medium">
+                        {rotuloLotesHistorico(l)}
+                        {l.cliente ? <> — {l.cliente}</> : null}
+                      </p>
+                      {l.valorTotal != null ? (
+                        <p className="text-[13px] font-bold text-emerald-700">
+                          {l.valorEntrada != null ? <>Entrada {brlHist(l.valorEntrada)} · </> : null}
+                          Total {brlHist(l.valorTotal)}
+                        </p>
+                      ) : (
+                        <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                          Marcação no grupo{l.fundida ? "" : ""}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  {cancelada ? (
-                    <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-red-100 text-red-600 shrink-0">Cancelada</span>
-                  ) : preVenda ? (
-                    <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-amber-100 text-amber-700 shrink-0">Pré-venda</span>
-                  ) : v.contratoGerado ? (
-                    <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">Contrato gerado</span>
-                  ) : (
-                    <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-slate-100 text-slate-500 shrink-0">Sem contrato</span>
-                  )}
-                </div>
-                <div className="flex items-end justify-between gap-2 mt-1.5">
-                  <p className={`font-black text-[15px] ${cancelada ? "text-red-400" : "text-[#1a4a1a]"}`}>
-                    {brlHist(Number(v.valorLote) || 0)}
-                  </p>
-                  {v.vendedor && (
-                    <p className="text-[11px] text-slate-400 font-semibold truncate">
-                      Vendedor: {limparCargoDoNome(v.vendedor)}
-                    </p>
-                  )}
-                </div>
-              </div>
-            );
-          })
+                );
+              })}
+            </div>
+          ))
         )}
       </div>
     );
   };
-
   const renderAbaLotes = () => {
     if (!localDev?.id) return null;
     const toggleStatusFiltro = (s: string) => setAbLoteStatusFiltro(prev =>
@@ -12102,8 +12179,8 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
               </div>
             </div>
 
-            {/* ABAS DO MODO LITE: MAPA DISPONÍVEIS E PREÇOS */}
-            <div className="mt-2 grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
+            {/* ABAS DO MODO LITE: MAPA DISPONÍVEIS, PREÇOS E HISTÓRICO */}
+            <div className="mt-2 grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
               <button
                 type="button"
                 onClick={() => setMode("mapa")}
@@ -12128,12 +12205,31 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                 <span className="w-2 h-2 rounded-full bg-emerald-600" />
                 <span>Preços ({faixasPrecoGlobal.length})</span>
               </button>
+              <button
+                type="button"
+                onClick={() => { setMode("historico"); setSelectedPoint(null); }}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                  mode === "historico"
+                    ? "bg-white text-slate-900 border border-slate-200 shadow-xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-[#14532d]" />
+                <span>Histórico</span>
+              </button>
             </div>
 
           </div>
 
+          {/* ABA HISTÓRICO NO MODO LITE: a lista toma o lugar do mapa */}
+          {mode === "historico" && (
+            <div className="flex-1 overflow-y-auto px-4 py-3 bg-[#eef2ee]">
+              {renderHistoricoClientes()}
+            </div>
+          )}
+
           {/* ÁREA DO MAPA EM TELA CHEIA LITE */}
-          <div className="flex-1 relative overflow-hidden bg-slate-200">
+          <div className={mode === "historico" ? "hidden" : "flex-1 relative overflow-hidden bg-slate-200"}>
             {renderMapa()}
 
             {/* Controles de Zoom Flutuantes (Download consolidado na barra superior) */}
