@@ -3,8 +3,9 @@
 // mapas recebidos e grupos. A Configuração é a segunda aba.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, Download, History, Loader2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, History, Loader2, Maximize2, Minimize2, X } from "lucide-react";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
+import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem } from "../lib/telaCheia";
 import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
@@ -415,6 +416,28 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   const [salvandoSel, setSalvandoSel] = useState(false);
   const [erroSel, setErroSel] = useState("");
   const [baixar, setBaixar] = useState(false);
+  // Tela cheia do mapa (pedido do Rafael, 28/12/2026): botão de
+  // expandir no mapa abre a camada ocupando a tela inteira do
+  // aparelho, com a seleção e a linha de informação junto. Segue o
+  // padrão dos outros mapas (lib/telaCheia): tenta a Fullscreen API
+  // no elemento + trava em PAISAGEM onde o navegador suporta; onde
+  // não suporta (iPhone), a camada fixa ocupa a tela e acompanha a
+  // rotação física do aparelho — nunca travada em retrato.
+  const [telaCheia, setTelaCheia] = useState(false);
+  const fsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (telaCheia) void entrarTelaCheiaPaisagem(fsRef.current);
+    else sairTelaCheiaPaisagem(fsRef.current);
+  }, [telaCheia]);
+  // Se ele sair da tela cheia nativa pelo sistema (voltar/Esc), a
+  // camada fixa fecha junto.
+  useEffect(() => {
+    const aoMudar = () => { if (!document.fullscreenElement) setTelaCheia((v) => (v ? false : v)); };
+    document.addEventListener("fullscreenchange", aoMudar);
+    return () => document.removeEventListener("fullscreenchange", aoMudar);
+  }, []);
+  // Desmontou com a tela cheia aberta (trocou de aba): sai e destrava.
+  useEffect(() => () => sairTelaCheiaPaisagem(fsRef.current), []);
   const [per, setPer] = useState<Per>(PER_TUDO);
   const atual = devs.find((x) => x.id === id) || devs[0];
   const todos = useMemo(() => (atual ? pontosPorCorretor(atual.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida) : {}), [atual?.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida]);
@@ -517,8 +540,14 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
         {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
       </div>
-      <div className="relative h-[270px] sm:h-[360px] rounded-2xl overflow-hidden">
+      <div ref={fsRef} className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
+        style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))" } : undefined}>
+      <div className={`relative rounded-2xl overflow-hidden ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px]"}`}>
         <MapaToque key={atual.id} dev={atual.dev} bolas={bolas} escolhidos={sel} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
+        <button type="button" onClick={() => setTelaCheia((v) => !v)} aria-label={telaCheia ? "Sair da tela cheia" : "Ver o mapa em tela cheia"} aria-pressed={telaCheia}
+          className={`absolute left-2.5 top-2.5 z-10 h-11 rounded-xl bg-white shadow-md flex items-center justify-center gap-1.5 text-slate-900 ${telaCheia ? "px-3.5 text-sm font-bold" : "w-11"}`}>
+          {telaCheia ? <><Minimize2 size={18} />Sair</> : <Maximize2 size={20} />}
+        </button>
       </div>
       {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
       <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}</> : "Toque em uma bolinha."}</p>
@@ -538,6 +567,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           />
         </div>
       )}
+      </div>
       {fx && (
         <details key={chaveFx} className="mon-lista mt-1 border-t border-slate-200">
           <summary className="min-h-[44px] flex items-center justify-between cursor-pointer text-sm font-bold text-slate-900"><span>Ver lotes por data ({Object.values(pontos).filter((p) => !so || p.c === so).length})</span><span className="mon-seta" aria-hidden="true">▾</span></summary>
