@@ -55,3 +55,38 @@ export function resumoSituacaoSelecao(situacoes: SituacaoSelecao[]): string {
     parte(conta("vendido"), "vendido", "vendidos"),
   ].filter(Boolean).join(" + ");
 }
+
+// ── Quem pode entrar na venda (regra do Rafael, 28/12/2026) ─────
+// Lote VENDIDO não inicia venda — e lote RESERVADO POR OUTRO
+// CORRETOR também não: "esses reservados por outros corretores é a
+// única bolinha que a gente não consegue iniciar uma venda, assim
+// como indisponível". Reserva do próprio operador e lote livre
+// seguem podendo. Reserva sem autor registrado NÃO é comprovada
+// como do operador — fica de fora também (a linha de informação do
+// lote tocado mostra o motivo). A regra é só do "Iniciar venda":
+// as Opções da barra (marcar status) não passam por aqui.
+export type BloqueioVenda = "vendido" | "reserva_outro";
+
+/** O bloqueio de um lote pra iniciar venda, ou null se ele pode. */
+export function bloqueioParaVenda(lote: {
+  vendido: boolean;
+  reservado: boolean;
+  /** true: a reserva é comprovadamente de quem está operando;
+   *  false: é de outro corretor; null: sem autor registrado. */
+  reservaDoOperador: boolean | null;
+}): BloqueioVenda | null {
+  if (lote.vendido) return "vendido";
+  if (lote.reservado && lote.reservaDoOperador !== true) return "reserva_outro";
+  return null;
+}
+
+/** Separa a seleção na hora de iniciar a venda: os que entram e os
+ *  que ficam de fora (com o motivo em `bloqueio`). */
+export function dividirSelecaoParaVenda<T extends { bloqueio: BloqueioVenda | null }>(
+  lotes: T[]
+): { permitidos: T[]; barrados: T[] } {
+  return {
+    permitidos: lotes.filter((l) => !l.bloqueio),
+    barrados: lotes.filter((l) => !!l.bloqueio),
+  };
+}

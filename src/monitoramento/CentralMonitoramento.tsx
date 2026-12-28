@@ -16,8 +16,8 @@ import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { MapaToque, pontosDoMapa, type Bola, type PontoMapa } from "./MapaToque";
 import { BarraSelecaoLotes, type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
-import { agruparPorQuadra, alternarSelecao, grupoPrincipal } from "../lib/selecaoLotes";
-import { corDeExibicaoDoCorretor } from "./coresCorretor";
+import { agruparPorQuadra, alternarSelecao, bloqueioParaVenda, dividirSelecaoParaVenda, grupoPrincipal, type BloqueioVenda } from "../lib/selecaoLotes";
+import { COR_DO_DONO, corDeExibicaoDoCorretor } from "./coresCorretor";
 import { MarcarLote } from "./MarcarLote";
 import { quandoCurto } from "./marcarTexto";
 import { Abas, BotaoFiltro, Cartao, Chave, EscolhaPeriodo, ListaEscolhas, MiniBola, Opcao, Pilula, Selecao, VerTodos } from "./pecasCentral";
@@ -446,19 +446,47 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       <MiniBola bola={bola} />{t} <span className="text-slate-500">{x}</span>
     </button>
   );
+  // Bloqueio pro "Iniciar venda" da seleção (regra do Rafael,
+  // 28/12/2026, a mesma do Ver Mapa — conta pura em lib/selecaoLotes):
+  // vendido não entra; reserva contando de OUTRO corretor também
+  // não ("assim como indisponível"). Reserva dele, vencida e lote
+  // livre seguem podendo.
+  const bloqueioDoPonto = (k: string): BloqueioVenda | null => {
+    const s = todos[k];
+    if (!s) return null;
+    if (s.tipo === "vendido" || s.tipo === "semCorretor") return bloqueioParaVenda({ vendido: true, reservado: false, reservaDoOperador: null });
+    if (s.tipo === "contando") {
+      const dono = d.corretores.find((x) => x.id === s.c);
+      const dele = !!dono && (dono.dono === true || (dono.cor || "").toLowerCase() === COR_DO_DONO);
+      return bloqueioParaVenda({ vendido: false, reservado: true, reservaDoOperador: dele });
+    }
+    return null;
+  };
   const info = (p: PontoMapa) => {
     const s = todos[p.k];
     if (!s) return "";
     const quem = nomeC(d, s.c), em = s.lote?.em ? `, ${s.lote.fonte === "sistema" ? "em" : "marcou"} ${quandoCurto(s.lote.em)}` : "";
-    return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado", livre: "livre" }[s.tipo];
+    return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando${bloqueioDoPonto(p.k) === "reserva_outro" ? " — não pode iniciar venda" : ""}`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado", livre: "livre" }[s.tipo];
   };
   // Seleção múltipla: os pontos escolhidos, na ordem dos toques.
   const itensSel = sel.map((k) => pontoDeSel.get(k)).filter(Boolean) as PontoMapa[];
   const iniciarVendaSel = () => {
-    const principal = grupoPrincipal(agruparPorQuadra(itensSel));
+    // Vendido e reservado por outro corretor ficam de fora da venda
+    // (regra dele, 28/12/2026); nenhum podendo, a barra mostra o
+    // motivo de cada lote barrado.
+    const { permitidos, barrados } = dividirSelecaoParaVenda(itensSel.map((p) => ({ p, bloqueio: bloqueioDoPonto(p.k) })));
+    if (!permitidos.length) {
+      setErroSel(
+        barrados.map(({ p, bloqueio }) => `Q${p.quadra} L${p.lote}: ${bloqueio === "vendido" ? "já vendido" : "reservado por outro corretor"}`).join(" · ") +
+        " — nenhum lote da seleção pode iniciar venda."
+      );
+      return;
+    }
+    const principal = grupoPrincipal(agruparPorQuadra(permitidos.map(({ p }) => p)));
     if (!principal) return;
     onCadastrarVenda?.(atual.id, principal.quadra, principal.lotes.map((p) => p.lote));
     setSel([]);
+    setErroSel("");
   };
   const marcarSel = async (status: StatusBarraSelecao) => {
     if (!onMarcarStatusLotes) return;
