@@ -15,7 +15,9 @@ L.Icon.Default.mergeOptions({
   shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png",
 });
 import { initSyncListeners } from "./syncService";
-import { guardarCodigoDoLink } from "./components/ReservaNaVenda";
+import { guardarCodigoDoLink, temCodigoDoLinkGuardado } from "./components/ReservaNaVenda";
+import { TelaPublicaContinuar } from "./components/TelaPublicaContinuar";
+import { deveMostrarTelaPublica } from "./lib/continuarPublico";
 
 // Inicializa listeners de sync offline/online ao carregar o app
 initSyncListeners();
@@ -164,8 +166,20 @@ type AuthState =
   | { status: "login" }
   | { status: "authenticated"; isAdmin: boolean; userId: string; email: string; permissions: Record<string, boolean> };
 
+// E-mail lembrado neste aparelho (pro campo da área do corretor já vir
+// preenchido): o do perfil offline salvo ou o do último login.
+const EMAIL_LEMBRADO_KEY = "continuar_email";
+function lerEmailSalvo(): string {
+  const offline = getOfflineUser();
+  if (offline?.email) return offline.email;
+  try { return localStorage.getItem(EMAIL_LEMBRADO_KEY) || ""; } catch { return ""; }
+}
+
 function Root() {
   const [auth, setAuth] = useState<AuthState>({ status: "loading" });
+  // A visita veio pelo link "Continuar a venda" da mensagem? (o código
+  // foi guardado por guardarCodigoDoLink, antes do login)
+  const [temCodigoContinuar] = useState<boolean>(() => temCodigoDoLinkGuardado());
 
   const checkAuth = async () => {
     const token = getAuthToken();
@@ -312,6 +326,9 @@ function Root() {
     if (loginData?.token) {
       setAuthToken(loginData.token);
     }
+    if (loginData?.email) {
+      try { localStorage.setItem(EMAIL_LEMBRADO_KEY, loginData.email); } catch {}
+    }
     // Busca dados atualizados do usuário
     try {
       const res = await authFetch("/api/auth/user");
@@ -366,6 +383,13 @@ function Root() {
   }
 
   if (auth.status === "login") {
+    // Link "Continuar a venda" aberto sem sessão: em vez da parede de
+    // login, a tela pública do cliente (mensagem de encerramento +
+    // portinha da área do corretor). Com sessão, nem se chega aqui:
+    // o App consome o código e abre a continuação direto, como sempre.
+    if (deveMostrarTelaPublica(temCodigoContinuar, false)) {
+      return <TelaPublicaContinuar onLogin={handleLogin} emailInicial={lerEmailSalvo()} />;
+    }
     return <LoginScreen onLogin={handleLogin} />;
   }
 

@@ -34,6 +34,12 @@ export function guardarCodigoDoLink() {
 export function pegarCodigoDoLink(): string {
   try { const c = sessionStorage.getItem(CHAVE) || ""; sessionStorage.removeItem(CHAVE); return c; } catch { return ""; }
 }
+/** Só espia (NÃO consome): existe código de continuar guardado deste link?
+ *  A tela pública do link usa isto pra saber que a visita veio da
+ *  mensagem de reserva — quem consome o código é o App, depois do login. */
+export function temCodigoDoLinkGuardado(): boolean {
+  try { return /^[a-z0-9]{24}$/.test(sessionStorage.getItem(CHAVE) || ""); } catch { return false; }
+}
 
 export type PerguntaReserva =
   | { tipo: "lote"; quem: string; lote: string; quando: string; continuar: () => void; outro: () => void; fechar: () => void }
