@@ -5,8 +5,12 @@ import {
   valorEntradaDaMensagem,
   normalizarTelefoneBr,
   processarReservaAutomatica,
+  renderizarCartaoPix,
+  dadosDoCartao,
+  montarSvgCartaoPix,
   type DepsAutomatico,
 } from "./reservaAutomatica";
+import { pixDaConfig, payloadPix } from "./pixFonte";
 
 let f = 0, n = 0;
 const t = (nome: string, ok: boolean, d: any = "") => { n++; if (!ok) f++; console.log(`${ok ? "PASS" : "FAIL"}  ${nome} ${ok ? "" : JSON.stringify(d)}`); };
@@ -155,6 +159,39 @@ const entradaBase = { codigo: "abc123abc123abc123abc123", empreendimentoId: EMP,
     const envios: any[] = [];
     await processarReservaAutomatica(depsDe(db, envios), entradaBase);
     t("grupo não liberado fica de fora", !envios.some((e) => e.tipo === "texto" && e.jid === "120363000000000000@g.us"), envios);
+  }
+  // ── Cartão Pix completo (sharp + SVG, decisão 28/12) ───────
+  {
+    const pix = pixDaConfig({ pixChave: "60.659.875/0001-21", pixNome: "D SOUZA DE ANDRADE IMOVEIS", pixCidade: "Santarém", bancoNomeFantasia: "IMOBILIÁRIA GEO FLORESTAL" })!;
+    const dados = dadosDoCartao(pix, 500, "Paes de Carvalho 2ª Etapa", [{ quadra: "37", lote: "9" }]);
+    // O payload dentro do cartão é o mesmo payload de hoje (fonte única).
+    t("payload do cartão = payload da fonte única",
+      dados.payload === payloadPix(pix, 500, "Entrada Quadra 37 · Lote 9 Paes de Carvalho 2ª Etapa".slice(0, 50)), dados.payload);
+    // O SVG embute o QR gerado DESSE payload e os textos da arte.
+    const QRCode = (await import("qrcode")).default;
+    const qrBuf: Buffer = await QRCode.toBuffer(dados.payload, { width: 600, margin: 1 });
+    const svg = montarSvgCartaoPix(dados, qrBuf.toString("base64"));
+    t("SVG embute o QR do payload", svg.includes(qrBuf.toString("base64")));
+    t("SVG tem a arte aprovada", svg.includes("IMOBILIÁRIA GEO FLORESTAL") && svg.includes("Pagamento via Pix") &&
+      svg.includes("Pagamento da entrada") && svg.includes("Chave Pix (CNPJ)") &&
+      svg.includes("60.659.875/0001-21") && svg.includes("D SOUZA DE ANDRADE IMOVEIS"), svg.slice(0, 200));
+    // Cartão completo gerado: PNG válido nas dimensões da arte.
+    const img = await renderizarCartaoPix(dados);
+    const buf = Buffer.from(img.base64, "base64");
+    t("cartão completo via cartao", img.via === "cartao", img.via);
+    t("PNG válido (assinatura)", buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47);
+    const sharp = (await import("sharp")).default;
+    const meta = await sharp(buf).metadata();
+    t("cartão 640x720", meta.width === 640 && meta.height === 720 && meta.format === "png", meta);
+    // Sharp falhando (simulado): cai pro QR sozinho, pagamento sai igual.
+    const imgQ = await renderizarCartaoPix(dados, async () => { throw new Error("sharp_fora"); });
+    const bufQ = Buffer.from(imgQ.base64, "base64");
+    const metaQ = await sharp(bufQ).metadata();
+    t("falha do sharp = via qr 520x520", imgQ.via === "qr" && metaQ.width === 520 && metaQ.height === 520, { via: imgQ.via, metaQ });
+    // No fluxo completo, o resumo reporta a via do cartão completo.
+    const db = dbBase(); const envios: any[] = [];
+    const r: any = await processarReservaAutomatica(depsDe(db, envios), entradaBase);
+    t("fluxo reporta via cartao", r.pix?.via === "cartao", r.pix);
   }
   console.log(`\n${n - f}/${n}`);
   if (f) process.exit(1);
