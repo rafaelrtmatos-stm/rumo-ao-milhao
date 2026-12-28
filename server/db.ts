@@ -3,6 +3,7 @@ import pg from "pg";
 import * as schema from "../shared/schema.js";
 import { SQL_TABELA_CONVERSAS } from "./conversasCadastro.js";
 import { SQL_TABELA_MAPAS_RESERVA } from "./mapaReservas.js";
+import { SQL_RESERVA_AUTOMATICA } from "./reservaAutomatica.js";
 const { Pool } = pg;
 
 const rawDbUrl = process.env.DATABASE_URL;
@@ -95,6 +96,9 @@ export async function initDatabaseTables() {
       );
       await client.query(SQL_TABELA_MAPAS_RESERVA).catch((e: any) =>
         console.error("[DB] mapas_reserva:", e?.message || e)
+      );
+      await client.query(SQL_RESERVA_AUTOMATICA).catch((e: any) =>
+        console.error("[DB] reservas_site automatico:", e?.message || e)
       );
       console.log("[DB] PostgreSQL tables ready.");
     } finally {

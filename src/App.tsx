@@ -28868,18 +28868,35 @@ VENDEDOR: ${vendedorLabel}`;
               <p className="text-[10px] text-slate-400 text-center">Escaneie com o app do banco</p>
             </div>
             <button
-              onClick={() => {
-                const chavePix = (appConfig as any).chavePix || '';
-                const nomeBenef = (appConfig as any).nomeBeneficiario || 'VENDEDOR';
-                const cidadeBenef = (appConfig as any).cidadeBeneficiario || 'SANTAREM';
-                const descPix = ('Entrada Q' + pixVenda!.quadra + ' L' + pixVenda!.numeroLote + ' ' + (pixVenda!.empreendimentoNome || '')).substring(0, 50);
-                const payloadPix = gerarPixPayload({ chavePix, nomeBeneficiario: nomeBenef, cidadeBeneficiario: cidadeBenef, valor: pixVenda!.valorEntrada || 0, descricao: descPix });
-                navigator.clipboard.writeText(payloadPix);
-                alert('Código PIX copiado!');
+              onClick={async () => {
+                // Compartilhar Pix = a IMAGEM do cartão, com o código
+                // copia-e-cola na legenda (regra do Rafael, 27/12
+                // 23:58) — nunca a chave solta em texto puro.
+                try {
+                  const chavePix = (appConfig as any).chavePix || '';
+                  const nomeBenef = (appConfig as any).nomeBeneficiario || 'VENDEDOR';
+                  const cidadeBenef = (appConfig as any).cidadeBeneficiario || 'SANTAREM';
+                  const descPix = ('Entrada Q' + pixVenda!.quadra + ' L' + pixVenda!.numeroLote + ' ' + (pixVenda!.empreendimentoNome || '')).substring(0, 50);
+                  const payloadPix = gerarPixPayload({ chavePix, nomeBeneficiario: nomeBenef, cidadeBeneficiario: cidadeBenef, valor: pixVenda!.valorEntrada || 0, descricao: descPix });
+                  const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario: nomeBenef, nomeFantasia: (appConfig as any).nomeFantasia || '', qrDataUrl: pixQRData });
+                  const resp = await fetch(arte);
+                  const blob = await resp.blob();
+                  const file = new File([blob], 'cartao-pix.png', { type: 'image/png' });
+                  if ((navigator as any).canShare && (navigator as any).canShare({ files: [file] })) {
+                    await (navigator as any).share({ files: [file], text: payloadPix });
+                  } else {
+                    const a = document.createElement('a');
+                    a.href = arte;
+                    a.download = 'cartao-pix.png';
+                    a.click();
+                  }
+                } catch (e: any) {
+                  if (e?.name !== 'AbortError') alert('Não foi possível gerar o cartão PIX.');
+                }
               }}
               className="w-full mt-3 py-3 rounded-2xl bg-green-600 hover:bg-green-700 text-white font-black text-sm flex items-center justify-center gap-2 transition-colors">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              Copiar código PIX (Copia e Cola)
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+              Compartilhar cartão PIX
             </button>
           </div>
         </div>
@@ -33343,7 +33360,7 @@ function PixQRBlock({ chavePix, nomeBeneficiario, cidadeBeneficiario, nomeFantas
           Copiar chave
         </button>
         <button onClick={async () => {
-            const txt = [nomeFantasia?'🏢 '+nomeFantasia:'',razaoSocial?'Razão: '+razaoSocial:'',cnpj?'CNPJ: '+cnpj:'','💚 PIX: '+chavePix,banco?'Banco: '+banco:''].filter(Boolean).join(String.fromCharCode(10));
+            const txt = [nomeFantasia?'🏢 '+nomeFantasia:'',razaoSocial?'Razão: '+razaoSocial:'',banco?'Banco: '+banco:''].filter(Boolean).join(String.fromCharCode(10));
             try {
               const arte = await gerarArtePixPng({ chavePix, nomeBeneficiario, nomeFantasia, cnpj, banco, qrDataUrl: qrSrc });
               if ((navigator as any).share) {

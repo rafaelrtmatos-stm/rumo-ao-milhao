@@ -23,6 +23,9 @@ import { createMonitoramentoRouter } from "../server/monitoramentoWebhook.js";
 import { createAgenteRouter } from "../server/agenteRouter.js";
 import { createConsumoPainelRouter } from "../server/consumoPainel.js";
 import { createReservasSiteRouter } from "../server/reservasSite.js";
+import { createReservaAutomaticaRouter, gruposDoEmpreendimento } from "../server/reservaAutomatica.js";
+import { clienteServicoSupabase, lerConfigCompartilhada } from "../server/configCompartilhada.js";
+import { resolverUsuarioDonoMonitoramento } from "../server/monitoramentoWebhook.js";
 import {
   CAMPOS_IMAGEM_DEV,
   CAMPOS_PESADOS_CLIENTE,
@@ -41,7 +44,7 @@ import { montarMapaVersoes } from "../server/syncVersoes.js";
 import { supabase } from "../server/supabase.js";
 import { aplicarEdicaoVenda } from "../server/edicaoVenda.js";
 import { novoPasse, GEO_CORRETOR_URL } from "../server/passeGeoCorretor.js";
-import { aplicarMudanca } from "../server/mapaReservas.js";
+import { aplicarMudanca, normalizarConfigMapa } from "../server/mapaReservas.js";
 import { limparConversaRecebida, TIPOS_CONVERSA, LIMITE_CONVERSAS } from "../server/conversasCadastro.js";
 import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
 import {
@@ -1272,11 +1275,12 @@ const paraTelaMapaReservas = (x: any) => ({
   empreendimentoId: x.empreendimento_id,
   ligado: !!x.ligado,
   lotes: x.lotes || {},
+  config: normalizarConfigMapa(x.config),
 });
 app.get("/api/mapas-reserva", isAuthenticated, isAdminUser, async (_req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const r: any = await db.execute(sql`select empreendimento_id, ligado, lotes from mapas_reserva`);
+    const r: any = await db.execute(sql`select empreendimento_id, ligado, lotes, config from mapas_reserva`);
     res.json(r.rows.map(paraTelaMapaReservas));
   } catch (e: any) {
     res.status(500).json({ error: "Não consegui carregar os mapas de reservas." });
@@ -1296,12 +1300,13 @@ app.patch("/api/mapas-reserva/:id", isAuthenticated, async (req: any, res) => {
         .where(and(eq(empreendimentos.id, id), eq(empreendimentos.userId, SHARED_USER)));
       if (!dev) return null;
       await tx.execute(sql`insert into mapas_reserva (empreendimento_id) values (${id}) on conflict do nothing`);
-      const r: any = await tx.execute(sql`select ligado, lotes from mapas_reserva where empreendimento_id = ${id} for update`);
+      const r: any = await tx.execute(sql`select ligado, lotes, config from mapas_reserva where empreendimento_id = ${id} for update`);
       const novo = aplicarMudanca(r.rows[0], req.body || {}, dev.data);
       const g: any = await tx.execute(
         sql`update mapas_reserva set ligado = ${novo.ligado}, lotes = ${JSON.stringify(novo.lotes)}::jsonb,
+              config = ${JSON.stringify(novo.config)}::jsonb,
               versao = versao + 1, atualizado_em = now(), atualizado_por = ${getRequestUser(req)?.email || null}
-            where empreendimento_id = ${id} returning empreendimento_id, ligado, lotes`
+            where empreendimento_id = ${id} returning empreendimento_id, ligado, lotes, config`
       );
       return { mapa: paraTelaMapaReservas(g.rows[0]), recusados: novo.recusados };
     });
@@ -1310,6 +1315,23 @@ app.patch("/api/mapas-reserva/:id", isAuthenticated, async (req: any, res) => {
   } catch (e: any) {
     console.error("[mapas-reserva]", e?.message || e);
     res.status(500).json({ error: "Não consegui salvar. Nada foi alterado." });
+  }
+});
+
+// Grupos onde o mapa deste empreendimento roda (pro cartão do Mapa de
+// reservas dizer "Grupo deste mapa: ..."). Leitura só, admin.
+app.get("/api/mapas-reserva/:id/grupos", isAuthenticated, isAdminUser, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) return res.json({ grupos: [], nomeGrupo: "" });
+    const cfg = (await lerConfigCompartilhada()) || {};
+    const g = await gruposDoEmpreendimento(supabase, dono, String(req.params.id), cfg);
+    res.json({ grupos: g.jids.map((j) => ({ jid: j, nome: g.nomes[j] || "" })), nomeGrupo: g.nomeGrupo });
+  } catch (e: any) {
+    console.error("[mapas-reserva/grupos]", e?.message || e);
+    res.json({ grupos: [], nomeGrupo: "" });
   }
 });
 
@@ -3268,6 +3290,7 @@ app.use("/api", createMonitoramentoRouter(resolverUsuarioAdmin));
 app.use("/api", createAgenteRouter(resolverUsuarioAdmin));
 app.use("/api", createConsumoPainelRouter(resolverUsuarioAdmin));
 app.use("/api", createReservasSiteRouter(resolverUsuarioAdmin));
+app.use("/api", createReservaAutomaticaRouter());
 
 // Página pública de assinatura: injeta o nome do cliente no título
 // (prévia do WhatsApp). Na Vercel, o vercel.json manda /assinar/*
