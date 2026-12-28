@@ -46,6 +46,12 @@ export function DesenhoBola({ bola, r, escolhida }: { bola: Bola; r: number; esc
       {bola.marca === "duvida" && (
         <text y={r * 0.56} fontSize={r * 1.6} fontWeight={800} fill="#fff" stroke="#0f172a" strokeWidth={r * 0.34} paintOrder="stroke" textAnchor="middle">?</text>
       )}
+      {escolhida && (
+        <g>
+          <circle cx={r * 1.08} cy={-r * 1.08} r={r * 0.54} fill="#16a34a" stroke="#fff" strokeWidth={r * 0.14} />
+          <path d={`M${r * 0.86} ${-r * 1.07} l${r * 0.16} ${r * 0.17} l${r * 0.3} ${-r * 0.34}`} fill="none" stroke="#fff" strokeWidth={r * 0.17} strokeLinecap="round" strokeLinejoin="round" />
+        </g>
+      )}
     </>
   );
 }

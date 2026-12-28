@@ -33,6 +33,10 @@ export interface PontoMapaLeaflet {
   stroke: string;
   opacity?: number; // 0..1 (ex.: filtro do modo Simples)
   destaque?: boolean; // anel tracejado (duplicidade / foco)
+  /** Selecionada na seleção múltipla (27/12/2026): halo verde por
+   *  baixo da bolinha + selo "✓" no canto superior direito, igual à
+   *  prévia aprovada e à bolinha escolhida do MapaToque. */
+  selecionado?: boolean;
   raw?: any;
 }
 
@@ -383,7 +387,10 @@ export default function MapaLeafletViewer({
     const raioPx = spec.raio * Math.pow(2, map.getZoom());
     const d = Math.max(12, Math.min(48, Math.round(raioPx * 2 * 0.54)));
     for (const p of spec.pontos) {
-      if (!p.divergencia) continue;
+      // Selo "?" da divergência ou "✓" da seleção múltipla — um só
+      // selo por bolinha; a divergência (alerta) tem prioridade.
+      const selo = p.divergencia ? { texto: "?", cor: p.divergencia.cor } : p.selecionado ? { texto: "✓", cor: "#16a34a" } : null;
+      if (!selo) continue;
       if (p.x < 0 || p.x > 100 || p.y < 0 || p.y > 100) continue;
       const op = p.opacity == null ? 1 : p.opacity;
       const llSelo = L.latLng(
@@ -394,7 +401,7 @@ export default function MapaLeafletViewer({
         interactive: true,
         icon: L.divIcon({
           className: "selo-divergencia-icone",
-          html: `<div style="width:${d}px;height:${d}px;border-radius:50%;background:${p.divergencia.cor};color:#ffffff;font-weight:800;font-size:${Math.max(9, Math.round(d * 0.66))}px;line-height:1;display:flex;align-items:center;justify-content:center;border:${Math.max(1.5, d * 0.07)}px solid #ffffff;box-shadow:0 1px 3px rgba(0,0,0,0.35);opacity:${op};">?</div>`,
+          html: `<div style="width:${d}px;height:${d}px;border-radius:50%;background:${selo.cor};color:#ffffff;font-weight:800;font-size:${Math.max(9, Math.round(d * 0.66))}px;line-height:1;display:flex;align-items:center;justify-content:center;border:${Math.max(1.5, d * 0.07)}px solid #ffffff;box-shadow:0 1px 3px rgba(0,0,0,0.35);opacity:${op};">${selo.texto}</div>`,
           iconSize: [d, d],
           iconAnchor: [d / 2, d / 2],
         }),
@@ -432,7 +439,7 @@ export default function MapaLeafletViewer({
     // parte do peso ao abrir a tela cheia e a aba de preços.
     let sig = `${mapEpoch}|${dims.w}x${dims.h}|${raioFracaoLargura}|${pontos.length}|`;
     for (const p of pontos) {
-      sig += `${p.id}:${p.x.toFixed(2)},${p.y.toFixed(2)},${p.fill}${p.metade || ""},${p.opacity == null ? 1 : p.opacity},${p.destaque ? 1 : 0},${p.divergencia ? `${p.divergencia.cor}|${p.divergencia.anel}` : ""};`;
+      sig += `${p.id}:${p.x.toFixed(2)},${p.y.toFixed(2)},${p.fill}${p.metade || ""},${p.opacity == null ? 1 : p.opacity},${p.destaque ? 1 : 0},${p.selecionado ? 1 : 0},${p.divergencia ? `${p.divergencia.cor}|${p.divergencia.anel}` : ""};`;
     }
     if (sig === pontosSigRef.current) return;
     pontosSigRef.current = sig;
@@ -442,6 +449,23 @@ export default function MapaLeafletViewer({
       if (p.x < 0 || p.x > 100 || p.y < 0 || p.y > 100) return;
       const ll = L.latLng(-((p.y / 100) * H), (p.x / 100) * W);
       const op = p.opacity == null ? 1 : p.opacity;
+      if (p.selecionado) {
+        // Halo da seleção múltipla: disco verde por baixo da bolinha
+        // (o anel verde da prévia aprovada); o selo "✓" entra na
+        // camada de marcadores, junto do selo da divergência.
+        const halo = L.circle(ll, {
+          renderer,
+          radius: raioUnidades * 1.5,
+          stroke: false,
+          opacity: op,
+          fillColor: "#16a34a",
+          fillOpacity: op,
+        });
+        halo.on("click", () => {
+          if (onSelectRef.current) onSelectRef.current(p);
+        });
+        halo.addTo(layer);
+      }
       // Bolinha = DOIS círculos concêntricos no espaço de coordenadas do
       // mapa: externo BRANCO SÓLIDO de raio R e interno com a cor do status
       // de raio R×0,8. O anel branco resultante tem espessura radial 0,2R =

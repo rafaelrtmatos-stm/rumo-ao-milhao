@@ -14,7 +14,10 @@ import {
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
-import { MapaToque, type Bola, type PontoMapa } from "./MapaToque";
+import { MapaToque, pontosDoMapa, type Bola, type PontoMapa } from "./MapaToque";
+import { BarraSelecaoLotes, type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
+import { agruparPorQuadra, alternarSelecao, grupoPrincipal } from "../lib/selecaoLotes";
+import { corDeExibicaoDoCorretor } from "./coresCorretor";
 import { MarcarLote } from "./MarcarLote";
 import { quandoCurto } from "./marcarTexto";
 import { Abas, BotaoFiltro, Cartao, Chave, EscolhaPeriodo, ListaEscolhas, MiniBola, Opcao, Pilula, Selecao, VerTodos } from "./pecasCentral";
@@ -23,10 +26,13 @@ import { relogioRegressivo } from "./resumoSimples";
 export type Mandar = (rota: string, corpo: any) => Promise<void>;
 type Conversa = { jid: string; mensagemId: string } | null;
 
-export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastrarVenda }: {
+export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastrarVenda, onMarcarStatusLotes }: {
   developments: any[];
   onAbrirWhatsapp?: () => void;
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+  /** Opções da seleção múltipla no mapa: grava o status no cadastro
+   *  pelo maquinário de sempre (quem chama é o App). */
+  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao) => Promise<void>;
 }) {
   const usuario = usuarioDoToken(getAuthToken());
   const [d, setD] = useState<CentralTela | null>(() => pegarCopia<CentralTela>(usuario));
@@ -86,7 +92,8 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
           <Ranking d={d} />
           <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} />
           {d.admin && <Precisa d={d} mandar={mandar} abrir={abrirConversa} />}
-          <MapaCorretor d={d} developments={developments} mandar={mandar} />
+          <MapaCorretor d={d} developments={developments} mandar={mandar} onCadastrarVenda={onCadastrarVenda}
+            onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status) => { await onMarcarStatusLotes(devId, lotes, status); void carregar(); } : undefined} />
           <Mapas d={d} aoErrar={setErro} />
           <Grupos d={d} mandar={mandar} abrir={abrirConversa} />
         </>
@@ -389,7 +396,11 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
 }
 
 // ── Mapa por corretor ───────────────────────────────────────────
-function MapaCorretor({ d, developments, mandar }: { d: CentralTela; developments: any[]; mandar: Mandar }) {
+function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatusLotes }: {
+  d: CentralTela; developments: any[]; mandar: Mandar;
+  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao) => Promise<void>;
+}) {
   const devs = useMemo(() => d.empreendimentos.flatMap((e) => {
     const x = developments.find((y) => y?.id === e.id);
     return x && (x.mapaImagemUrl || x.mapaImagemBase64) ? [{ ...e, dev: x }] : [];
@@ -398,6 +409,11 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
   const [vencidas, setVencidas] = useState(true);
   const [so, setSo] = useState("");
   const [toque, setToque] = useState<PontoMapa | null>(null);
+  // Seleção múltipla (27/12/2026): tocar vai marcando várias bolinhas
+  // e a barra embaixo traz chips, Iniciar venda e Opções.
+  const [sel, setSel] = useState<string[]>([]);
+  const [salvandoSel, setSalvandoSel] = useState(false);
+  const [erroSel, setErroSel] = useState("");
   const [baixar, setBaixar] = useState(false);
   const [per, setPer] = useState<Per>(PER_TUDO);
   const atual = devs.find((x) => x.id === id) || devs[0];
@@ -411,13 +427,16 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
   }, [todos]);
   const pontos = useMemo(() => pontosNoPeriodo(todos, fx), [todos, chaveFx]);
   const semData = fx ? Object.values(todos).filter((p) => (p.tipo === "vendido" || p.tipo === "semCorretor") && !p.lote?.em).length : 0;
-  const cor = useCallback((c: string) => d.corretores.find((x) => x.id === c)?.cor || "#64748b", [d.corretores]);
+  // Primeira pessoa (regra dele, 27/12/2026): a cor de exibição de
+  // quem marcou — a dele é PRETA pra ele; a dos outros, a de cada um.
+  const cor = useCallback((c: string) => corDeExibicaoDoCorretor(d.corretores.find((x) => x.id === c)?.cor) || "#64748b", [d.corretores]);
   const chaveDe = (p: PontoCorretor) => (p.tipo === "vendido" && !p.c ? "semCorretor" : p.c || p.tipo);
   const bolas = useMemo(() => {
     const o: Record<string, Bola> = {};
     for (const [k, p] of Object.entries(todos)) o[k] = !pontos[k] || (so && chaveDe(p) !== so) ? { cor: "#e2e8f0" } : bolaDoPonto(p, cor);
     return o;
   }, [todos, pontos, so, cor]);
+  const pontoDeSel = useMemo(() => new Map(pontosDoMapa(atual?.dev).map((p) => [p.k, p])), [atual?.dev]);
   if (!atual) return null;
   const n = contarPontos(pontos);
   const pdf = d.mapas.filter((m) => m.emp === atual.id).sort((a, b) => +new Date(b.em) - +new Date(a.em))[0];
@@ -433,10 +452,27 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
     const quem = nomeC(d, s.c), em = s.lote?.em ? `, ${s.lote.fonte === "sistema" ? "em" : "marcou"} ${quandoCurto(s.lote.em)}` : "";
     return { vendido: s.c ? `vendido por ${quem}${em}` : "vendido, sem corretor", possivel: `possível venda de ${quem}${em}`, contando: `reservado por ${quem}, contando`, vencida: `reserva vencida de ${quem}${em}`, semCorretor: "vendido, sem corretor", reservado: "reservado", livre: "livre" }[s.tipo];
   };
+  // Seleção múltipla: os pontos escolhidos, na ordem dos toques.
+  const itensSel = sel.map((k) => pontoDeSel.get(k)).filter(Boolean) as PontoMapa[];
+  const iniciarVendaSel = () => {
+    const principal = grupoPrincipal(agruparPorQuadra(itensSel));
+    if (!principal) return;
+    onCadastrarVenda?.(atual.id, principal.quadra, principal.lotes.map((p) => p.lote));
+    setSel([]);
+  };
+  const marcarSel = async (status: StatusBarraSelecao) => {
+    if (!onMarcarStatusLotes) return;
+    setSalvandoSel(true); setErroSel("");
+    try {
+      await onMarcarStatusLotes(atual.id, itensSel.map((p) => ({ quadra: p.quadra, lote: p.lote })), status);
+      setSel([]);
+    } catch (e: any) { setErroSel(e?.message || "Não consegui salvar."); }
+    setSalvandoSel(false);
+  };
   return (
     <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`}>
       <div className="mon-filtros">
-        <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
+        <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); setSel([]); setErroSel(""); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setSo(""); setPer(p); }} />
         <div className="shrink-0"><p className="text-xs text-slate-500">Reservas vencidas</p><div className="h-[44px] flex items-center"><Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} /></div></div>
       </div>
@@ -444,7 +480,7 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
       <div className="mon-corretores">
         {d.corretores.filter((c) => n.porC.has(c.id)).map((c) => {
           const o = n.porC.get(c.id)!;
-          return chip(c.id, { cor: c.cor, metade: "#e02020" }, c.nome, [o.vendido || "", o.possivel ? `${o.possivel} ?` : "", o.vencida ? `${o.vencida} venc.` : "", o.contando ? `${o.contando} cont.` : ""].filter(Boolean).join(" · "));
+          return chip(c.id, { cor: cor(c.id), metade: "#e02020" }, c.nome, [o.vendido || "", o.possivel ? `${o.possivel} ?` : "", o.vencida ? `${o.vencida} venc.` : "", o.contando ? `${o.contando} cont.` : ""].filter(Boolean).join(" · "));
         })}
         {n.sem > 0 && chip("semCorretor", { cor: "#e02020", marca: "duvida" }, "Vendido, sem corretor", String(n.sem))}
         {n.reservado > 0 && chip("reservado", { cor: "#64748b" }, "Reservado", String(n.reservado))}
@@ -454,12 +490,25 @@ function MapaCorretor({ d, developments, mandar }: { d: CentralTela; development
         {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
       </div>
       <div className="relative h-[270px] sm:h-[360px] rounded-2xl overflow-hidden">
-        <MapaToque key={atual.id} dev={atual.dev} bolas={bolas} escolhidos={toque ? [toque.k] : []} onTocar={setToque} className="absolute inset-0" />
+        <MapaToque key={atual.id} dev={atual.dev} bolas={bolas} escolhidos={sel} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
       </div>
       {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
       <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}</> : "Toque em uma bolinha."}</p>
       {d.admin && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
         <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
+      )}
+      {itensSel.length > 0 && (
+        <div className="mt-2">
+          <BarraSelecaoLotes
+            itens={itensSel.map((p) => ({ chave: p.k, rotulo: `Q${p.quadra} L${p.lote}` }))}
+            onTirar={(k) => setSel((s) => alternarSelecao(s, k))}
+            onLimpar={() => { setSel([]); setErroSel(""); }}
+            onIniciarVenda={iniciarVendaSel}
+            onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
+            salvando={salvandoSel}
+            erro={erroSel}
+          />
+        </div>
       )}
       {fx && (
         <details key={chaveFx} className="mon-lista mt-1 border-t border-slate-200">

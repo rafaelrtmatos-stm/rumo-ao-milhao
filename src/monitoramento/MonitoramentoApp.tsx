@@ -277,6 +277,7 @@ export function MonitoramentoApp({
   isAdmin,
   onAbrirWhatsapp,
   onCadastrarVenda,
+  onMarcarStatusLotes,
 }: {
   /** Cadastro vivo (mapaPontos + lotesInfo) que o Rumo já carregou do
    *  Supabase — a MESMA lista que a aba Empreendimentos exibe. É a fonte
@@ -291,6 +292,9 @@ export function MonitoramentoApp({
   onAbrirWhatsapp?: () => void;
   /** Marcar lote: reservado por mim abre a Nova Venda já com o lote. */
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+  /** Seleção múltipla no mapa: Opções gravam o status no cadastro
+   *  (maquinário do App, nas duas listas). */
+  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: "disponivel" | "reservado" | "indisponivel") => Promise<void>;
 } = {}) {
   const [aba, setAba] = useState<AbaMon>("painel");
   const [dadosEstaticos, setDadosEstaticos] = useState<BolinhasPorMapa | null>(null);
@@ -1302,7 +1306,7 @@ export function MonitoramentoApp({
   return (
     <div className="px-3 py-4 sm:p-6 max-w-2xl mx-auto">
       <h2 className="text-xl font-display font-bold text-slate-900 mb-3">Monitoramento</h2>
-      <CentralMonitoramento developments={empreendimentosAoVivo || []} onAbrirWhatsapp={onAbrirWhatsapp} onCadastrarVenda={onCadastrarVenda} />
+      <CentralMonitoramento developments={empreendimentosAoVivo || []} onAbrirWhatsapp={onAbrirWhatsapp} onCadastrarVenda={onCadastrarVenda} onMarcarStatusLotes={onMarcarStatusLotes} />
     </div>
   );
 }

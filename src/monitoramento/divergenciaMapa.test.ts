@@ -74,7 +74,7 @@ ok(
   "3. o desenho é anel vermelho grosso (0,95R) com centro azul (0,45R): borda de 25% do diâmetro"
 );
 ok(
-  viewer.includes("selo-divergencia-icone") && viewer.includes('">?</div>') && viewer.includes("background:${p.divergencia.cor}"),
+  viewer.includes("selo-divergencia-icone") && viewer.includes('{ texto: "?", cor: p.divergencia.cor }') && viewer.includes("background:${selo.cor}") && viewer.includes("${selo.texto}</div>"),
   "3. o selo é um marcador com \"?\" na cor de quem vendeu, por cima do canvas"
 );
 ok(

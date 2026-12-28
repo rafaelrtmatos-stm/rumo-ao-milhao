@@ -163,6 +163,8 @@ import { bolaDoMapaPrincipal } from "./monitoramento/centralTela";
 import { quemReservou } from "./monitoramento/quemReservou";
 import { LegendaCorretores, useDonosDosLotes } from "./components/DonosDosLotes";
 import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from "./components/MapaLeafletViewer";
+import { BarraSelecaoLotes } from "./components/BarraSelecaoLotes";
+import { agruparPorQuadra, alternarSelecao, grupoPrincipal, resumoSituacaoSelecao, type SituacaoSelecao } from "./lib/selecaoLotes";
 // ABERTURA RÁPIDA: Monitoramento carrega sob demanda (chunk separado) —
 // o pacote inicial não precisa dele para abrir a primeira tela.
 const MonitoramentoApp = React.lazy(() =>
@@ -3216,6 +3218,28 @@ function formatarQuadra(q: string): string {
 function formatarRua(r: string): string {
   return String(r || '').toUpperCase();
 }
+/** Quem está logado (para registrar no histórico quem trocou a situação do lote). */
+function usuarioLogadoLabel(): string {
+  try {
+    const raw = localStorage.getItem("rumo_offline_user");
+    if (raw) {
+      const u = JSON.parse(raw);
+      if (u?.email) return String(u.email);
+    }
+  } catch {}
+  try {
+    const token = localStorage.getItem("rumo_auth_token");
+    if (token) {
+      const parts = token.split(".");
+      if (parts.length === 3) {
+        const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+        if (payload?.email) return String(payload.email);
+      }
+    }
+  } catch {}
+  return "usuário";
+}
+
 const LotDashboard = ({
   dev,
   sales,
@@ -4071,6 +4095,11 @@ const LotDashboard = ({
   };
 
   const [selectedPoint, setSelectedPoint] = useState<any | null>(null);
+  // Seleção múltipla de bolinhas no Ver Mapa (27/12/2026): ids dos
+  // pontos tocados, na ordem dos toques — a barra embaixo do mapa
+  // (chips, Iniciar venda, Opções) trabalha sobre esta lista.
+  const [selMapaIds, setSelMapaIds] = useState<string[]>([]);
+  useEffect(() => { setSelMapaIds([]); }, [(dev as any)?.id]);
   const [selectedLotSale, setSelectedLotSale] = useState<Venda | null>(null);
   const [lastSessionPointIds, setLastSessionPointIds] = useState<string[]>([]);
 
@@ -7695,46 +7724,24 @@ const LotDashboard = ({
   // ──────────────────────────────────────────────
   // AÇÕES NAS BOLINHAS (modo visualização)
   // ──────────────────────────────────────────────
-  // Quem está logado (para registrar no histórico quem trocou a situação do lote)
-  const usuarioLogadoLabel = (): string => {
-    try {
-      const raw = localStorage.getItem("rumo_offline_user");
-      if (raw) {
-        const u = JSON.parse(raw);
-        if (u?.email) return String(u.email);
-      }
-    } catch {}
-    try {
-      const token = localStorage.getItem("rumo_auth_token");
-      if (token) {
-        const parts = token.split(".");
-        if (parts.length === 3) {
-          const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-          if (payload?.email) return String(payload.email);
-        }
-      }
-    } catch {}
-    return "usuário";
-  };
-
-  // Monta o mapaPontos com o novo status de UMA bolinha: muda só o status dela
-  // e registra no histórico do ponto a liberação anterior (se houver) e a troca
-  // de situação (de → para, quem trocou, quando).
-  const montarPontosComStatus = (ponto: any, status: MapaLoteStatus, venda: any) => {
-    const statusAnterior = normalizeMapaStatus(ponto.status);
-    const historicoExtra = status === "disponivel" && (ponto.vendaId || ponto.clienteNome)
-      ? [{ clienteAnterior: ponto.clienteNome || venda?.clienteNome || "Cliente não informado", vendaIdAnterior: ponto.vendaId || venda?.id || "", dataVenda: ponto.dataVenda || venda?.dataVenda || "", dataLiberacao: new Date().toISOString(), status: "liberado/desistiu" }]
+  // Aplica o novo status a UMA bolinha (a transformação é a mesma no
+  // lote da seleção múltipla): muda só o status dela e registra no
+  // histórico do ponto a liberação anterior (se houver) e a troca de
+  // situação (de → para, quem trocou, quando).
+  const pontoComNovoStatus = (p: any, status: MapaLoteStatus, venda: any) => {
+    const statusAnterior = normalizeMapaStatus(p.status);
+    const historicoExtra = status === "disponivel" && (p.vendaId || p.clienteNome)
+      ? [{ clienteAnterior: p.clienteNome || venda?.clienteNome || "Cliente não informado", vendaIdAnterior: p.vendaId || venda?.id || "", dataVenda: p.dataVenda || venda?.dataVenda || "", dataLiberacao: new Date().toISOString(), status: "liberado/desistiu" }]
       : [];
     const historicoTroca = statusAnterior !== status
       ? [{ tipo: "alteracao_status", de: statusAnterior, para: status, usuario: usuarioLogadoLabel(), data: new Date().toISOString() }]
       : [];
-    return mapaPontos.map((p) => {
-      if (p.id !== ponto.id) return p;
-      const next: any = { ...p, status, atualizadoEm: new Date().toISOString(), historico: [...(p.historico || []), ...historicoExtra, ...historicoTroca] };
-      if (status === "disponivel") { delete next.vendaId; delete next.clienteNome; delete next.dataVenda; }
-      return next;
-    });
+    const next: any = { ...p, status, atualizadoEm: new Date().toISOString(), historico: [...(p.historico || []), ...historicoExtra, ...historicoTroca] };
+    if (status === "disponivel") { delete next.vendaId; delete next.clienteNome; delete next.dataVenda; }
+    return next;
   };
+  const montarPontosComStatus = (ponto: any, status: MapaLoteStatus, venda: any) =>
+    mapaPontos.map((p) => (p.id === ponto.id ? pontoComNovoStatus(p, status, venda) : p));
 
   const marcarPonto = (ponto: any, status: MapaLoteStatus, opts?: { confirmarVenda?: boolean }) => {
     const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
@@ -7794,6 +7801,79 @@ const LotDashboard = ({
     if (onMarkerSaved) onMarkerSaved(ponto.quadra, ponto.lote, novoStatus, ponto.observacao || "");
     setAlterandoStatus(false);
     setSelectedPoint(null);
+  };
+
+  // Seleção múltipla no Ver Mapa (27/12/2026): as Opções da barra
+  // marcam o MESMO status em todos os lotes escolhidos, de uma vez —
+  // pela mesma gravação da ficha (pontos pela fila com trava de
+  // versão, ficha+bolinha por updateLoteStatusInEmpreendimento).
+  // Lote com venda não vira "reservado" (libera antes) e lote já no
+  // status escolhido não entra — os dois casos são avisados no fim.
+  const alterarStatusDosSelecionados = async (novoStatus: MapaLoteStatus) => {
+    if (alterandoStatus || !selMapaIds.length) return;
+    const selecionados = mapaPontos.filter((p) => selMapaIds.includes(String(p.id)));
+    const alvos = selecionados.filter((p) => {
+      if (normalizeMapaStatus(p.status) === novoStatus) return false;
+      if (novoStatus === "reservado" && (p.vendaId || vendaDoLote(p.quadra, p.lote, p.vendaId))) return false;
+      return true;
+    });
+    const rotuloStatus = (s: MapaLoteStatus) => (s === "disponivel" ? "Disponível" : s === "reservado" ? "Reservado" : "Vendido");
+    if (!alvos.length) {
+      alert(selecionados.length > 1 ? `Nenhum dos ${selecionados.length} lotes escolhidos pode virar ${rotuloStatus(novoStatus)}.` : `Este lote já está como ${rotuloStatus(novoStatus)} (ou tem venda vinculada).`);
+      return;
+    }
+    const comVenda = alvos.filter((p) => p.vendaId || vendaDoLote(p.quadra, p.lote, p.vendaId));
+    let msg = `${localDev.nome} — marcar ${alvos.length} ${alvos.length === 1 ? "lote" : "lotes"} como ${rotuloStatus(novoStatus)}?\n\n⚠️ O novo status aparece no site público em segundos.`;
+    if (novoStatus === "disponivel" && comVenda.length) {
+      msg += `\n\n${comVenda.length} ${comVenda.length === 1 ? "lote tem" : "lotes têm"} venda vinculada: serão liberados para nova venda, mantendo o histórico.`;
+    }
+    const pulados = selecionados.length - alvos.length;
+    if (pulados > 0) msg += `\n\n${pulados} ${pulados === 1 ? "lote fica" : "lotes ficam"} de fora (já está nesse status ou tem venda vinculada).`;
+    if (!window.confirm(msg)) return;
+    const idsAlvos = new Set(alvos.map((p) => p.id));
+    const nextPontos = mapaPontos.map((p) => (idsAlvos.has(p.id) ? pontoComNovoStatus(p, novoStatus, vendaDoLote(p.quadra, p.lote, p.vendaId)) : p));
+    setAlterandoStatus(true);
+    let versaoDevolvida: number;
+    try {
+      versaoDevolvida = await dbService.salvarPontosEmpreendimento(
+        localDev.id,
+        nextPontos,
+        (localDev as any)._versao
+      );
+    } catch (e) {
+      if (!(e instanceof ErroConflitoVersao)) {
+        alert("Erro ao salvar a nova situação dos lotes. Nada foi alterado — as bolinhas mantêm a cor atual.\n\n" + (e instanceof Error ? e.message : String(e)));
+      }
+      setAlterandoStatus(false);
+      return;
+    }
+    let nextDev = localDev;
+    for (const p of alvos) {
+      nextDev = updateLoteStatusInEmpreendimento(nextDev, sales, p.quadra, p.lote, novoStatus, { origem: "mapa", venda: vendaDoLote(p.quadra, p.lote, p.vendaId), removerVinculoAtivo: novoStatus === "disponivel", usuario: usuarioLogadoLabel() });
+    }
+    nextDev = { ...nextDev, mapaPontos: nextPontos, _versao: versaoDevolvida } as Empreendimento;
+    persistDev(nextDev);
+    if (onMarkerSaved) for (const p of alvos) onMarkerSaved(p.quadra, p.lote, novoStatus, p.observacao || "");
+    setAlterandoStatus(false);
+    setSelMapaIds([]);
+  };
+
+  // "Iniciar venda" da barra da seleção: abre a Nova Venda com a
+  // quadra de mais lotes escolhidos; as outras quadras vão como
+  // lotes adicionais da mesma venda.
+  const iniciarVendaDosSelecionados = () => {
+    const selecionados = mapaPontos.filter((p) => selMapaIds.includes(String(p.id)));
+    const grupos = agruparPorQuadra(selecionados.map((p) => ({ quadra: String(p.quadra), lote: String(p.lote) })));
+    const principal = grupoPrincipal(grupos);
+    if (!principal) return;
+    const extras = grupos.filter((g) => g !== principal);
+    onStartSale({
+      empreendimentoId: localDev.id,
+      quadra: principal.quadra,
+      numeroLote: principal.lotes.map((l) => l.lote).join(", "),
+      ...(extras.length ? { lotesAdicionais: extras.map((g) => ({ quadra: g.quadra, lotes: g.lotes.map((l) => l.lote).join(", ") })) } : {}),
+    } as any);
+    setSelMapaIds([]);
   };
 
   // Sincronizar dados da bolinha selecionada para o editor inline
@@ -8785,7 +8865,7 @@ const LotDashboard = ({
         const aspectoHW = natWDev > 0 && natHDev > 0 ? natHDev / natWDev : 1;
         raioFracaoMapa = diametroDerivadoMapa(mapaPontos, aspectoHW) / 2;
       }
-      const cacheKeyLeaflet = `${devIdStr}|${isPaesMapa ? 1 : 0}|${tipoVisualizacao}|${liteStatusFiltro}|${coresTabela.disponivel}|${coresTabela.reservado}|${coresTabela.indisponivel}`;
+      const cacheKeyLeaflet = `${devIdStr}|${isPaesMapa ? 1 : 0}|${tipoVisualizacao}|${liteStatusFiltro}|${coresTabela.disponivel}|${coresTabela.reservado}|${coresTabela.indisponivel}|sel:${selMapaIds.join(",")}`;
       const cacheLeaflet = pontosLeafletCacheRef.current;
       const pontosLeaflet: PontoMapaLeaflet[] = (cacheLeaflet && cacheLeaflet.key === cacheKeyLeaflet && cacheLeaflet.mapaPontosRef === mapaPontos && cacheLeaflet.salesRef === sales && (cacheLeaflet as any).centralRef === central)
         ? cacheLeaflet.pontos
@@ -8831,6 +8911,7 @@ const LotDashboard = ({
               ? paesCadastroParaTilesY(Number(ponto.yPercent))
               : Number(ponto.yPercent),
             metade: doCorretor?.metade,
+            selecionado: selMapaIds.includes(String(ponto.id)),
             ...(divergencia
               ? {
                   divergencia: {
@@ -8859,6 +8940,23 @@ const LotDashboard = ({
       if (!cacheLeaflet || cacheLeaflet.pontos !== pontosLeaflet) {
         pontosLeafletCacheRef.current = { key: cacheKeyLeaflet, mapaPontosRef: mapaPontos, salesRef: sales, centralRef: central, pontos: pontosLeaflet } as any;
       }
+      // Barra da seleção múltipla (27/12/2026): tocar nas bolinhas
+      // vai escolhendo várias; a barra trabalha sobre a seleção.
+      const selecionadosMapa = mapaPontos.filter((p) => selMapaIds.includes(String(p.id)));
+      const barraSelecaoMapa = selecionadosMapa.length ? (
+        <BarraSelecaoLotes
+          itens={selecionadosMapa.map((p) => ({ chave: String(p.id), rotulo: `Q${p.quadra} L${p.lote}` }))}
+          resumo={resumoSituacaoSelecao(selecionadosMapa.map((p): SituacaoSelecao => {
+            const v = vendaDoLote(p.quadra, p.lote, p.vendaId);
+            return p.status === "indisponivel" || p.status === "vendido" || p.status === "bloqueado" || v ? "vendido" : p.status === "reservado" ? "reservado" : "disponivel";
+          }))}
+          onTirar={(id) => setSelMapaIds((s) => alternarSelecao(s, id))}
+          onLimpar={() => setSelMapaIds([])}
+          onIniciarVenda={iniciarVendaDosSelecionados}
+          onMarcar={(s) => void alterarStatusDosSelecionados(s)}
+          salvando={alterandoStatus}
+        />
+      ) : null;
       return (
         <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
           {barraBolinhasMapa}
@@ -8882,10 +8980,18 @@ const LotDashboard = ({
             raioFracaoLargura={raioFracaoMapa}
             fallbackUrl={(localDev as any).mapaImagemLeveBase64 || undefined}
             apiRef={leafletApiRef}
+            fsChildren={barraSelecaoMapa ? (
+              <div className="absolute inset-x-3 z-[550]" style={{ bottom: "calc(0.75rem + env(safe-area-inset-bottom, 0px))" }}>
+                {barraSelecaoMapa}
+              </div>
+            ) : undefined}
             onSelect={(p) => {
-              if (p.raw) setSelectedPoint({ ...p.raw.ponto, venda: p.raw.venda });
+              // Seleção múltipla: tocar marca/desmarca a bolinha
+              // (a ficha do lote segue abrindo pela lista da aba Lotes).
+              setSelMapaIds((s) => alternarSelecao(s, p.id));
             }}
           />
+          {barraSelecaoMapa && <div className="mt-3 shrink-0">{barraSelecaoMapa}</div>}
         </div>
       );
     }
@@ -34368,6 +34474,37 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   const cadastrarVendaDoMapa = (empreendimentoId: string, quadra: string, lotes: string[]) =>
     handleStartSale({ empreendimentoId, quadra, numeroLote: lotes.join(", ") });
 
+  /** Seleção múltipla no mapa do Monitoramento (27/12/2026): as
+   *  Opções da barra gravam o status no cadastro pelo MESMO
+   *  maquinário da ficha do lote — updateLoteStatusInEmpreendimento
+   *  (bolinha + ficha, a lista única), pontos pela fila do dbService
+   *  com trava de versão e o empreendimento pelo saveDev. */
+  const marcarStatusDosLotesDoMonitoramento = async (devId: string, lotes: { quadra: string; lote: string }[], status: "disponivel" | "reservado" | "indisponivel") => {
+    const dev = developments.find((d) => String(d.id) === String(devId));
+    if (!dev || !lotes.length) throw new Error("Não achei esse mapa.");
+    const antes = new Map(((dev as any).mapaPontos || []).map((p: any) => [getLotInfoKey(p.quadra, p.lote), normalizeMapaStatus(p.status)]));
+    let nextDev = dev as Empreendimento;
+    for (const l of lotes) {
+      nextDev = updateLoteStatusInEmpreendimento(nextDev, sales, l.quadra, l.lote, status, { origem: "monitoramento", removerVinculoAtivo: status === "disponivel", usuario: usuarioLogadoLabel() });
+    }
+    // O registro da troca (de → para, quem, quando) no histórico do
+    // ponto, igual ao que a ficha do lote grava.
+    const chaves = new Set(lotes.map((l) => getLotInfoKey(l.quadra, l.lote)));
+    const pontos = ((nextDev as any).mapaPontos || []).map((p: any) => {
+      const chave = getLotInfoKey(p.quadra, p.lote);
+      if (!chaves.has(chave) || antes.get(chave) === status) return p;
+      return { ...p, historico: [...(p.historico || []), { tipo: "alteracao_status", de: antes.get(chave), para: status, usuario: usuarioLogadoLabel(), data: new Date().toISOString() }] };
+    });
+    let versao: number;
+    try {
+      versao = await dbService.salvarPontosEmpreendimento(dev.id, pontos, (dev as any)._versao);
+    } catch (e) {
+      if (e instanceof ErroConflitoVersao) throw new Error("O cadastro mudou em outro lugar — atualize a tela e tente de novo.");
+      throw e;
+    }
+    saveDev({ ...nextDev, mapaPontos: pontos, _versao: versao } as Empreendimento);
+  };
+
   const handleEditVenda = (venda: Venda) => {
     const cliente = clients.find((c) => c.id === venda.clienteId) || null;
     setEditingVendaEntry({ venda, cliente });
@@ -35036,6 +35173,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
               empreendimentosAoVivo={developments}
               isAdmin={isAdmin}
               onCadastrarVenda={cadastrarVendaDoMapa}
+              onMarcarStatusLotes={marcarStatusDosLotesDoMonitoramento}
               onAbrirWhatsapp={() => {
                 setSection("whatsapp");
                 try { localStorage.setItem('lastSection', 'whatsapp'); } catch {}
