@@ -19,6 +19,10 @@
 // ─────────────────────────────────────────────────────────────
 import { Router } from "express";
 import { timingSafeEqual } from "crypto";
+import { existsSync, mkdirSync, writeFileSync } from "fs";
+import { createRequire } from "module";
+import { tmpdir } from "os";
+import path from "path";
 import { clienteServicoSupabase, lerConfigCompartilhada } from "./configCompartilhada.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
 import { normalizarConfigMapa } from "./mapaReservas.js";
@@ -196,8 +200,42 @@ export function montarSvgCartaoPix(d: DadosCartaoPix, qrBase64: string): string 
 </svg>`;
 }
 
+/** A Vercel não tem NENHUMA fonte instalada: sem isto, o sharp
+ *  desenha a arte mas o texto sai como quadradinhos vazios (visto
+ *  na primeira conferência em produção, 28/12). A saída é apontar
+ *  o fontconfig pras Liberation Sans que o pdfjs-dist — dependência
+ *  que o servidor já usa e já está no pacote publicado — carrega
+ *  em standard_fonts (desenho limpo, métrica de Arial). */
+let fontesPreparadas = false;
+export function prepararFontesDoCartao(): void {
+  if (fontesPreparadas) return;
+  fontesPreparadas = true;
+  try {
+    if (process.env.FONTCONFIG_FILE) return;
+    const candidatos: string[] = [path.join(process.cwd(), "node_modules", "pdfjs-dist", "standard_fonts")];
+    try {
+      const req = createRequire(path.join(process.cwd(), "package.json"));
+      candidatos.unshift(path.join(path.dirname(req.resolve("pdfjs-dist/package.json")), "standard_fonts"));
+    } catch { /* fica com os candidatos por cwd */ }
+    const dir = candidatos.find((c) => existsSync(path.join(c, "LiberationSans-Regular.ttf")));
+    if (!dir) return;
+    const cache = path.join(tmpdir(), "rumo-fontconfig-cache");
+    mkdirSync(cache, { recursive: true });
+    const conf = path.join(tmpdir(), "rumo-fonts.conf");
+    writeFileSync(
+      conf,
+      `<fontconfig>\n  <dir>${dir}</dir>\n  <cachedir>${cache}</cachedir>\n` +
+        `  <alias><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias>\n</fontconfig>\n`
+    );
+    process.env.FONTCONFIG_FILE = conf;
+  } catch { /* sem a configuração, o sharp usa a fonte que houver */ }
+}
+
 export type CarregadorSharp = () => Promise<any>;
-const carregarSharpPadrao: CarregadorSharp = async () => (await import("sharp")).default;
+const carregarSharpPadrao: CarregadorSharp = async () => {
+  prepararFontesDoCartao();
+  return (await import("sharp")).default;
+};
 
 /** Desenha o cartão completo (sharp + SVG, decisão do Rafael de
  *  28/12/2026). Se o sharp não estiver disponível no ambiente ou
