@@ -8806,6 +8806,17 @@ const LotDashboard = ({
             !!venda;
           const isReservado = !isVendido && ponto.status === "reservado";
           const doCorretor = bolaDoMapaPrincipal(central, localDev, ponto);
+          // SELO DE DIVERGÊNCIA (27/12/2026): venda confirmada que
+          // o mapa oficial leu azul — o status segue VENDIDO (é ele
+          // que manda na contagem e na proteção do site), mas o
+          // desenho é o da prévia aprovada: preenchimento AZUL,
+          // borda vermelha grossa e o selo "?" na cor de quem
+          // vendeu. Só desenha com o lote vendido: marca órfã em
+          // lote livre não aparece.
+          const divergencia =
+            isVendido && (ponto as any).divergencia?.tipo === "mapa_azul_venda_confirmada"
+              ? (ponto as any).divergencia
+              : null;
           // Paes: a camada é de TILES, cuja imagem tem origem/escala
           // diferentes da webp onde as coordenadas do cadastro foram
           // marcadas — sem a conversão afim (a mesma do site oficial), a
@@ -8820,7 +8831,17 @@ const LotDashboard = ({
               ? paesCadastroParaTilesY(Number(ponto.yPercent))
               : Number(ponto.yPercent),
             metade: doCorretor?.metade,
-            fill: doCorretor
+            ...(divergencia
+              ? {
+                  divergencia: {
+                    cor: divergencia.cor || "#111827",
+                    anel: coresTabela.indisponivel,
+                  },
+                }
+              : {}),
+            fill: divergencia
+              ? coresTabela.disponivel
+              : doCorretor
               ? doCorretor.cor
               : isVendido
               ? coresTabela.indisponivel
@@ -8928,6 +8949,19 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                   borderWidthCalc = ballSize.border;
                   ballBoxShadow = "none";
                 }
+                // SELO DE DIVERGÊNCIA (27/12/2026): o mesmo desenho
+                // do Leaflet — centro AZUL, borda VERMELHA grossa
+                // (25% do diâmetro) e o selo "?" na cor de quem
+                // vendeu. O status segue vendido (contagem/site).
+                const divergenciaLegado =
+                  isVendido && !isAbaPrecos && (ponto as any).divergencia?.tipo === "mapa_azul_venda_confirmada"
+                    ? (ponto as any).divergencia
+                    : null;
+                if (divergenciaLegado) {
+                  ballBgColor = coresTabela.disponivel;
+                  ballBorderColor = coresTabela.indisponivel;
+                  borderWidthCalc = Math.max(ballSize.border, Math.round(ballSize.size * 0.25));
+                }
                 const isMassaSel = massaSelIds.has(ponto.id);
                 const isCtrlSel = ctrlSelectedIds.has(ponto.id);
                 const isMobileSel = mobileSelIds.has(ponto.id);
@@ -9030,6 +9064,28 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                     >
                       {isEditingMap ? ponto.lote : null}
                     </span>
+                    {divergenciaLegado && (
+                      <span
+                        className="absolute flex items-center justify-center rounded-full font-black pointer-events-none"
+                        style={{
+                          width: `${Math.max(11, Math.round(ballSize.size * 0.54))}px`,
+                          height: `${Math.max(11, Math.round(ballSize.size * 0.54))}px`,
+                          left: "50%",
+                          top: "50%",
+                          marginLeft: `${Math.round(ballSize.size * 0.3)}px`,
+                          marginTop: `${-Math.round(ballSize.size * 0.3) - Math.max(11, Math.round(ballSize.size * 0.54))}px`,
+                          backgroundColor: divergenciaLegado.cor || "#111827",
+                          color: "#ffffff",
+                          fontSize: `${Math.max(8, Math.round(ballSize.size * 0.36))}px`,
+                          lineHeight: 1,
+                          border: "1.5px solid #ffffff",
+                          boxShadow: "0 1px 3px rgba(0,0,0,0.35)",
+                          zIndex: 20,
+                        }}
+                      >
+                        ?
+                      </span>
+                    )}
                   </button>
                 );
         })}</>
@@ -9041,13 +9097,25 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                   const isReservadoFS = !isVendidoFS && ponto.status === "reservado";
                   const isPrecosModeFS = mode === "precos" || downloadTipoAba === "precos";
                   const corPrecoFS = isPrecosModeFS ? getCorPorPreco(ponto.quadra, ponto.lote, ponto) : null;
-                  const ballBgFS = isPrecosModeFS
+                  let ballBgFS = isPrecosModeFS
                     ? (corPrecoFS || (isVendidoFS ? coresTabela.indisponivel : isReservadoFS ? coresTabela.reservado : coresTabela.disponivel))
                     : (isVendidoFS ? coresTabela.indisponivel : isReservadoFS ? coresTabela.reservado : coresTabela.disponivel);
-                  const ballBorderFS = isPrecosModeFS
+                  let ballBorderFS = isPrecosModeFS
                     ? (isVendidoFS ? "#dc2626" : isReservadoFS ? "#d97706" : "#2563eb")
                     : "#ffffff";
-                  const borderWidthFS = ballSize.border;
+                  let borderWidthFS = ballSize.border;
+                  // SELO DE DIVERGÊNCIA (27/12/2026): mesmo desenho
+                  // do mapa — centro azul, borda vermelha grossa e
+                  // o selo "?" na cor de quem vendeu.
+                  const divergenciaFS =
+                    isVendidoFS && !isPrecosModeFS && (ponto as any).divergencia?.tipo === "mapa_azul_venda_confirmada"
+                      ? (ponto as any).divergencia
+                      : null;
+                  if (divergenciaFS) {
+                    ballBgFS = coresTabela.disponivel;
+                    ballBorderFS = coresTabela.indisponivel;
+                    borderWidthFS = Math.max(ballSize.border, Math.round(ballSize.size * 0.25));
+                  }
                     return (
                     <button
                       key={`fullscreen-${ponto.id}`}
@@ -9094,6 +9162,28 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                           justifyContent: "center",
                         }}
                       />
+                      {divergenciaFS && (
+                        <span
+                          className="absolute flex items-center justify-center rounded-full font-black pointer-events-none"
+                          style={{
+                            width: `${Math.max(11, Math.round(ballSize.size * 0.54))}px`,
+                            height: `${Math.max(11, Math.round(ballSize.size * 0.54))}px`,
+                            left: "50%",
+                            top: "50%",
+                            marginLeft: `${Math.round(ballSize.size * 0.3)}px`,
+                            marginTop: `${-Math.round(ballSize.size * 0.3) - Math.max(11, Math.round(ballSize.size * 0.54))}px`,
+                            backgroundColor: divergenciaFS.cor || "#111827",
+                            color: "#ffffff",
+                            fontSize: `${Math.max(8, Math.round(ballSize.size * 0.36))}px`,
+                            lineHeight: 1,
+                            border: "1.5px solid #ffffff",
+                            boxShadow: "0 1px 3px rgba(0,0,0,0.35)",
+                            zIndex: 20,
+                          }}
+                        >
+                          ?
+                        </span>
+                      )}
                     </button>
                   );
         })}</>

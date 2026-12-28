@@ -25,6 +25,11 @@ export interface PontoMapaLeaflet {
   fill: string;
   /** Metade direita em outra cor (corretor + vendido). */
   metade?: string;
+  /** Selo de divergência (27/12/2026): venda confirmada que o mapa
+   *  oficial leu azul. Desenha anel grosso na cor `anel` sobre o
+   *  preenchimento (que vem azul) + selo "?" na cor `cor` (a de
+   *  quem vendeu) no canto superior direito da bolinha. */
+  divergencia?: { cor: string; anel: string };
   stroke: string;
   opacity?: number; // 0..1 (ex.: filtro do modo Simples)
   destaque?: boolean; // anel tracejado (duplicidade / foco)
@@ -118,6 +123,11 @@ export default function MapaLeafletViewer({
   // desenhado, pra pular redesenhos idênticos.
   const rendererRef = useRef<any>(null);
   const pontosSigRef = useRef<string>("");
+  // Camada própria dos selos de divergência ("?"): são marcadores
+  // DOM (o canvas não desenha texto) e o tamanho deles é em px de
+  // tela — por isso são refeitos a cada zoom (zoomend).
+  const seloLayerRef = useRef<L.LayerGroup | null>(null);
+  const selosSpecRef = useRef<{ pontos: PontoMapaLeaflet[]; raio: number; W: number; H: number } | null>(null);
   const fitZoomRef = useRef(0);
   // Enquanto o usuário não mexe no mapa, mudanças de tamanho do contêiner
   // (animação de abertura do modal, rotação etc.) refazem o encaixe — sem
@@ -278,6 +288,7 @@ export default function MapaLeafletViewer({
     }
 
     layerRef.current = L.layerGroup().addTo(map);
+    seloLayerRef.current = L.layerGroup().addTo(map);
     map.fitBounds(bounds, { animate: false });
     const fitZ = map.getZoom();
     fitZoomRef.current = fitZ;
@@ -352,10 +363,60 @@ export default function MapaLeafletViewer({
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
+      seloLayerRef.current = null;
+      selosSpecRef.current = null;
       pontosSigRef.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dims, imageUrl, tilesUrl, mapEpoch, recSig]);
+
+  // Selos "?" das divergências (27/12/2026): marcadores DOM sobre
+  // o canvas, no canto superior direito da bolinha, na cor de
+  // quem vendeu. O tamanho é em px de tela (raio × 2^zoom no
+  // CRS.Simple), então são refeitos a cada zoomend.
+  const desenharSelos = () => {
+    const map = mapRef.current;
+    const selos = seloLayerRef.current;
+    const spec = selosSpecRef.current;
+    if (!map || !selos || !spec) return;
+    selos.clearLayers();
+    const raioPx = spec.raio * Math.pow(2, map.getZoom());
+    const d = Math.max(12, Math.min(48, Math.round(raioPx * 2 * 0.54)));
+    for (const p of spec.pontos) {
+      if (!p.divergencia) continue;
+      if (p.x < 0 || p.x > 100 || p.y < 0 || p.y > 100) continue;
+      const op = p.opacity == null ? 1 : p.opacity;
+      const llSelo = L.latLng(
+        -((p.y / 100) * spec.H) + spec.raio * 0.68,
+        (p.x / 100) * spec.W + spec.raio * 0.68
+      );
+      const marcador = L.marker(llSelo, {
+        interactive: true,
+        icon: L.divIcon({
+          className: "selo-divergencia-icone",
+          html: `<div style="width:${d}px;height:${d}px;border-radius:50%;background:${p.divergencia.cor};color:#ffffff;font-weight:800;font-size:${Math.max(9, Math.round(d * 0.66))}px;line-height:1;display:flex;align-items:center;justify-content:center;border:${Math.max(1.5, d * 0.07)}px solid #ffffff;box-shadow:0 1px 3px rgba(0,0,0,0.35);opacity:${op};">?</div>`,
+          iconSize: [d, d],
+          iconAnchor: [d / 2, d / 2],
+        }),
+      });
+      marcador.on("click", () => {
+        if (onSelectRef.current) onSelectRef.current(p);
+      });
+      marcador.addTo(selos);
+    }
+  };
+
+  // Zoom mudou → o selo muda de tamanho junto com a bolinha.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const refazer = () => desenharSelos();
+    map.on("zoomend", refazer);
+    return () => {
+      map.off("zoomend", refazer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapEpoch, dims]);
 
   // (Re)desenha as bolinhas no canvas do Leaflet — sem tocar no DOM do React.
   useEffect(() => {
@@ -371,7 +432,7 @@ export default function MapaLeafletViewer({
     // parte do peso ao abrir a tela cheia e a aba de preços.
     let sig = `${mapEpoch}|${dims.w}x${dims.h}|${raioFracaoLargura}|${pontos.length}|`;
     for (const p of pontos) {
-      sig += `${p.id}:${p.x.toFixed(2)},${p.y.toFixed(2)},${p.fill}${p.metade || ""},${p.opacity == null ? 1 : p.opacity},${p.destaque ? 1 : 0};`;
+      sig += `${p.id}:${p.x.toFixed(2)},${p.y.toFixed(2)},${p.fill}${p.metade || ""},${p.opacity == null ? 1 : p.opacity},${p.destaque ? 1 : 0},${p.divergencia ? `${p.divergencia.cor}|${p.divergencia.anel}` : ""};`;
     }
     if (sig === pontosSigRef.current) return;
     pontosSigRef.current = sig;
@@ -401,6 +462,38 @@ export default function MapaLeafletViewer({
         if (onSelectRef.current) onSelectRef.current(p);
       });
       externo.addTo(layer);
+      if (p.divergencia) {
+        // SELO DE DIVERGÊNCIA (27/12/2026 — desenho da prévia v2
+        // aprovada): dentro do filete branco fino vai o anel
+        // VERMELHO grosso (25% do diâmetro) e o centro na cor do
+        // fill (o AZUL de disponível que o chamador passou: o
+        // mapa leu azul, mas a venda confirmada manda no status).
+        // O selo "?" entra por cima, na camada de marcadores.
+        const anel = L.circle(ll, {
+          renderer,
+          radius: raioUnidades * 0.95,
+          stroke: false,
+          opacity: op,
+          fillColor: p.divergencia.anel,
+          fillOpacity: op,
+        });
+        anel.on("click", () => {
+          if (onSelectRef.current) onSelectRef.current(p);
+        });
+        anel.addTo(layer);
+        const centro = L.circle(ll, {
+          renderer,
+          radius: raioUnidades * 0.45,
+          stroke: false,
+          opacity: op,
+          fillColor: p.fill,
+          fillOpacity: op,
+        });
+        centro.on("click", () => {
+          if (onSelectRef.current) onSelectRef.current(p);
+        });
+        centro.addTo(layer);
+      } else {
       const interno = L.circle(ll, {
         renderer,
         radius: raioUnidades * 0.8,
@@ -425,6 +518,7 @@ export default function MapaLeafletViewer({
         });
         meia.addTo(layer);
       }
+      }
       if (p.destaque) {
         L.circle(ll, {
           renderer,
@@ -437,6 +531,10 @@ export default function MapaLeafletViewer({
         }).addTo(layer);
       }
     });
+    // Selos "?" por cima do canvas (a especificação fica guardada
+    // pro redesenho no zoomend).
+    selosSpecRef.current = { pontos, raio: raioUnidades, W, H };
+    desenharSelos();
   }, [pontos, dims, raioFracaoLargura, bordaPx, mapEpoch]);
 
   // Detector de troca de nó (portal lugar × <body>): se o contêiner do
@@ -449,6 +547,8 @@ export default function MapaLeafletViewer({
     if (map && elRef.current && map.getContainer() !== elRef.current) {
       mapRef.current = null;
       layerRef.current = null;
+      seloLayerRef.current = null;
+      selosSpecRef.current = null;
       setMapEpoch((e) => e + 1);
     }
   });

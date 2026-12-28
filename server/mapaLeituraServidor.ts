@@ -46,6 +46,21 @@
 //     tocado; o que mudou no cadastro DEPOIS que o mapa chegou
 //     vale mais que ele (o mapa é o retrato de quando foi
 //     enviado);
+//   · SELO DE DIVERGÊNCIA (27/12/2026, acréscimo do Rafael —
+//     desenho aprovado na prévia v2): lote vendido lido AZUL
+//     com VENDA CONFIRMADA (venda registrada no sistema ou
+//     marcação de corretor já confirmada) NÃO volta a
+//     disponível: o status fica vendido e a bolinha ganha a
+//     marca `divergencia` (tipo "mapa_azul_venda_confirmada",
+//     com quem vendeu, a cor de quem vendeu e quando o mapa
+//     chegou) — na aba Empreendimentos ela desenha azul com
+//     borda vermelha grossa e o selo "?" na cor de quem vendeu,
+//     pra ele enxergar que o escritório errou. Azul em vendido
+//     SEM venda confirmada segue a regra da lei (reverte +
+//     alerta). Mapa VERMELHO posterior no lote marcado
+//     confirma a venda e LIMPA a marca. Na contagem o lote
+//     marcado conta como VENDIDO (o status nunca muda) e a
+//     reserva do site segue bloqueada pra ele;
 //   · VERMELHO MATA A RESERVA (27/12/2026): lote reservado lido
 //     VERMELHO vira vendido e a reserva cai no mesmo ato — nunca
 //     vendido e reservado ao mesmo tempo. Vale pra qualquer
@@ -105,6 +120,12 @@ import {
   acharPonto,
   statusNormalizado,
 } from "./cadastroMapaPontos.js";
+import {
+  comODono,
+  identificarCorretores,
+  normalizarCorretores,
+} from "./monitoramentoCentral.js";
+import { corDeExibicaoDoCorretor } from "../src/monitoramento/coresCorretor.js";
 
 import {
   criarExecutorSupabase,
@@ -454,6 +475,10 @@ export interface ResumoLeituraMapaServidor {
   /** Lotes vendidos que voltaram a disponível pelo azul do
    *  mapa (regra 1, 27/12/2026: o mapa é a lei). */
   revertidos?: string[];
+  /** Lotes vendidos lidos AZUL que NÃO voltaram a disponível
+   *  porque têm venda confirmada: ficaram vendidos com o selo
+   *  de divergência na bolinha (27/12/2026). */
+  protegidos?: string[];
   /** Versões anteriores do empreendimento marcadas como
    *  substituídas por esta aplicação (só a mais nova fica vigente). */
   substituidas?: number;
@@ -483,6 +508,9 @@ export interface DepsProcessarMapa {
   /** Lê mesmo marcado como substituído (quem chama já provou que é o
    *  mapa de verdade mais novo). */
   ignorarSubstituido?: boolean;
+  /** Evidências de venda confirmada já carregadas (testes); sem
+   *  elas, o processamento carrega do banco (best-effort). */
+  evidencias?: EvidenciasDivergencia;
 }
 
 const RESUMO_VAZIO = {
@@ -492,6 +520,154 @@ const RESUMO_VAZIO = {
   emNegociacao: 0,
   incertos: 0,
 };
+
+// ── SELO DE DIVERGÊNCIA: a prova de venda confirmada ────────
+/** Uma venda CONFIRMADA de um lote: quem vendeu, a cor de quem
+ *  vendeu (já a de exibição — a do dono vira PRETA) e de onde a
+ *  prova veio. É o que separa "o mapa é a lei, reverte" de "o
+ *  escritório errou, mantém vendido e marca com o selo". */
+export interface EvidenciaVendaConfirmada {
+  corretor: string | null;
+  cor: string | null;
+  fonte: "venda" | "marcacao_confirmada";
+  vendaId?: string | null;
+}
+
+export interface EvidenciasDivergencia {
+  porChave: Map<string, EvidenciaVendaConfirmada>;
+}
+
+export const EVIDENCIAS_VAZIAS: EvidenciasDivergencia = { porChave: new Map() };
+
+const vendaEstaAtiva = (status: unknown) => !/cancel|desist/i.test(String(status || ""));
+
+/** Monta o mapa chave → evidência a partir das linhas cruas, na
+ *  mesma ordem de força da Central: a VENDA registrada no
+ *  sistema vale mais que a marcação confirmada do grupo. Pura. */
+export function montarEvidenciasDivergencia(e: {
+  vendas: Array<{ id?: unknown; quadra?: unknown; lote?: unknown; vendedor?: unknown; status?: unknown }>;
+  confirmadas: Array<{ quadra?: unknown; lote?: unknown; corretor_nome?: unknown }>;
+  corDoNome: (nome: string) => string | null;
+}): EvidenciasDivergencia {
+  const porChave = new Map<string, EvidenciaVendaConfirmada>();
+  for (const v of e.vendas || []) {
+    if (!vendaEstaAtiva(v.status)) continue;
+    // Uma venda pode carregar vários lotes ("10, 11") — cada um é um lote.
+    for (const lote of String(v.lote ?? "").split(/[,;/]|\se\s/).map((x) => x.trim()).filter(Boolean)) {
+      const chave = chaveLote(v.quadra as any, lote);
+      const vendedor = String(v.vendedor || "").trim() || null;
+      const atual = porChave.get(chave);
+      // Entre vendas do mesmo lote, fica a que tem vendedor.
+      if (atual && (atual.fonte !== "venda" || atual.corretor)) continue;
+      porChave.set(chave, {
+        corretor: vendedor,
+        cor: vendedor ? e.corDoNome(vendedor) : null,
+        fonte: "venda",
+        vendaId: v.id != null ? String(v.id) : null,
+      });
+    }
+  }
+  for (const m of e.confirmadas || []) {
+    const chave = chaveLote(m.quadra as any, m.lote as any);
+    if (porChave.has(chave)) continue; // a venda registrada manda
+    const nome = String(m.corretor_nome || "").trim() || null;
+    porChave.set(chave, {
+      corretor: nome,
+      cor: nome ? e.corDoNome(nome) : null,
+      fonte: "marcacao_confirmada",
+    });
+  }
+  return { porChave };
+}
+
+/** A venda confirmada DESTE lote, se houver: a evidência do
+ *  mapa, ou a própria bolinha — quem registrou a venda pelo
+ *  sistema deixou o `vendaId` gravado nela (mudarLote). Pura. */
+export function vendaConfirmadaDoLote(
+  ponto: any,
+  evidencias: EvidenciasDivergencia
+): EvidenciaVendaConfirmada | null {
+  if (!ponto) return null;
+  const doMapa = evidencias.porChave.get(chaveLote(ponto.quadra, ponto.lote));
+  if (doMapa) return doMapa;
+  if (ponto.vendaId) {
+    return { corretor: null, cor: null, fonte: "venda", vendaId: String(ponto.vendaId) };
+  }
+  return null;
+}
+
+/** Carrega as evidências do banco (best-effort: qualquer falha
+ *  devolve vazio e a aplicação segue a regra da lei, como hoje).
+ *  As consultas são as MESMAS da Central do Monitoramento
+ *  (vendas projetadas, marcações confirmadas, configuração de
+ *  corretores + os JIDs dele pelas mensagens deMim). */
+async function carregarEvidenciasDivergencia(
+  supabase: any,
+  userId: string,
+  emp: { id: string },
+  nomeEmpreendimento: string,
+  abertas: any[]
+): Promise<EvidenciasDivergencia> {
+  try {
+    const [vendasRes, confRes, cfgRes, minhasRes] = await Promise.all([
+      supabase
+        .from("vendas")
+        .select("id, empreendimentoId:data->>empreendimentoId, quadra:data->>quadra, lote:data->>numeroLote, vendedor:data->>vendedor, status:data->>status, data:data->>dataVenda")
+        .limit(10000),
+      supabase
+        .from("mon_marcacoes")
+        .select("quadra, lote, corretor_nome, corretor_jid, ocorrida_em")
+        .eq("user_id", userId)
+        .eq("empreendimento_id", nomeEmpreendimento)
+        .eq("estado", "confirmada")
+        .order("ocorrida_em", { ascending: true })
+        .limit(5000),
+      supabase.from("app_config").select("data").eq("user_id", "shared").maybeSingle(),
+      supabase
+        .from("mon_mensagens")
+        .select("remetente_jid")
+        .eq("user_id", userId)
+        .eq("resultado->>deMim", "true")
+        .like("grupo_jid", "%@g.us")
+        .order("recebida_em", { ascending: false })
+        .limit(100),
+    ]);
+    if (vendasRes.error) throw new Error(vendasRes.error.message || String(vendasRes.error));
+    if (confRes.error) throw new Error(confRes.error.message || String(confRes.error));
+    const vendas = ((vendasRes.data || []) as any[]).filter(
+      (v) => String(v.empreendimentoId ?? "") === String(emp.id)
+    );
+    const confirmadas = (confRes.data || []) as any[];
+    const cfg = (cfgRes as any)?.data?.data;
+    const config = comODono(
+      normalizarCorretores(cfg?.monitorCorretores),
+      [
+        ...(abertas || []).map((m: any) => ({ nome: m.corretor_nome || "", jid: m.corretor_jid })),
+        ...confirmadas.map((m: any) => ({ nome: m.corretor_nome || "", jid: m.corretor_jid })),
+        ...vendas.map((v: any) => ({ nome: v.vendedor || "" })),
+      ],
+      [...new Set(((minhasRes.data || []) as any[]).map((m) => m.remetente_jid).filter((j) => /@lid$/.test(j || "")))] as string[]
+    );
+    const { lista, achar } = identificarCorretores(
+      [
+        ...confirmadas.map((m: any) => ({ nome: m.corretor_nome || "", jid: m.corretor_jid })),
+        ...(abertas || []).map((m: any) => ({ nome: m.corretor_nome || "", jid: m.corretor_jid })),
+        ...vendas.map((v: any) => ({ nome: v.vendedor || "" })),
+      ],
+      config
+    );
+    const corDoNome = (nome: string): string | null => {
+      const id = achar(nome);
+      const entrada = lista.find((c) => c.id === id);
+      // A do dono chega como COR_DO_DONO e a exibição traduz pra
+      // PRETO aqui; nome fora da lista fica sem cor (null).
+      return corDeExibicaoDoCorretor(entrada?.cor);
+    };
+    return montarEvidenciasDivergencia({ vendas, confirmadas, corDoNome });
+  } catch {
+    return { porChave: new Map() };
+  }
+}
 
 /** Histórico é trilha de auditoria: a escrita dele é
  *  best-effort (nunca derruba o processamento por causa dela). */
@@ -1209,7 +1385,7 @@ export async function processarMapaVersaoServidor(
     }
 
     // ── g) reconciliação das marcações abertas ──────────────
-    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca" | "reservasCaidas" | "revertidos"> = {
+    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca" | "reservasCaidas" | "revertidos" | "protegidos" | "substituidas" | "vigenteRestaurada" | "retencao"> = {
       ...RESUMO_VAZIO,
       lidos: leitura.length,
     };
@@ -1225,6 +1401,14 @@ export async function processarMapaVersaoServidor(
     if (erroMarc) throw new Error(erroMarc.message || String(erroMarc));
     const abertas: any[] = Array.isArray(marcacoes) ? marcacoes : [];
     const idsDoRafael = await idsEnviadosPelaConta(supabase, abertas);
+
+    // SELO DE DIVERGÊNCIA (27/12/2026): a prova de venda
+    // confirmada de cada lote deste empreendimento — é ela que
+    // decide, no laço da lei abaixo, se o azul REVERTE a venda
+    // ou se o lote fica vendido com o selo (o escritório errou).
+    const evidencias =
+      deps.evidencias ??
+      (await carregarEvidenciasDivergencia(supabase, userId, emp, nomeEmpreendimento, abertas));
 
     // ── PORTÃO DA LEITURA LIMPA (27/12/2026): aplicação
     // automática é só de leitura LIMPA. Se qualquer marcação
@@ -1272,6 +1456,7 @@ export async function processarMapaVersaoServidor(
     let divergentes: string[] = [];
     let reservasCaidas: string[] = [];
     let revertidosMapa: string[] = [];
+    let protegidosMapa: string[] = [];
     let gravou = false;
     let backupFeito = false;
     for (let tentativa = 0; tentativa < 6 && !gravou; tentativa++) {
@@ -1290,6 +1475,7 @@ export async function processarMapaVersaoServidor(
       divergentes = [];
       reservasCaidas = [];
       revertidosMapa = [];
+      protegidosMapa = [];
       const estadoVivo = new Map<string, string>(
         abertas.map((m: any) => [m.id, m.estado])
       );
@@ -1320,6 +1506,54 @@ export async function processarMapaVersaoServidor(
           if (chaveLote(q, l.join("-")) !== alvo) continue;
           fichas[k] = { ...fichas[k], status: novoStatus === "indisponivel" ? "vendido" : novoStatus };
         }
+      };
+      // SELO DE DIVERGÊNCIA (27/12/2026): o status NÃO muda —
+      // só a marca na bolinha + o histórico. O mesmo mapa
+      // reprocessado não duplica a marca nem o histórico.
+      const marcarDivergencia = (ponto: any, ev: EvidenciaVendaConfirmada) => {
+        const atual = ponto.divergencia;
+        if (
+          atual?.tipo === "mapa_azul_venda_confirmada" &&
+          atual?.mapaMensagemId === linhaId
+        ) {
+          return;
+        }
+        ponto.divergencia = {
+          tipo: "mapa_azul_venda_confirmada",
+          corretor: ev.corretor ?? null,
+          cor: ev.cor ?? null,
+          fonte: ev.fonte,
+          ...(ev.vendaId ? { vendaId: ev.vendaId } : {}),
+          mapaChegouEm: mapaRecebidoEm,
+          mapaMensagemId: linhaId,
+        };
+        ponto.atualizadoEm = agoraISO;
+        if (!Array.isArray(ponto.historico)) ponto.historico = [];
+        ponto.historico.push({
+          tipo: "divergencia_mapa_azul",
+          usuario: "Monitoramento (mapa do grupo)",
+          data: mapaRecebidoEm,
+          corretor: ev.corretor ?? null,
+          fonte: ev.fonte,
+          mapaMensagemId: linhaId,
+        });
+        bolinhaMudou = true;
+      };
+      // O mapa seguinte leu VERMELHO: confirmou a venda — a
+      // marca sai e a bolinha volta a ser um vendido comum.
+      const limparDivergencia = (ponto: any) => {
+        if (!ponto.divergencia) return;
+        delete ponto.divergencia;
+        ponto.atualizadoEm = agoraISO;
+        if (!Array.isArray(ponto.historico)) ponto.historico = [];
+        ponto.historico.push({
+          tipo: "divergencia_resolvida",
+          motivo: "mapa_vermelho_confirmou",
+          usuario: "Monitoramento (mapa do grupo)",
+          data: mapaRecebidoEm,
+          mapaMensagemId: linhaId,
+        });
+        bolinhaMudou = true;
       };
       const transicionar = (
         m: any,
@@ -1423,7 +1657,17 @@ export async function processarMapaVersaoServidor(
         const s = statusNormalizado(ponto.status) || "disponivel";
         const mexidoDepois = new Date(ponto.atualizadoEm || 0).getTime() > mapaEmMs;
         if (mexidoDepois) continue;
+        // Marca órfã: o lote já está livre (a venda caiu por
+        // outro caminho) — o selo não faz mais sentido nele.
+        if (ponto.divergencia && s === "disponivel") {
+          limparDivergencia(ponto);
+        }
         if (statusEhVermelho(l.statusFinal)) {
+          // SELO DE DIVERGÊNCIA: o vermelho CONFIRMA a venda
+          // que o mapa anterior tinha lido azul — a marca sai.
+          if (ponto.divergencia && (s === "vendido" || s === "indisponivel")) {
+            limparDivergencia(ponto);
+          }
           if (s === "disponivel") {
             mudarBolinha(ponto, "vendido", {
               origem: "monitoramento_mapa",
@@ -1453,18 +1697,30 @@ export async function processarMapaVersaoServidor(
           l.statusFinal === "disponivel" &&
           (s === "vendido" || s === "indisponivel")
         ) {
-          // AZUL DEVOLVE (27/12/2026): vendido por outro caminho
-          // e livre no mapa novo volta a disponível. O alerta de
-          // divergência continua, pra ele enxergar o que voltou.
-          // (Reservado lido azul NÃO muda aqui: o azul da reserva
-          // é do ciclo de vida dela, no laço acima.)
-          mudarBolinha(ponto, "disponivel", {
-            origem: "monitoramento_mapa",
-            mapaMensagemId: linhaId,
-            motivo: "mapa_azul_reverteu_venda",
-          });
-          divergentes.push(l.chave);
-          revertidosMapa.push(l.chave);
+          // SELO DE DIVERGÊNCIA (27/12/2026): com venda
+          // CONFIRMADA, o azul NÃO reverte — quem errou foi o
+          // escritório. O lote fica vendido, a bolinha ganha a
+          // marca e ele enxerga na aba Empreendimentos (azul
+          // com borda vermelha e o selo "?" na cor de quem
+          // vendeu). Sem venda confirmada, vale a lei abaixo.
+          const confirmada = vendaConfirmadaDoLote(ponto, evidencias);
+          if (confirmada) {
+            marcarDivergencia(ponto, confirmada);
+            protegidosMapa.push(l.chave);
+          } else {
+            // AZUL DEVOLVE (27/12/2026): vendido por outro caminho
+            // e livre no mapa novo volta a disponível. O alerta de
+            // divergência continua, pra ele enxergar o que voltou.
+            // (Reservado lido azul NÃO muda aqui: o azul da reserva
+            // é do ciclo de vida dela, no laço acima.)
+            mudarBolinha(ponto, "disponivel", {
+              origem: "monitoramento_mapa",
+              mapaMensagemId: linhaId,
+              motivo: "mapa_azul_reverteu_venda",
+            });
+            divergentes.push(l.chave);
+            revertidosMapa.push(l.chave);
+          }
         }
       }
 
@@ -1505,6 +1761,7 @@ export async function processarMapaVersaoServidor(
     if (!gravou) throw new Error("o mapa estava sendo alterado em outra tela");
     resumo.reservasCaidas = reservasCaidas;
     resumo.revertidos = revertidosMapa;
+    resumo.protegidos = protegidosMapa;
 
     for (const t of transicoes) {
       const { error } = await supabase
