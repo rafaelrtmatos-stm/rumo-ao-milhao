@@ -5,7 +5,7 @@ import type { Bola } from "./MapaToque";
 
 export interface CorretorTela { id: string; nome: string; cor: string; nomes?: string[]; jids?: string[]; antigos?: string[]; dono?: boolean }
 export interface LoteTela { emp: string; k: string; q: string; l: string; c: string; s: "vendido" | "possivel" | "contando" | "vencida"; em: string; fonte: string; grupo: string; pdf?: boolean }
-export interface HorarioTela { id: string; emp: string; q: string; l: string; c: string; em: string; fim: string; s: "contando" | "vendido" | "possivel" | "vencida" | "outro"; grupo: string; msg: string; texto: string }
+export interface HorarioTela { id: string; emp: string; q: string; l: string; c: string; em: string; fim: string; s: "contando" | "vendido" | "possivel" | "vencida" | "outro"; semDestino?: boolean; grupo: string; msg: string; texto: string }
 export interface PendenciaTela {
   id: string; ids: string[]; t: "dup" | "pos" | "msg"; titulo: string; mapa: string; detalhe: string;
   opcoes: { rotulo: string; r: string }[]; conversa: { jid: string; mensagemId: string } | null; em: string;

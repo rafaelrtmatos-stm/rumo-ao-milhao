@@ -214,7 +214,7 @@ function Relogio({ fim, aviso }: { fim: string; aviso: number }) {
   return <span role="timer" aria-label={`Vale até ${quandoCurto(fim)}`} className={`shrink-0 text-[13px] font-bold tabular-nums ${perto ? "text-red-700" : "text-amber-700"}`}>{relogioRegressivo(fim, agora)}</span>;
 }
 const CHAVE_ORDEM = "monitoramento-ordem-horarios";
-const ORDEM_INICIAL: Record<string, Ordem> = { contando: "crescente", historico: "decrescente" };
+const ORDEM_INICIAL: Record<string, Ordem> = { contando: "crescente", historico: "decrescente", vencidas: "decrescente" };
 function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) => void; aoZerar: () => void }) {
   const [qual, setQual] = useState("contando");
   const [grupo, setGrupo] = useState("");
@@ -241,33 +241,40 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
     }, Math.min(Math.max(0, primeiro - Date.now()), 2_000_000_000));
     return () => clearTimeout(t);
   }, [d.horarios, aoZerar]);
-  // No histórico, os lotes da mesma mensagem ficam numa linha só.
-  const historico = useMemo(() => {
+  // Histórico e Reservas vencidas: os lotes da mesma mensagem ficam
+  // numa linha só, com o mesmo agrupamento nas duas abas.
+  const agrupar = (lista: HorarioTela[]) => {
     const m = new Map<string, { h: HorarioTela; l: string[] }>();
-    for (const h of base) {
-      if (h.s === "contando") continue;
+    for (const h of lista) {
       const k = `${h.msg || h.id}|${h.emp}|${h.q}|${h.s}|${h.c}`;
       const o = m.get(k) || { h, l: [] };
       o.l.push(h.l); m.set(k, o);
     }
-    return ordenarHorarios([...m.values()], (x) => x.h.em, ordens.historico);
-  }, [base, ordens.historico]);
+    return [...m.values()];
+  };
+  const historico = useMemo(() => ordenarHorarios(agrupar(base.filter((h) => h.s !== "contando")), (x) => x.h.em, ordens.historico), [base, ordens.historico]);
+  // Só as vencidas sem destino: o lote não vendeu nem foi reservado
+  // de novo depois que o prazo acabou (o servidor marca semDestino).
+  const vencidas = useMemo(() => ordenarHorarios(agrupar(base.filter((h) => h.semDestino)), (x) => x.h.em, ordens.vencidas), [base, ordens.vencidas]);
   const texto = (h: HorarioTela, l: string) => `${nomeC(d, h.c)}: Q${h.q}, LT${l}-${semEtapa(nomeMapaDe(d, h.emp)) || "outro mapa"}`;
-  const linha = (h: HorarioTela, l: string, direita: React.ReactNode, embaixo?: React.ReactNode) => (
+  // A MESMA linha nas três abas: corretor, quadra/lotes, mapa, a
+  // situação à direita, quando marcou, o prazo e a mensagem original.
+  const linha = (h: HorarioTela, l: string, direita: React.ReactNode) => (
     <button key={h.id} type="button" disabled={!h.msg} onClick={() => abrir({ jid: h.grupo, mensagemId: h.msg })}
       className="w-full py-2.5 border-t border-slate-100 first:border-t-0 text-left enabled:active:bg-slate-50">
       <span className="flex items-start justify-between gap-2"><span className="min-w-0 text-[13px] text-slate-900">{texto(h, l)}</span>{direita}</span>
-      {embaixo}
+      <span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · prazo até {quandoCurto(h.fim)}</span>
+      {h.texto && <span className="block text-xs text-slate-500 truncate">“{h.texto.replace(/\s+/g, " ")}”</span>}
     </button>
   );
   return (
     <Cartao chave="horarios" titulo="Horários das reservas" resumo={`${todasContando} contando`}>
-      <Abas valor={qual} onMudar={setQual} itens={[{ v: "contando", t: `Contando ${contando.length}` }, { v: "historico", t: `Histórico ${historico.length}` }]} />
+      <Abas valor={qual} onMudar={setQual} itens={[{ v: "contando", t: `Contando ${contando.length}` }, { v: "historico", t: `Histórico ${historico.length}` }, { v: "vencidas", t: `Reservas vencidas ${vencidas.length}` }]} />
       <div className="grid grid-cols-2 gap-2 mt-3 mb-1">
         <Selecao nome="Grupo" valor={grupo} onMudar={setGrupo} opcoes={[{ v: "", t: "Todos" }, ...d.grupos.map((g) => ({ v: g.jid, t: g.nome }))]} />
         <Selecao nome="Empreendimento" valor={emp} onMudar={setEmp} opcoes={[{ v: "", t: "Todos" }, ...d.empreendimentos.filter((e) => d.horarios.some((h) => h.emp === e.id)).map((e) => ({ v: e.id, t: e.nome }))]} />
       </div>
-      {qual === "historico" && (
+      {qual !== "contando" && (
         <div className="mb-1">
           <BotaoFiltro nome="Período" valor={p.periodo} aberto={abrePer} ativo={p.periodo !== "Tudo"} onClick={() => setAbrePer((v) => !v)} />
           {abrePer && <EscolhaPeriodo periodos={PERIODOS} valor={p.periodo} de={p.de} ate={p.ate} onMudar={(x) => setP({ ...p, ...x })} />}
@@ -278,10 +285,13 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
         <span><b className="text-slate-900">{cresce ? "Crescente" : "Decrescente"}</b>: {qual === "contando" ? (cresce ? "acaba primeiro" : "acaba por último") : cresce ? "mais antigas primeiro" : "mais novas primeiro"}</span>
       </button>
       {qual === "contando" ? (contando.length ? <VerTodos key="contando" itens={contando} primeiros={6} render={(h) => linha(h, h.l, <Relogio fim={h.fim} aviso={d.avisoMin} />)} /> : <p className="text-sm text-slate-500 py-3">Nenhuma reserva contando.</p>)
+        : qual === "vencidas" ? (vencidas.length ? (
+          <VerTodos key="vencidas" itens={vencidas} primeiros={6} render={({ h, l }) => linha(h, porQuadra(l.map((x) => ({ q: h.q, l: x })))[0][1],
+            <span className={`shrink-0 text-xs font-bold ${SITUACAO.vencida[1]}`}>{SITUACAO.vencida[0]}</span>)} />
+        ) : <p className="text-sm text-slate-500 py-3">Nenhuma reserva vencida.</p>)
         : historico.length ? (
           <VerTodos key="historico" itens={historico} primeiros={6} render={({ h, l }) => linha(h, porQuadra(l.map((x) => ({ q: h.q, l: x })))[0][1],
-            <span className={`shrink-0 text-xs font-bold ${SITUACAO[h.s][1]}`}>{SITUACAO[h.s][0]}</span>,
-            <><span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · prazo até {quandoCurto(h.fim)}</span>{h.texto && <span className="block text-xs text-slate-500 truncate">“{h.texto.replace(/\s+/g, " ")}”</span>}</>)} />
+            <span className={`shrink-0 text-xs font-bold ${SITUACAO[h.s][1]}`}>{SITUACAO[h.s][0]}</span>)} />
         ) : <p className="text-sm text-slate-500 py-3">Nada nesse filtro.</p>}
     </Cartao>
   );

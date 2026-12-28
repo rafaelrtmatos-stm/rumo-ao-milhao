@@ -55,6 +55,10 @@ export interface HorarioCentral {
   em: string;
   fim: string;
   s: "contando" | "vendido" | "possivel" | "vencida" | "outro";
+  /** Reserva vencida sem destino: a marcação venceu pelo prazo e o
+   *  lote NÃO vendeu nem foi reservado de novo depois (nem por outra
+   *  marcação, nem direto no mapa). É a aba "Reservas vencidas". */
+  semDestino: boolean;
   grupo: string;
   msg: string;
   texto: string;
@@ -308,9 +312,18 @@ export function montarCentral(e: EntradaCentral) {
     for (const m of x.marcas) {
       const p = /^([^:]+@g\.us):(.+)$/.exec(m.m.mensagem_id || "");
       const conta = ABERTA.has(m.m.estado) && m.fim > agora && r?.s === "contando" && r.c === m.c;
+      // Vencida sem destino: venceu pelo prazo (liberada por
+      // prazo_vencido, ou aberta com o prazo já estourado) e o lote
+      // não teve outro destino: o resultado final não é venda nem
+      // reserva contando, e a bolinha hoje não está vendida nem
+      // reservada (reserva nova pelo site/manual também tira da aba).
+      const st = status.get(x.emp)?.get(x.k) || "";
+      const venceu = (m.m.estado === "liberada" && m.m.data?.encerradaPor === "prazo_vencido") || (ABERTA.has(m.m.estado) && m.fim <= agora);
+      const semDestino = venceu && !(r && r.s !== "vencida") && !["vendido", "indisponivel", "bloqueado", "reservado"].includes(st);
       horarios.push({
         id: m.m.id, emp: x.emp, q: x.q, l: x.l, c: m.c, em: m.m.ocorrida_em, fim: new Date(m.fim).toISOString(),
         s: conta ? "contando" : r && r.c === m.c && r.s !== "contando" ? (r.s as any) : r ? "outro" : "vencida",
+        semDestino,
         grupo: p?.[1] || String(m.m.data?.grupoJid || ""), msg: p?.[2] || "", texto: String(m.m.texto_original || "").slice(0, 160),
       });
     }
