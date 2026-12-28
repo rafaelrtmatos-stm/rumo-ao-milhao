@@ -201,13 +201,23 @@ export function montarCentral(e: EntradaCentral) {
     return porLote.get(chave)!;
   };
   const donos = new Map<string, string>();
+  // Reservas canceladas (pedido do Rafael, 28/12/2026): a marcação
+  // encerrada com estado "cancelada" — desistência/cancelamento no
+  // grupo ou a mensagem da marcação apagada — não segura o lote, mas
+  // a chave fica guardada pra classificação do mapa separar, entre os
+  // lotes livres de hoje, os que já tiveram uma reserva cancelada.
+  const canceladas = new Set<string>();
   for (const m of [...e.marcacoes].sort((a, b) => +new Date(a.ocorrida_em) - +new Date(b.ocorrida_em))) {
-    if (m.estado === "cancelada" || m.estado === "corrigida") continue;
-    if (m.estado === "liberada" && m.data?.encerradaPor !== "prazo_vencido") continue;
     const texto = /etapa/i.test(m.texto_original || "") ? m.texto_original || "" : "";
     const kd = `${m.empreendimento_id}|${texto}`;
     if (!donos.has(kd)) donos.set(kd, encontrarEmpreendimento(e.linhas, m.empreendimento_id || "", texto)?.id || "");
     const emp = donos.get(kd)!;
+    if (m.estado === "cancelada") {
+      if (emp) { const k = chaveDoLote(m.quadra, m.lote); canceladas.add(`${canon(emp, k)}|${k}`); }
+      continue;
+    }
+    if (m.estado === "corrigida") continue;
+    if (m.estado === "liberada" && m.data?.encerradaPor !== "prazo_vencido") continue;
     if (!emp) continue;
     const ini = +new Date(m.ocorrida_em);
     pegar(emp, m.quadra, m.lote).marcas.push({
@@ -374,7 +384,7 @@ export function montarCentral(e: EntradaCentral) {
     const ks = [...(status.get(l.id)?.keys() || [])];
     return ks.length > 0 && ks.every((k) => canon(l.id, k) !== l.id);
   }).map((l) => l.id);
-  return { corretores, lotes, horarios, pendencias: pend, absorvidos, comPdf: [...lidos] };
+  return { corretores, lotes, horarios, pendencias: pend, absorvidos, comPdf: [...lidos], canceladas: [...canceladas] };
 }
 
 // ── Ajustes da aba Configuração ─────────────────────────────────

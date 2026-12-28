@@ -20,6 +20,12 @@ export interface CentralTela {
   empreendimentos: { id: string; nome: string }[];
   /** Mapas que já tiveram um PDF lido. */
   comPdf?: string[];
+  /** Lotes com reserva cancelada ("emp|Q-L"): a marcação terminou com
+   *  estado "cancelada" no servidor (desistência/cancelamento no grupo
+   *  ou mensagem da marcação apagada). Só pra classificação do mapa
+   *  separar, entre os livres de hoje, os que já tiveram uma reserva
+   *  cancelada — quem manda no lote continua sendo a bolinha. */
+  canceladas?: string[];
   mapas: { id: string; emp: string; nome: string; em: string; arquivo: string; grupo: string; vermelhos: number; erro: string; salvo?: boolean }[];
   grupos: GrupoTela[]; ajustes: AjustesTela; prazoHoras: number; avisoMin: number;
 }
@@ -139,6 +145,46 @@ export function contarPontos(ps: Record<string, PontoCorretor>) {
     }
   }
   return { porC, sem, livre, reservado };
+}
+
+// ── Filtro de corretores + classificação do mapa (28/12/2026) ────
+/** Chaves "Q-L" dos lotes DESTE mapa que já tiveram reserva cancelada. */
+export function canceladasDoMapa(d: CentralTela, emp: string): Set<string> {
+  const s = new Set<string>();
+  for (const x of d.canceladas || []) {
+    const i = x.lastIndexOf("|");
+    if (i > 0 && x.slice(0, i) === emp) s.add(x.slice(i + 1));
+  }
+  return s;
+}
+/** A bolinha fica acesa com o filtro de corretores (marcados = null
+ *  mostra todos, como sempre foi) e com o atalho "Só reservas
+ *  vencidas". Sem corretor (livre, reservado do sistema, vendido sem
+ *  corretor), filtro de corretor ligado apaga — igual ao filtro de um
+ *  corretor só que existia antes. */
+export function pontoVisivelNoFiltro(p: PontoCorretor, marcados: ReadonlySet<string> | null, soVencidas: boolean): boolean {
+  if (soVencidas && p.tipo !== "vencida") return false;
+  if (!marcados) return true;
+  return !!p.c && marcados.has(p.c);
+}
+export interface ClassificacaoMapa { vendidos: number; contando: number; vencidas: number; canceladas: number; livres: number; totalLivres: number; total: number }
+/** Classificação do mapa (prévia aprovada em 28/12/2026): cada bolinha
+ *  cai em UMA linha e as linhas fecham no total de lotes do mapa.
+ *  Vendido sem corretor e possível venda contam como vendidos (no
+ *  mapa estão vermelhos); reservado pelo sistema (site/manual, sem
+ *  marcação de corretor) conta nos reservados; lote livre que já teve
+ *  reserva cancelada sai dos livres pras canceladas. A última linha
+ *  soma tudo que voltou a estar livre: livres + vencidas + canceladas. */
+export function classificacaoDoMapa(ps: Record<string, PontoCorretor>, canceladas: ReadonlySet<string>): ClassificacaoMapa {
+  let vendidos = 0, contando = 0, vencidas = 0, canc = 0, livres = 0;
+  for (const [k, p] of Object.entries(ps)) {
+    if (p.tipo === "vendido" || p.tipo === "semCorretor" || p.tipo === "possivel") vendidos++;
+    else if (p.tipo === "contando" || p.tipo === "reservado") contando++;
+    else if (p.tipo === "vencida") vencidas++;
+    else if (canceladas.has(k)) canc++;
+    else livres++;
+  }
+  return { vendidos, contando, vencidas, canceladas: canc, livres, totalLivres: livres + vencidas + canc, total: vendidos + contando + vencidas + canc + livres };
 }
 
 /** Bolinha do mapa principal (26/12/2026): inteira na cor do corretor
