@@ -5232,6 +5232,66 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
   }
 
+  /** Chaves "Q-L" que um resultado de classificação cobre: a chave
+   *  principal, a lista de lotes e os itens da etiqueta. */
+  function chavesDoResultadoMon(r: any): string[] {
+    const s = new Set<string>();
+    if (typeof r?.chave === "string" && r.chave) s.add(r.chave);
+    if (Array.isArray(r?.lotes)) {
+      for (const c of r.lotes) if (typeof c === "string" && c) s.add(c);
+    }
+    if (Array.isArray(r?.etiqueta?.itens)) {
+      for (const it of r.etiqueta.itens) {
+        const q = String(it?.quadra ?? "").trim();
+        const l = String(it?.lote ?? "").trim();
+        if (q && l) s.add(`${q}-${l}`);
+      }
+    }
+    return [...s];
+  }
+
+  /** TRILHA EDITADA/APAGADA (28/12/2026, prévia aprovada pelo
+   *  Rafael): grava em mon_historico o evento que o pipeline ACABOU
+   *  de processar — a mensagem da marcação foi EDITADA ou APAGADA
+   *  no grupo — pra o histórico do lote mostrar o selo com a hora,
+   *  mesmo depois que a mensagem some do WhatsApp. Insert-only e
+   *  idempotente: o id carrega a hora do evento (e, na edição, um
+   *  resumo do destino), então replay do mesmo webhook não duplica.
+   *  Só entra o que o pipeline processou de verdade: edição/apagada
+   *  de antes desta publicação não tem registro — nada é
+   *  retroinventado. */
+  async function registrarEventoMarcacaoMon(
+    linhaId: string,
+    acao: "editada" | "apagada",
+    em: Date,
+    detalhe: Record<string, unknown>,
+    sufixoId = ""
+  ): Promise<void> {
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento();
+    if (!supabase || !userId || !linhaId || Number.isNaN(+em)) return;
+    try {
+      await supabase.from("mon_historico").upsert(
+        {
+          id: `hist:marcacao:${linhaId}:${acao}:${em.getTime()}${sufixoId}`,
+          user_id: userId,
+          entidade: "marcacao",
+          entidade_id: linhaId,
+          acao,
+          detalhe,
+          ator:
+            typeof detalhe.corretorNome === "string" && detalhe.corretorNome
+              ? detalhe.corretorNome
+              : "grupo",
+          created_at: em.toISOString(),
+        },
+        { onConflict: "id", ignoreDuplicates: true }
+      );
+    } catch {
+      /* best-effort: a trilha nunca trava o pipeline */
+    }
+  }
+
   /** MENSAGEM EDITADA NO WHATSAPP (23/12/2026): aplica o texto
    *  novo na mensagem ORIGINAL e, nos grupos monitorados, roda a
    *  extração de novo — o resultado gravado é substituído pelo do
@@ -5341,7 +5401,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       try {
         const { data } = await supabase
           .from("mon_mensagens")
-          .select("id, resultado")
+          .select("id, resultado, texto_original, remetente_nome, recebida_em")
           .eq("user_id", userId)
           .eq("grupo_jid", jid)
           .eq("mensagem_id", alvoId)
@@ -5349,6 +5409,33 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         const row = (data || [])[0] as any;
         if (row) {
           const antigo: Record<string, any> = (row.resultado as any) || {};
+          // Trilha da edição (28/12/2026): o ANTES sai do registro
+          // gravado — texto, lotes e empreendimento da marcação que
+          // valia até esta edição.
+          const textoAntes =
+            typeof row.texto_original === "string" ? row.texto_original : "";
+          const deChaves = chavesDoResultadoMon(antigo);
+          const detalheEventoEdicao = (
+            paraChaves: string[],
+            tipoMarcacao: string
+          ): Record<string, unknown> => ({
+            mensagemId: alvoId,
+            grupoJid: jid,
+            origem: "grupo",
+            empreendimento:
+              typeof antigo.empreendimento === "string"
+                ? antigo.empreendimento
+                : null,
+            deChaves,
+            paraChaves,
+            marcadaEm:
+              typeof row.recebida_em === "string" ? row.recebida_em : null,
+            corretorNome:
+              typeof row.remetente_nome === "string"
+                ? row.remetente_nome
+                : m.remetenteNome || null,
+            tipoMarcacao,
+          });
           if (antigo.etiqueta) {
             // Marcação estruturada da etiqueta da aba: a edição de
             // texto não desfaz etiqueta — só atualiza texto e selo.
@@ -5359,6 +5446,16 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                 resultado: { ...antigo, editada: true },
               })
               .eq("id", row.id);
+            // A trilha registra a edição mesmo sem troca de lote:
+            // saiu de e voltou pros mesmos lotes da etiqueta.
+            if (deChaves.length && textoAntes !== novoTexto) {
+              await registrarEventoMarcacaoMon(
+                `${jid}:${alvoId}`,
+                "editada",
+                m.dataHora,
+                detalheEventoEdicao(deChaves, "marcacao")
+              );
+            }
             return true;
           }
           const preservado: Record<string, unknown> = {};
@@ -5402,6 +5499,43 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               resultado: { ...novoResultado, ...preservado, editada: true },
             })
             .eq("id", row.id);
+          // Trilha da edição (28/12/2026): grava o evento quando a
+          // mensagem tinha ou passou a ter marcação e algo mudou
+          // (texto, lotes ou tipo) — é o que o histórico do lote
+          // mostra com o selo "✎ EDITADA" e a hora da edição.
+          const paraChaves = chavesDoResultadoMon(novoResultado);
+          const mudou =
+            textoAntes !== novoTexto ||
+            deChaves.join("|") !== paraChaves.join("|") ||
+            antigo.tipo !== novoResultado.tipo;
+          if ((deChaves.length || paraChaves.length) && mudou) {
+            const detalhe = detalheEventoEdicao(
+              paraChaves,
+              novoResultado.tipo === "venda" || novoResultado.tipo === "marcacao"
+                ? String(novoResultado.tipo)
+                : antigo.tipo === "venda"
+                  ? "venda"
+                  : "marcacao"
+            );
+            if (typeof novoResultado.empreendimento === "string") {
+              detalhe.empreendimento = novoResultado.empreendimento;
+            }
+            // O sufixo separa duas edições distintas que a Evolution
+            // entregue com o mesmo carimbo (formato de mensagem
+            // cheia carrega a hora da postagem original).
+            let h = 0;
+            const semente = `${deChaves.join(",")}>${paraChaves.join(",")}:${novoTexto}`;
+            for (let i = 0; i < semente.length; i++) {
+              h = (h * 31 + semente.charCodeAt(i)) | 0;
+            }
+            await registrarEventoMarcacaoMon(
+              `${jid}:${alvoId}`,
+              "editada",
+              m.dataHora,
+              detalhe,
+              `:${(h >>> 0).toString(36)}`
+            );
+          }
         }
       } catch {
         /* best-effort: a memória já reflete nesta sessão */
@@ -5474,7 +5608,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     try {
       const { data } = await supabase
         .from("mon_mensagens")
-        .select("id, resultado, tipo_midia")
+        .select("id, resultado, tipo_midia, remetente_nome, recebida_em")
         .eq("user_id", userId)
         .eq("grupo_jid", jid)
         .eq("mensagem_id", alvoId)
@@ -5537,6 +5671,35 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         .from("mon_mensagens")
         .update({ tipo_midia: "apagada", resultado: novoResultado })
         .eq("id", row.id);
+      // Trilha da apagada (28/12/2026): a marcação foi desfeita —
+      // o evento fica guardado com quem marcou, quando marcou e a
+      // hora em que apagou, mesmo com a mensagem sumida do grupo.
+      // É o selo "🗑 APAGADA" do histórico do lote.
+      if (tinhaMarcacao) {
+        await registrarEventoMarcacaoMon(
+          `${jid}:${alvoId}`,
+          "apagada",
+          m.dataHora,
+          {
+            mensagemId: alvoId,
+            grupoJid: jid,
+            origem: "grupo",
+            empreendimento:
+              typeof antigo.empreendimento === "string"
+                ? antigo.empreendimento
+                : null,
+            deChaves: chavesDoResultadoMon(antigo),
+            paraChaves: [],
+            marcadaEm:
+              typeof row.recebida_em === "string" ? row.recebida_em : null,
+            corretorNome:
+              typeof row.remetente_nome === "string"
+                ? row.remetente_nome
+                : null,
+            tipoMarcacao: antigo.tipo === "venda" ? "venda" : "marcacao",
+          }
+        );
+      }
       return true;
     } catch {
       /* best-effort: a memória já reflete nesta sessão */
@@ -8883,7 +9046,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const agora = new Date();
     const desde = (dias: number) => new Date(agora.getTime() - dias * 86_400_000).toISOString();
     try {
-      const [linhas, cfg, marc, vendas, docs, revis, reservas, selecao, gruposNomes, estado, minhas] = await Promise.all([
+      const [linhas, cfg, marc, vendas, docs, revis, reservas, selecao, gruposNomes, estado, minhas, hist] = await Promise.all([
         linhasComPontos(supabase),
         lerConfigCompartilhada(),
         supabase.from("mon_marcacoes")
@@ -8901,6 +9064,13 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         supabase.from("mon_grupos").select("grupo_jid, nome").eq("user_id", dono),
         lerPainelEstado(),
         supabase.from("mon_mensagens").select("remetente_jid").eq("user_id", dono).eq("resultado->>deMim", "true").like("grupo_jid", "%@g.us").order("recebida_em", { ascending: false }).limit(100),
+        // Trilha editada/apagada (28/12/2026): os eventos que o
+        // webhook gravou em mon_historico ao processar a edição ou
+        // a exclusão da mensagem da marcação.
+        supabase.from("mon_historico")
+          .select("acao, created_at, detalhe")
+          .eq("user_id", dono).in("acao", ["editada", "apagada"])
+          .gte("created_at", desde(400)).order("created_at", { ascending: false }).limit(2000),
       ]);
       if (marc.error || vendas.error) return res.status(502).json({ error: "Não consegui ler as marcações." });
       const ajustes = normalizarAjustes(cfg?.[CHAVE_AJUSTES_MONITOR]);
@@ -8916,6 +9086,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         vendas: ((vendas.data || []) as any[]).map((v) => ({ ...v, vendedor: v.vendedor || "", status: v.status || "", data: v.data || "" })),
         linhas, corretores: listaCorretores, decisoes, agora, prazoHoras: prazo,
         nomeMapa: (l) => tituloMapa(l.data.nome),
+        eventos: ((hist.data || []) as any[]).map((h) => ({ acao: h.acao, em: h.created_at, detalhe: h.detalhe })),
         vermelhosPdf: mapasPdf.filter((d) => d.emp && Array.isArray(d.vermelhos) && d.vermelhos.length).map((d) => ({ empreendimento: d.emp, em: d.recebida_em, lotes: d.vermelhos })),
         guardados: ((reservas.data || []) as any[]).flatMap((r) => Object.entries(r.lotes || {}).filter(([, s]) => s === "livre").map(([k]) => `${r.empreendimento_id}|${k}`)),
       });

@@ -135,6 +135,26 @@ export function juntaLotes(ls: string[]): string {
   return n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} e ${n[n.length - 1]}`;
 }
 
+/** Evento bruto da trilha (linha de mon_historico gravada pelo
+ *  webhook ao processar a edição/exclusão da mensagem). */
+export interface EventoBrutoCentral { acao: string; em: string; detalhe?: any }
+/** Evento da trilha já resolvido pro empreendimento canônico:
+ *  a marcação foi editada (saiu de `de`, passou a valer em `para`)
+ *  ou apagada (saiu de `de` e o lote liberou). */
+export interface EventoCentral {
+  emp: string;
+  tipo: "editada" | "apagada";
+  /** ISO da edição/exclusão (a hora do evento, não a da postagem). */
+  em: string;
+  de: { q: string; l: string }[];
+  para: { q: string; l: string }[];
+  /** Quem marcou a mensagem original. */
+  por: string;
+  /** ISO da postagem original da marcação. */
+  marcadaEm: string;
+  tipoMarcacao: string;
+}
+
 export interface EntradaCentral {
   marcacoes: MarcacaoBanco[];
   vendas: VendaCentral[];
@@ -144,6 +164,8 @@ export interface EntradaCentral {
   agora: Date;
   prazoHoras?: number;
   nomeMapa: (emp: LinhaEmpreendimento) => string;
+  /** Trilha de editadas/apagadas (mon_historico), mais novos primeiro. */
+  eventos?: EventoBrutoCentral[];
   /** Vermelhos dos mapas em PDF já lidos ("quadra-lote"). Vermelho dentro
    *  do prazo de quem marcou confirma a venda dele. */
   vermelhosPdf?: { empreendimento: string; em: string; lotes: string[] }[];
@@ -378,13 +400,60 @@ export function montarCentral(e: EntradaCentral) {
       conversa: conversa(a), em: a.m.ocorrida_em,
     });
   }
+  // ── Trilha de editadas/apagadas (28/12/2026) ─────────────────
+  // Os eventos que o webhook gravou em mon_historico quando
+  // processou a edição ou a exclusão da mensagem da marcação,
+  // resolvidos pro empreendimento canônico de cada lote (etapa
+  // absorvida conta no mapa maior, igual às marcações). Sem
+  // empreendimento reconhecido, o evento não entra — nada é
+  // inventado.
+  const eventos: EventoCentral[] = [];
+  for (const ev of e.eventos || []) {
+    if (ev.acao !== "editada" && ev.acao !== "apagada") continue;
+    const det: any = ev.detalhe || {};
+    const empBase = encontrarEmpreendimento(
+      e.linhas,
+      typeof det.empreendimento === "string" ? det.empreendimento : "",
+      ""
+    )?.id;
+    if (!empBase) continue;
+    const lotesDe = (lista: unknown): { q: string; l: string; chave: string }[] =>
+      (Array.isArray(lista) ? lista : []).flatMap((c: unknown) => {
+        if (typeof c !== "string") return [];
+        const i = c.indexOf("-");
+        if (i <= 0 || i === c.length - 1) return [];
+        return [{ q: c.slice(0, i), l: c.slice(i + 1), chave: c }];
+      });
+    const grupos = new Map<string, { de: { q: string; l: string }[]; para: { q: string; l: string }[] }>();
+    const grupoDe = (emp: string) => {
+      if (!grupos.has(emp)) grupos.set(emp, { de: [], para: [] });
+      return grupos.get(emp)!;
+    };
+    for (const x of lotesDe(det.deChaves)) grupoDe(canon(empBase, x.chave)).de.push({ q: x.q, l: x.l });
+    for (const x of lotesDe(det.paraChaves)) grupoDe(canon(empBase, x.chave)).para.push({ q: x.q, l: x.l });
+    for (const [emp, g] of grupos) {
+      if (!g.de.length && !g.para.length) continue;
+      eventos.push({
+        emp,
+        tipo: ev.acao,
+        em: ev.em,
+        de: g.de,
+        para: g.para,
+        por: typeof det.corretorNome === "string" ? det.corretorNome : "",
+        marcadaEm: typeof det.marcadaEm === "string" ? det.marcadaEm : "",
+        tipoMarcacao: det.tipoMarcacao === "venda" ? "venda" : "marcacao",
+      });
+    }
+  }
+  eventos.sort((a, b) => +new Date(b.em) - +new Date(a.em));
+
   pend.sort((a, b) => (a.t === b.t ? +new Date(b.em) - +new Date(a.em) : a.t === "dup" ? -1 : 1));
   // Mapa inteiro dentro de outro (a 1ª etapa está na 2ª): não aparece à parte.
   const absorvidos = e.linhas.filter((l) => {
     const ks = [...(status.get(l.id)?.keys() || [])];
     return ks.length > 0 && ks.every((k) => canon(l.id, k) !== l.id);
   }).map((l) => l.id);
-  return { corretores, lotes, horarios, pendencias: pend, absorvidos, comPdf: [...lidos], canceladas: [...canceladas] };
+  return { corretores, lotes, horarios, pendencias: pend, absorvidos, comPdf: [...lidos], canceladas: [...canceladas], eventos };
 }
 
 // ── Ajustes da aba Configuração ─────────────────────────────────

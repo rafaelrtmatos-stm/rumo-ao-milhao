@@ -14,9 +14,20 @@ export interface PendenciaTela {
 export interface GrupoTela { jid: string; nome: string; ler: boolean; pdf: boolean; emps: string[] }
 export interface AjustesTela { rankingPerde: boolean; mostrarDuvida: boolean; contarDuvida: boolean; bolinhasPdf: boolean; grupos: Record<string, { ler: boolean; pdf: boolean; emps: string[] }> }
 export interface HistoricoTela { id: string; r: string; em: string; por: string; lote: string; titulo: string; mapa: string; rotulo: string; fixo?: boolean }
+/** Trilha de editadas/apagadas (28/12/2026): a mensagem da marcação
+ *  foi editada (saiu de `de`, passou a valer em `para`) ou apagada
+ *  (saiu de `de` e o lote liberou). Vem de mon_historico via
+ *  central — só o que o pipeline processou de verdade. */
+export interface EventoTela {
+  emp: string; tipo: "editada" | "apagada"; em: string;
+  de: { q: string; l: string }[]; para: { q: string; l: string }[];
+  por: string; marcadaEm: string; tipoMarcacao?: string;
+}
 export interface CentralTela {
   admin: boolean; agora: string;
   corretores: CorretorTela[]; lotes: LoteTela[]; horarios: HorarioTela[]; pendencias: PendenciaTela[]; historico: HistoricoTela[];
+  /** Eventos de edição/exclusão de marcações, mais novos primeiro. */
+  eventos?: EventoTela[];
   empreendimentos: { id: string; nome: string }[];
   /** Mapas que já tiveram um PDF lido. */
   comPdf?: string[];
@@ -205,6 +216,42 @@ export function bolaDoMapaPrincipal(d: CentralTela | null, dev: any, ponto: any)
   // No mapa principal: preta é a sua, amarela é de outro corretor (27/12/2026).
   const cor = d.corretores.find((c) => c.id === l.c)?.cor === COR_DO_DONO ? PRETO : AMARELO_OUTROS;
   return l.pdf ? { cor, metade: VERMELHO } : { cor };
+}
+
+/** O evento (editada/apagada) mais recente que envolve este lote,
+ *  e o papel dele no evento: "de" = a marcação saiu dele; "para" =
+ *  passou a valer nele; "ambos" = a mensagem foi editada e o lote
+ *  continuou o mesmo. */
+export function eventoDoLote(
+  eventos: EventoTela[] | undefined,
+  emp: string,
+  q: unknown,
+  l: unknown
+): { ev: EventoTela; papel: "de" | "para" | "ambos" } | null {
+  const qq = parte(q), ll = parte(l);
+  let melhor: { ev: EventoTela; papel: "de" | "para" | "ambos" } | null = null;
+  for (const ev of eventos || []) {
+    if (ev.emp !== emp) continue;
+    const emDe = (ev.de || []).some((x) => parte(x.q) === qq && parte(x.l) === ll);
+    const emPara = (ev.para || []).some((x) => parte(x.q) === qq && parte(x.l) === ll);
+    if (!emDe && !emPara) continue;
+    if (!melhor || +new Date(ev.em) > +new Date(melhor.ev.em)) {
+      melhor = { ev, papel: emDe && emPara ? "ambos" : emPara ? "para" : "de" };
+    }
+  }
+  return melhor;
+}
+
+/** Hora do selo da trilha: "15:02" no dia de hoje (Santarém);
+ *  "28/12 15:02" nos outros dias. */
+export function horaDoEvento(iso: string, agoraIso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(+d)) return "";
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "America/Santarem", hourCycle: "h23" })
+      .formatToParts(d).map((x) => [x.type, x.value])
+  );
+  return diaDe(iso) === diaDe(agoraIso) ? `${p.hour}:${p.minute}` : `${p.day}/${p.month} ${p.hour}:${p.minute}`;
 }
 
 export type Ordem = "crescente" | "decrescente";
