@@ -159,7 +159,13 @@ export async function renderizarCartaoPix(d: DadosCartaoPix): Promise<{ base64: 
   const QRCode = (await import("qrcode")).default;
   const qrBuf: Buffer = await QRCode.toBuffer(d.payload, { width: 520, margin: 2 });
   try {
-    const { createCanvas, loadImage } = await import("canvas");
+    // Se o módulo nativo travar ao carregar no servidor, o cartão cai
+    // pro QR sozinho em vez de pendurar o pedido (visto no ar: a
+    // conferência da arte estourou os 30s da função).
+    const { createCanvas, loadImage } = await Promise.race([
+      import("canvas"),
+      new Promise<never>((_, rejeita) => setTimeout(() => rejeita(new Error("canvas_lento")), 8000)),
+    ]);
     const W = 840, H = 1240;
     const cv = createCanvas(W, H);
     const ctx: any = cv.getContext("2d");
@@ -375,7 +381,7 @@ export function createReservaAutomaticaRouter() {
   const autorizado = async (req: any) => {
     const cfg = await lerConfigCompartilhada();
     const segredo = String(cfg?.reservaAutomaticaSegredo || "");
-    const dado = String(req.headers("x-reserva-automatica-segredo") || "");
+    const dado = String(req.headers?.["x-reserva-automatica-segredo"] || "");
     if (segredo.length < 16 || dado.length !== segredo.length) return null;
     try {
       if (!timingSafeEqual(Buffer.from(dado), Buffer.from(segredo))) return null;
@@ -385,13 +391,15 @@ export function createReservaAutomaticaRouter() {
     return cfg as Record<string, any>;
   };
 
-  router.post("/reservas-site/automatico", async (req: any, res: any) => {
+  // Caminho PRÓPRIO (não é /reservas-site/automatico): o router das
+  // reservas do site tem /reservas-site/:codigo e engoliria este POST.
+  router.post("/reserva-automatica", async (req: any, res: any) => {
+    try {
     const cfg = await autorizado(req);
     if (!cfg) return res.status(401).json({ ok: false, erro: "nao_autorizado" });
     const supabase = clienteServicoSupabase();
     if (!supabase) return res.status(503).json({ ok: false, erro: "sem_banco" });
     const b = req.body || {};
-    try {
       const r = await processarReservaAutomatica(
         {
           supabase,
@@ -420,16 +428,21 @@ export function createReservaAutomaticaRouter() {
   // Conferência da arte no ar (não envia nada): devolve o PNG do
   // cartão com dados de exemplo, pra provar que o desenho funciona
   // no servidor de verdade.
-  router.get("/reservas-site/automatico/cartao-teste", async (req: any, res: any) => {
-    const cfg = await autorizado(req);
-    if (!cfg) return res.status(401).json({ ok: false, erro: "nao_autorizado" });
-    const pix = pixDaConfig(cfg);
-    if (!pix) return res.status(503).json({ ok: false, erro: "pix_nao_configurado" });
-    const dados = dadosDoCartao(pix, 500, "Paes de Carvalho 2ª Etapa", [{ quadra: "37", lote: "9" }]);
-    const img = await renderizarCartaoPix(dados);
-    res.setHeader("Content-Type", "image/png");
-    res.setHeader("X-Cartao-Via", img.via);
-    return res.send(Buffer.from(img.base64, "base64"));
+  router.get("/reserva-automatica/cartao-teste", async (req: any, res: any) => {
+    try {
+      const cfg = await autorizado(req);
+      if (!cfg) return res.status(401).json({ ok: false, erro: "nao_autorizado" });
+      const pix = pixDaConfig(cfg);
+      if (!pix) return res.status(503).json({ ok: false, erro: "pix_nao_configurado" });
+      const dados = dadosDoCartao(pix, 500, "Paes de Carvalho 2ª Etapa", [{ quadra: "37", lote: "9" }]);
+      const img = await renderizarCartaoPix(dados);
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("X-Cartao-Via", img.via);
+      return res.send(Buffer.from(img.base64, "base64"));
+    } catch (e: any) {
+      console.error("[reserva-automatica/cartao-teste]", e?.message || e);
+      return res.status(502).json({ ok: false, erro: "falhou" });
+    }
   });
   return router;
 }
