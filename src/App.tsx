@@ -3250,6 +3250,7 @@ const LotDashboard = ({
   canEditMap = false,
   coresPorCorretor = false,
   onMarkerSaved,
+  nomesPorEmail,
 }: {
   dev: Empreendimento;
   sales: Venda[];
@@ -3264,6 +3265,12 @@ const LotDashboard = ({
    *  Rafael, 27/12/2026): lá a bolinha é só cor de situação. */
   coresPorCorretor?: boolean;
   onMarkerSaved?: (quadra: string, lote: string, status: MapaLoteStatus, observacao: string) => void;
+  /** e-mail (minúsculo) → nome do cadastro de usuários do sistema.
+   *  A troca manual de status grava o e-mail do logado no histórico;
+   *  este mapa resolve o e-mail pro nome na hora de mostrar quem
+   *  reservou (pedido do Rafael, 28/12/2026: o nome aparece também
+   *  nas reservas dele). */
+  nomesPorEmail?: Record<string, string>;
 }) => {
   const [localDev, setLocalDev] = useState<Empreendimento>(() => {
     const pts = ((dev as any)?.mapaPontos || []) as any[];
@@ -3284,6 +3291,19 @@ const LotDashboard = ({
     }
     return dev;
   });
+  // Nome de quem mexeu no lote: o histórico grava o e-mail do
+  // usuário logado (usuarioLogadoLabel); com o cadastro de usuários
+  // dá pra resolver pro nome — é o que o "Reservado por" mostra,
+  // inclusive nas reservas do próprio Rafael (28/12/2026).
+  const resolverNomeDeRotulo = (rotulo: string): string | null => {
+    const chave = String(rotulo || "").trim().toLowerCase();
+    if (!chave.includes("@")) return null;
+    return nomesPorEmail?.[chave] || null;
+  };
+  const rotuloLogado = (): string => {
+    const rotulo = usuarioLogadoLabel();
+    return resolverNomeDeRotulo(rotulo) || rotulo;
+  };
   const [mode, setMode] = useState<"mapa" | "global" | "quadradinhos" | "precos" | "historico">((dev as any).mapaImagemBase64 || (dev as any).mapaImagemUrl || (dev as any).mapaPdfUrl || (dev as any).mapaPdfOriginalBase64 || (dev as any).temMapaImagem ? "mapa" : "quadradinhos");
   // colorMode: "status" = cores por disponível/reservado/indisponível; "preco" = cores por faixa de preço
   // A tabela e cores de preços só aparecem na aba Preços (mode === "precos")
@@ -4014,7 +4034,6 @@ const LotDashboard = ({
   }, []);
 
   const [liteStatusFiltro, setLiteStatusFiltro] = useState<"todos" | "disponivel" | "reservado" | "indisponivel">("todos");
-  const [liteBuscaQuery, setLiteBuscaQuery] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(true); // sempre aberto ao iniciar
   const [mobileSelIds, setMobileSelIds] = useState<Set<string>>(new Set()); // seleção múltipla mobile
   const [mobileSelMode, setMobileSelMode] = useState(false); // modo seleção ativo
@@ -7749,7 +7768,7 @@ const LotDashboard = ({
       ? [{ clienteAnterior: p.clienteNome || venda?.clienteNome || "Cliente não informado", vendaIdAnterior: p.vendaId || venda?.id || "", dataVenda: p.dataVenda || venda?.dataVenda || "", dataLiberacao: new Date().toISOString(), status: "liberado/desistiu" }]
       : [];
     const historicoTroca = statusAnterior !== status
-      ? [{ tipo: "alteracao_status", de: statusAnterior, para: status, usuario: usuarioLogadoLabel(), data: new Date().toISOString() }]
+      ? [{ tipo: "alteracao_status", de: statusAnterior, para: status, usuario: rotuloLogado(), data: new Date().toISOString() }]
       : [];
     const next: any = { ...p, status, atualizadoEm: new Date().toISOString(), historico: [...(p.historico || []), ...historicoExtra, ...historicoTroca] };
     if (status === "disponivel") { delete next.vendaId; delete next.clienteNome; delete next.dataVenda; }
@@ -7765,7 +7784,7 @@ const LotDashboard = ({
       if (!ok) return;
     }
     const nextPontos = montarPontosComStatus(ponto, status, venda);
-    let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, status, { origem: "mapa", venda, removerVinculoAtivo: status === "disponivel", usuario: usuarioLogadoLabel() });
+    let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, status, { origem: "mapa", venda, removerVinculoAtivo: status === "disponivel", usuario: rotuloLogado() });
     nextDev = { ...nextDev, mapaPontos: nextPontos } as Empreendimento;
     persistDev(nextDev);
     // Sync com Gerenciador de Lotes
@@ -7807,7 +7826,7 @@ const LotDashboard = ({
       setAlterandoStatus(false);
       return;
     }
-    let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, novoStatus, { origem: "mapa", venda, removerVinculoAtivo: novoStatus === "disponivel", usuario: usuarioLogadoLabel() });
+    let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, novoStatus, { origem: "mapa", venda, removerVinculoAtivo: novoStatus === "disponivel", usuario: rotuloLogado() });
     // Adota a versão devolvida ANTES do persistDev: o upsert inteiro
     // que ele dispara parte dela, sem autoconflito.
     nextDev = { ...nextDev, mapaPontos: nextPontos, _versao: versaoDevolvida } as Empreendimento;
@@ -8929,7 +8948,7 @@ const LotDashboard = ({
                   return;
                 }
                 const info = localDev.lotesInfo?.[getLotInfoKey(ponto.quadra, ponto.lote)];
-                const q = quemReservou(ponto, info, nomeCorretorDoMonitoramento(ponto.quadra, ponto.lote));
+                const q = quemReservou(ponto, info, nomeCorretorDoMonitoramento(ponto.quadra, ponto.lote), resolverNomeDeRotulo);
                 setAvisoReservadoMapa({ pontoId: String(ponto.id), nome: q?.nome || "Reservado" });
                 return;
               }
@@ -10899,7 +10918,7 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
     if (normalizeMapaStatus(ponto.status) !== "reservado") return null;
     const info = localDev.lotesInfo?.[getLotInfoKey(ponto.quadra, ponto.lote)];
     const nomeMon = nomeCorretorDoMonitoramento(ponto.quadra, ponto.lote);
-    const q = quemReservou(ponto, info, nomeMon);
+    const q = quemReservou(ponto, info, nomeMon, resolverNomeDeRotulo);
     return (
       <div className="p-3 bg-yellow-50 rounded-2xl text-sm text-yellow-800 space-y-0.5">
         {q?.nome ? (
@@ -12014,17 +12033,6 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
       const statsRes = pontosList.filter(p => p.status === "reservado" && !vendaDoLote(p.quadra, p.lote, p.vendaId)).length;
       const statsDisp = Math.max(0, statsTot - statsVend - statsRes);
 
-      const pontosFiltradosBusca = liteBuscaQuery.trim()
-        ? pontosList.filter(p => {
-            const qLimpa = liteBuscaQuery.toLowerCase().replace(/[^a-z0-9]/g, '');
-            const chave1 = `q${p.quadra}l${p.lote}`.toLowerCase();
-            const chave2 = `${p.quadra}:${p.lote}`.toLowerCase();
-            const chave3 = `${p.quadra}-${p.lote}`.toLowerCase();
-            const chave4 = String(p.lote).toLowerCase();
-            return chave1.includes(qLimpa) || chave2.includes(qLimpa) || chave3.includes(qLimpa) || chave4 === qLimpa;
-          }).slice(0, 5)
-        : [];
-
       const focarLoteLite = (p: any) => {
         const venda = vendaDoLote(p.quadra, p.lote);
         setSelectedPoint({ ...p, venda });
@@ -12042,7 +12050,6 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
           mapPanRef.current = { x: nx, y: ny };
           setMapPan({ x: nx, y: ny });
         }
-        setLiteBuscaQuery("");
       };
 
       const precoSel = selectedPoint ? getPrecoInfoDoLote(selectedPoint.quadra, selectedPoint.lote, selectedPoint) : null;
@@ -12123,61 +12130,6 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
               </button>
             </div>
 
-            {/* BUSCA E FILTROS RÁPIDOS LITE */}
-            <div className="mt-2 space-y-2">
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                <input
-                  type="text"
-                  value={liteBuscaQuery}
-                  onChange={(e) => setLiteBuscaQuery(e.target.value)}
-                  placeholder="Buscar lote (ex: Q2 L14 ou 14)..."
-                  className="w-full pl-8 pr-8 py-1.5 bg-slate-100 border border-slate-200/70 rounded-xl text-xs font-semibold text-slate-800 placeholder:text-slate-400 outline-none focus:bg-white focus:border-emerald-700 transition-all"
-                />
-                {liteBuscaQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setLiteBuscaQuery("")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs"
-                  >
-                    ✕
-                  </button>
-                )}
-
-                {/* Dropdown de sugestões da busca */}
-                {pontosFiltradosBusca.length > 0 && (
-                  <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-2xl shadow-xl z-50 overflow-hidden divide-y divide-slate-100">
-                    {pontosFiltradosBusca.map((p) => {
-                      const v = vendaDoLote(p.quadra, p.lote);
-                      const s = v ? "indisponivel" : (p.status || "disponivel");
-                      const prc = getPrecoInfoDoLote(p.quadra, p.lote, p);
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => focarLoteLite(p)}
-                          className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 active:bg-slate-100 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                              s === "disponivel" ? "bg-blue-600" : s === "reservado" ? "bg-amber-500" : "bg-red-500"
-                            }`} />
-                            <span className="text-xs font-black text-slate-900">Quadra {p.quadra} · Lote {p.lote}</span>
-                          </div>
-                          <div className="text-right">
-                            {prc?.preco ? (
-                              <span className="text-xs font-black text-emerald-800">R$ {Number(prc.preco).toLocaleString('pt-BR')}</span>
-                            ) : (
-                              <span className="text-[10px] font-bold text-slate-400 uppercase">{s}</span>
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
           </div>
 
           {/* ÁREA DO MAPA EM TELA CHEIA LITE */}
@@ -14748,6 +14700,7 @@ const EmpreendimentosSection = ({
   autoOpenAdd,
   onAutoOpenHandled,
   tipoVisualizacao = "pc",
+  nomesPorEmail,
 }: {
   developments: Empreendimento[];
   sales: Venda[];
@@ -14769,6 +14722,9 @@ const EmpreendimentosSection = ({
   autoOpenAdd?: boolean;
   onAutoOpenHandled?: () => void;
   tipoVisualizacao?: "lite" | "pro" | "pc";
+  /** e-mail (minúsculo) → nome do cadastro de usuários — repassado
+   *  pro mapa resolver quem reservou nas trocas manuais. */
+  nomesPorEmail?: Record<string, string>;
 }) => {
   const emptyForm: Partial<Empreendimento> = {
     nome: "", endereco: "", cidade: "", estado: "Pará", totalLotes: 0,
@@ -16625,6 +16581,7 @@ const EmpreendimentosSection = ({
               setSelectedDevForMap(updatedDev);
             }}
             canEditMap={canEditMap}
+            nomesPorEmail={nomesPorEmail}
             onMarkerSaved={(quadra, lote, status, observacao) => {
               // Sincronizar Gerenciador de Lotes com o marcador criado/editado no mapa
               setLotRegDev(selectedDevForMap);
@@ -33731,6 +33688,17 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
       if (Array.isArray(data)) setAppUsers(data);
     }).catch(function() {});
   }, []);
+  // e-mail → nome do cadastro de usuários: o mapa usa pra mostrar
+  // QUEM reservou também nas trocas manuais (que gravam o e-mail do
+  // logado no histórico) — inclusive nas reservas do próprio Rafael.
+  const nomesPorEmail = (() => {
+    const mapa: Record<string, string> = {};
+    for (const u of appUsers) {
+      const nome = (u.profile?.nome || "").trim();
+      if (u.email && nome) mapa[u.email.trim().toLowerCase()] = nome;
+    }
+    return mapa;
+  })();
   const [prefilledSale, setPrefilledSale] = useState<
     Partial<Venda> | undefined
   >(undefined);
@@ -34470,10 +34438,14 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
   const marcarStatusDosLotesDoMonitoramento = async (devId: string, lotes: { quadra: string; lote: string }[], status: "disponivel" | "reservado" | "indisponivel") => {
     const dev = developments.find((d) => String(d.id) === String(devId));
     if (!dev || !lotes.length) throw new Error("Não achei esse mapa.");
+    // Quem está marcando: o nome do cadastro de usuários (o rótulo
+    // cru é o e-mail do logado — o histórico guarda o NOME, pra o
+    // "Reservado por" mostrar quem foi, inclusive ele mesmo).
+    const rotuloQuemMarca = (appUsers.find((u) => (userId && u.id === userId) || (userEmail && u.email === userEmail))?.profile?.nome || "").trim() || usuarioLogadoLabel();
     const antes = new Map(((dev as any).mapaPontos || []).map((p: any) => [getLotInfoKey(p.quadra, p.lote), normalizeMapaStatus(p.status)]));
     let nextDev = dev as Empreendimento;
     for (const l of lotes) {
-      nextDev = updateLoteStatusInEmpreendimento(nextDev, sales, l.quadra, l.lote, status, { origem: "monitoramento", removerVinculoAtivo: status === "disponivel", usuario: usuarioLogadoLabel() });
+      nextDev = updateLoteStatusInEmpreendimento(nextDev, sales, l.quadra, l.lote, status, { origem: "monitoramento", removerVinculoAtivo: status === "disponivel", usuario: rotuloQuemMarca });
     }
     // O registro da troca (de → para, quem, quando) no histórico do
     // ponto, igual ao que a ficha do lote grava.
@@ -34481,7 +34453,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     const pontos = ((nextDev as any).mapaPontos || []).map((p: any) => {
       const chave = getLotInfoKey(p.quadra, p.lote);
       if (!chaves.has(chave) || antes.get(chave) === status) return p;
-      return { ...p, historico: [...(p.historico || []), { tipo: "alteracao_status", de: antes.get(chave), para: status, usuario: usuarioLogadoLabel(), data: new Date().toISOString() }] };
+      return { ...p, historico: [...(p.historico || []), { tipo: "alteracao_status", de: antes.get(chave), para: status, usuario: rotuloQuemMarca, data: new Date().toISOString() }] };
     });
     let versao: number;
     try {
@@ -35075,6 +35047,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             autoOpenAdd={openAddEmpreendimentoTrigger}
             onAutoOpenHandled={() => setOpenAddEmpreendimentoTrigger(false)}
             tipoVisualizacao={tipoVisualizacaoGlobal}
+            nomesPorEmail={nomesPorEmail}
           />
         );
       case "proprietarios":

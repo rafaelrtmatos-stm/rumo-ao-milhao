@@ -124,8 +124,8 @@ ok(branchLeaflet.includes("fsChildren={selectedPoint ? renderSelectedPointModal(
 // ── 8) Ver Mapa: bolinha RESERVADA mostra só o nome de quem reservou ─
 ok(branchLeaflet.includes('normalizeMapaStatus(ponto.status) === "reservado"') && branchLeaflet.includes("setAvisoReservadoMapa"),
   "8. Ver Mapa: lote reservado (sem venda) vai pro popupzinho, não pro painel");
-ok(branchLeaflet.includes("quemReservou(ponto, info, nomeCorretorDoMonitoramento(ponto.quadra, ponto.lote))"),
-  "8. o nome do popupzinho sai das mesmas fontes da ficha (quemReservou)");
+ok(branchLeaflet.includes("quemReservou(ponto, info, nomeCorretorDoMonitoramento(ponto.quadra, ponto.lote), resolverNomeDeRotulo)"),
+  "8. o nome do popupzinho sai das mesmas fontes da ficha (quemReservou) + resolvedor de e-mail");
 ok(branchLeaflet.includes("avisoBolinha={avisoReservadoMapa"),
   "8. Ver Mapa: o aviso desce pro viewer como popup ancorado na bolinha");
 ok(viewer.includes("avisoBolinha") && viewer.includes("L.popup(") && viewer.includes("aviso-bolinha-popup"),
@@ -149,6 +149,20 @@ ok(modal.includes("montarHistoricoLote") && modal.includes("Histórico do lote")
   "9. painel: o histórico do lote é montado das fontes do sistema (historicoLote)");
 ok(viewer.includes('texto: "?"') && viewer.includes("p.divergencia"),
   "9. Leaflet: o selo de divergência (?) segue desenhado na bolinha");
+
+// ── 10) Ajuste de 28/12 (prévia aprovada): sem busca + nome dele ─
+ok(!app.includes("Buscar lote (ex: Q2 L14 ou 14)..."),
+  "10. Ver Mapa (lite): o campo 'Buscar lote' saiu da tela");
+ok(!app.includes("liteBuscaQuery") && !app.includes("pontosFiltradosBusca"),
+  "10. Ver Mapa (lite): estado e filtro da busca removidos junto");
+ok(app.includes("Buscar lote...") && app.includes("Buscar lote (ex: Q10:15)"),
+  "10. as buscas das OUTRAS telas (pro/pc) continuam intocadas");
+ok(app.includes("focarLoteLite(lotsFaixa[0])"),
+  "10. o foco pelo cartão de faixa de preço (aba Preços) segue funcionando");
+ok(app.includes("nomesPorEmail={nomesPorEmail}") && app.includes("nomesPorEmail?: Record<string, string>"),
+  "10. o mapa de e-mail→nome do cadastro de usuários desce App → Empreendimentos → LotDashboard");
+ok(app.includes("const resolverNomeDeRotulo") && app.includes("const rotuloLogado"),
+  "10. LotDashboard resolve o rótulo do logado (e-mail → nome) na leitura e na escrita do histórico");
 
 console.log(`\n${total - falhas}/${total} PASS`);
 if (falhas) process.exit(1);
