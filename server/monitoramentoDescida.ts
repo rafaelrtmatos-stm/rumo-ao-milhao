@@ -235,6 +235,55 @@ function idDaMarcacaoDoItem(
   return indice === 0 ? linhaId : `${linhaId}:${chave}`;
 }
 
+/** A bolinha foi reservada pelo botão Reservar do mapa do
+ *  Monitoramento (28/12/2026)? Nesse fluxo o SISTEMA grava a
+ *  reserva no cadastro primeiro (a entrada do histórico que virou
+ *  a bolinha pra reservado leva o carimbo `aguardandoGrupo`) e o
+ *  post no grupo vem logo em seguida — a mensagem que chega é a
+ *  MESMA reserva, não uma segunda. Só vale se o carimbo for da
+ *  ÚLTIMA mudança de status da bolinha e tiver acontecido perto
+ *  da mensagem (nunca depois dela, além de 5 min de folga). */
+function reservaDoSistemaAguardandoGrupo(ponto: any, eventoISO: string): boolean {
+  if (!Array.isArray(ponto?.historico)) return false;
+  for (let i = ponto.historico.length - 1; i >= 0; i--) {
+    const h = ponto.historico[i];
+    if (!h || typeof h.para !== "string") continue;
+    if (h.para !== "reservado" || h.aguardandoGrupo !== true) return false;
+    const quando = new Date(h.data || "").getTime();
+    const evento = new Date(eventoISO).getTime();
+    return (
+      Number.isFinite(quando) &&
+      Number.isFinite(evento) &&
+      quando <= evento + 5 * 60_000 &&
+      evento - quando <= 24 * 3600_000
+    );
+  }
+  return false;
+}
+
+/** A bolinha guarda a prova de que ESTA mensagem FUNDIU com uma
+ *  reserva gravada pelo sistema (botão Reservar do Monitoramento,
+ *  28/12/2026)? Nesse caso apagar a mensagem NÃO desfaz a reserva:
+ *  o status anterior à mensagem já era "reservado". A prova mora
+ *  no histórico da bolinha porque a sincronização da mensagem
+ *  apagada reescreve o `data` da marcação e apaga o carimbo da
+ *  descida — o histórico do ponto é o que sobra. */
+function historicoProvaFusao(
+  ponto: any,
+  mensagemWhatsId: string,
+  chave: string
+): boolean {
+  if (!Array.isArray(ponto?.historico)) return false;
+  return ponto.historico.some(
+    (h: any) =>
+      h &&
+      h.origem === "monitoramento" &&
+      h.mensagemId === mensagemWhatsId &&
+      h.chave === chave &&
+      h.fundidaComCadastro === true
+  );
+}
+
 /** A bolinha guarda a prova de que ESTA mensagem a reservou? */
 function historicoProvaAplicacao(
   ponto: any,
@@ -764,6 +813,52 @@ export async function aplicarDescidaDaMensagem(
             }
             continue;
           }
+          // RESERVA PELO MAPA DO MONITORAMENTO (28/12/2026): a
+          // bolinha já está reservada porque o próprio sistema
+          // gravou a reserva pelo botão Reservar (carimbo
+          // aguardandoGrupo) e ESTA mensagem — enviada pelo mapa,
+          // dele — é o post dessa mesma reserva no grupo. FUNDE:
+          // é uma reserva só, sem duplicar e sem alerta de
+          // duplicidade contra ele mesmo. A marcação ganha o
+          // carimbo da descida com statusAnterior "reservado":
+          // se a mensagem for apagada depois, o desfazer devolve
+          // "reservado" — a reserva do sistema NÃO cai junto.
+          if (
+            !detentor &&
+            r.deMim === true &&
+            r.origem === "mapa" &&
+            (marcacao as any).tipo === "marcacao" &&
+            reservaDoSistemaAguardandoGrupo(ponto, eventoISO)
+          ) {
+            if (!Array.isArray(ponto.historico)) ponto.historico = [];
+            ponto.historico.push({
+              tipo: "alteracao_status",
+              de: "reservado",
+              para: "reservado",
+              usuario: corretor || "Monitoramento (grupo)",
+              data: eventoISO,
+              origem: "monitoramento",
+              mensagemId: linha.mensagem_id,
+              chave: item.chave,
+              fundidaComCadastro: true,
+            });
+            cadastroMudou = true;
+            pendentesDescida.push({
+              marcacaoId: item.marcacaoId,
+              chave: item.chave,
+              data: {
+                ...(marcacao.data || {}),
+                descida: {
+                  aplicada: true,
+                  em: agoraISO,
+                  statusAnterior: "reservado",
+                  fundidaComCadastro: true,
+                  chave: item.chave,
+                },
+              },
+            });
+            continue;
+          }
           if (!detentor) {
             // Reservado por FORA do Monitoramento (cadastro
             // manual, contrato): não sobrescreve e alerta como
@@ -979,11 +1074,21 @@ export async function desfazerDescidaDaMensagem(
           linhaId
         );
         if (detentor) continue;
-        const anterior =
+        let anterior =
           typeof marcacao.data?.descida?.statusAnterior === "string" &&
           marcacao.data.descida.statusAnterior
             ? marcacao.data.descida.statusAnterior
             : "disponivel";
+        // Reserva do botão Reservar fundida com este post
+        // (28/12/2026): antes da mensagem a bolinha JÁ estava
+        // reservada pelo sistema — apagar o post devolve
+        // "reservado", nunca "disponivel".
+        if (
+          anterior !== "reservado" &&
+          historicoProvaFusao(ponto, whatsId, marcacao.chave)
+        ) {
+          anterior = "reservado";
+        }
         ponto.status = anterior;
         if (anterior === "reservado" && marcacao.data?.descida?.reservaVencidaAnterior) {
           ponto.reservaVencida = marcacao.data.descida.reservaVencidaAnterior;

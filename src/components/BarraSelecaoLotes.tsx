@@ -31,6 +31,7 @@ export function BarraSelecaoLotes({
   onLimpar,
   onIniciarVenda,
   onMarcar,
+  onReservar,
   salvando,
   erro,
 }: {
@@ -42,6 +43,9 @@ export function BarraSelecaoLotes({
   onIniciarVenda: () => void;
   /** Sem onMarcar, o botão Opções não aparece (quem não pode marcar status). */
   onMarcar?: (status: StatusBarraSelecao) => void | Promise<void>;
+  /** Sem onReservar, o botão Reservar não aparece: ele é do mapa do
+   *  Monitoramento (reserva no nome dele + marcação no grupo). */
+  onReservar?: () => void;
   salvando?: boolean;
   erro?: string;
 }) {
@@ -95,8 +99,14 @@ export function BarraSelecaoLotes({
             )}
           </div>
         )}
+        {onReservar && (
+          <button type="button" onClick={onReservar} disabled={salvando}
+            className="flex-1 min-h-[52px] rounded-xl bg-[#f59e0b] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50">
+            Reservar
+          </button>
+        )}
         <button type="button" onClick={onIniciarVenda} disabled={salvando}
-          className={`${onMarcar ? "flex-1" : "w-full"} min-h-[52px] rounded-xl bg-[#4d7c2a] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50`}>
+          className={`${onMarcar || onReservar ? "flex-1" : "w-full"} min-h-[52px] rounded-xl bg-[#4d7c2a] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50`}>
           {salvando ? "Salvando…" : "Iniciar venda"}
         </button>
       </div>

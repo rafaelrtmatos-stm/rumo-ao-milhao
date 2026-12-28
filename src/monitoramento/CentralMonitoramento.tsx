@@ -17,7 +17,7 @@ import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { MapaToque, pontosDoMapa, type Bola, type PontoMapa } from "./MapaToque";
 import { BarraSelecaoLotes, type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
-import { agruparPorQuadra, alternarSelecao, bloqueioParaVenda, dividirSelecaoParaVenda, grupoPrincipal, type BloqueioVenda } from "../lib/selecaoLotes";
+import { agruparPorQuadra, alternarSelecao, bloqueioParaReserva, bloqueioParaVenda, dividirSelecaoParaReserva, dividirSelecaoParaVenda, grupoPrincipal, motivoBloqueioReserva, type BloqueioReserva, type BloqueioVenda } from "../lib/selecaoLotes";
 import { COR_DO_DONO, corDeExibicaoDoCorretor } from "./coresCorretor";
 import { MarcarLote } from "./MarcarLote";
 import { quandoCurto } from "./marcarTexto";
@@ -26,6 +26,13 @@ import { relogioRegressivo } from "./resumoSimples";
 
 export type Mandar = (rota: string, corpo: any) => Promise<void>;
 type Conversa = { jid: string; mensagemId: string } | null;
+/** Resultado estruturado da rota POST /monitoramento/reservar-grupo. */
+type ResultadoPostagemReserva = {
+  postado: boolean;
+  motivo?: string;
+  grupos: string[];
+  envios: { grupo: string; jid: string; ok: boolean; erro?: string }[];
+};
 
 export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastrarVenda, onMarcarStatusLotes }: {
   developments: any[];
@@ -33,7 +40,7 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
   /** Opções da seleção múltipla no mapa: grava o status no cadastro
    *  pelo maquinário de sempre (quem chama é o App). */
-  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao) => Promise<void>;
+  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: { aguardandoGrupo?: boolean }) => Promise<void>;
 }) {
   const usuario = usuarioDoToken(getAuthToken());
   const [d, setD] = useState<CentralTela | null>(() => pegarCopia<CentralTela>(usuario));
@@ -73,6 +80,20 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
     await carregar();
   }, [carregar]);
 
+  // Reservar pelo Monitoramento (28/12/2026): o passo (b) do fluxo —
+  // posta a marcação "Reservado" no(s) grupo(s) do empreendimento pela
+  // rota do servidor (que reaproveita o canal do Reservar automático e
+  // persiste a mensagem, pra marcação voltar pelo feed e fundir com a
+  // reserva). Devolve o resultado estruturado pra tela distinguir
+  // postado de falha parcial; erro de rede/HTTP vira exceção.
+  const postarReservaNoGrupo = useCallback(async (devId: string, lotes: { quadra: string; lote: string }[], soJids?: string[]): Promise<ResultadoPostagemReserva> => {
+    const resp = await authFetch("/api/monitoramento/reservar-grupo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ empreendimentoId: devId, lotes, ...(soJids?.length ? { soJids } : {}) }) });
+    const j = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(j?.error || "Não consegui postar no grupo.");
+    void carregar();
+    return j as ResultadoPostagemReserva;
+  }, [carregar]);
+
   // A aba WhatsApp lê "rumo_wa_abrir", abre a conversa e destaca a mensagem.
   const abrirConversa = useCallback((c: Conversa) => {
     if (!c) return;
@@ -94,7 +115,8 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
           <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} />
           {d.admin && <Precisa d={d} mandar={mandar} abrir={abrirConversa} />}
           <MapaCorretor d={d} developments={developments} mandar={mandar} onCadastrarVenda={onCadastrarVenda}
-            onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status) => { await onMarcarStatusLotes(devId, lotes, status); void carregar(); } : undefined} />
+            onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status, opcoes) => { await onMarcarStatusLotes(devId, lotes, status, opcoes); void carregar(); } : undefined}
+            onPostarReserva={postarReservaNoGrupo} />
           <Mapas d={d} aoErrar={setErro} />
           <Grupos d={d} mandar={mandar} abrir={abrirConversa} />
         </>
@@ -397,10 +419,13 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
 }
 
 // ── Mapa por corretor ───────────────────────────────────────────
-function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatusLotes }: {
+function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva }: {
   d: CentralTela; developments: any[]; mandar: Mandar;
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
-  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao) => Promise<void>;
+  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: { aguardandoGrupo?: boolean }) => Promise<void>;
+  /** Reservar pelo Monitoramento: posta a marcação "Reservado" no(s)
+   *  grupo(s) do empreendimento (passo b do fluxo, rota do servidor). */
+  onPostarReserva?: (devId: string, lotes: { quadra: string; lote: string }[], soJids?: string[]) => Promise<ResultadoPostagemReserva>;
 }) {
   const devs = useMemo(() => d.empreendimentos.flatMap((e) => {
     const x = developments.find((y) => y?.id === e.id);
@@ -415,6 +440,14 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   const [sel, setSel] = useState<string[]>([]);
   const [salvandoSel, setSalvandoSel] = useState(false);
   const [erroSel, setErroSel] = useState("");
+  // Reservar pelo Monitoramento (28/12/2026): cartão de confirmação,
+  // aviso de sucesso e o cartão persistente de falha parcial (reserva
+  // gravada, post no grupo falhou) com a nova tentativa só do post.
+  const [confirmandoReserva, setConfirmandoReserva] = useState(false);
+  const [reservando, setReservando] = useState(false);
+  const [avisoReserva, setAvisoReserva] = useState("");
+  const [postPendente, setPostPendente] = useState<{ devId: string; lotes: { quadra: string; lote: string }[]; gruposFalha: string[]; soJids: string[]; motivo: string } | null>(null);
+  const [repostando, setRepostando] = useState(false);
   const [baixar, setBaixar] = useState(false);
   // Tela cheia do mapa (pedido do Rafael, 28/12/2026): botão de
   // expandir no mapa abre a camada ocupando a tela inteira do
@@ -520,10 +553,99 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     } catch (e: any) { setErroSel(e?.message || "Não consegui salvar."); }
     setSalvandoSel(false);
   };
+  // Bloqueio pro botão Reservar da seleção (regra do Rafael,
+  // 28/12/2026 — conta pura em lib/selecaoLotes): só lote LIVRE
+  // entra; vendido (incl. provável venda) e reservado por outro
+  // corretor ficam de fora; reserva dele já ativa não precisa de
+  // novo; reserva VENCIDA entra (renova a dele ou pega a de outro).
+  const bloqueioReservaDoPonto = (k: string): BloqueioReserva | null => {
+    const s = todos[k];
+    if (!s) return null;
+    if (s.tipo === "vendido" || s.tipo === "semCorretor") return bloqueioParaReserva({ vendido: true, reservado: false, reservaDoOperador: null });
+    if (s.tipo === "possivel") return bloqueioParaReserva({ vendido: false, provavelVenda: true, reservado: false, reservaDoOperador: null });
+    if (s.tipo === "contando") {
+      const dono = d.corretores.find((x) => x.id === s.c);
+      const dele = !!dono && (dono.dono === true || (dono.cor || "").toLowerCase() === COR_DO_DONO);
+      return bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: dele });
+    }
+    if (s.tipo === "reservado") return bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: null });
+    return null;
+  };
+  const divReserva = dividirSelecaoParaReserva(itensSel.map((p) => ({ p, bloqueio: bloqueioReservaDoPonto(p.k) })));
+  const pedirReservaSel = () => {
+    setErroSel("");
+    if (!divReserva.permitidos.length) {
+      setErroSel(
+        divReserva.barrados.map(({ p, bloqueio }) => `Q${p.quadra} L${p.lote}: ${motivoBloqueioReserva(bloqueio)}`).join(" · ") +
+        " — nenhum lote da seleção pode ser reservado."
+      );
+      return;
+    }
+    setConfirmandoReserva(true);
+  };
+  // Confirmar = (a) grava a reserva no nome dele pela gravação de
+  // sempre, com o carimbo aguardandoGrupo (a marcação que voltar pelo
+  // feed funde com esta reserva, sem duplicidade); depois (b) posta a
+  // marcação no(s) grupo(s). Falha no (a) = nada postado; falha no
+  // (b) = cartão honesto com nova tentativa só do post.
+  const confirmarReservaSel = async () => {
+    const entra = divReserva.permitidos.map(({ p }) => ({ quadra: p.quadra, lote: p.lote }));
+    if (!entra.length || !onMarcarStatusLotes || !onPostarReserva) return;
+    setReservando(true); setErroSel("");
+    try {
+      await onMarcarStatusLotes(atual.id, entra, "reservado", { aguardandoGrupo: true });
+    } catch (e: any) {
+      setErroSel(e?.message || "Não consegui gravar a reserva — nada foi postado no grupo.");
+      setReservando(false);
+      return;
+    }
+    const devId = atual.id;
+    setConfirmandoReserva(false);
+    setSel([]);
+    setAvisoReserva("");
+    try {
+      const r = await onPostarReserva(devId, entra);
+      if (r.postado) {
+        setPostPendente(null);
+        setAvisoReserva(`Reserva feita e marcação postada no grupo ${r.grupos.join(", ")}.`);
+      } else {
+        const falhas = (r.envios || []).filter((e) => !e.ok);
+        setPostPendente({
+          devId, lotes: entra,
+          gruposFalha: falhas.map((e) => e.grupo),
+          soJids: falhas.map((e) => e.jid),
+          motivo: r.motivo === "sem_grupo" ? "não achei o grupo deste empreendimento pra postar" : (falhas[0]?.erro || "o envio falhou"),
+        });
+      }
+    } catch (e: any) {
+      setPostPendente({ devId, lotes: entra, gruposFalha: [], soJids: [], motivo: e?.message || "o envio falhou" });
+    }
+    setReservando(false);
+  };
+  const repostarReserva = async () => {
+    if (!postPendente || !onPostarReserva) return;
+    setRepostando(true);
+    try {
+      const r = await onPostarReserva(postPendente.devId, postPendente.lotes, postPendente.soJids.length ? postPendente.soJids : undefined);
+      if (r.postado) {
+        setPostPendente(null);
+        setAvisoReserva(`Marcação postada no grupo ${r.grupos.join(", ")}.`);
+      } else {
+        const falhas = (r.envios || []).filter((e) => !e.ok);
+        setPostPendente({
+          ...postPendente,
+          gruposFalha: falhas.map((e) => e.grupo),
+          soJids: falhas.map((e) => e.jid),
+          motivo: r.motivo === "sem_grupo" ? postPendente.motivo : (falhas[0]?.erro || postPendente.motivo),
+        });
+      }
+    } catch { /* mantém o cartão como está pra ele tentar de novo */ }
+    setRepostando(false);
+  };
   return (
     <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`}>
       <div className="mon-filtros">
-        <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); setSel([]); setErroSel(""); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
+        <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setSo(""); setToque(null); setSel([]); setErroSel(""); setConfirmandoReserva(false); setAvisoReserva(""); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setSo(""); setPer(p); }} />
         <div className="shrink-0"><p className="text-xs text-slate-500">Reservas vencidas</p><div className="h-[44px] flex items-center"><Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} /></div></div>
       </div>
@@ -554,17 +676,53 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       {d.admin && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
         <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
       )}
+      {avisoReserva && (
+        <p role="status" className="mt-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900">{avisoReserva}</p>
+      )}
+      {postPendente && (
+        <div role="alert" className="mt-2 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2.5">
+          <p className="text-sm font-bold text-amber-900">Reserva feita, mas a mensagem do grupo falhou</p>
+          <p className="mt-0.5 text-[13px] text-amber-900">
+            {agruparPorQuadra(postPendente.lotes).map((g) => `Q${g.quadra}: Lotes ${g.lotes.map((l) => l.lote).join(" e ")}`).join(" · ")} — {nomeMapaDe(d, postPendente.devId)} já está reservado no seu nome; só o post no grupo{postPendente.gruposFalha.length ? ` (${postPendente.gruposFalha.join(", ")})` : ""} não saiu: {postPendente.motivo}.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" disabled={repostando} onClick={() => void repostarReserva()} className="flex-1 min-h-[44px] rounded-xl bg-amber-500 text-white text-sm font-bold disabled:opacity-60">{repostando ? "Postando…" : "Tentar postar de novo"}</button>
+            <button type="button" onClick={() => setPostPendente(null)} className="min-h-[44px] px-4 rounded-xl border border-amber-400 bg-white text-sm font-bold text-amber-900">Deixar pra depois</button>
+          </div>
+        </div>
+      )}
       {itensSel.length > 0 && (
         <div className="mt-2">
-          <BarraSelecaoLotes
-            itens={itensSel.map((p) => ({ chave: p.k, rotulo: `Q${p.quadra} L${p.lote}` }))}
-            onTirar={(k) => setSel((s) => alternarSelecao(s, k))}
-            onLimpar={() => { setSel([]); setErroSel(""); }}
-            onIniciarVenda={iniciarVendaSel}
-            onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
-            salvando={salvandoSel}
-            erro={erroSel}
-          />
+          {confirmandoReserva ? (
+            <div className="rounded-2xl border border-slate-300 bg-white p-3 shadow-sm">
+              <p className="text-sm font-bold text-slate-900">Reservar estes lotes?</p>
+              <div className="mt-1.5 space-y-0.5">
+                {agruparPorQuadra(divReserva.permitidos.map(({ p }) => p)).map((g) => (
+                  <p key={g.quadra} className="text-sm text-slate-800">Quadra {g.quadra} · Lotes {g.lotes.map((p) => p.lote).join(" e ")}</p>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[13px] text-slate-600">A reserva entra no seu nome e a marcação é postada no grupo do empreendimento.</p>
+              {divReserva.barrados.length > 0 && (
+                <p className="mt-1.5 text-[13px] font-semibold text-amber-800">Ficam de fora: {divReserva.barrados.map(({ p, bloqueio }) => `Q${p.quadra} L${p.lote} — ${motivoBloqueioReserva(bloqueio)}`).join(" · ")}</p>
+              )}
+              {erroSel && <p role="alert" className="mt-1.5 text-sm font-semibold text-red-700">{erroSel}</p>}
+              <div className="mt-2.5 flex gap-2">
+                <button type="button" disabled={reservando} onClick={() => setConfirmandoReserva(false)} className="min-h-[48px] px-5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 disabled:opacity-60">Cancelar</button>
+                <button type="button" disabled={reservando} onClick={() => void confirmarReservaSel()} className="flex-1 min-h-[48px] rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-60">{reservando ? "Reservando…" : "Confirmar reserva"}</button>
+              </div>
+            </div>
+          ) : (
+            <BarraSelecaoLotes
+              itens={itensSel.map((p) => ({ chave: p.k, rotulo: `Q${p.quadra} L${p.lote}` }))}
+              onTirar={(k) => setSel((s) => alternarSelecao(s, k))}
+              onLimpar={() => { setSel([]); setErroSel(""); }}
+              onIniciarVenda={iniciarVendaSel}
+              onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
+              onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}
+              salvando={salvandoSel}
+              erro={erroSel}
+            />
+          )}
         </div>
       )}
       </div>

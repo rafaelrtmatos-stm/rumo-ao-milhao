@@ -462,6 +462,119 @@ async function main() {
     );
   }
 
+  // ── 9) Reservar pelo Monitoramento: a marcação postada FUNDE ─
+  // O botão Reservar grava a reserva no cadastro primeiro (bolinha
+  // reservado + carimbo aguardandoGrupo no histórico) e posta a
+  // marcação no grupo logo depois. Quando ela volta pelo feed, é a
+  // MESMA reserva: sem duplicar, sem alerta contra ele mesmo.
+  {
+    const supa = criarSupabaseFalso();
+    semearCadastros(supa);
+    const b0 = acharBolinha(supa, "1798049392345", "12", "18");
+    b0.status = "reservado";
+    b0.historico.push({
+      tipo: "alteracao_status",
+      de: "disponivel",
+      para: "reservado",
+      usuario: "Rafael Tavares Corretor",
+      data: "2026-12-23T14:30:00.000Z",
+      aguardandoGrupo: true,
+    });
+    const l = linha({
+      id: `${GRUPO_ALENQUER}:W11`,
+      mensagem_id: "W11",
+      texto_original: "Lote 18\nQuadra 12\nPaes de Carvalho\nReservado\nRafael Tavares",
+      recebida_em: "2026-12-23T14:32:00.000Z",
+      resultado: {
+        tipo: "marcacao",
+        chave: "12-18",
+        lotes: ["12-18"],
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+        origem: "mapa",
+        deMim: true,
+      },
+    });
+    await processarComoPipeline(supa, l);
+    const r = await aplicarDescidaDaMensagem(supa, USER, l.id);
+    const b = acharBolinha(supa, "1798049392345", "12", "18");
+    ok(r.duplicidades.length === 0, "9. fusão: nenhuma duplicidade contra ele mesmo");
+    ok(supa.tabelas.mon_alertas.size === 0, "9. fusão: nenhum alerta gravado");
+    ok(b.status === "reservado", "9. fusão: a bolinha segue reservada (a mesma reserva)");
+    ok(
+      b.historico.some((h: any) => h.fundidaComCadastro === true && h.mensagemId === "W11"),
+      "9. fusão: o histórico da bolinha registra a prova da fusão"
+    );
+    const marc = supa.tabelas.mon_marcacoes.get(l.id);
+    ok(
+      marc?.data?.descida?.aplicada === true &&
+        marc?.data?.descida?.statusAnterior === "reservado" &&
+        marc?.data?.descida?.fundidaComCadastro === true,
+      "9. fusão: a marcação carimba a descida com statusAnterior reservado"
+    );
+    // Replay da mesma mensagem: nada muda de novo.
+    const histAntes = b.historico.length;
+    const r2 = await aplicarDescidaDaMensagem(supa, USER, l.id);
+    ok(r2.duplicidades.length === 0 && b.historico.length === histAntes, "9. fusão: replay não refunde nem alerta");
+    // Mensagem apagada depois: o desfazer devolve "reservado" —
+    // a reserva gravada pelo sistema NÃO cai junto com o post.
+    const gravada = supa.tabelas.mon_mensagens.get(l.id);
+    supa.tabelas.mon_mensagens.set(l.id, {
+      ...gravada,
+      resultado: {
+        tipo: "revisao",
+        motivo: "mensagem_apagada",
+        marcacaoAnterior: {
+          tipo: "marcacao",
+          chave: "12-18",
+          empreendimento: "PAES DE CARVALHO",
+          confianca: "alta",
+        },
+      },
+    });
+    await sincronizarMensagemNasTabelas(supa, USER, l.id);
+    await desfazerDescidaDaMensagem(supa, USER, l.id);
+    ok(b.status === "reservado", "9. fusão: apagar o post NÃO derruba a reserva do sistema");
+  }
+
+  // ── 10) Sem o carimbo, a mesma cena segue duplicidade ───────
+  // Reserva feita por fora (sem aguardandoGrupo): a marcação dele
+  // no grupo continua alertando como duplicidade contra o cadastro
+  // — é o carimbo que distingue a reserva do botão.
+  {
+    const supa = criarSupabaseFalso();
+    semearCadastros(supa);
+    const b0 = acharBolinha(supa, "1798049392345", "12", "18");
+    b0.status = "reservado";
+    b0.historico.push({
+      tipo: "alteracao_status",
+      de: "disponivel",
+      para: "reservado",
+      usuario: "Rafael Tavares Corretor",
+      data: "2026-12-23T14:30:00.000Z",
+    });
+    const l = linha({
+      id: `${GRUPO_ALENQUER}:W12`,
+      mensagem_id: "W12",
+      texto_original: "Lote 18\nQuadra 12\nPaes de Carvalho\nReservado\nRafael Tavares",
+      recebida_em: "2026-12-23T14:32:00.000Z",
+      resultado: {
+        tipo: "marcacao",
+        chave: "12-18",
+        lotes: ["12-18"],
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+        origem: "mapa",
+        deMim: true,
+      },
+    });
+    await processarComoPipeline(supa, l);
+    const r = await aplicarDescidaDaMensagem(supa, USER, l.id);
+    const b = acharBolinha(supa, "1798049392345", "12", "18");
+    ok(r.duplicidades.join() === "12-18", "10. sem carimbo: duplicidade contra o cadastro, como sempre");
+    ok(b.status === "reservado" && !b.historico.some((h: any) => h.fundidaComCadastro), "10. sem carimbo: nada funde");
+  }
+
   console.log(`\n${total - falhas}/${total} testes passaram`);
   if (falhas > 0) process.exit(1);
 }

@@ -90,3 +90,53 @@ export function dividirSelecaoParaVenda<T extends { bloqueio: BloqueioVenda | nu
     barrados: lotes.filter((l) => !!l.bloqueio),
   };
 }
+
+// ── Quem pode ser RESERVADO pelo botão do Monitoramento ────────
+// (pedido do Rafael, 28/12/2026, prévia aprovada): pelo botão
+// Reservar do mapa do Monitoramento, SÓ lote livre é reservado —
+// vendido e reservado por outro corretor ficam de fora (a mesma
+// régua do Iniciar venda), provável venda no mapa (vermelho no
+// PDF, ainda sem confirmação no cadastro) também fica de fora, e
+// lote já reservado PELO OPERADOR não precisa de reserva nova.
+// Reserva sem autor registrado não é comprovada como dele — fora,
+// como na venda. Reserva VENCIDA não segura mais o lote: entra
+// (renovar a dele ou pegar a que venceu de outro).
+export type BloqueioReserva = "vendido" | "reserva_outro" | "ja_dele";
+
+/** O bloqueio de um lote pro botão Reservar, ou null se ele entra. */
+export function bloqueioParaReserva(lote: {
+  vendido: boolean;
+  /** Vermelho no mapa em PDF como provável venda, sem confirmação. */
+  provavelVenda?: boolean;
+  reservado: boolean;
+  /** true: a reserva é comprovadamente de quem está operando;
+   *  false: é de outro corretor; null: sem autor registrado. */
+  reservaDoOperador: boolean | null;
+}): BloqueioReserva | null {
+  if (lote.vendido || lote.provavelVenda) return "vendido";
+  if (lote.reservado) {
+    if (lote.reservaDoOperador === true) return "ja_dele";
+    return "reserva_outro";
+  }
+  return null;
+}
+
+/** Separa a seleção na hora de reservar: os que entram na reserva
+ *  e os que ficam de fora (com o motivo em `bloqueio`). */
+export function dividirSelecaoParaReserva<T extends { bloqueio: BloqueioReserva | null }>(
+  lotes: T[]
+): { permitidos: T[]; barrados: T[] } {
+  return {
+    permitidos: lotes.filter((l) => !l.bloqueio),
+    barrados: lotes.filter((l) => !!l.bloqueio),
+  };
+}
+
+/** O motivo do bloqueio, do jeito que a tela mostra. */
+export function motivoBloqueioReserva(b: BloqueioReserva): string {
+  return {
+    vendido: "já vendido",
+    reserva_outro: "reservado por outro corretor",
+    ja_dele: "já reservado por você",
+  }[b];
+}
