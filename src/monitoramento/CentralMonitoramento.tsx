@@ -989,21 +989,31 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   const conteudoInfo = () => toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}{(() => { const selo = seloInfo(toque); return selo ? <> <span className={`inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-black uppercase tracking-wide ${selo.classe}`}>{selo.rotulo}</span></> : null; })()}</> : "Toque em uma bolinha.";
   return (
     <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`}>
-      <div className="mon-filtros">
-        <Selecao nome="Qual mapa?" valor={atual.id} onMudar={(v) => { setId(v); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setConfirmandoReserva(false); setAvisoReserva(""); }} opcoes={devs.map((x) => ({ v: x.id, t: x.nome }))} />
+      {/* Linha ÚNICA de controles (prévia aprovada pelo Rafael,
+          29/12/2026): seletor do mapa, botão de data do período,
+          botão Filtros e o chaveamento das reservas vencidas — os 4
+          na mesma linha, no lugar das linhas empilhadas de antes.
+          A linha solta do "Último PDF" saiu daqui: virou um
+          cartãozinho branco sobre o mapa (mais abaixo). */}
+      <div className="mb-2 flex items-stretch gap-1.5">
+        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setConfirmandoReserva(false); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
+          {devs.map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
+        </select>
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setMarcados(null); setStatusMarcados(null); setPer(p); }} />
-        <div className="shrink-0"><p className="text-xs text-slate-500">Reservas vencidas</p><div className="h-[44px] flex items-center"><Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} /></div></div>
-      </div>
-      <p className="mb-2 text-[13px] text-slate-600">{pdf ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdf.em)}</b>, {pdf.erro || (pdf.vermelhos ? "lido" : "recebido")} e {pdf.salvo === false ? "ainda não guardado" : "guardado no sistema"}.</> : "Nenhum PDF nos últimos 45 dias."}</p>
-      <div className="mb-1">
         <button type="button" aria-expanded={listaC} onClick={() => setListaC((v) => !v)}
-          className="w-full min-h-[52px] rounded-2xl border border-slate-300 bg-white px-4 flex items-center gap-2.5 text-slate-900 active:opacity-90">
-          <Filter size={20} aria-hidden="true" className="shrink-0 text-[#4d7c2a]" />
-          <span className="flex-1 text-left text-[15px] font-extrabold">Filtros</span>
-          <span className="min-w-[32px] h-8 px-2 rounded-full bg-[#eef7e8] text-[#2f5d1f] text-[15px] font-black flex items-center justify-center">{marcasAtivas > 0 ? marcasAtivas : listaCorretores.length}</span>
+          className="shrink-0 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2.5 flex items-center gap-1.5 text-slate-900 active:opacity-90">
+          <Filter size={18} aria-hidden="true" className="shrink-0 text-[#4d7c2a]" />
+          <span className="text-sm font-extrabold">Filtros</span>
+          <span className="min-w-[24px] h-6 px-1.5 rounded-full bg-[#eef7e8] text-[#2f5d1f] text-[13px] font-black flex items-center justify-center">{marcasAtivas > 0 ? marcasAtivas : listaCorretores.length}</span>
         </button>
-        {listaC && (
-          <div className="mt-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
+        <div className="shrink-0 flex flex-col items-center justify-between py-0.5">
+          <p className="text-[9px] font-semibold leading-[1.15] text-center text-slate-500">Reservas<br />vencidas</p>
+          <Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} />
+        </div>
+      </div>
+      {listaC && (
+        <div className="mb-1">
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
             <p className="rounded-xl bg-[#eef7e8] px-3 py-2 text-[13px] font-semibold text-[#234d17]">Sem nada marcado, o mapa mostra tudo. Marque um ou mais itens pra filtrar — dá pra combinar status e corretores.</p>
             <div className="mt-2.5 flex items-baseline justify-between px-0.5">
               <p className="text-[11px] font-black uppercase tracking-wide text-slate-400">Status das bolinhas</p>
@@ -1037,8 +1047,8 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
               <button type="button" onClick={() => setListaC(false)} className="flex-1 min-h-[44px] rounded-full bg-[#1f3010] text-white text-sm font-bold">Pronto</button>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
       <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
         {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
       </div>
@@ -1053,10 +1063,23 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           segue o flex. */}
       <div className={`relative rounded-2xl overflow-hidden ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] mapa-borda-a-borda max-lg:rounded-none"}`}>
         <MapaToque key={atual.id} ref={mapaRef} dev={atual.dev} bolas={bolas} escolhidos={sel} girado={girar} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
-        <button type="button" onClick={() => setTelaCheia((v) => !v)} aria-label={telaCheia ? "Sair da tela cheia" : "Ver o mapa em tela cheia"} aria-pressed={telaCheia}
-          className={`absolute left-2.5 top-2.5 z-10 h-11 rounded-xl bg-white shadow-md flex items-center justify-center gap-1.5 text-slate-900 ${telaCheia ? "px-3.5 text-sm font-bold" : "w-11"}`}>
-          {telaCheia ? <><Minimize2 size={18} />Sair</> : <Maximize2 size={20} />}
-        </button>
+        {/* Pilha do canto superior esquerdo do mapa (prévia
+            aprovada, 29/12/2026): o cartãozinho branco do "Último
+            PDF" e, LOGO ABAIXO dele, o botão de expandir — o botão
+            desceu porque o cartãozinho ficou com o canto. Na tela
+            cheia o cartãozinho some (lá é só o mapa) e fica só o
+            botão "Sair", no mesmo canto. */}
+        <div className="absolute left-2.5 top-2.5 z-10 flex flex-col items-start gap-2">
+          {!telaCheia && (
+            <p className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 shadow-md">
+              {pdf ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdf.em)}</b></> : "Sem PDF nos últimos 45 dias"}
+            </p>
+          )}
+          <button type="button" onClick={() => setTelaCheia((v) => !v)} aria-label={telaCheia ? "Sair da tela cheia" : "Ver o mapa em tela cheia"} aria-pressed={telaCheia}
+            className={`h-11 rounded-xl bg-white shadow-md flex items-center justify-center gap-1.5 text-slate-900 ${telaCheia ? "px-3.5 text-sm font-bold" : "w-11"}`}>
+            {telaCheia ? <><Minimize2 size={18} />Sair</> : <Maximize2 size={20} />}
+          </button>
+        </div>
         {/* Os blocos do fluxo de reservar flutuam sobre o rodapé do
             mapa (ver blocosReserva): a pilha não ocupa layout, então
             o mapa nunca muda de tamanho durante o fluxo. Fora dos
