@@ -3,15 +3,17 @@
 // A ponte do site (api/reservar-lote.js) avisa aqui quando um
 // cliente conclui uma reserva. Com a opção "Reservar automático"
 // LIGADA no mapa de reservas do empreendimento:
-//   · lote que estava LIVRE → posta a marcação no(s) grupo(s) onde
-//     o mapa daquele empreendimento roda, no formato dele de 5
-//     linhas (Lote / Quadra / Empreendimento / Vendido /
-//     Rafael Tavares), uma mensagem por quadra;
 //   · ~5s depois do cadastro, o cliente recebe o CARTÃO PIX como
 //     IMAGEM no WhatsApp (a arte da Geo Florestal), com o copia e
 //     cola na legenda e o QR já com o valor da entrada;
 //   · reserva ATIVA do Rafael comprada pelo "Vender meus
 //     reservados" recebe o Pix, mas NUNCA vai pro grupo.
+// ORDEM DO RAFAEL (29/12/2026): "nada de enviar para o grupo" —
+// o automático NÃO posta mais NENHUMA marcação no grupo, nem de
+// lote livre. Postagem no grupo agora é TUDO MANUAL, feita por
+// ele: nesta mesma data saiu também a caixinha "Enviar reserva
+// no grupo" do Reservar do Monitoramento e a rota dela foi
+// desligada — nenhum fluxo do sistema posta no grupo sozinho.
 // Com a opção desligada, este endpoint não faz NADA — o fluxo de
 // hoje segue intacto. Chave Pix e beneficiário: fonte única
 // (server/pixFonte.ts). Envio: Evolution, instância monitoramento
@@ -49,11 +51,11 @@ export function listaDeLotes(lotes: string[]): string {
 export interface LoteQl { quadra: string; lote: string }
 
 /** Uma mensagem por quadra, 5 linhas, sem nenhuma linha a mais.
- *  A 4ª linha é a situação: "Vendido" (padrão, o Reservar
- *  automático — e, desde a caixinha "Enviar reserva no grupo",
- *  28/12/2026, também o post do botão Reservar do mapa do
- *  Monitoramento) ou "Reservado" (a mesma marcação, outra
- *  situação). */
+ *  A 4ª linha é a situação: "Vendido" ou "Reservado" (a mesma
+ *  marcação, outra situação). É o formato das marcações que ELE
+ *  posta na mão no grupo — desde 29/12/2026 o sistema não posta
+ *  mais nada sozinho (nem o automático, nem o Reservar do
+ *  Monitoramento, cuja caixinha "Enviar reserva no grupo" saiu). */
 export function montarTextosMarcacao(lotes: LoteQl[], nomeGrupo: string, situacao: "Vendido" | "Reservado" = "Vendido"): string[] {
   const porQuadra = new Map<string, string[]>();
   for (const l of lotes) {
@@ -65,15 +67,13 @@ export function montarTextosMarcacao(lotes: LoteQl[], nomeGrupo: string, situaca
   );
 }
 
-/** O plano de postagem da RESERVA pelo mapa do Monitoramento
- *  (28/12/2026): os lotes ordenados (quadra e lote, numérico) e,
- *  pra cada quadra, o texto de 5 linhas com a situação pedida e os
- *  lotes dela — é o que a rota manda, um texto por quadra em cada
- *  grupo do empreendimento. Conta pura, testável sem servidor.
- *  A situação padrão é "Reservado"; a rota do Monitoramento pede
- *  "Vendido" — desde a caixinha "Enviar reserva no grupo"
- *  (28/12/2026), quando ele manda postar, a mensagem sai como
- *  "Vendido", no formato dele. */
+/** O plano de postagem da RESERVA (28/12/2026): os lotes
+ *  ordenados (quadra e lote, numérico) e, pra cada quadra, o texto
+ *  de 5 linhas com a situação pedida e os lotes dela. Conta pura,
+ *  testável sem servidor. A situação padrão é "Reservado". Era o
+ *  que a rota do Reservar do Monitoramento mandava pro grupo com
+ *  a situação "Vendido" — postagem desligada em 29/12/2026 por
+ *  ordem do Rafael (grupo agora é tudo manual, feito por ele). */
 export function planoPostagemReserva(
   lotes: LoteQl[],
   nomeGrupo: string,
@@ -413,24 +413,11 @@ export async function processarReservaAutomatica(deps: DepsAutomatico, e: Entrad
   const lotesDele = paraLotes(e.dele);
   const resumo: any = { feito: true, grupo: null, pix: null };
 
-  // 1) Marcação no(s) grupo(s) — só lote livre, nunca o dele.
-  if (lotesLivres.length) {
-    try {
-      if (!deps.donoUserId) throw new Error("sem_dono");
-      const g = await gruposDoEmpreendimento(sb, deps.donoUserId, e.empreendimentoId, deps.config);
-      const textos = montarTextosMarcacao(lotesLivres, g.nomeGrupo);
-      const envios: any[] = [];
-      for (const jid of g.jids) {
-        for (const texto of textos) {
-          const r = await deps.enviarTexto(jid, texto).catch(() => ({ ok: false, status: 0 }));
-          envios.push({ grupo: g.nomes[jid] || jid, ok: !!r.ok });
-        }
-      }
-      resumo.grupo = { grupos: g.jids.map((j) => g.nomes[j] || j), textos, envios };
-    } catch (err: any) {
-      resumo.grupo = { erro: String(err?.message || err) };
-    }
-  }
+  // 1) Grupo: NADA é postado — ordem do Rafael de 29/12/2026
+  // ("nada de enviar para o grupo"). O automático só manda o Pix
+  // pro cliente (passo 2). Marcação no grupo, só manual, feita
+  // por ele na mão.
+  resumo.grupo = { postagemDesligada: true };
 
   // 2) Cartão Pix pro cliente (~5s depois do cadastro).
   const todos = [...lotesLivres, ...lotesDele];
