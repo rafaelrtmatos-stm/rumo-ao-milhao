@@ -16960,12 +16960,6 @@ const EmpreendimentosSection = ({
             }}
             canEditMap={canEditMap}
             nomesPorEmail={nomesPorEmail}
-            onMarkerSaved={(quadra, lote, status, observacao) => {
-              // Sincronizar Gerenciador de Lotes com o marcador criado/editado no mapa
-              setLotRegDev(selectedDevForMap);
-              setLotRegForm({ quadra, numeroLote: lote, rua: "", status });
-              setLotRegTab("lotes");
-            }}
           />
           </>
         )}
