@@ -16,6 +16,17 @@
 // PRÉVIA (23/12/2026): tocar no PDF abre a PRÉVIA dentro do
 // sistema; baixar é um botão dentro da prévia, e o Fechar volta
 // pra fila. Nada de baixar primeiro pra ver.
+// LEITOR DO SISTEMA (28/12/2026, relato do Rafael 21:20 — "abro
+// um PDF no grupo e não consigo fechar, não tem barrinha de
+// fechar nem de baixar"): a prévia NÃO usa mais iframe. A URL
+// daqui é assinada do Supabase (outra origem): no iPhone o
+// iframe virava a tela nativa do PDF (só a 1ª página, sem
+// controles) e o link de baixar navegava pra essa mesma tela,
+// sem volta. Agora a prévia é o LeitorPdf do sistema (pdfjs,
+// pinça e +/−), sob a barrinha fixa com Fechar e Baixar — o
+// Baixar busca os bytes e salva o arquivo (lib/baixarArquivo),
+// sem sair da tela. A camada abre por portal no <body>, então
+// nenhum contêiner pai recorta a barrinha.
 //
 // A leitura do conteúdo do mapa e o lançamento das marcações
 // continuam MANUAIS, fora do sistema: nada aqui interpreta as
@@ -23,17 +34,22 @@
 // ============================================================
 
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Download,
   FileText,
   HelpCircle,
+  Loader2,
   RefreshCw,
   RotateCcw,
   X,
 } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
+import { baixarArquivo } from "../lib/baixarArquivo";
+import { LeitorPdf } from "../whatsapp/LeitorPdf";
 
 interface ItemFilaPdf {
   id: string;
@@ -63,6 +79,64 @@ function fmtDataHora(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+// Corpo da prévia: confere se os bytes EXISTEM (pedido de 1 byte
+// por Range, o mesmo padrão do visualizador da aba WhatsApp) e
+// abre o LeitorPdf do sistema. Sem bytes, mostra a mensagem
+// honesta — nada de tela em branco nem de iframe nativo.
+function CorpoPreviaPdf({ url }: { url: string }) {
+  const [estado, setEstado] = useState<"verificando" | "ok" | "erro">(
+    "verificando"
+  );
+  const [erro, setErro] = useState("");
+  useEffect(() => {
+    let vivo = true;
+    setEstado("verificando");
+    setErro("");
+    fetch(url, { headers: { Range: "bytes=0-0" } })
+      .then(async (r) => {
+        if (!vivo) return;
+        if (r.ok) {
+          setEstado("ok");
+          return;
+        }
+        const j = await r.json().catch(() => null);
+        setErro(j?.error || `O servidor respondeu HTTP ${r.status}.`);
+        setEstado("erro");
+      })
+      .catch(() => {
+        if (vivo) {
+          setErro("Não foi possível falar com o servidor agora.");
+          setEstado("erro");
+        }
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [url]);
+  if (estado === "ok") return <LeitorPdf url={url} />;
+  return (
+    <div
+      className="flex-1 min-h-0 flex items-center justify-center p-4"
+      style={{ backgroundColor: "#525659" }}
+    >
+      {estado === "verificando" ? (
+        <div className="text-center" style={{ color: "#e9edef" }}>
+          <Loader2 size={30} className="mx-auto mb-3 animate-spin" />
+          <p className="text-[14px]">Abrindo o PDF…</p>
+        </div>
+      ) : (
+        <div
+          className="text-center max-w-sm px-4"
+          style={{ color: "#e9edef" }}
+        >
+          <Clock size={40} className="mx-auto mb-3 opacity-80" />
+          <p className="text-[14.5px] font-medium leading-snug">{erro}</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function FilaPdfs() {
@@ -393,47 +467,53 @@ export function FilaPdfs() {
       ))}
 
       {/* PRÉVIA do PDF dentro do sistema: vê primeiro; baixar é o
-          botão aqui dentro; Fechar volta pra fila. */}
-      {previa && (
-        <div
-          className="fixed inset-0 z-[90] flex flex-col"
-          style={{ backgroundColor: "rgba(11,20,26,0.94)" }}
-        >
+          botão aqui dentro; Fechar volta pra fila. Por portal no
+          <body> (28/12/2026): a barrinha de fechar/baixar nunca
+          fica recortada por contêiner pai, e o corpo é o
+          LeitorPdf do sistema — nada de iframe. */}
+      {previa &&
+        createPortal(
           <div
-            className="flex items-center gap-2 px-3 py-2.5 shrink-0"
-            style={{ backgroundColor: "#1f2c34", color: "#e9edef" }}
+            className="fixed inset-0 z-[270] flex flex-col"
+            style={{ backgroundColor: "rgba(11,20,26,0.94)" }}
           >
-            <FileText size={18} className="shrink-0" />
-            <span className="flex-1 min-w-0 text-[14px] font-medium truncate">
-              {previa.item.nomeArquivo}
-            </span>
-            <a
-              href={previa.url}
-              download={previa.item.nomeArquivo}
-              className="rounded-full p-2 hover:bg-white/10 shrink-0"
-              title="Baixar o arquivo"
-              aria-label="Baixar o arquivo"
+            <div
+              className="flex items-center gap-2 px-3 shrink-0"
+              style={{
+                backgroundColor: "#1f2c34",
+                color: "#e9edef",
+                paddingTop: "max(0.625rem, env(safe-area-inset-top))",
+                paddingBottom: "0.625rem",
+              }}
             >
-              <Download size={19} />
-            </a>
-            <button
-              type="button"
-              onClick={() => setPrevia(null)}
-              className="rounded-full p-2 hover:bg-white/10 shrink-0"
-              aria-label="Fechar e voltar pra fila"
-            >
-              <X size={20} />
-            </button>
-          </div>
-          <div className="flex-1 min-h-0 p-2 sm:p-4">
-            <iframe
-              src={previa.url}
-              title={previa.item.nomeArquivo}
-              className="w-full h-full rounded bg-white"
-            />
-          </div>
-        </div>
-      )}
+              <FileText size={18} className="shrink-0" />
+              <span className="flex-1 min-w-0 text-[14px] font-medium truncate">
+                {previa.item.nomeArquivo}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void baixarArquivo(previa.url, previa.item.nomeArquivo)
+                }
+                className="rounded-full p-2 hover:bg-white/10 shrink-0"
+                title="Baixar o arquivo"
+                aria-label="Baixar o arquivo"
+              >
+                <Download size={19} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrevia(null)}
+                className="rounded-full p-2 hover:bg-white/10 shrink-0"
+                aria-label="Fechar e voltar pra fila"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <CorpoPreviaPdf url={previa.url} />
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
