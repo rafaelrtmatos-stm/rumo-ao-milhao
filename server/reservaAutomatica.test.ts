@@ -13,6 +13,7 @@ import {
   type DepsAutomatico,
 } from "./reservaAutomatica";
 import { pixDaConfig, payloadPix } from "./pixFonte";
+import { readFileSync } from "fs";
 
 let f = 0, n = 0;
 const t = (nome: string, ok: boolean, d: any = "") => { n++; if (!ok) f++; console.log(`${ok ? "PASS" : "FAIL"}  ${nome} ${ok ? "" : JSON.stringify(d)}`); };
@@ -42,6 +43,27 @@ t("reservado: padrão segue Vendido", montarTextosMarcacao([{ quadra: "37", lote
     "Lote 9, 14 e 15\nQuadra 10\nPaes de Carvalho\nReservado\nRafael Tavares", plano[1].texto);
   t("plano: os lotes de cada entrada são os da quadra", plano[1].lotes.map((l) => l.lote).join() === "9,14,15" && plano[0].lotes.map((l) => l.lote).join() === "2");
   t("plano: todo texto tem 5 linhas com Reservado na 4ª", plano.every((p) => p.texto.split("\n").length === 5 && p.texto.split("\n")[3] === "Reservado"));
+}
+{
+  // Caixinha "Enviar reserva no grupo" (28/12/2026): quando ele
+  // manda postar, a rota pede o plano com a situação "Vendido" —
+  // a mesma marcação de 5 linhas, com "Vendido" na 4ª.
+  const planoV = planoPostagemReserva(
+    [{ quadra: "10", lote: "15" }, { quadra: "9", lote: "2" }, { quadra: "10", lote: "14" }],
+    "Paes de Carvalho",
+    "Vendido"
+  );
+  t("plano vendido: uma entrada por quadra, quadras em ordem numérica", planoV.length === 2 && planoV[0].quadra === "9" && planoV[1].quadra === "10", planoV.map((p) => p.quadra));
+  t("plano vendido: lotes agrupados e o texto sai como Vendido", planoV[1].texto ===
+    "Lote 14 e 15\nQuadra 10\nPaes de Carvalho\nVendido\nRafael Tavares", planoV[1].texto);
+  t("plano vendido: todo texto tem 5 linhas com Vendido na 4ª", planoV.every((p) => p.texto.split("\n").length === 5 && p.texto.split("\n")[3] === "Vendido"));
+}
+{
+  // A rota do Reservar (monitoramentoWebhook) pede o plano com
+  // "Vendido": é ela que a tela chama quando a caixinha "Enviar
+  // reserva no grupo" está marcada — sem a caixinha, nem chama.
+  const webhook = readFileSync(new URL("./monitoramentoWebhook.ts", import.meta.url), "utf8");
+  t("rota reservar-grupo: o plano sai como Vendido", webhook.includes('planoPostagemReserva(lotesBrutos, g.nomeGrupo, "Vendido")'));
 }
 
 // ── Entrada e telefone ────────────────────────────────────────

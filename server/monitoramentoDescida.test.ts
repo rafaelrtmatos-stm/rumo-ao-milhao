@@ -537,6 +537,70 @@ async function main() {
     ok(b.status === "reservado", "9. fusão: apagar o post NÃO derruba a reserva do sistema");
   }
 
+  // ── 9b) A mesma fusão com o post dizendo "Vendido" ─────────
+  // Desde a caixinha "Enviar reserva no grupo" (28/12/2026), o
+  // post do Reservar sai com a palavra "Vendido" na 4ª linha. O
+  // que manda na descida é o resultado persistido pelo envio
+  // (tipo "marcacao", origem "mapa") — a palavra do texto não
+  // reclassifica a marcação: funde igual e o desfazer devolve
+  // "reservado" igual.
+  {
+    const supa = criarSupabaseFalso();
+    semearCadastros(supa);
+    const b0 = acharBolinha(supa, "1798049392345", "12", "18");
+    b0.status = "reservado";
+    b0.historico.push({
+      tipo: "alteracao_status",
+      de: "disponivel",
+      para: "reservado",
+      usuario: "Rafael Tavares Corretor",
+      data: "2026-12-23T14:30:00.000Z",
+      aguardandoGrupo: true,
+    });
+    const l = linha({
+      id: `${GRUPO_ALENQUER}:W11V`,
+      mensagem_id: "W11V",
+      texto_original: "Lote 18\nQuadra 12\nPaes de Carvalho\nVendido\nRafael Tavares",
+      recebida_em: "2026-12-23T14:32:00.000Z",
+      resultado: {
+        tipo: "marcacao",
+        chave: "12-18",
+        lotes: ["12-18"],
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+        origem: "mapa",
+        deMim: true,
+      },
+    });
+    await processarComoPipeline(supa, l);
+    const r = await aplicarDescidaDaMensagem(supa, USER, l.id);
+    const b = acharBolinha(supa, "1798049392345", "12", "18");
+    ok(r.duplicidades.length === 0, "9b. fusão com 'Vendido': nenhuma duplicidade contra ele mesmo");
+    ok(supa.tabelas.mon_alertas.size === 0, "9b. fusão com 'Vendido': nenhum alerta gravado");
+    ok(b.status === "reservado", "9b. fusão com 'Vendido': a bolinha segue reservada — NÃO vira vendida pelo texto");
+    ok(
+      b.historico.some((h: any) => h.fundidaComCadastro === true && h.mensagemId === "W11V"),
+      "9b. fusão com 'Vendido': o histórico registra a prova da fusão"
+    );
+    const gravada = supa.tabelas.mon_mensagens.get(l.id);
+    supa.tabelas.mon_mensagens.set(l.id, {
+      ...gravada,
+      resultado: {
+        tipo: "revisao",
+        motivo: "mensagem_apagada",
+        marcacaoAnterior: {
+          tipo: "marcacao",
+          chave: "12-18",
+          empreendimento: "PAES DE CARVALHO",
+          confianca: "alta",
+        },
+      },
+    });
+    await sincronizarMensagemNasTabelas(supa, USER, l.id);
+    await desfazerDescidaDaMensagem(supa, USER, l.id);
+    ok(b.status === "reservado", "9b. fusão com 'Vendido': apagar o post NÃO derruba a reserva do sistema");
+  }
+
   // ── 10) Sem o carimbo, a mesma cena segue duplicidade ───────
   // Reserva feita por fora (sem aguardandoGrupo): a marcação dele
   // no grupo continua alertando como duplicidade contra o cadastro
