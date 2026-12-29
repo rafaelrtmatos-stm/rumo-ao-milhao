@@ -32,9 +32,11 @@
 //     sem erro) aplica SOZINHA — a versão aplicada vira "oficial"
 //     em mon_mapas_versoes e as versões anteriores do mesmo
 //     empreendimento viram "substituída" (só a mais nova fica
-//     vigente). Leitura com INCERTEZA não aplica NADA: a versão
-//     fica pendente, sinalizada em leitura.pendenteConferencia
-//     (+ histórico "leitura_incerta"), pra conferência manual;
+//     vigente). LEITURA PARCIAL (28/12/2026, reforço do Rafael):
+//     a incerteza não bloqueia mais o mapa inteiro — o que foi
+//     lido com certeza aplica, os lotes duvidosos ficam fora
+//     (Revisão) e o resumo guarda o parcial (leituraServidor.
+//     parcial) pra fila avisar com o motivo real;
 //   · O MAPA É A LEI (acréscimo do Rafael, 27/12/2026): a
 //     aplicação SUBSTITUI o status de cada lote lido pelo status
 //     do mapa — vermelho → vendido; azul → disponível, inclusive
@@ -145,8 +147,10 @@ import { gabaritosDoMapa } from "./gabaritosMapa.js";
 
 const require = createRequire(import.meta.url);
 
-/** Sobe quando o leitor muda: mapa que falhou no leitor antigo é relido. */
-export const VERSAO_LEITOR_MAPA = 4;
+/** Sobe quando o leitor muda: mapa que falhou no leitor antigo é relido.
+ *  v5 (28/12/2026): leitura PARCIAL (o certo aplica, o duvidoso vai pra
+ *  Revisão) + gabaritos do Mararu Ville, Mararu Ville 2 e Bela Vista. */
+export const VERSAO_LEITOR_MAPA = 5;
 
 // ── 1) Retângulo da imagem principal (PURO) ─────────────────
 
@@ -494,6 +498,12 @@ export interface ResumoLeituraMapaServidor {
   novosLotes?: string[];
   /** O PDF tem lotes diferentes dos do sistema. */
   mudanca?: MudancaMapa | null;
+  /** LEITURA PARCIAL (28/12/2026): a leitura aproveitou o que
+   *  encaixou com certeza e estes lotes ficaram sem leitura
+   *  segura (Revisão) — os de marcação aberta contam à parte.
+   *  É daqui que a fila monta o aviso honesto ("X bolinhas não
+   *  encaixaram — lotes na Revisão"). */
+  parcial?: { incertosLeitura: string[]; incertosMarcacoes: number };
 }
 
 export interface DepsProcessarMapa {
@@ -1305,15 +1315,24 @@ export async function processarMapaVersaoServidor(
     let leitura: Array<
       Pick<LeituraLote, "chave" | "statusFinal" | "precisaConferencia">
     >;
+    // LEITURA PARCIAL (28/12/2026): lotes do universo do PDF sem
+    // leitura segura (vão pra Revisão, o lote fica como está) e o
+    // universo que o PDF representa (pra mudança de desenho só
+    // ser calculada em leitura completa).
+    let incertosLeitura: string[] = [];
+    let universoLeitura: string[] | null = null;
     if (!deps.renderizar) {
-      // Leitor de bolinhas (25/12/2026): exato ou nada.
+      // Leitor de bolinhas (25/12/2026; parcial desde 28/12/2026):
+      // pelo gabarito do empreendimento ou, sem gabarito, pelo
+      // encaixe do desenho — nos dois, o certo lê e o duvidoso
+      // fica incerto em vez de derrubar o mapa inteiro.
       const foto = await fotoDoPdf(bytes);
       if (!foto) return falhar("o PDF não tem a foto do mapa");
       const bolinhas = acharBolinhas(foto);
       const proporcao = foto.altura / foto.largura;
       const tentativas = gabaritosDoMapa(emp.id).map((g) => lerPeloGabarito(bolinhas, g, proporcao));
       const lido = tentativas.length
-        ? tentativas.find((t) => t.ok) || tentativas[0]
+        ? tentativas.filter((t) => t.ok).sort((a, b) => b.lotes.length - a.lotes.length)[0] || tentativas[0]
         : lerPeloEncaixe(
             bolinhas,
             pontosBrutos.map((p: any) => ({
@@ -1348,13 +1367,30 @@ export async function processarMapaVersaoServidor(
             },
           };
         }
-        return falhar(lido.motivo);
+        return falhar(lido.motivo || "não consegui ler o mapa");
       }
       leitura = lido.lotes.map((l) => ({
         chave: chaveLote(l.quadra, l.lote),
         statusFinal: l.cor,
         precisaConferencia: false,
       }));
+      incertosLeitura = lido.incertos.map((i) => chaveLote(i.quadra, i.lote));
+      universoLeitura = lido.universo;
+      // Lote do SISTEMA fora do universo do gabarito (o encaixe
+      // nunca cai aqui: o universo dele é o próprio sistema):
+      // se sobrou bolinha sem dono no PDF, o lote ESTÁ no
+      // desenho mas o gabarito não o conhece — a bolinha do
+      // cadastro está fora do lugar (caso Bela Vista, 28/12/2026)
+      // → incerto (Revisão). Se NÃO sobrou bolinha, o lote sumiu
+      // do desenho → quem avisa é a mudança de mapa (mudanca).
+      const universoSet = new Set(lido.universo);
+      const foraDoUniverso = pontosBrutos
+        .map((p: any) => chaveLote(p?.quadra, p?.lote))
+        .filter((ch: string) => !universoSet.has(ch));
+      const bolinhasSemDono = lido.bolinhas - lido.lotes.length;
+      if (foraDoUniverso.length && bolinhasSemDono >= foraDoUniverso.length) {
+        incertosLeitura = [...new Set([...incertosLeitura, ...foraDoUniverso])];
+      }
     } else {
       const render = await deps.renderizar(bytes);
       if (!render.retangulo) {
@@ -1382,10 +1418,15 @@ export async function processarMapaVersaoServidor(
         // Leitura divergente: NÃO toca em bolinha nenhuma.
         return falhar(validacao.motivo || "leitura divergente do mapa");
       }
+      // Lote sem cor segura neste caminho também é incerto
+      // (Revisão), como no leitor de bolinhas.
+      incertosLeitura = leitura
+        .filter((l) => l.precisaConferencia)
+        .map((l) => l.chave);
     }
 
     // ── g) reconciliação das marcações abertas ──────────────
-    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca" | "reservasCaidas" | "revertidos" | "protegidos" | "substituidas" | "vigenteRestaurada" | "retencao"> = {
+    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca" | "reservasCaidas" | "revertidos" | "protegidos" | "substituidas" | "vigenteRestaurada" | "retencao" | "parcial"> = {
       ...RESUMO_VAZIO,
       lidos: leitura.length,
     };
@@ -1410,34 +1451,21 @@ export async function processarMapaVersaoServidor(
       deps.evidencias ??
       (await carregarEvidenciasDivergencia(supabase, userId, emp, nomeEmpreendimento, abertas));
 
-    // ── PORTÃO DA LEITURA LIMPA (27/12/2026): aplicação
-    // automática é só de leitura LIMPA. Se qualquer marcação
-    // aberta está num lote sem leitura segura (fora da leitura
-    // ou precisaConferencia), a leitura é INCERTA: não aplica
-    // NADA (nem cadastro, nem transição de marcação), a versão
-    // fica pendente e sinalizada — quem decide é a conferência
-    // manual. A conta é a mesma do laço de reconciliação.
+    // ── LEITURA PARCIAL (28/12/2026, reforço do Rafael): o
+    // portão da leitura limpa (27/12) bloqueava o mapa INTEIRO
+    // quando qualquer lote saía incerto. Agora aplica o que foi
+    // lido com certeza e SÓ os lotes duvidosos ficam de fora
+    // (Revisão): marcação aberta em lote sem leitura segura não
+    // transiciona (o laço abaixo a conta em resumo.incertos) e
+    // lote fora da leitura não é tocado pela lei do mapa. O
+    // resumo carrega o parcial pra fila avisar com o motivo real.
     let incertosPre = 0;
     for (const m of abertas) {
       const lidaPre = leituraPorChave.get(chaveLote(m.quadra, m.lote));
       if (!lidaPre || lidaPre.precisaConferencia) incertosPre++;
     }
-    if (incertosPre > 0) {
-      await registrarLeituraIncerta(
-        supabase,
-        userId,
-        linhaId,
-        incertosPre,
-        agoraISO,
-        doc
-      );
-      return {
-        ok: false,
-        motivo: `leitura com incerteza: ${incertosPre} lote(s) de marcações abertas sem leitura segura — nada foi aplicado; o mapa fica pendente de conferência`,
-        ...RESUMO_VAZIO,
-        lidos: leitura.length,
-        incertos: incertosPre,
-      };
+    if (incertosLeitura.length || incertosPre > 0) {
+      resumo.parcial = { incertosLeitura, incertosMarcacoes: incertosPre };
     }
 
     // Cópia de segurança PRÉ-aplicação, montada ANTES de qualquer
@@ -1800,10 +1828,15 @@ export async function processarMapaVersaoServidor(
     }
 
     if (!deps.renderizar) {
-      resumo.mudanca = mudancaDoMapa(
-        (emp.data.mapaPontos as any[]).map((p) => chaveLote(p?.quadra, p?.lote)),
-        leitura.map((l) => l.chave)
-      );
+      // Mudança de desenho só em leitura COMPLETA: na parcial, o
+      // lote sem leitura segura apareceria como "saiu do mapa"
+      // sem ter saído — quem avisa dele é o parcial (Revisão).
+      resumo.mudanca = incertosLeitura.length
+        ? null
+        : mudancaDoMapa(
+            (emp.data.mapaPontos as any[]).map((p) => chaveLote(p?.quadra, p?.lote)),
+            universoLeitura ?? leitura.map((l) => l.chave)
+          );
     }
 
     // ── i) marca a versão como processada ───────────────────

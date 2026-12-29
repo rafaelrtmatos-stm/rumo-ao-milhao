@@ -9074,7 +9074,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           .eq("user_id", dono).gte("ocorrida_em", desde(400)).order("ocorrida_em", { ascending: false }).limit(5000),
         supabase.from("vendas").select("id, empreendimentoId:data->>empreendimentoId, quadra:data->>quadra, lote:data->>numeroLote, vendedor:data->>vendedor, status:data->>status, data:data->>dataVenda").limit(10000),
         supabase.from("mon_mensagens")
-          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos, salvo:documento->>arquivoSalvo, mudanca:documento->leituraServidor->mudanca, novosLotes:documento->leituraServidor->novosLotes, novos:documento->leituraServidor->novosVendidos")
+          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos, salvo:documento->>arquivoSalvo, mudanca:documento->leituraServidor->mudanca, novosLotes:documento->leituraServidor->novosLotes, novos:documento->leituraServidor->novosVendidos, incertos:documento->leituraServidor->parcial->incertosLeitura")
           .eq("user_id", dono).eq("tipo_midia", "documento").gte("recebida_em", desde(45)).not("documento", "is", null).order("recebida_em", { ascending: false }).limit(300),
         supabase.from("mon_mensagens")
           .select("id, grupo_jid, remetente_nome, recebida_em, texto_original, motivo:resultado->>motivo")
@@ -9159,6 +9159,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         return l ? [{
           id: d.id, jid: d.grupo_jid, em: d.recebida_em, emp: l.id, nome: tituloMapa(l.data.nome), erro: d.erro || "",
           mudanca: d.mudanca || null, novosLotes: Array.isArray(d.novosLotes) ? d.novosLotes : null, novos: Number(d.novos) || 0,
+          incertos: Array.isArray(d.incertos) ? d.incertos : null,
         }] : [];
       }), decisoes);
       const vistos = new Set<string>();

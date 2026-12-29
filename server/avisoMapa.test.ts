@@ -13,3 +13,12 @@ ok(!avisosDeMapa([p("3", { mudanca: m })], { [id]: 1 }).pendencias.length, "já 
 ok(avisosDeMapa([p("4", { mudanca: { ...m, sairam: ["1-1"] } })], { [id]: 1 }).pendencias.length === 1, "outra mudança avisa de novo");
 ok(!avisosDeMapa([p("2"), p("1", { mudanca: m })], {}).pendencias.length, "só o PDF mais novo conta");
 ok(avisosDeMapa([p("5", { erro: "O desenho deste mapa mudou: só 0 de 123 lotes" })], {}).pendencias.length === 1 && !avisosDeMapa([p("5", { erro: "não é mapa de lotes (tabela)" })], {}).pendencias.length, "desenho que não leu também avisa");
+// ALERTA HONESTO (28/12/2026): a falha mostra o motivo REAL, sem chutar "desenho mudou".
+const falha = avisosDeMapa([p("6", { erro: "só 300 de 421 bolinhas encaixaram (71%) — abaixo do mínimo. Nada foi lido." })], {}).pendencias;
+ok(falha.length === 1 && falha[0].titulo === "Não consegui ler o mapa" && /só 300 de 421 bolinhas/.test(falha[0].detalhe), "falha avisa com o motivo real no detalhe");
+// LEITURA PARCIAL: quantas não encaixaram + lotes na Revisão; o mesmo conjunto não repete.
+const parcial = avisosDeMapa([p("7", { incertos: ["9-15", "9-14"] })], {}).pendencias;
+ok(parcial.length === 1 && /Mapa lido em parte: 2 bolinhas não encaixaram/.test(parcial[0].titulo) && /Lotes na Revisão: Q9, LT14 e 15/.test(parcial[0].detalhe) && /O resto do mapa foi aplicado/.test(parcial[0].detalhe), "parcial avisa com os lotes na Revisão");
+ok(!avisosDeMapa([p("8", { incertos: ["9-14", "9-15"] })], { [parcial[0].id]: 1 }).pendencias.length, "mesmo parcial não repete depois de visto");
+ok(avisosDeMapa([p("9", { incertos: ["9-14"] })], { [parcial[0].id]: 1 }).pendencias.length === 1, "parcial diferente avisa de novo");
+ok(avisosDeMapa([p("10", { erro: "falha real", incertos: ["9-14"] })], {}).pendencias[0].titulo === "Não consegui ler o mapa", "com erro, o aviso é o da falha (o parcial não esconde)");

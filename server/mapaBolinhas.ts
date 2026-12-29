@@ -6,8 +6,9 @@
 //   2. acha cada bolinha vermelha/azul/verde/amarela pelo formato;
 //   3. diz de qual lote é cada uma: pelo gabarito do empreendimento ou,
 //      sem gabarito, encaixando o desenho inteiro com o do sistema.
-// Se o desenho não encaixa por completo, NADA é lido — melhor não ler do
-// que ler o lote vizinho.
+// A leitura é PARCIAL (28/12/2026): encaixe com certeza lê e aplica;
+// sem certeza, o lote vai pra Revisão em vez de derrubar o mapa
+// inteiro — nunca ler o lote vizinho no lugar do certo.
 // ============================================================
 import type { PontoGabarito } from "./gabaritosMapa.js";
 
@@ -161,42 +162,79 @@ export function acharBolinhas(f: Foto): Bolinha[] {
     .map(({ x, y, cor }) => ({ x, y, cor }));
 }
 
-type Resultado =
-  | { ok: true; lotes: LoteNoPdf[]; bolinhas: number }
-  | { ok: false; motivo: string; bolinhas: number };
+// ============================================================
+// LEITURA PARCIAL (28/12/2026, reforço pedido pelo Rafael):
+// acabou o tudo-ou-nada. Bolinha que encaixa COM CERTEZA é lida
+// e aplicada; a que não encaixa vai pra Revisão (incertos) e o
+// lote fica como está. A leitura só é recusada inteira quando
+// tão pouco encaixa que o desenho deve ser outro (aí o motivo
+// diz os números de verdade, nunca o chute "o desenho mudou").
+// ============================================================
+export interface ResultadoLeitura {
+  ok: boolean;
+  /** Lotes lidos com certeza. */
+  lotes: LoteNoPdf[];
+  /** Pontos do universo sem leitura segura — vão pra Revisão. */
+  incertos: Array<{ quadra: string; lote: string }>;
+  /** Todas as chaves "quadra-lote" que o PDF representa (gabarito:
+   *  as do gabarito; encaixe: as dos pontos do sistema). */
+  universo: string[];
+  bolinhas: number;
+  /** ok=false: o motivo real, com os números da tentativa. */
+  motivo?: string;
+}
 
-/** Cada bolinha no seu lote, pelo gabarito gravado do empreendimento. */
+const chaveSimples = (quadra: string, lote: string) => `${quadra}-${lote}`;
+
+/** Cada bolinha no seu lote, pelo gabarito gravado do empreendimento.
+ *  Encaixe certo = bolinha a até 0,0022 da largura da posição do
+ *  gabarito (bem menos que meia distância entre bolinhas), sem
+ *  disputa: quando duas posições disputam a mesma bolinha, vale a
+ *  mais perto e a outra fica incerta. Leitura aproveitável com
+ *  90% ou mais das posições encaixadas; abaixo disso, o desenho
+ *  deve ser outro e nada é lido. */
 export function lerPeloGabarito(
   bolinhas: Bolinha[],
   gabarito: PontoGabarito[],
   proporcao: number // altura/largura da foto
-): Resultado {
+): ResultadoLeitura {
   const n = bolinhas.length;
   const tol = 0.0022; // da largura: bem menos que meia distância entre bolinhas
-  const usadas = new Set<number>();
-  const lotes: LoteNoPdf[] = [];
-  for (const g of gabarito) {
-    let melhor = -1;
-    let dist = tol;
+  const universo = gabarito.map((g) => chaveSimples(g.quadra, g.lote));
+  // Candidatos (ponto do gabarito, bolinha, distância) dentro da
+  // tolerância; a atribuição é gulosa da menor distância pra
+  // maior, uma bolinha por ponto e um ponto por bolinha.
+  const candidatos: Array<{ g: number; b: number; d: number }> = [];
+  for (let g = 0; g < gabarito.length; g++) {
     for (let i = 0; i < n; i++) {
-      const d = Math.hypot(bolinhas[i].x - g.x, (bolinhas[i].y - g.y) * proporcao);
-      if (d < dist) {
-        dist = d;
-        melhor = i;
-      }
+      const d = Math.hypot(bolinhas[i].x - gabarito[g].x, (bolinhas[i].y - gabarito[g].y) * proporcao);
+      if (d <= tol) candidatos.push({ g, b: i, d });
     }
-    if (melhor < 0 || usadas.has(melhor)) continue;
-    usadas.add(melhor);
-    lotes.push({ quadra: g.quadra, lote: g.lote, cor: bolinhas[melhor].cor });
   }
-  if (lotes.length < gabarito.length * 0.99) {
+  candidatos.sort((a, b) => a.d - b.d);
+  const pontoUsado = new Set<number>();
+  const bolinhaUsada = new Set<number>();
+  const lotes: LoteNoPdf[] = [];
+  for (const c of candidatos) {
+    if (pontoUsado.has(c.g) || bolinhaUsada.has(c.b)) continue;
+    pontoUsado.add(c.g);
+    bolinhaUsada.add(c.b);
+    const g = gabarito[c.g];
+    lotes.push({ quadra: g.quadra, lote: g.lote, cor: bolinhas[c.b].cor });
+  }
+  const incertos = gabarito.filter((_, g) => !pontoUsado.has(g));
+  const minOk = Math.max(10, Math.ceil(gabarito.length * 0.9));
+  if (lotes.length < minOk) {
     return {
       ok: false,
+      lotes: [],
+      incertos: gabarito.map((g) => ({ quadra: g.quadra, lote: g.lote })),
+      universo,
       bolinhas: n,
-      motivo: `O desenho deste mapa mudou: só ${lotes.length} de ${gabarito.length} lotes estão no lugar conhecido. Nada foi lido.`,
+      motivo: `só ${lotes.length} de ${gabarito.length} lotes estão no lugar conhecido do gabarito (${Math.round((lotes.length / Math.max(1, gabarito.length)) * 100)}%) — abaixo do mínimo pra ler com segurança; o desenho pode ter mudado ou o gabarito não é deste mapa. Nada foi lido.`,
     };
   }
-  return { ok: true, lotes, bolinhas: n };
+  return { ok: true, lotes, incertos, universo, bolinhas: n };
 }
 
 /** Resolve o encaixe (deslocar, esticar, girar) por mínimos quadrados. */
@@ -227,21 +265,26 @@ function ajustar(de: number[][], para: number[][]): number[][] | null {
 }
 
 /**
- * Sem gabarito: só vale quando o PDF tem EXATAMENTE a mesma quantidade de
- * bolinhas do sistema e todas encaixam uma a uma, com folga menor que um
- * terço da distância até a bolinha vizinha.
+ * Sem gabarito: encaixa o desenho inteiro com o do sistema
+ * (deslocar, esticar, girar) e lê PARCIAL (28/12/2026): ponto
+ * cuja bolinha mais próxima está a no máximo um terço da
+ * distância até a bolinha vizinha, sem disputa (disputa: vale a
+ * menor distância, o outro ponto fica incerto), é lido com
+ * certeza; os demais vão pra Revisão. A leitura só é recusada
+ * inteira com menos de 85% dos pontos certos — aí o desenho
+ * deve ser outro.
  */
 export function lerPeloEncaixe(
   bolinhas: Bolinha[],
   pontos: Array<{ quadra: string; lote: string; x: number; y: number }>,
   proporcao: number
-): Resultado {
+): ResultadoLeitura {
   const n = bolinhas.length;
-  const nao = (motivo: string): Resultado => ({ ok: false, motivo, bolinhas: n });
+  const universo = pontos.map((p) => chaveSimples(p.quadra, p.lote));
+  const todosIncertos = pontos.map((p) => ({ quadra: p.quadra, lote: p.lote }));
+  const nao = (motivo: string): ResultadoLeitura => ({ ok: false, motivo, bolinhas: n, lotes: [], incertos: todosIncertos, universo });
   if (pontos.length < 10) return nao("O empreendimento tem poucos lotes marcados no sistema pra conferir o mapa.");
-  if (n !== pontos.length) {
-    return nao(`O PDF tem ${n} bolinhas e o sistema tem ${pontos.length} lotes. Nada foi lido.`);
-  }
+  if (n < 5) return nao("O PDF não tem bolinhas legíveis pra encaixar com o desenho do sistema. Nada foi lido.");
   const alvo = bolinhas.map((b) => [b.x, b.y * proporcao]);
   const orig = pontos.map((p) => [p.x, p.y]);
   const caixa = (l: number[][], k: number) => [Math.min(...l.map((v) => v[k])), Math.max(...l.map((v) => v[k]))];
@@ -268,7 +311,7 @@ export function lerPeloEncaixe(
   for (let volta = 0; volta < 40; volta++) {
     const pares = atual.map((v) => perto(v, alvo).i);
     const T = ajustar(orig, pares.map((i) => alvo[i]));
-    if (!T) return nao("Não deu pra encaixar o desenho do PDF com o do sistema.");
+    if (!T) return nao("Não deu pra encaixar o desenho do PDF com o do sistema. Nada foi lido.");
     const novo = orig.map((v) => [
       v[0] * T[0][0] + v[1] * T[1][0] + T[2][0],
       v[0] * T[0][1] + v[1] * T[1][1] + T[2][1],
@@ -277,18 +320,30 @@ export function lerPeloEncaixe(
     atual = novo;
     if (mov < 1e-9) break;
   }
-  const finais = atual.map((v) => perto(v, alvo));
-  if (new Set(finais.map((f) => f.i)).size !== n) {
-    return nao("As bolinhas do PDF não encaixam uma a uma com os lotes do sistema. Nada foi lido.");
+  // Distância de cada bolinha à vizinha mais próxima: é ela que
+  // diz o que é "perto" naquele canto do desenho.
+  const vizinha = alvo.map((v, i) => perto(v, alvo, i).d);
+  const candidatos: Array<{ p: number; b: number; d: number }> = [];
+  atual.forEach((v, p) => {
+    const f = perto(v, alvo);
+    if (f.i >= 0 && f.d <= vizinha[f.i] / 3) candidatos.push({ p, b: f.i, d: f.d });
+  });
+  candidatos.sort((a, b) => a.d - b.d);
+  const pontoUsado = new Set<number>();
+  const bolinhaUsada = new Set<number>();
+  const lotes: LoteNoPdf[] = [];
+  for (const c of candidatos) {
+    if (pontoUsado.has(c.p) || bolinhaUsada.has(c.b)) continue;
+    pontoUsado.add(c.p);
+    bolinhaUsada.add(c.b);
+    lotes.push({ quadra: pontos[c.p].quadra, lote: pontos[c.p].lote, cor: bolinhas[c.b].cor });
   }
-  for (const f of finais) {
-    if (f.d > perto(alvo[f.i], alvo, f.i).d / 3) {
-      return nao("O desenho do PDF está diferente do desenho do sistema. Nada foi lido.");
-    }
+  const incertos = pontos.filter((_, p) => !pontoUsado.has(p));
+  const minOk = Math.max(10, Math.ceil(pontos.length * 0.85));
+  if (lotes.length < minOk) {
+    return nao(
+      `só ${lotes.length} de ${pontos.length} bolinhas encaixaram uma a uma com os lotes do sistema (${Math.round((lotes.length / pontos.length) * 100)}%) — abaixo do mínimo pra ler com segurança; o desenho do PDF está muito diferente do cadastro. Nada foi lido.`
+    );
   }
-  return {
-    ok: true,
-    bolinhas: n,
-    lotes: pontos.map((p, i) => ({ quadra: p.quadra, lote: p.lote, cor: bolinhas[finais[i].i].cor })),
-  };
+  return { ok: true, lotes, incertos, universo, bolinhas: n };
 }

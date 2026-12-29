@@ -4,6 +4,9 @@
 // Pedido do Rafael: avisar quando o mapa da equipe mudar. Desenho novo
 // (lotes que saíram ou entraram) vai pro "Precisa de você", uma vez só;
 // os vendidos novos de cada PDF ficam no histórico.
+// ALERTA HONESTO (28/12/2026): falha de leitura e leitura parcial
+// também avisam, com o MOTIVO REAL (o erro do leitor / os lotes que
+// ficaram na Revisão) — nunca o chute "o desenho mudou".
 // ============================================================
 import { juntaLotes, cmpLote, type PendenciaCentral } from "./monitoramentoCentral.js";
 
@@ -27,6 +30,10 @@ const conta = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : 
 export interface PdfDoMapa {
   id: string; jid: string; em: string; emp: string; nome: string; erro: string;
   mudanca: MudancaMapa | null; novosLotes: string[] | null; novos: number;
+  /** LEITURA PARCIAL (28/12/2026): chaves dos lotes que ficaram
+   *  sem leitura segura neste PDF (Revisão), vindas de
+   *  leituraServidor.parcial.incertosLeitura. */
+  incertos?: string[] | null;
 }
 
 /** `pdfs` do mais novo ao mais antigo. */
@@ -43,18 +50,33 @@ export function avisosDeMapa(pdfs: PdfDoMapa[], decisoes: Record<string, unknown
     // Só o PDF mais novo de cada mapa avisa do desenho.
     if (vistos.has(p.emp)) continue;
     vistos.add(p.emp);
-    const naoLeu = /desenho deste mapa mudou|desenho do PDF está diferente|bolinhas e o sistema tem|não encaixam/i.test(p.erro);
     const m = p.mudanca;
-    if (!m && !naoLeu) continue;
+    // ALERTA HONESTO (28/12/2026): nada de chutar "o desenho
+    // mudou" — a fila diz o motivo REAL: a falha mostra o erro
+    // que o leitor registrou, e a leitura parcial mostra quantas
+    // bolinhas não encaixaram e quais lotes ficaram na Revisão.
+    const naoLeu = !m && !!p.erro && !/não é mapa de lotes/i.test(p.erro);
+    const incertos = !m && !naoLeu && Array.isArray(p.incertos) && p.incertos.length ? p.incertos : null;
+    if (!m && !naoLeu && !incertos) continue;
     // O mesmo desenho não avisa de novo a cada PDF.
-    const id = m ? `mapa:${p.emp}:${[...m.sairam].sort().join(",")}|${[...m.entraram].sort().join(",")}` : `mapa:${p.id}`;
+    const id = m
+      ? `mapa:${p.emp}:${[...m.sairam].sort().join(",")}|${[...m.entraram].sort().join(",")}`
+      : naoLeu
+        ? `mapa:${p.id}`
+        : `parcial:${p.emp}:${[...incertos!].sort().join(",")}`;
     if (decisoes[id]) continue;
     pendencias.push({
       id, ids: [id], t: "msg", mapa: p.nome, em: p.em, opcoes: [], soVer: true,
-      titulo: m ? (m.de === m.para ? "O mapa mudou de lotes" : `O mapa mudou: tinha ${m.de} lotes, agora tem ${m.para}`) : "O desenho do mapa mudou e não consegui ler",
+      titulo: m
+        ? (m.de === m.para ? "O mapa mudou de lotes" : `O mapa mudou: tinha ${m.de} lotes, agora tem ${m.para}`)
+        : naoLeu
+          ? "Não consegui ler o mapa"
+          : `Mapa lido em parte: ${conta(incertos!.length, "bolinha não encaixou", "bolinhas não encaixaram")}`,
       detalhe: m
         ? [m.sairam.length && `Saíram: ${lotesPorExtenso(m.sairam)}`, m.entraram.length && `Entraram: ${lotesPorExtenso(m.entraram)}`].filter(Boolean).join(". ")
-        : "As bolinhas não foram atualizadas por esse PDF",
+        : naoLeu
+          ? p.erro
+          : `Lotes na Revisão: ${lotesPorExtenso(incertos!)}. O resto do mapa foi aplicado.`,
       conversa: p.jid ? { jid: p.jid, mensagemId: p.id.slice(p.jid.length + 1) } : null,
     });
   }
