@@ -19,10 +19,10 @@ const base: EntradaCentral = {
   decisoes: {}, agora: new Date("2026-01-10T12:00:00Z"), prazoHoras: 24, nomeMapa: (l) => l.data.nome,
   marcacoes: [
     marca("m1", "1", "Ana Silva", "2026-01-08T10:00:00Z", "confirmada"),
-    marca("m2", "1", "Beto", "2026-01-08T11:00:00Z", "liberada"),
-    marca("m3", "2", "Beto", "2026-01-05T10:00:00Z", "liberada"),
-    marca("m4", "4", "Beto", "2026-01-05T10:00:00Z", "liberada"),
-    marca("m5", "5", "Beto", "2026-01-10T10:00:00Z", "aguardando_confirmacao"),
+    marca("m2", "1", "Beto", "2026-01-08T11:00:00Z", "liberada", { data: { grupoJid: "9@g.us", encerradaPor: "prazo_vencido", descida: { aplicada: true, em: "2026-01-08T11:00:05Z", chave: "1-1", statusAnterior: "disponivel" } } }),
+    marca("m3", "2", "Beto", "2026-01-05T10:00:00Z", "liberada", { data: { grupoJid: "9@g.us", encerradaPor: "prazo_vencido", descida: { aplicada: true, em: "2026-01-05T10:00:05Z", chave: "1-2", statusAnterior: "disponivel" } } }),
+    marca("m4", "4", "Beto", "2026-01-05T10:00:00Z", "liberada", { data: { grupoJid: "9@g.us", encerradaPor: "prazo_vencido", descida: { aplicada: true, em: "2026-01-05T10:00:05Z", chave: "1-4", statusAnterior: "disponivel" } } }),
+    marca("m5", "5", "Beto", "2026-01-10T10:00:00Z", "aguardando_confirmacao", { data: { grupoJid: "9@g.us", descida: { aplicada: true, em: "2026-01-10T10:00:05Z", chave: "1-5", statusAnterior: "disponivel" } } }),
     marca("m6", "3", "Beto", "2026-01-05T10:00:00Z", "cancelada"),
   ] as any,
 };
@@ -95,7 +95,7 @@ const base2: EntradaCentral = {
   linhas: [{ id: "A2", data: { nome: "VILA TESTE 2ª ETAPA", mapaPontos: [p("1", "1", "disponivel"), p("1", "2", "reservado"), p("1", "3", "vendido")] } }],
   marcacoes: [
     marca("r1", "1", "Beto", "2026-01-05T10:00:00Z", "liberada"),
-    marca("r2", "1", "Ana Silva", "2026-01-09T10:00:00Z", "aguardando_confirmacao", { expira_em: "2026-01-11T10:00:00Z" }),
+    marca("r2", "1", "Ana Silva", "2026-01-09T10:00:00Z", "aguardando_confirmacao", { expira_em: "2026-01-11T10:00:00Z", data: { grupoJid: "9@g.us", descida: { aplicada: true, em: "2026-01-09T10:00:05Z", chave: "1-1", statusAnterior: "disponivel" } } }),
     marca("r3", "2", "Beto", "2026-01-05T10:00:00Z", "liberada"),
     marca("r4", "3", "Beto", "2026-01-05T10:00:00Z", "liberada"),
   ] as any,
@@ -144,4 +144,43 @@ ok(evEd.emp === "A2" && evEd.de[0].q === "1" && evEd.de[0].l === "2" && evEd.par
 const evAp = cE.eventos.find((x) => x.tipo === "apagada")!;
 ok(evAp.de[0].l === "4" && evAp.para.length === 0 && evAp.tipoMarcacao === "venda", "trilha: apagada sem destino, com o tipo da marcação original");
 ok(montarCentral(base).eventos.length === 0, "trilha: sem eventos brutos, lista vazia");
+// ── Contando só com o que DESCEU pro cadastro (29/12/2026) ───
+// O caso real da Q11 do Paes: a marcação pendente que NÃO desceu
+// não gera timer — nem a de outro corretor barrada porque o lote
+// já estava reservado (L16 do Ivanilson: a reserva do cadastro
+// era a do Rafael), nem o recado posterior que o cadastro não
+// acolheu (L17: a reserva real era a das 13:49, já vencida).
+// Quem desceu conta normal, com o prazo da hora original; e a
+// prova no histórico da bolinha vale quando a derivação apagou
+// o carimbo da linha (L18).
+const pontoH = (quadra: string, lote: string, status: string, historico: any[] = []) => ({ quadra, lote, status, xPercent: 1, yPercent: 1, historico });
+const histDescida = (usuario: string, data: string, mensagemId: string, chave: string) => ({ tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario, data, origem: "monitoramento", mensagemId, chave });
+const marcaQ = (id: string, lote: string, nome: string, em: string, estado: string, data: any = { grupoJid: "9@g.us" }) => ({
+  id, empreendimento_id: "PAES TESTE", quadra: "11", lote, corretor_nome: nome, corretor_jid: `${nome}@lid`, estado,
+  ocorrida_em: em, expira_em: null, mensagem_id: `9@g.us:${id}`, texto_original: "", data,
+});
+const baseQ: EntradaCentral = {
+  linhas: [{ id: "P1", data: { nome: "PAES TESTE", mapaPontos: [
+    pontoH("11", "15", "reservado", [histDescida("Ivanilson Arruda", "2026-12-28T19:11:53Z", "i15", "11-15")]),
+    pontoH("11", "16", "reservado", [histDescida("Rafael Tavares Corretor", "2026-12-27T14:46:58Z", "r16a", "11-16")]),
+    pontoH("11", "17", "reservado", [histDescida("Rafael Tavares Corretor", "2026-12-28T16:49:26Z", "r17a", "11-17")]),
+    pontoH("11", "18", "reservado", [histDescida("Duda Prado", "2026-12-29T10:00:00Z", "d18", "11-18")]),
+  ] } }],
+  vendas: [], corretores: [], decisoes: {}, agora: new Date("2026-12-29T15:00:00Z"), prazoHoras: 24, nomeMapa: (l) => l.data.nome,
+  marcacoes: [
+    marcaQ("i15", "15", "Ivanilson Arruda", "2026-12-28T19:11:53Z", "aguardando_confirmacao", { grupoJid: "9@g.us", descida: { aplicada: true, em: "2026-12-28T19:11:59Z", chave: "11-15", statusAnterior: "disponivel" } }),
+    marcaQ("r16", "16", "Rafael Tavares Corretor", "2026-12-27T14:46:58Z", "liberada", { grupoJid: "9@g.us", encerradaPor: "prazo_vencido", descida: { aplicada: true, em: "2026-12-27T14:47:01Z", chave: "11-16", statusAnterior: "disponivel" } }),
+    marcaQ("i16", "16", "Ivanilson Arruda", "2026-12-28T19:11:53Z", "aguardando_confirmacao"),
+    marcaQ("r17", "17", "Rafael Tavares Corretor", "2026-12-28T19:14:50Z", "aguardando_confirmacao"),
+    marcaQ("d18", "18", "Duda Prado", "2026-12-29T10:00:00Z", "aguardando_confirmacao"),
+  ] as any,
+};
+const cQ = montarCentral(baseQ);
+const loteQ = (l: string) => cQ.lotes.find((y) => y.k === `11-${l}`);
+ok(loteQ("15")?.s === "contando" && hor(cQ, "i15")?.s === "contando", "Q11 L15: desceu = contando");
+ok(hor(cQ, "i15")?.fim === "2026-12-29T19:11:53.000Z", "Q11 L15: o timer de quem desceu acaba na hora original + 24h");
+ok(loteQ("16")?.s !== "contando" && hor(cQ, "i16")?.s !== "contando", "Q11 L16: marcação que NÃO desceu (a reserva do cadastro era de outro) = sem timer");
+ok(loteQ("17")?.s !== "contando" && hor(cQ, "r17")?.s !== "contando", "Q11 L17: recado que não desceu = sem timer fantasma");
+ok(loteQ("18")?.s === "contando" && hor(cQ, "d18")?.s === "contando", "Q11 L18: sem o carimbo na linha, a prova no histórico da bolinha faz contar");
+ok(cQ.horarios.filter((h) => h.s === "contando").length === 2, "Q11: no Contando só entram os dois que desceram");
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }
