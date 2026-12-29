@@ -5,7 +5,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, Download, Filter, History, Loader2, Maximize2, Minimize2, X } from "lucide-react";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
-import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem } from "../lib/telaCheia";
 import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
@@ -540,18 +539,34 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   const [baixar, setBaixar] = useState(false);
   // Tela cheia do mapa (pedido do Rafael, 28/12/2026): botão de
   // expandir no mapa abre a camada ocupando a tela inteira do
-  // aparelho, com a seleção e a linha de informação junto. Segue o
-  // padrão dos outros mapas (lib/telaCheia): tenta a Fullscreen API
-  // no elemento + trava em PAISAGEM onde o navegador suporta.
-  // Reforço de 29/12/2026 (ele, vendo a prévia aprovada): onde a
-  // trava não existe (iPhone), a camada GIRA 90° por CSS enquanto o
-  // aparelho estiver em retrato — a vista fica deitada sem ele
-  // precisar virar o celular; se ele virar pra paisagem, o giro sai
-  // e a vista acompanha normal (sem dupla rotação). Os gestos do
-  // mapa sabem do giro (prop girado → lib/rotacaoMapa).
+  // aparelho, com a seleção e a linha de informação junto.
+  // Reforço de 29/12/2026 (ele, vendo a prévia aprovada): a camada
+  // GIRA 90° por CSS enquanto o aparelho estiver em retrato — a
+  // vista fica deitada sem ele precisar virar o celular; se ele
+  // virar pra paisagem, o giro sai e a vista acompanha normal (sem
+  // dupla rotação). Os gestos do mapa sabem do giro (prop
+  // girado → lib/rotacaoMapa).
+  // CORREÇÃO de 29/12/2026 13:23 (bug no Android dele): a tela
+  // cheia daqui NÃO usa mais a Fullscreen API nem a trava nativa
+  // de orientação (lib/telaCheia) — os dois mecanismos
+  // DISPUTAVAM: a trava nativa gira a JANELA (no Android ora
+  // engata, ora falha — Chrome, WebView e PWA se comportam
+  // diferente — sem o app saber qual ficou ativo) e o giro CSS
+  // gira a CAMADA pela variável `girar`; quando o mecanismo que
+  // ficava ativo divergia do estado `girado`, o mapa abria "por
+  // dentro, sem girar" e o arrasto/pinça obedeciam à conversão
+  // errada (só o toque simples respondia). Agora é UM MECANISMO
+  // SÓ: a camada própria (fixed) + o giro CSS, e o mesmo
+  // booleano `girar` manda no transform da camada e na prop
+  // `girado` do mapa — impossível divergir. Fica em paisagem
+  // virando ou não o aparelho: com o giro automático desligado, a
+  // camada segura a paisagem; virando pra horizontal, o CSS sai
+  // e a vista acompanha. Ao sair, tudo volta ao normal (retrato,
+  // sem giro residual). A lib/telaCheia segue valendo pros
+  // outros mapas (Ver Mapa, Chegar), que não têm o giro CSS.
   const [telaCheia, setTelaCheia] = useState(false);
-  const fsRef = useRef<HTMLDivElement>(null);
   const mapaRef = useRef<MapaToqueRef | null>(null);
+  const pilhaRef = useRef<HTMLDivElement>(null);
   const [retrato, setRetrato] = useState<boolean>(() => typeof window !== "undefined" && window.innerHeight >= window.innerWidth);
   useEffect(() => {
     const conferir = () => setRetrato(window.innerHeight >= window.innerWidth);
@@ -561,10 +576,6 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     return () => { window.removeEventListener("resize", conferir); window.removeEventListener("orientationchange", conferir); };
   }, []);
   const girar = telaCheia && retrato;
-  useEffect(() => {
-    if (telaCheia) void entrarTelaCheiaPaisagem(fsRef.current);
-    else sairTelaCheiaPaisagem(fsRef.current);
-  }, [telaCheia]);
   // Ao entrar em tela cheia, ENQUADRA O MAPA INTEIRO (ordem dele,
   // 29/12/2026 11:43): antes abria no zoom anterior, cortado, "sem
   // aproveitar o mapa tudinho". O fit roda depois que a camada fixa
@@ -577,15 +588,33 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     r1 = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => { if (vivo) mapaRef.current?.enquadrar(); }); });
     return () => { vivo = false; cancelAnimationFrame(r1); cancelAnimationFrame(r2); };
   }, [telaCheia, girar]);
-  // Se ele sair da tela cheia nativa pelo sistema (voltar/Esc), a
-  // camada fixa fecha junto.
+  // Enquadramento da SELEÇÃO (ordem dele, 29/12/2026 13:21): ao
+  // selecionar, o cartão flutuante cobre o rodapé do mapa e o
+  // lote some atrás dele. Quando a seleção muda (ou o cartão de
+  // confirmação do Reservar abre, mais alto que a barra), a vista
+  // se ajusta pra seleção caber na ÁREA LIVRE — a altura da pilha
+  // flutuante é medida no DOM (pilhaRef) e passada pro mapa, que
+  // resolve a conta em lib/enquadrarSelecao (até 5 lotes: só
+  // desloca; mais de 5 ou se não couber: afasta o zoom). Em tela
+  // cheia não há cartão: a área livre é a tela toda (reserva 0) —
+  // mas a TROCA de tela cheia/giro não passa por aqui, porque a
+  // entrada na tela cheia já enquadra o mapa inteiro (efeito
+  // acima); aqui só vale a mudança de seleção em si.
+  const fsAntRef = useRef({ telaCheia, girar });
+  const selChave = sel.join(",");
   useEffect(() => {
-    const aoMudar = () => { if (!document.fullscreenElement) setTelaCheia((v) => (v ? false : v)); };
-    document.addEventListener("fullscreenchange", aoMudar);
-    return () => document.removeEventListener("fullscreenchange", aoMudar);
-  }, []);
-  // Desmontou com a tela cheia aberta (trocou de aba): sai e destrava.
-  useEffect(() => () => sairTelaCheiaPaisagem(fsRef.current), []);
+    const mudouFs = fsAntRef.current.telaCheia !== telaCheia || fsAntRef.current.girar !== girar;
+    fsAntRef.current = { telaCheia, girar };
+    if (mudouFs || !sel.length) return;
+    let vivo = true, r1 = 0, r2 = 0;
+    r1 = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => {
+      if (!vivo) return;
+      const reserva = telaCheia ? 0 : (pilhaRef.current ? pilhaRef.current.offsetHeight + 8 : 0);
+      mapaRef.current?.enquadrarSelecao(sel, reserva);
+    }); });
+    return () => { vivo = false; cancelAnimationFrame(r1); cancelAnimationFrame(r2); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selChave, confirmandoReserva, telaCheia, girar]);
   const [per, setPer] = useState<Per>(PER_TUDO);
   const atual = devs.find((x) => x.id === id) || devs[0];
   const todos = useMemo(() => (atual ? pontosPorCorretor(atual.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida) : {}), [atual?.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida]);
@@ -972,7 +1001,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
         {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
       </div>
-      <div ref={fsRef} className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
+      <div className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
         style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))", ...(girar ? { top: "50%", left: "50%", right: "auto", bottom: "auto", width: "100dvh", height: "100dvw", transform: "translate(-50%, -50%) rotate(90deg)" } : {}) } : undefined}>
       {/* Largura total: fora da tela cheia, o mapa vai de BORDA A
           BORDA da janela (classe mapa-borda-a-borda no index.css,
@@ -992,7 +1021,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
             o mapa nunca muda de tamanho durante o fluxo. Fora dos
             cartões, o toque atravessa e o mapa segue arrastável. */}
         {temBlocosReserva && (
-          <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex max-h-[calc(100%-4rem)] flex-col gap-2 overflow-y-auto">
+          <div ref={pilhaRef} className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex max-h-[calc(100%-4rem)] flex-col gap-2 overflow-y-auto">
             {blocosReserva}
           </div>
         )}

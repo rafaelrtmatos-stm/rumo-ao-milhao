@@ -3,6 +3,7 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Minus, Plus } from "lucide-react";
 import { pontoDaVisao, tamanhoDaVisao, type CaixaTela } from "../lib/rotacaoMapa";
+import { vistaParaSelecao } from "../lib/enquadrarSelecao";
 
 export interface PontoMapa {
   k: string;
@@ -29,6 +30,13 @@ export interface MapaToqueRef {
   focar: (k: string) => void;
   /** Enquadra o mapa inteiro (onde estão as bolinhas) na área atual. */
   enquadrar: () => void;
+  /** Ajusta a vista pra seleção caber na área livre do mapa (a
+   * parte que o cartão flutuante não cobre — reservaBaixoPx é a
+   * altura coberta na base, em px locais; 0 em tela cheia).
+   * Pedido do Rafael, 29/12/2026 13:21: ele não via o lote que
+   * tinha marcado atrás do cartão. A conta é de
+   * lib/enquadrarSelecao; aqui só anima (pelo voo) e aplica. */
+  enquadrarSelecao: (ks: string[], reservaBaixoPx: number) => void;
 }
 
 export function pontosDoMapa(dev: any): PontoMapa[] {
@@ -110,7 +118,31 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     el.style.transform = f.ativo ? `translate(${f.dx}px, ${f.dy}px) scale(${f.k})` : "";
     el.style.willChange = f.ativo ? "transform" : "";
   };
-  const descartarVoo = () => { voo.current = { k: 1, dx: 0, dy: 0, ativo: false }; aplicarVoo(); };
+  // Animação programática da vista (enquadrar a seleção): anda
+  // pelo MESMO voo dos gestos — interpola os parâmetros do voo da
+  // vista atual até a alvo em ~320ms e confirma no fim. Custo de
+  // um gesto, sem recalcular o SVG por quadro.
+  const animVoo = useRef(0);
+  const cancelarAnimVoo = () => { if (animVoo.current) { cancelAnimationFrame(animVoo.current); animVoo.current = 0; } };
+  const animarVista = (alvo: { e: number; x: number; y: number }) => {
+    cancelarAnimVoo();
+    const s0 = { ...v.current };
+    const k = alvo.e / s0.e;
+    const dx = (s0.x - alvo.x) * alvo.e;
+    const dy = (s0.y - alvo.y) * alvo.e;
+    if (Math.abs(k - 1) < 1e-9 && Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+    const t0 = performance.now(), DUR = 320;
+    const passo = (t: number) => {
+      const u0 = Math.min(1, (t - t0) / DUR);
+      const u = u0 < 0.5 ? 4 * u0 ** 3 : 1 - ((-2 * u0 + 2) ** 3) / 2;
+      voo.current = { k: 1 + (k - 1) * u, dx: dx * u, dy: dy * u, ativo: true };
+      aplicarVoo();
+      if (u0 < 1) animVoo.current = requestAnimationFrame(passo);
+      else { animVoo.current = 0; confirmarVoo(); pintar(); }
+    };
+    animVoo.current = requestAnimationFrame(passo);
+  };
+  const descartarVoo = () => { cancelarAnimVoo(); voo.current = { k: 1, dx: 0, dy: 0, ativo: false }; aplicarVoo(); };
   const confirmarVoo = () => {
     const f = voo.current;
     if (!f.ativo) return;
@@ -280,6 +312,9 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     // ancorar no meio dos dedos de verdade.
     const desce = (e: PointerEvent) => {
       if ((e.target as Element).closest("button")) return;
+      // Dedo no mapa no meio da animação de enquadrar: para onde
+      // está (confirma a posição visual) e o gesto segue daí.
+      if (animVoo.current) { cancelarAnimVoo(); confirmarVoo(); pintar(); }
       if (!P.size) { andou = 0; varios = false; }
       const pl = pontoLocal(e.clientX, e.clientY);
       P.set(e.pointerId, [pl.x, pl.y]);
@@ -343,6 +378,7 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     const larga = (e: PointerEvent) => { P.delete(e.pointerId); if (!P.size && voo.current.ativo) { confirmarVoo(); pintar(); } };
     const roda = (e: WheelEvent) => {
       e.preventDefault();
+      if (animVoo.current) { cancelarAnimVoo(); confirmarVoo(); pintar(); }
       const pl = pontoLocal(e.clientX, e.clientY);
       // Roda do mouse: zoom ancorado no cursor, também pelo voo;
       // confirma sozinho quando a roda para (160ms).
@@ -395,6 +431,23 @@ export const MapaToque = forwardRef<MapaToqueRef, {
       if (!p || !c) return;
       const s = v.current, y = ((p.y * altura) / 100 - s.y) * s.e, limite = c.h - margem - 34;
       if (y > limite) { s.y += (y - limite) / s.e; pintar(); }
+    },
+    enquadrarSelecao: (ks, reservaBaixo) => {
+      // Gesto no meio do caminho: confirma a posição visual antes
+      // de calcular (a conta parte da vista gravada).
+      if (voo.current.ativo) { cancelarAnimVoo(); confirmarVoo(); pintar(); }
+      const c = tamanhoVisao();
+      if (!c?.w || !ks.length) return;
+      const ps = ks.map((k) => pontos.find((q) => q.k === k)).filter(Boolean) as PontoMapa[];
+      if (!ps.length) return;
+      const pad = raio * 2;
+      const xs = ps.map((p) => p.x * 10), ys = ps.map((p) => (p.y * altura) / 100);
+      const alvo = vistaParaSelecao({
+        vista: v.current,
+        caixa: { x0: Math.min(...xs) - pad, y0: Math.min(...ys) - pad, x1: Math.max(...xs) + pad, y1: Math.max(...ys) + pad },
+        telaW: c.w, telaH: c.h, reservaBaixo, n: ps.length, mundoW: 1000, mundoH: altura,
+      });
+      if (alvo) animarVista(alvo);
     },
   }));
 

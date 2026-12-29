@@ -12,12 +12,13 @@
 //     a linha de informação do lote tocado, o "Quem vendeu?" e a barra
 //     de seleção (chips/Opções/Iniciar venda) — nada disso fica de
 //     fora, então a seleção feita lá dentro é a mesma ao sair;
-//   · entrar/sair usa o padrão da casa (lib/telaCheia): Fullscreen
-//     API no elemento + trava em PAISAGEM onde o navegador suporta;
-//     onde não suporta (iPhone), a camada fixa ocupa a tela e gira
-//     com o aparelho. Retrato NUNCA é travado;
-//   · sair pelo sistema (fullscreenchange sem elemento) fecha a
-//     camada junto, e desmontar a tela sai da tela cheia.
+//   · entrar/sair é MECANISMO ÚNICO da própria tela (correção de
+//     29/12/2026 13:23, bug no Android): a camada fixa + o giro
+//     CSS — SEM Fullscreen API e SEM trava nativa de orientação
+//     (lib/telaCheia), que disputavam com o giro CSS e deixavam a
+//     conversão de toque divergente do mecanismo ativo. A lib
+//     segue existindo pros outros mapas (Ver Mapa, Chegar), que
+//     não têm o giro CSS. Retrato NUNCA é travado.
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
@@ -50,17 +51,18 @@ ok(!lib.includes('lock?.("portrait")') && !tela.includes('lock?.("portrait")'), 
 // ── 2) Estado e efeitos no MapaCorretor ─────────────────────────
 const mapa = entre(tela, "function MapaCorretor", "/** Diz quem vendeu");
 ok(mapa.length > 0, "2. a função MapaCorretor foi encontrada");
-ok(tela.includes('import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem } from "../lib/telaCheia";'), "2. a tela importa o padrão de tela cheia da lib");
 ok(mapa.includes("const [telaCheia, setTelaCheia] = useState(false);"), "2. estado telaCheia nasce desligado");
-ok(mapa.includes("const fsRef = useRef<HTMLDivElement>(null);"), "2. a camada tem ref própria");
-ok(mapa.includes("if (telaCheia) void entrarTelaCheiaPaisagem(fsRef.current);"), "2. ligar a tela cheia chama o entrar da lib");
-ok(mapa.includes("else sairTelaCheiaPaisagem(fsRef.current);"), "2. desligar chama o sair da lib");
-ok(mapa.includes('document.addEventListener("fullscreenchange", aoMudar);'), "2. ouve o fullscreenchange do sistema");
-ok(mapa.includes("if (!document.fullscreenElement) setTelaCheia("), "2. sair da tela cheia nativa pelo sistema fecha a camada");
-ok(mapa.includes("useEffect(() => () => sairTelaCheiaPaisagem(fsRef.current), []);"), "2. desmontar a tela sai da tela cheia e destrava");
+// Mecanismo ÚNICO (correção de 29/12/2026 13:23): nada de
+// Fullscreen API nem de trava nativa nesta tela — era a mistura
+// dos dois mecanismos (janela × camada) que quebrava o giro e os
+// gestos no Android dele.
+ok(!tela.includes('from "../lib/telaCheia"'), "2. a tela NÃO importa a lib de tela cheia nativa (mecanismo único: camada + giro CSS)");
+ok(!tela.includes("entrarTelaCheiaPaisagem") && !tela.includes("sairTelaCheiaPaisagem"), "2. nenhuma chamada de fullscreen/trava nativa nesta tela");
+ok(!tela.includes("fullscreenchange") && !tela.includes("fsRef"), "2. sem sincronização com fullscreen nativo e sem ref da camada");
+ok(mapa.includes("const girar = telaCheia && retrato;"), "2. o mesmo booleano gira a camada e avisa o mapa (impossível divergir)");
 
 // ── 3) A camada: mapa + informação + seleção, tudo dentro ───────
-const camada = entre(mapa, "<div ref={fsRef}", "<details");
+const camada = entre(mapa, '<div className={telaCheia ? "fixed inset-0', "<details");
 ok(camada.includes('"fixed inset-0 z-[99999] bg-slate-100 flex flex-col'), "3. ligada, a camada ocupa a tela inteira (fixa, acima de tudo)");
 ok(camada.includes("safe-area-inset-top"), "3. a camada respeita as safe-areas (entalhe do aparelho)");
 ok(camada.includes("<MapaToque"), "3. o mapa está dentro da camada");
