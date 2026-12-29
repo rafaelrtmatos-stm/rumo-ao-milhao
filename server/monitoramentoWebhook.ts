@@ -190,6 +190,7 @@ import { avisosDeMapa } from "./avisoMapa.js";
 import { limparPdfsVelhos } from "./limpezaPdfs.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
+import { gruposDoEmpreendimento, planoPostagemReserva, type LoteQl } from "./reservaAutomatica.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -6600,19 +6601,97 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return res.status(r.status).json(r.body);
   });
 
-  // ── Reservar pelo mapa do Monitoramento: postagem no grupo
-  //    DESLIGADA (ordem do Rafael, 29/12/2026: "o que for postado
-  //    no grupo vai ser TUDO MANUAL, feito por ele"). A caixinha
-  //    "Enviar reserva no grupo" (28/12/2026) saiu da tela e esta
-  //    rota não posta mais nada: responde postado=false pra
-  //    qualquer chamada antiga. A reserva em si é gravada pelo app
-  //    (botão Reservar), sem passar por aqui. Se ELE postar a
-  //    marcação no grupo na mão, ela volta pelo feed e funde com a
-  //    reserva gravada (carimbo aguardandoGrupo), como sempre.
+  // ── Reservar pelo mapa do Monitoramento (28/12/2026; rota de
+  //    volta em 29/12/2026 10:36, refinando a ordem da madrugada
+  //    que tinha desligado tudo: postagem AUTOMÁTICA continua
+  //    proibida — a reserva automática do site não posta nunca;
+  //    esta rota só atende a caixinha manual dele): a reserva
+  //    JÁ foi gravada no cadastro pelo app (botão Reservar da barra
+  //    de seleção); esta rota só posta a MARCAÇÃO no(s) grupo(s) do
+  //    empreendimento — e só é chamada quando ele marca a caixinha
+  //    "Enviar no grupo" no cartão de confirmação (sem a
+  //    caixinha, o Reservar não posta nada). Grupos pela MESMA
+  //    régua do Reservar automático (gruposDoEmpreendimento),
+  //    textos pelo mesmo formato de 5 linhas com a 4ª linha
+  //    "Vendido" (planoPostagemReserva com a situação "Vendido" —
+  //    regra dele: postou, sai como "Vendido"), e o envio pelo
+  //    MESMO canal das
+  //    marcações feitas no mapa (executarEnvioGrupo com marcar
+  //    "marcacao": persiste a mensagem, a sincronização cria a
+  //    marcação com o prazo padrão e a descida FUNDE com a reserva
+  //    gravada — carimbo aguardandoGrupo). `soJids` limita a
+  //    postagem (a nova tentativa depois de uma falha parcial só
+  //    reposta nos grupos que falharam).
   router.post("/monitoramento/reservar-grupo", async (req: any, res: any) => {
     const u = exigirUsuario(req, res);
     if (!u) return;
-    return res.json({ ok: true, postado: false, motivo: "postagem_desligada", grupos: [], textos: [], envios: [] });
+    const empreendimentoId = typeof req.body?.empreendimentoId === "string" ? req.body.empreendimentoId : "";
+    const lotesBrutos: LoteQl[] = (Array.isArray(req.body?.lotes) ? req.body.lotes : [])
+      .map((l: any) => ({ quadra: String(l?.quadra ?? "").trim(), lote: String(l?.lote ?? "").trim() }))
+      .filter((l: LoteQl) => !!l.quadra && !!l.lote)
+      .slice(0, 40);
+    if (!empreendimentoId || !lotesBrutos.length) {
+      return res.status(400).json({ error: "Diga o empreendimento e os lotes da reserva." });
+    }
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) {
+      return res.status(503).json({ error: "Banco do Monitoramento fora do ar — a reserva ficou gravada, mas nada foi postado." });
+    }
+    const cfg = ((await lerConfigCompartilhada().catch(() => null)) || {}) as Record<string, any>;
+    const { data: empRow } = await supabase.from("empreendimentos").select("data").eq("id", empreendimentoId).maybeSingle();
+    const nomeCadastro = String((empRow as any)?.data?.nome || "");
+    if (!nomeCadastro) {
+      return res.status(404).json({ error: "Não achei esse empreendimento — a reserva ficou gravada, mas nada foi postado." });
+    }
+    const g = await gruposDoEmpreendimento(supabase, dono, empreendimentoId, cfg);
+    const plano = planoPostagemReserva(lotesBrutos, g.nomeGrupo, "Vendido");
+    const soJids: string[] = Array.isArray(req.body?.soJids) ? req.body.soJids.map(String) : [];
+    const jids = soJids.length ? g.jids.filter((j) => soJids.includes(j)) : g.jids;
+    if (!jids.length) {
+      return res.json({ ok: true, postado: false, motivo: "sem_grupo", grupos: [], textos: plano.map((p) => p.texto), envios: [] });
+    }
+    const [aceites, responder, selecao] = await Promise.all([
+      lerAceitesWhatsapp().catch(() => aceitesMemoria),
+      lerResponder().catch(() => ({}) as Record<string, string[]>),
+      lerSelecaoGrupos().catch(() => null),
+    ]);
+    const envios: { grupo: string; jid: string; ok: boolean; erro?: string }[] = [];
+    for (const jid of jids) {
+      const nomeG = g.nomes[jid] || jid;
+      const liberado = aceites.grupos.includes(jid) && podeVerConversaAba(u, aceites, jid) && podeResponderEm(u, responder, jid);
+      if (!liberado) {
+        envios.push({ grupo: nomeG, jid, ok: false, erro: "grupo não liberado pra responder por aqui" });
+        continue;
+      }
+      let okGrupo = true;
+      let erroGrupo = "";
+      for (const p of plano) {
+        const r = await executarEnvioGrupo(u, {
+          jid,
+          texto: p.texto,
+          lotes: p.lotes,
+          empreendimento: nomeCadastro,
+          vinculo: selecao?.vinculos?.[jid] || "",
+          marcar: { tipo: "marcacao", forcar: false },
+        });
+        if (r.status !== 200) {
+          okGrupo = false;
+          erroGrupo = String((r.body as any)?.mensagem || (r.body as any)?.error || `HTTP ${r.status}`);
+          break;
+        }
+      }
+      envios.push({ grupo: nomeG, jid, ok: okGrupo, ...(okGrupo ? {} : { erro: erroGrupo }) });
+    }
+    const postado = envios.length > 0 && envios.every((e) => e.ok);
+    return res.json({
+      ok: true,
+      postado,
+      ...(postado ? {} : { motivo: "falha_envio" }),
+      grupos: jids.map((j) => g.nomes[j] || j),
+      textos: plano.map((p) => p.texto),
+      envios,
+    });
   });
 
   // ── Recibos, ligação, avisos e tela do grupo ────────────────

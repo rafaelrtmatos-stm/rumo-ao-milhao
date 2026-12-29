@@ -46,9 +46,9 @@ t("reservado: padrão segue Vendido", montarTextosMarcacao([{ quadra: "37", lote
 }
 {
   // O plano com a situação "Vendido" (a mesma marcação de 5
-  // linhas, com "Vendido" na 4ª) — era o que a rota do Reservar
-  // mandava pro grupo; a função segue como referência do formato
-  // das marcações que ELE posta na mão.
+  // linhas, com "Vendido" na 4ª) — é o que a rota do Reservar do
+  // Monitoramento manda pro grupo quando ele marca a caixinha
+  // "Enviar no grupo" (de volta em 29/12/2026 10:36).
   const planoV = planoPostagemReserva(
     [{ quadra: "10", lote: "15" }, { quadra: "9", lote: "2" }, { quadra: "10", lote: "14" }],
     "Paes de Carvalho",
@@ -60,12 +60,18 @@ t("reservado: padrão segue Vendido", montarTextosMarcacao([{ quadra: "37", lote
   t("plano vendido: todo texto tem 5 linhas com Vendido na 4ª", planoV.every((p) => p.texto.split("\n").length === 5 && p.texto.split("\n")[3] === "Vendido"));
 }
 {
-  // A rota reservar-grupo foi DESLIGADA (ordem do Rafael,
-  // 29/12/2026: postagem no grupo é tudo manual, feita por ele):
-  // responde postado=false com motivo "postagem_desligada" e não
-  // monta plano nem envia nada.
+  // A rota reservar-grupo voltou a funcionar (29/12/2026 10:36,
+  // refinando a ordem da madrugada que a tinha desligado) — mas
+  // SÓ pro caminho explícito da caixinha "Enviar no grupo" do
+  // Reservar do Monitoramento: monta o plano com "Vendido" e
+  // posta. A garantia do site NÃO muda: a reserva automática
+  // (processarReservaAutomatica) segue marcando a postagem como
+  // desligada no resumo e nunca posta (provado abaixo, no bloco
+  // do processamento: "resumo marca a postagem desligada").
   const webhook = readFileSync(new URL("./monitoramentoWebhook.ts", import.meta.url), "utf8");
-  t("rota reservar-grupo desligada", webhook.includes('motivo: "postagem_desligada"') && !webhook.includes("planoPostagemReserva(lotesBrutos"), webhook.slice(0, 0));
+  t("rota reservar-grupo ativa só pra caixinha do Monitoramento", !webhook.includes('motivo: "postagem_desligada"') && webhook.includes("planoPostagemReserva(lotesBrutos"), webhook.slice(0, 0));
+  const automatica = readFileSync(new URL("./reservaAutomatica.ts", import.meta.url), "utf8");
+  t("reserva automática do site: postagem segue desligada na fonte", automatica.includes("resumo.grupo = { postagemDesligada: true }"), automatica.slice(0, 0));
 }
 
 // ── Entrada e telefone ────────────────────────────────────────

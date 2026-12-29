@@ -245,23 +245,32 @@ ok(motivoBloqueioReserva("vendido") === "já vendido" && motivoBloqueioReserva("
   "13. os motivos do bloqueio, do jeito que a tela mostra");
 ok(barra.includes("onReservar") && barra.includes("Reservar"),
   "13. barra: o botão Reservar existe atrás da prop onReservar (só onde ela é passada)");
-ok(central.includes("onReservar={d.admin && onMarcarStatusLotes ? pedirReservaSel : undefined}"),
-  "13. Monitoramento: Reservar só pro admin, com a gravação ligada (sem postagem nenhuma)");
+ok(central.includes("onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}"),
+  "13. Monitoramento: Reservar só pro admin, com gravação e postagem ligadas");
 ok(central.includes("Reservar estes lotes?") && central.includes("Confirmar reserva") && central.includes("Ficam de fora:"),
   "13. Monitoramento: o cartão de confirmação mostra quem entra e quem fica de fora e por quê");
-ok(central.includes("aguardandoGrupo: true") && !central.includes("/api/monitoramento/reservar-grupo"),
-  "13. Monitoramento: grava com o carimbo aguardandoGrupo e NUNCA chama a rota de postar no grupo");
-ok(!central.includes("Reserva feita, mas a mensagem do grupo falhou") && !central.includes("Tentar postar de novo"),
-  "13. Monitoramento: sem post, sem cartão de falha de post — o fluxo é só gravar");
-// Postagem no grupo TUDO MANUAL (ordem do Rafael, 29/12/2026):
-// a caixinha "Enviar reserva no grupo" de 28/12/2026 saiu da tela
-// e o Reservar do Monitoramento nunca posta — grupo é com ele.
-ok(!central.includes("Enviar reserva no grupo") && !central.includes("enviarReservaGrupo"),
-  "13. sem caixinha: o cartão de confirmação NÃO tem mais a caixinha 'Enviar reserva no grupo'");
-ok(central.includes("nada foi postado no grupo") && central.includes("nada é postado no grupo"),
-  "13. textos dizem a regra nova: a reserva fica só no sistema, nada é postado no grupo");
-ok(central.includes("Postagem no grupo é manual, feita por você."),
-  "13. o cartão avisa que postagem no grupo é manual, feita por ele");
+ok(central.includes("aguardandoGrupo: true") && central.includes("/api/monitoramento/reservar-grupo"),
+  "13. Monitoramento: grava com o carimbo aguardandoGrupo e (com a caixinha) posta pela rota do servidor");
+ok(central.includes("Reserva feita, mas a mensagem do grupo falhou") && central.includes("Tentar postar de novo"),
+  "13. Monitoramento: falha parcial (só com a caixinha marcada) é honesta e oferece tentar o post de novo");
+// Caixinha "Enviar no grupo" (28/12/2026; de volta em 29/12/2026
+// 10:36 por ordem dele, refinando a ordem da madrugada que tinha
+// desligado tudo: automático segue proibido, a postagem existe só
+// como esta opção manual): por padrão o Reservar NÃO posta nada;
+// só posta com a caixinha marcada, e aí a marcação sai como
+// "Vendido".
+ok(central.includes("const [enviarReservaGrupo, setEnviarReservaGrupo] = useState(false)") && central.includes("Enviar no grupo"),
+  "13. caixinha: o cartão de confirmação tem a caixinha 'Enviar no grupo', desmarcada por padrão");
+ok(!central.includes("Postagem no grupo é manual, feita por você."),
+  "13. caixinha: o texto fixo da madrugada ('nada é postado… postagem é manual') saiu do cartão — quem manda é a caixinha");
+ok(central.split("setEnviarReservaGrupo(false)").length - 1 >= 2,
+  "13. caixinha: ela volta a desmarcada ao abrir a confirmação e ao confirmar (nunca herdada)");
+ok(central.includes("if (!enviarGrupo)") && central.includes("nada foi postado no grupo"),
+  "13. caixinha desmarcada: reserva gravada e NENHUMA postagem — o passo do post nem é chamado");
+ok(central.includes("Sem a caixinha: a reserva fica só no sistema, nada vai ao grupo.") && central.includes('a marcação sai no grupo do empreendimento como "Vendido"'),
+  "13. caixinha: os textos do cartão dizem o que acontece com e sem ela (post sai como 'Vendido')");
+ok(central.includes('como "Vendido".`)'),
+  "13. caixinha marcada: o aviso de sucesso diz que a marcação saiu como 'Vendido'");
 ok(app.includes("aguardandoGrupo?: boolean") && app.includes("eraReservaVencidaDe"),
   "13. App: a gravação da reserva carimba o histórico do ponto (fusão) e aposenta a vencida");
 
