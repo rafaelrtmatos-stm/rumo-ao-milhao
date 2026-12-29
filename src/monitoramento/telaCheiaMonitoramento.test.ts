@@ -66,7 +66,12 @@ ok(camada.includes("safe-area-inset-top"), "3. a camada respeita as safe-areas (
 ok(camada.includes("<MapaToque"), "3. o mapa está dentro da camada");
 ok(camada.includes('role="status"'), "3. a linha de informação do lote tocado está dentro da camada");
 ok(camada.includes("<DeQuem"), "3. o 'Quem vendeu?' está dentro da camada");
-ok(camada.includes("<BarraSelecaoLotes"), "3. a barra de seleção (chips/Opções/Iniciar venda) está dentro da camada");
+// Desde a correção do pulo do Reservar (28/12/2026 21:34) a barra
+// mora na variável blocosReserva e é RENDERIZADA dentro do contêiner
+// do mapa (que está dentro da camada) — o que o teste trava é isso:
+// a pilha flutuante está na camada e a barra está na pilha.
+ok(camada.includes("{blocosReserva}"), "3. a pilha flutuante do fluxo (barra/confirmação/avisos) é renderizada dentro da camada, sobre o mapa");
+ok(entre(mapa, "const blocosReserva", "const temBlocosReserva").includes("<BarraSelecaoLotes"), "3. a barra de seleção (chips/Opções/Iniciar venda) está na pilha flutuante da camada");
 ok(camada.includes('telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] -mx-7 sm:-mx-10"'), "3. na tela cheia o mapa estica; fora dela, a altura de sempre e a largura toda da tela (sangra as margens, 28/12/2026)");
 
 // ── 4) O botão ──────────────────────────────────────────────────
