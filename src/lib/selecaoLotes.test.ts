@@ -132,9 +132,13 @@ ok(mapaCorretor.includes("não pode iniciar venda"),
   "6. Monitoramento: a linha de informação do lote barrado mostra o motivo");
 
 // ── 7) A gravação do Monitoramento é a do App, nas duas listas ──
+// ATUALIZAÇÃO 28/12/2026 (pacote de velocidade): a gravação segue
+// sendo a do App nas duas listas, mas pelo SALVAMENTO DELTA (só os
+// pontos/lotes alterados, com trava de versão e reconciliação) em
+// vez de subir a lista inteira + o cadastro inteiro.
 const funcMon = entre(app, "marcarStatusDosLotesDoMonitoramento", "const handleEditVenda");
-ok(funcMon.includes("updateLoteStatusInEmpreendimento") && funcMon.includes("salvarPontosEmpreendimento") && funcMon.includes("saveDev("),
-  "7. Opções do Monitoramento gravam pelo maquinário da ficha (duas listas + pontos com trava de versão)");
+ok(funcMon.includes("updateLoteStatusInEmpreendimento") && funcMon.includes("salvarPontosAlteradosEmpreendimento") && funcMon.includes("salvarLotesAlteradosEmpreendimento"),
+  "7. Opções do Monitoramento gravam pelo maquinário da ficha (duas listas, salvamento delta com trava de versão)");
 ok(funcMon.includes('origem: "monitoramento"'), "7. a troca fica registrada como vinda do Monitoramento");
 ok(app.includes("onMarcarStatusLotes={marcarStatusDosLotesDoMonitoramento}") && monApp.includes("onMarcarStatusLotes={onMarcarStatusLotes}")
   && central.includes("onMarcarStatusLotes ? async (devId, lotes, status, opcoes)"),
@@ -190,8 +194,8 @@ const situacao = entre(app, "const renderSituacaoLote", "const nomeCorretorDoMon
 ok(situacao.includes("Marcar como disponível") && situacao.includes("Marcar como reservado") && situacao.includes("Marcar como indisponível"),
   "11. painel: as três marcações de status");
 const altPonto = entre(app, "const alterarStatusPonto", "// Sincronizar dados da bolinha selecionada");
-ok(altPonto.includes("salvarPontosEmpreendimento") && altPonto.includes("updateLoteStatusInEmpreendimento"),
-  "11. painel: trocar o status grava nas duas listas, com trava de versão");
+ok(altPonto.includes("aplicarDevLocal") && altPonto.includes("salvarDeltaStatus") && altPonto.includes("updateLoteStatusInEmpreendimento"),
+  "11. painel: trocar o status aplica na tela na hora (otimista) e grava nas duas listas pelo delta, com trava de versão");
 ok(app.includes("const pontoComNovoStatus") && entre(app, "const montarPontosComStatus", "const marcarPonto").includes("pontoComNovoStatus(p, status, venda)"),
   "11. a ficha usa a mesma transformação de ponto do restante do sistema");
 ok(modal.includes("montarHistoricoLote") && modal.includes("Histórico do lote"),
