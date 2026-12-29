@@ -5,8 +5,10 @@
 // anteriores do mesmo empreendimento viram "substituída" (só a
 // mais nova fica vigente) e o estado do cadastro ANTES de
 // aplicar fica guardado em mon_historico (backup_pre_mapa).
-// Leitura com INCERTEZA não aplica NADA: a versão fica pendente
-// e sinalizada (pendenteConferencia).
+// LEITURA PARCIAL (28/12/2026): a incerteza não bloqueia mais o
+// mapa inteiro — aplica o que leu com certeza, os lotes
+// duvidosos ficam de fora (Revisão) e o parcial vai gravado na
+// leitura pra fila avisar com o motivo real (caso B).
 //
 // Rodar: ./node_modules/.bin/tsx server/mapaAplicacaoAutomatica.test.ts
 //
@@ -379,7 +381,8 @@ function pontoDo(fake: any, quadra: string, lote: string) {
   );
 }
 
-// ══ B) Leitura com INCERTEZA não aplica NADA ═══════════════
+// ══ B) Leitura PARCIAL (28/12/2026): aplica o certo, o
+// duvidoso fica de fora (Revisão) ═══════════════════════════
 {
   const fake = criarSupabaseFalso();
   const emp = cadastroPaes();
@@ -395,43 +398,44 @@ function pontoDo(fake: any, quadra: string, lote: string) {
     ocorrida_em: "2026-12-23T14:32:00.000Z",
   });
   // O lote da marcação sai CINZA (sem cor clara): a validação
-  // grossa passa (1 de 4), mas a leitura NÃO é limpa.
+  // grossa passa (1 de 4), mas esse lote NÃO tem leitura segura.
   const r = await processarMapaVersaoServidor(fake, USER, MAPA, {
     agora: () => new Date("2026-12-24T16:00:00.000Z"),
     renderizar: renderizarFalso(emp.data.mapaPontos, { "40-9": CINZA }),
   });
   ok(
-    !r.ok && r.incertos === 1 && /incerteza/.test(r.motivo || ""),
-    `B. leitura incerta é recusada pelo portão: ${r.motivo}`
+    r.ok && r.incertos === 1 &&
+      r.parcial?.incertosLeitura.join(",") === "40-9" &&
+      r.parcial?.incertosMarcacoes === 1,
+    `B. leitura parcial aplicou e registrou o parcial: ${JSON.stringify(r.parcial)}`
   );
   ok(
     pontoDo(fake, "40", "9").status === "reservado" &&
       fake.tabelas.mon_marcacoes.get("120363@g.us:VENDA-INCERTA").estado ===
-        "aguardando_confirmacao" &&
-      (fake.updates.empreendimentos || 0) === 0,
-    "B. NADA foi aplicado: bolinha, marcação e cadastro intactos"
+        "aguardando_confirmacao",
+    "B. o lote incerto NÃO foi tocado: bolinha segue reservada e a marcação segue aberta (Revisão)"
   );
   const versao = fake.tabelas.mon_mapas_versoes.get(MAPA);
   const doc = fake.tabelas.mon_mensagens.get(MAPA).documento;
   ok(
-    versao.status === "aguardando_aprovacao" &&
-      versao.leitura.pendenteConferencia?.incertos === 1 &&
-      versao.leitura.erroLeitura === undefined &&
-      !versao.leitura.processadoEm,
-    "B. versão segue pendente, sinalizada (pendenteConferencia, sem erroLeitura)"
+    versao.status === "oficial" &&
+      versao.leitura.leituraServidor?.parcial?.incertosLeitura.join(",") === "40-9" &&
+      versao.leitura.pendenteConferencia === undefined &&
+      !!versao.leitura.processadoEm,
+    "B. versão aplicada (oficial) com o parcial gravado na leitura, sem pendenteConferencia"
   );
   ok(
-    doc.pendenteConferencia?.incertos === 1 && !doc.processadoEm,
-    "B. sinalização também no documento da mensagem"
+    doc.leituraServidor?.parcial?.incertosMarcacoes === 1 && !!doc.processadoEm,
+    "B. parcial também no documento da mensagem (é dele que a fila monta o aviso honesto)"
   );
   ok(
-    [...fake.tabelas.mon_historico.values()].some(
+    ![...fake.tabelas.mon_historico.values()].some(
       (h: any) => h.acao === "leitura_incerta"
     ) &&
-      ![...fake.tabelas.mon_historico.values()].some(
-        (h: any) => h.acao === "backup_pre_mapa"
+      [...fake.tabelas.mon_historico.values()].some(
+        (h: any) => h.acao === "lida"
       ),
-    "B. histórico ganhou leitura_incerta e NENHUM backup (nada foi aplicado)"
+    "B. histórico ganhou a leitura aplicada, sem leitura_incerta"
   );
 }
 
