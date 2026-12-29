@@ -216,8 +216,11 @@ ok(
   const es = montarHistoricoLote({ ponto: { quadra: "9", lote: "20", status: "disponivel", historico: [] }, central, empId: EMP });
   const ap = es.find((e) => e.tipo === "apagada");
   ok(!!ap && ap.destaque === "vermelho" && ap.selo === "🗑 APAGADA" && ap.quando === ev.em && ap.detalhe.includes("lote liberado"), "13. apagada: a entrada vermelha diz a hora em que apagou e que o lote liberou");
-  const risc = es.find((e) => e.riscado);
-  ok(!!risc && risc.detalhe.includes("Rafael Sousa") && risc.quando === ev.marcadaEm, "13. apagada: quem marcou e quando marcou ficam guardados na original riscada");
+  // Correção do Rafael (28/12/2026 20:58): a original da apagada
+  // NÃO risca nem some — fica inteira e legível, só OPACA.
+  const orig = es.find((e) => e.tipo === "marcacao");
+  ok(!!orig && orig.opaco === true && !orig.riscado && orig.detalhe.includes("Rafael Sousa") && orig.quando === ev.marcadaEm, "13. apagada: a original fica inteira e OPACA (sem riscar) — quem marcou e quando marcou seguem legíveis");
+  ok(!es.some((e) => e.riscado), "13. apagada: nada da trilha da apagada é riscado — o tratamento é opacidade");
   ok(es[0] === ap, "13. apagada: é o fato mais novo do lote");
   const outro = montarHistoricoLote({ ponto: { quadra: "9", lote: "21", status: "disponivel", historico: [] }, central, empId: EMP });
   ok(outro.length === 0, "13. o evento não vaza pro lote vizinho");

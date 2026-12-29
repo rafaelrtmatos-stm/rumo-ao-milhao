@@ -92,6 +92,10 @@ interface MensagemChat {
   em: string;
   deMim: boolean;
   resultadoTipo?: string;
+  /** Tipo que a mensagem tinha antes de ser apagada (a apagada
+   *  continua se mostrando pelo que ela era — correção do Rafael,
+   *  28/12/2026). */
+  tipoAntes?: string;
 }
 
 interface DadosConversas {
@@ -230,10 +234,16 @@ function BolhaMensagem({ m, mostrarAutor }: { m: MensagemChat; mostrarAutor: boo
       {m.deMim && <CheckCheck size={15} style={{ color: "#53bdeb" }} />}
     </span>
   );
+  // Apagada no grupo (correção do Rafael, 28/12/2026 20:58): a
+  // mensagem NÃO some daqui nem vira só um aviso — ela continua
+  // sendo a mesma mensagem (pelo tipo que tinha antes de apagar),
+  // só que OPACA, com a legendinha "mensagem apagada" dizendo o
+  // porquê. O texto original fica guardado no banco (texto_original
+  // não é tocado quando a mensagem é apagada).
+  const apagada = m.tipoMidia === "apagada" || m.resultadoTipo === "apagada";
+  const tipoEfetivo = apagada ? m.tipoAntes || "texto" : m.tipoMidia;
   let conteudo: React.ReactNode = m.texto;
-  if (m.tipoMidia === "apagada" || m.resultadoTipo === "apagada") {
-    conteudo = <span className="italic text-[#667781]">mensagem apagada</span>;
-  } else if (m.tipoMidia === "imagem") {
+  if (tipoEfetivo === "imagem") {
     conteudo = (
       <span>
         <span className="inline-flex items-center gap-1.5 font-semibold text-[#54656f]">
@@ -242,13 +252,13 @@ function BolhaMensagem({ m, mostrarAutor }: { m: MensagemChat; mostrarAutor: boo
         {m.texto ? <span className="block mt-0.5">{m.texto}</span> : null}
       </span>
     );
-  } else if (m.tipoMidia === "audio") {
+  } else if (tipoEfetivo === "audio") {
     conteudo = (
       <span className="inline-flex items-center gap-1.5 font-semibold text-[#54656f]">
         <Mic size={15} /> áudio
       </span>
     );
-  } else if (m.tipoMidia === "documento") {
+  } else if (tipoEfetivo === "documento") {
     conteudo = (
       <span>
         <span className="inline-flex items-center gap-1.5 font-semibold text-[#54656f]">
@@ -265,7 +275,10 @@ function BolhaMensagem({ m, mostrarAutor }: { m: MensagemChat; mostrarAutor: boo
           ? "self-end rounded-lg rounded-tr-none"
           : "self-start bg-white rounded-lg rounded-tl-none"
       }`}
-      style={m.deMim ? { backgroundColor: "#d9fdd3" } : undefined}
+      style={{
+        ...(m.deMim ? { backgroundColor: "#d9fdd3" } : {}),
+        ...(apagada ? { opacity: 0.6 } : {}),
+      }}
     >
       {mostrarAutor && !m.deMim && m.remetenteNome && (
         <div className="text-[12.5px] font-bold leading-tight" style={{ color: corDoNome(m.remetenteNome) }}>
@@ -273,6 +286,11 @@ function BolhaMensagem({ m, mostrarAutor }: { m: MensagemChat; mostrarAutor: boo
         </div>
       )}
       {conteudo}
+      {apagada && (
+        <span className="block italic text-[11px] text-[#667781] mt-0.5">
+          mensagem apagada
+        </span>
+      )}
       {hora}
     </div>
   );

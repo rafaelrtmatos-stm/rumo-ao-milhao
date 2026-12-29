@@ -17,8 +17,12 @@
 //      confirmada), quando existe;
 //   5. a trilha de editadas/apagadas (central.eventos, de
 //      mon_historico): a mensagem da marcação editada ou apagada
-//      no grupo, com a hora do evento e a marcação original
-//      riscada — registro que fica mesmo com a mensagem sumida.
+//      no grupo, com a hora do evento — na edição, a marcação
+//      original entra riscada; na apagada, ela fica INTEIRA e
+//      legível, só opaca (correção do Rafael, 28/12/2026 20:58:
+//      "não é pra apagar, é pra deixar a mesma mensagem lá, mas
+//      ela opaca") — registro que fica mesmo com a mensagem
+//      sumida do WhatsApp.
 // A reserva aberta PELO SITE entra pela tela (é uma leitura ao vivo
 // da mesma reserva que a continuação da venda usa) e é juntada com
 // ordenarHistoricoLote.
@@ -49,8 +53,13 @@ export interface EntradaHistoricoLote {
    *  (apagada), como na prévia aprovada. */
   destaque?: "ambar" | "vermelho";
   /** Entrada que não vale mais (a marcação original depois da
-   *  edição/exclusão): riscada e acinzentada. */
+   *  EDIÇÃO): riscada e acinzentada. */
   riscado?: boolean;
+  /** A marcação original de uma APAGADA (correção do Rafael,
+   *  28/12/2026 20:58): NÃO some nem risca — continua inteira e
+   *  legível, só esmaecida (opacidade reduzida); quem diz que ela
+   *  foi apagada é o selo APAGADA da entrada vizinha. */
+  opaco?: boolean;
 }
 
 const parte = (v: unknown) =>
@@ -278,15 +287,17 @@ export function montarHistoricoLote(args: {
   //    mon_historico): a mensagem da marcação foi editada ou apagada
   //    no grupo. No lote que PASSOU A VALER, a entrada EDITADA vem
   //    com a marcação original riscada ("valia Quadra A, Lote B");
-  //    no lote que a marcação DEIXOU (edição ou exclusão), a entrada
-  //    conta a saída e a marcação original entra riscada — quem
-  //    marcou e quando marcou ficam guardados mesmo com a mensagem
-  //    sumida do WhatsApp.
+  //    no lote que a marcação DEIXOU PELA EDIÇÃO, a entrada conta a
+  //    saída e a marcação original entra riscada. Na APAGADA, a
+  //    marcação original fica inteira e legível, só OPACA
+  //    (correção do Rafael, 28/12/2026 20:58) — quem marcou e
+  //    quando marcou ficam guardados mesmo com a mensagem sumida
+  //    do WhatsApp, nos dois casos.
   const rotulosLotes = (lista: { q: string; l: string }[]) =>
     lista.map((x) => `Quadra ${x.q}, Lote ${x.l}`).join("; ");
   const ehEste = (x: { q: string; l: string }) =>
     parte(x.q) === parte(ponto.quadra) && parte(x.l) === parte(ponto.lote);
-  const entradaOriginalRiscada = (
+  const entradaOriginal = (
     ev: NonNullable<CentralTela["eventos"]>[number]
   ): EntradaHistoricoLote => ({
     tipo: "marcacao",
@@ -299,7 +310,6 @@ export function montarHistoricoLote(args: {
       "mensagem no grupo de vendas",
     ]),
     quando: ev.marcadaEm || null,
-    riscado: true,
   });
   for (const ev of central?.eventos || []) {
     if (ev.emp !== empId) continue;
@@ -316,7 +326,8 @@ export function montarHistoricoLote(args: {
           "a mensagem foi apagada no grupo; a marcação foi desfeita e o lote liberado",
         quando: ev.em || null,
       });
-      entradas.push(entradaOriginalRiscada(ev));
+      // Apagada: a original NÃO risca nem some — fica opaca.
+      entradas.push({ ...entradaOriginal(ev), opaco: true });
     } else if (emPara && !emDe) {
       entradas.push({
         tipo: "editada",
@@ -348,7 +359,7 @@ export function montarHistoricoLote(args: {
         ]),
         quando: ev.em || null,
       });
-      entradas.push(entradaOriginalRiscada(ev));
+      entradas.push({ ...entradaOriginal(ev), riscado: true });
     } else {
       entradas.push({
         tipo: "editada",
