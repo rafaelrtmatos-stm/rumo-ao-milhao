@@ -604,12 +604,21 @@ body.wa-usuario-comum .app-fab {
 .mon-lista summary::-webkit-details-marker{display:none}
 .mon-lista[open] .mon-seta{transform:rotate(180deg)}
 @media(min-width:640px){.mon-corretores{flex-wrap:wrap}}
-/* Mapa do Monitoramento de BORDA A BORDA (29/12/2026): o sangramento
-   antigo (-mx-7) compensava 28px, mas a soma real das margens dos
-   ancestrais é 44px no celular (main p-4 + página px-3 + cartão
-   px-4) — o mapa ficava encaixotado, com 16px sobrando de cada lado.
-   Esta classe ocupa a largura inteira da JANELA e se ancora pelo
-   centro do contêiner, então vale pra qualquer soma de margens.
-   Em lg (menu lateral fixo), volta o sangramento de antes. */
-.mapa-borda-a-borda{width:100vw;margin-left:calc(50% - 50vw)}
+/* Mapa do Monitoramento de BORDA A BORDA (29/12/2026): SÓ o mapa
+   encosta nas bordas da tela — a linha de opções, a legenda e todo
+   o resto do painel ficam na sangria normal. A primeira versão
+   sangrava com -mx-7 (28px), menos que a soma real dos respiros
+   dos ancestrais, e o mapa ficava encaixotado no cartão. A segunda
+   tentou width:100vw ancorado pelo centro do contêiner — no
+   iPhone dele (print das 18:44) o mapa renderizou PRESO na largura
+   do cartão, com o cartãozinho do Último PDF cortado ("ltimo
+   PDF") e os botões de expandir e de zoom + meio fora do mapa.
+   Agora o sangramento é por MARGENS NEGATIVAS iguais à soma exata
+   dos respiros dos ancestrais, sem unidade de janela nem conta de
+   centro: no celular, main p-4 (16) + página px-3 (12) + borda do
+   cartão (1) + cartão px-4 (16) = 45px de cada lado; no sm, main
+   p-8 (32) + página p-6 (24) + borda (1) + cartão (16) = 73px.
+   Em lg (menu lateral fixo), fica o sangramento de antes. */
+.mapa-borda-a-borda{margin-left:-45px;margin-right:-45px}
+@media(min-width:640px){.mapa-borda-a-borda{margin-left:-73px;margin-right:-73px}}
 @media(min-width:1024px){.mapa-borda-a-borda{width:auto;margin-left:-2.5rem;margin-right:-2.5rem}}

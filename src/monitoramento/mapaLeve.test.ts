@@ -17,9 +17,14 @@
 //   · versão de exibição da imagem gerada no aparelho (4096px,
 //     WebP): entra na vista geral e sai no zoom de leitura (volta a
 //     original, nítida); o "Baixar mapa" segue com a original;
-//   · largura: classe mapa-borda-a-borda (100vw ancorada no centro)
-//     no lugar do sangramento -mx-7, que compensava 28px de uma soma
-//     real de 44px de margens no celular;
+//   · largura: classe mapa-borda-a-borda — SÓ o mapa no limite da
+//     tela (ordem dele, 29/12/2026 19:57: botões e legenda ficam na
+//     sangria normal), por margens negativas da soma exata dos
+//     respiros dos ancestrais (45px no celular). Antes: -mx-7 (28px,
+//     mapa encaixotado) e width:100vw ancorado no centro — este, no
+//     iPhone dele, renderizou o mapa preso na largura do cartão,
+//     cortando o cartãozinho do Último PDF e os botões de expandir
+//     e zoom (print das 18:44);
 //   · tela cheia: SÓ o mapa (Sair, zoom, faixa de informação) — os
 //     blocos flutuantes do Reservar ficam fora — e ENQUADRA o mapa
 //     inteiro ao entrar (enquadrar via ref).
@@ -60,7 +65,9 @@ ok(mapa.includes("enquadrar: () => void"), "3. a ref do mapa expõe o enquadrar(
 ok(mapa.includes("enquadrar() { focar(null); }") || mapa.includes("enquadrar()"), "3. o handle liga o enquadrar ao fit do mapa inteiro");
 
 // ── 4) Largura de borda a borda ─────────────────────────────────
-ok(css.includes(".mapa-borda-a-borda{width:100vw;margin-left:calc(50% - 50vw)}"), "4. a classe ocupa a largura da janela ancorada no centro do contêiner");
+ok(css.includes(".mapa-borda-a-borda{margin-left:-45px;margin-right:-45px}"), "4. a classe sangra a soma exata dos respiros dos ancestrais no celular (45px = main 16 + página 12 + borda 1 + cartão 16)");
+ok(css.includes("@media(min-width:640px){.mapa-borda-a-borda{margin-left:-73px;margin-right:-73px}}"), "4. no sm o sangramento acompanha os respiros maiores (73px = main 32 + página 24 + borda 1 + cartão 16)");
+ok(!css.includes("50% - 50vw"), "4. nada de width:100vw ancorado no centro (foi o que cortou os controles no iPhone dele)");
 ok(css.includes("@media(min-width:1024px){.mapa-borda-a-borda{"), "4. em lg volta o sangramento de antes (menu lateral fixo)");
 ok(tela.includes("mapa-borda-a-borda max-lg:rounded-none"), "4. o contêiner do mapa do Monitoramento usa a classe e perde o arredondamento no celular");
 
