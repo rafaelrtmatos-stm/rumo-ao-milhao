@@ -45,7 +45,10 @@ type ResultadoPostagemReserva = {
 export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastrarVenda, onMarcarStatusLotes }: {
   developments: any[];
   onAbrirWhatsapp?: () => void;
-  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+  /** Iniciar venda da seleção: quadra principal + os lotes dela;
+   *  as outras quadras vão em `extras` (lotes adicionais da Nova
+   *  Venda) — correção 29/12/2026, igual ao Ver Mapa. */
+  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) => void;
   /** Opções da seleção múltipla no mapa: grava o status no cadastro
    *  pelo maquinário de sempre (quem chama é o App). */
   onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: { aguardandoGrupo?: boolean }) => Promise<void>;
@@ -493,7 +496,7 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
 // ── Mapa por corretor ───────────────────────────────────────────
 function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva }: {
   d: CentralTela; developments: any[]; mandar: Mandar;
-  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) => void;
   onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: { aguardandoGrupo?: boolean }) => Promise<void>;
   /** Reservar pelo Monitoramento: posta a marcação no(s) grupo(s)
    *  do empreendimento (passo b do fluxo, rota do servidor) — só
@@ -744,9 +747,17 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       );
       return;
     }
-    const principal = grupoPrincipal(agruparPorQuadra(permitidos.map(({ p }) => p)));
+    const grupos = agruparPorQuadra(permitidos.map(({ p }) => p));
+    const principal = grupoPrincipal(grupos);
     if (!principal) return;
-    onCadastrarVenda?.(atual.id, principal.quadra, principal.lotes.map((p) => p.lote));
+    // As outras quadras NÃO caem mais fora (correção 29/12/2026,
+    // ordem do Rafael): vão como lotes adicionais da Nova Venda,
+    // igual ao Ver Mapa — lá elas aparecem nos grupos, gravam e
+    // viram a bolinha como qualquer lote do campo principal.
+    const extras = grupos
+      .filter((g) => g !== principal)
+      .map((g) => ({ quadra: g.quadra, lotes: g.lotes.map((p) => p.lote).join(", ") }));
+    onCadastrarVenda?.(atual.id, principal.quadra, principal.lotes.map((p) => p.lote), extras.length ? extras : undefined);
     setSel([]);
     setErroSel("");
   };
