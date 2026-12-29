@@ -1,6 +1,11 @@
 // Período do "Mapa por corretor" (aprovado pelo Rafael em 26/12/2026):
 // janelinha clara no lugar da lista do aparelho.
+// Redesenho de 29/12/2026 (prévia aprovada): o campo virou um BOTÃO
+// DE DATA compacto (ícone de calendário + nome do período) na linha
+// única de controles do painel, e os atalhos moram EMBAIXO do
+// calendário: Tudo · Hoje · 7 dias · 30 dias.
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Calendar } from "lucide-react";
 import { diaDe } from "./centralTela";
 
 export type Per = { periodo: string; de: string; ate: string };
@@ -37,17 +42,15 @@ export function CampoPeriodo({ per, dias, agora, total, onMudar }: { per: Per; d
     else { onMudar({ periodo: "Personalizado", de: x, ate: x }); setInicio(x); }
   };
   return (
-    <div ref={caixa} className="relative min-w-0">
-      <p className="text-xs text-slate-500">Período</p>
-      <button type="button" aria-haspopup="dialog" aria-expanded={aberto} aria-label={`Período: ${nome}`} onClick={() => { setInicio(""); setMes((proprio ? per.ate : hoje).slice(0, 7)); setAberto((v) => !v); }} className="mt-0.5 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 flex items-center justify-between gap-2">
-        <span className="truncate">{nome}{per.periodo !== "Tudo" && <span className="text-slate-500"> ({total})</span>}</span><span aria-hidden="true">▾</span>
+    <div ref={caixa} className="relative min-w-0 flex-1 flex">
+      <button type="button" aria-haspopup="dialog" aria-expanded={aberto} aria-label={`Período: ${nome}`} onClick={() => { setInicio(""); setMes((proprio ? per.ate : hoje).slice(0, 7)); setAberto((v) => !v); }} className="w-full min-h-[44px] h-full rounded-xl border border-slate-300 bg-white px-2.5 text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+        <Calendar size={18} aria-hidden="true" className="shrink-0 text-[#4d7c2a]" />
+        <span className="truncate">{nome}{per.periodo !== "Tudo" && <span className="text-slate-500"> ({total})</span>}</span>
       </button>
       {aberto && (
         <div ref={painel} role="dialog" aria-label="Escolher período" className="mon-vj">
-          <div className="grid grid-cols-3 gap-1.5">
-            {["Tudo", "Hoje", "Ontem", "7 dias", "30 dias", "Este mês"].map((x) => <button key={x} type="button" aria-pressed={per.periodo === x} onClick={() => { onMudar({ periodo: x, de: "", ate: "" }); setAberto(false); }} className={`mon-va ${per.periodo === x ? "on" : ""}`}>{x}</button>)}
-          </div>
-          <div className="flex items-center justify-between mt-2">
+          <p className="text-[15px] font-extrabold text-slate-900">Período</p>
+          <div className="flex items-center justify-between mt-1">
             <button type="button" aria-label="Mês anterior" onClick={() => andar(-1)} className="mon-vn">‹</button>
             <p className="text-sm font-bold text-slate-900">{MESES[m - 1]} {a}</p>
             <button type="button" aria-label="Próximo mês" disabled={mes >= hoje.slice(0, 7)} onClick={() => andar(1)} className="mon-vn">›</button>
@@ -60,6 +63,9 @@ export function CampoPeriodo({ per, dias, agora, total, onMudar }: { per: Per; d
               const ponta = proprio && (x === per.de || x === per.ate), meio = proprio && x > per.de && x < per.ate;
               return <button key={x} type="button" disabled={x > hoje} aria-pressed={ponta || meio} aria-label={`${dm(x)}, ${q} lotes`} onClick={() => tocar(x)} className={`mon-vd ${ponta ? "on" : meio ? "meio" : ""} ${x === hoje ? "hoje" : ""}`}><b>{i + 1}</b><small>{q || ""}</small></button>;
             })}
+          </div>
+          <div className="grid grid-cols-4 gap-1.5 mt-2">
+            {["Tudo", "Hoje", "7 dias", "30 dias"].map((x) => <button key={x} type="button" aria-pressed={per.periodo === x} onClick={() => { onMudar({ periodo: x, de: "", ate: "" }); setAberto(false); }} className={`mon-va ${per.periodo === x ? "on" : ""}`}>{x}</button>)}
           </div>
           <div className="flex items-center justify-between gap-2 mt-2">
             <p className="text-xs text-slate-600">{inicio ? "Para um período, toque no outro dia." : "Número verde: lotes no dia."}</p>

@@ -87,7 +87,7 @@ ok(botao.includes("<Maximize2"), "4. desligada, mostra o ícone de expandir");
 ok(botao.includes("<Minimize2"), "4. ligada, mostra o ícone de recolher");
 ok(botao.includes("Sair"), "4. ligada, o botão diz 'Sair' (bem visível)");
 ok(botao.includes("rounded-xl bg-white shadow-md"), "4. mesmo padrão visual dos botões +/− do mapa");
-ok(botao.includes("absolute left-2.5 top-2.5"), "4. fica no canto oposto aos botões +/−");
+ok(camada.includes("absolute left-2.5 top-2.5") && camada.includes("Último PDF"), "4. fica no canto oposto aos botões +/−, na pilha do canto sob o cartãozinho do Último PDF (prévia 29/12/2026)");
 
 console.log(falhas ? `\n${falhas} FALHA(S)` : "\nTUDO PASSOU");
 process.exit(falhas ? 1 : 0);
