@@ -501,11 +501,24 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // expandir no mapa abre a camada ocupando a tela inteira do
   // aparelho, com a seleção e a linha de informação junto. Segue o
   // padrão dos outros mapas (lib/telaCheia): tenta a Fullscreen API
-  // no elemento + trava em PAISAGEM onde o navegador suporta; onde
-  // não suporta (iPhone), a camada fixa ocupa a tela e acompanha a
-  // rotação física do aparelho — nunca travada em retrato.
+  // no elemento + trava em PAISAGEM onde o navegador suporta.
+  // Reforço de 29/12/2026 (ele, vendo a prévia aprovada): onde a
+  // trava não existe (iPhone), a camada GIRA 90° por CSS enquanto o
+  // aparelho estiver em retrato — a vista fica deitada sem ele
+  // precisar virar o celular; se ele virar pra paisagem, o giro sai
+  // e a vista acompanha normal (sem dupla rotação). Os gestos do
+  // mapa sabem do giro (prop girado → lib/rotacaoMapa).
   const [telaCheia, setTelaCheia] = useState(false);
   const fsRef = useRef<HTMLDivElement>(null);
+  const [retrato, setRetrato] = useState<boolean>(() => typeof window !== "undefined" && window.innerHeight >= window.innerWidth);
+  useEffect(() => {
+    const conferir = () => setRetrato(window.innerHeight >= window.innerWidth);
+    conferir();
+    window.addEventListener("resize", conferir);
+    window.addEventListener("orientationchange", conferir);
+    return () => { window.removeEventListener("resize", conferir); window.removeEventListener("orientationchange", conferir); };
+  }, []);
+  const girar = telaCheia && retrato;
   useEffect(() => {
     if (telaCheia) void entrarTelaCheiaPaisagem(fsRef.current);
     else sairTelaCheiaPaisagem(fsRef.current);
@@ -823,14 +836,14 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
         {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
       </div>
       <div ref={fsRef} className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
-        style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))" } : undefined}>
+        style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))", ...(girar ? { top: "50%", left: "50%", right: "auto", bottom: "auto", width: "100dvh", height: "100dvw", transform: "translate(-50%, -50%) rotate(90deg)" } : {}) } : undefined}>
       {/* Largura total (28/12/2026): fora da tela cheia, o mapa sangra
           as margens laterais da página (px-3/sm:p-6) e do cartão
           (px-4) — 28px no celular, 40px no sm — e ocupa a largura
           toda da tela, como ele pediu; dentro da tela cheia a camada
           já é a tela inteira e o mapa segue o flex. */}
       <div className={`relative rounded-2xl overflow-hidden ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] -mx-7 sm:-mx-10"}`}>
-        <MapaToque key={atual.id} dev={atual.dev} bolas={bolas} escolhidos={sel} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
+        <MapaToque key={atual.id} dev={atual.dev} bolas={bolas} escolhidos={sel} girado={girar} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
         <button type="button" onClick={() => setTelaCheia((v) => !v)} aria-label={telaCheia ? "Sair da tela cheia" : "Ver o mapa em tela cheia"} aria-pressed={telaCheia}
           className={`absolute left-2.5 top-2.5 z-10 h-11 rounded-xl bg-white shadow-md flex items-center justify-center gap-1.5 text-slate-900 ${telaCheia ? "px-3.5 text-sm font-bold" : "w-11"}`}>
           {telaCheia ? <><Minimize2 size={18} />Sair</> : <Maximize2 size={20} />}

@@ -2,6 +2,7 @@
 // pega a bolinha mais perto (pedido do Rafael, 25/12/2026).
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Minus, Plus } from "lucide-react";
+import { pontoDaVisao, tamanhoDaVisao, type CaixaTela } from "../lib/rotacaoMapa";
 
 export interface PontoMapa {
   k: string;
@@ -66,7 +67,11 @@ export const MapaToque = forwardRef<MapaToqueRef, {
   /** Texto dentro da bolinha. */
   rotulos?: Record<string, string>;
   className?: string;
-}>(({ dev, bolas, escolhidos, onTocar, onVazio, rotulos, className }, ref) => {
+  /** A tela está GIRADA 90° por CSS (tela cheia em retrato): os
+   * toques chegam no espaço da tela e são convertidos pro espaço
+   * local do mapa em lib/rotacaoMapa. */
+  girado?: boolean;
+}>(({ dev, bolas, escolhidos, onTocar, onVazio, rotulos, className, girado }, ref) => {
   const pontos = useMemo(() => pontosDoMapa(dev), [dev]);
   const [natural, setNatural] = useState<[number, number]>([Number(dev?.mapaImagemNaturalWidth) || 0, Number(dev?.mapaImagemNaturalHeight) || 0]);
   const altura = natural[0] && natural[1] ? (1000 * natural[1]) / natural[0] : 700;
@@ -86,11 +91,36 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     return Math.max(1.2, Math.min(9, (ds[Math.floor(ds.length / 3)] || 8) * 0.42));
   }, [pontos, altura]);
 
+  // Caixa da área e pontos de toque no espaço LOCAL (o espaço em
+  // que o mapa desenha). Sem giro, é a conta de sempre; com a camada
+  // girada 90° por CSS, o getBoundingClientRect devolve a caixa já
+  // girada e clientX/clientY vêm no espaço da tela — a conversão de
+  // lib/rotacaoMapa (testada) traduz os dois pra cá.
+  const giradoRef = useRef(false);
+  giradoRef.current = !!girado;
+  const caixaTela = (): CaixaTela | null => {
+    const B = area.current;
+    if (!B) return null;
+    const r = B.getBoundingClientRect();
+    return { esq: r.left, topo: r.top, largura: r.width, altura: r.height };
+  };
+  const tamanhoVisao = () => {
+    const B = area.current, cx = caixaTela();
+    if (!B || !cx) return null;
+    const t = tamanhoDaVisao(giradoRef.current, cx, B.offsetWidth, B.offsetHeight);
+    return { ...cx, w: t.w, h: t.h };
+  };
+  const pontoLocal = (clientX: number, clientY: number) => {
+    const B = area.current, cx = caixaTela();
+    if (!B || !cx) return { x: 0, y: 0 };
+    return pontoDaVisao(giradoRef.current, cx, B.offsetHeight, clientX, clientY);
+  };
+
   const pintar = () => {
-    const c = area.current?.getBoundingClientRect();
-    if (!c?.width || !svg.current) return;
+    const c = tamanhoVisao();
+    if (!c?.w || !svg.current) return;
     const s = v.current;
-    const w = c.width / s.e, h = c.height / s.e;
+    const w = c.w / s.e, h = c.h / s.e;
     s.x = Math.min(1000 - w / 2, Math.max(-w / 2, s.x));
     s.y = Math.min(altura - h / 2, Math.max(-h / 2, s.y));
     svg.current.setAttribute("viewBox", `${s.x} ${s.y} ${w} ${h}`);
@@ -98,14 +128,14 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     svg.current.style.setProperty("--b", String(Math.min(1, 17 / (raio * s.e))));
   };
   const enquadrar = () => {
-    const c = area.current?.getBoundingClientRect();
-    if (!c?.width || !pontos.length) return;
+    const c = tamanhoVisao();
+    if (!c?.w || !pontos.length) return;
     const xs = pontos.map((p) => p.x * 10), ys = pontos.map((p) => (p.y * altura) / 100);
     const a = Math.min(...xs), b = Math.max(...xs), p = Math.min(...ys), q = Math.max(...ys);
     const s = v.current;
-    s.e = Math.max(c.width / (b - a + 40), Math.min(c.height / (q - p + 30), (3.2 * c.width) / 1000));
-    s.x = (b - a) * s.e > c.width ? a - 12 : (a + b) / 2 - c.width / s.e / 2;
-    s.y = (p + q) / 2 - c.height / s.e / 2;
+    s.e = Math.max(c.w / (b - a + 40), Math.min(c.h / (q - p + 30), (3.2 * c.w) / 1000));
+    s.x = (b - a) * s.e > c.w ? a - 12 : (a + b) / 2 - c.w / s.e / 2;
+    s.y = (p + q) / 2 - c.h / s.e / 2;
     s.pronto = true;
     pintar();
   };
@@ -119,14 +149,18 @@ export const MapaToque = forwardRef<MapaToqueRef, {
   }, [altura, raio]);
 
   const zoom = (f: number, px?: number, py?: number) => {
-    const c = area.current!.getBoundingClientRect(), s = v.current;
-    const X = px ?? c.width / 2, Y = py ?? c.height / 2;
+    const c = tamanhoVisao();
+    if (!c) return;
+    const s = v.current;
+    const X = px ?? c.w / 2, Y = py ?? c.h / 2;
     const ux = s.x + X / s.e, uy = s.y + Y / s.e;
-    s.e = Math.max(c.width / 1400, s.e * f);
+    s.e = Math.max(c.w / 1400, s.e * f);
     s.x = ux - X / s.e;
     s.y = uy - Y / s.e;
     pintar();
   };
+  // Girou (entrou/saiu da tela cheia deitada): repinta na visão nova.
+  useEffect(() => { if (v.current.pronto) pintar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [girado]);
 
   const tocarRef = useRef(onTocar);
   tocarRef.current = onTocar;
@@ -138,17 +172,22 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     const P = new Map<number, [number, number]>();
     let andou = 0, varios = false, quadro = 0;
     const agendar = () => { if (!quadro) quadro = requestAnimationFrame(() => { quadro = 0; pintar(); }); };
+    // Os pontos guardados em P vivem no espaço LOCAL (pontoLocal):
+    // sem giro é a conta de sempre; com giro, é o que faz o arrasto
+    // andar pro lado que o dedo anda na vista deitada e a pinça
+    // ancorar no meio dos dedos de verdade.
     const desce = (e: PointerEvent) => {
       if ((e.target as Element).closest("button")) return;
       if (!P.size) { andou = 0; varios = false; }
-      P.set(e.pointerId, [e.clientX, e.clientY]);
+      const pl = pontoLocal(e.clientX, e.clientY);
+      P.set(e.pointerId, [pl.x, pl.y]);
       if (P.size > 1) varios = true;
       try { B.setPointerCapture(e.pointerId); } catch { /* sem captura, segue */ }
     };
     const move = (e: PointerEvent) => {
       const o = P.get(e.pointerId);
       if (!o) return;
-      const c = B.getBoundingClientRect(), n: [number, number] = [e.clientX, e.clientY], s = v.current;
+      const pl = pontoLocal(e.clientX, e.clientY), n: [number, number] = [pl.x, pl.y], s = v.current;
       if (P.size === 1) {
         andou += Math.hypot(n[0] - o[0], n[1] - o[1]);
         if (andou > 9 || varios) { s.x -= (n[0] - o[0]) / s.e; s.y -= (n[1] - o[1]) / s.e; agendar(); }
@@ -160,10 +199,10 @@ export const MapaToque = forwardRef<MapaToqueRef, {
       if (!outro || !dois.some((q) => q[0] === e.pointerId)) return;
       const w = outro[1];
       const d0 = Math.hypot(o[0] - w[0], o[1] - w[1]) || 1, d1 = Math.hypot(n[0] - w[0], n[1] - w[1]) || 1;
-      const mx = (o[0] + w[0]) / 2 - c.left, my = (o[1] + w[1]) / 2 - c.top;
-      const nx = (n[0] + w[0]) / 2 - c.left, ny = (n[1] + w[1]) / 2 - c.top;
+      const mx = (o[0] + w[0]) / 2, my = (o[1] + w[1]) / 2;
+      const nx = (n[0] + w[0]) / 2, ny = (n[1] + w[1]) / 2;
       const ux = s.x + mx / s.e, uy = s.y + my / s.e;
-      s.e = Math.max(c.width / 1400, (s.e * d1) / d0);
+      s.e = Math.max((tamanhoVisao()?.w || 0) / 1400, (s.e * d1) / d0);
       s.x = ux - nx / s.e;
       s.y = uy - ny / s.e;
       P.set(e.pointerId, n);
@@ -171,8 +210,8 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     };
     const sobe = (e: PointerEvent) => {
       if (!P.delete(e.pointerId) || P.size || varios || andou > 9 || !tocarRef.current) return;
-      const c = B.getBoundingClientRect(), s = v.current;
-      const x = s.x + (e.clientX - c.left) / s.e, y = s.y + (e.clientY - c.top) / s.e;
+      const pl = pontoLocal(e.clientX, e.clientY), s = v.current;
+      const x = s.x + pl.x / s.e, y = s.y + pl.y / s.e;
       let melhor: PontoMapa | null = null, dist = 24 / s.e;
       for (const p of pontos) {
         const d = Math.hypot(p.x * 10 - x, (p.y * altura) / 100 - y);
@@ -184,8 +223,8 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     const larga = (e: PointerEvent) => { P.delete(e.pointerId); };
     const roda = (e: WheelEvent) => {
       e.preventDefault();
-      const c = B.getBoundingClientRect();
-      zoom(Math.exp(-e.deltaY / 300), e.clientX - c.left, e.clientY - c.top);
+      const pl = pontoLocal(e.clientX, e.clientY);
+      zoom(Math.exp(-e.deltaY / 300), pl.x, pl.y);
     };
     const nada = (e: Event) => { if (!(e.target as Element).closest?.("button")) e.preventDefault(); };
     B.addEventListener("pointerdown", desce);
@@ -210,18 +249,18 @@ export const MapaToque = forwardRef<MapaToqueRef, {
 
   useImperativeHandle(ref, () => ({
     focar: (k) => {
-      const p = pontos.find((q) => q.k === k), c = area.current?.getBoundingClientRect();
-      if (!p || !c?.width) return;
+      const p = pontos.find((q) => q.k === k), c = tamanhoVisao();
+      if (!p || !c?.w) return;
       const s = v.current;
       s.e = Math.max(s.e, 15 / raio);
-      s.x = p.x * 10 - c.width / s.e / 2;
-      s.y = (p.y * altura) / 100 - c.height / s.e / 2;
+      s.x = p.x * 10 - c.w / s.e / 2;
+      s.y = (p.y * altura) / 100 - c.h / s.e / 2;
       pintar();
     },
     mostrar: (k, margem) => {
-      const p = pontos.find((q) => q.k === k), c = area.current?.getBoundingClientRect();
+      const p = pontos.find((q) => q.k === k), c = tamanhoVisao();
       if (!p || !c) return;
-      const s = v.current, y = ((p.y * altura) / 100 - s.y) * s.e, limite = c.height - margem - 34;
+      const s = v.current, y = ((p.y * altura) / 100 - s.y) * s.e, limite = c.h - margem - 34;
       if (y > limite) { s.y += (y - limite) / s.e; pintar(); }
     },
   }));
