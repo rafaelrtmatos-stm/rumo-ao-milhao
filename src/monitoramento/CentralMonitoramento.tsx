@@ -13,6 +13,7 @@ import {
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor, type StatusBolinha,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
+import { ordenarBlocos } from "./ordemBlocos";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { MapaToque, pontosDoMapa, type Bola, type MapaToqueRef, type PontoMapa } from "./MapaToque";
 import { BarraSelecaoLotes, type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
@@ -135,7 +136,35 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
     return () => { clearTimeout(t1); clearTimeout(t2); };
   }, [origemVolta]);
 
+  // Engrenagem da página (ordem dele, 29/12/2026): estando no
+  // Monitoramento, a engrenagem do topo abre as configurações
+  // DESTA aba — o App dispara "monitoramento-config" em vez de ir
+  // pras Configurações gerais do Rumo. É a mesma vista da aba
+  // "Configuração" acima; nas outras seções, nada muda.
+  useEffect(() => {
+    const abrir = () => setAba("config");
+    window.addEventListener("monitoramento-config", abrir);
+    return () => window.removeEventListener("monitoramento-config", abrir);
+  }, []);
+
   if (!d) return <p className="text-sm font-semibold text-slate-500 py-10 text-center">{erro || "Carregando…"}</p>;
+  // Blocos do Painel na ordem que ELE salvou no servidor
+  // (d.ordemBlocos, por usuário); sem ordem salva, a de sempre
+  // (ordenarBlocos junta com a padrão). Só a ORDEM muda: cada
+  // bloco mantém conteúdo, comportamento e as condições de sempre
+  // (Vencendo/Precisa de você só do admin e só quando têm o que
+  // mostrar — eles mesmos devolvem null quando não há nada).
+  const blocos: Record<string, React.ReactNode> = {
+    vencendo: d.admin ? <Vencendo d={d} abrir={abrirConversa} /> : null,
+    ranking: <Ranking d={d} />,
+    horarios: <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} abaInicial={origemVolta?.area === "horarios" ? origemVolta.aba : undefined} />,
+    precisa: d.admin ? <Precisa d={d} mandar={mandar} abrir={abrirConversa} /> : null,
+    mapa: <MapaCorretor d={d} developments={developments} mandar={mandar} onCadastrarVenda={onCadastrarVenda}
+      onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status, opcoes) => { await onMarcarStatusLotes(devId, lotes, status, opcoes); void carregar(); } : undefined}
+      onPostarReserva={postarReservaNoGrupo} />,
+    mapas: <Mapas d={d} aoErrar={setErro} />,
+    grupos: <Grupos d={d} mandar={mandar} abrir={abrirConversa} />,
+  };
   return (
     <div className="space-y-3">
       {d.admin && <Abas valor={aba} onMudar={setAba} itens={[{ v: "painel", t: "Painel" }, { v: "config", t: "Configuração" }]} />}
@@ -144,15 +173,9 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
       {aba === "config" && d.admin ? <ConfigMonitoramento d={d} mandar={mandar} /> : (
         <>
           <button type="button" onClick={() => setMarcando(true)} className="w-full min-h-[52px] rounded-2xl bg-[#4d7c2a] text-white text-base font-bold active:opacity-90">+ Marcar lote</button>
-          {d.admin && <Vencendo d={d} abrir={abrirConversa} />}
-          <Ranking d={d} />
-          <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} abaInicial={origemVolta?.area === "horarios" ? origemVolta.aba : undefined} />
-          {d.admin && <Precisa d={d} mandar={mandar} abrir={abrirConversa} />}
-          <MapaCorretor d={d} developments={developments} mandar={mandar} onCadastrarVenda={onCadastrarVenda}
-            onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status, opcoes) => { await onMarcarStatusLotes(devId, lotes, status, opcoes); void carregar(); } : undefined}
-            onPostarReserva={postarReservaNoGrupo} />
-          <Mapas d={d} aoErrar={setErro} />
-          <Grupos d={d} mandar={mandar} abrir={abrirConversa} />
+          {ordenarBlocos(d.ordemBlocos).map((id) => (
+            <React.Fragment key={id}>{blocos[id]}</React.Fragment>
+          ))}
         </>
       )}
       {marcando && createPortal(
