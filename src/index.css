@@ -605,3 +605,12 @@ body.wa-usuario-comum .app-fab {
 @media(min-width:640px){.mon-filtros{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto}
 .mon-filtros>:first-child{grid-column:auto}
 .mon-corretores{flex-wrap:wrap}}
+/* Mapa do Monitoramento de BORDA A BORDA (29/12/2026): o sangramento
+   antigo (-mx-7) compensava 28px, mas a soma real das margens dos
+   ancestrais é 44px no celular (main p-4 + página px-3 + cartão
+   px-4) — o mapa ficava encaixotado, com 16px sobrando de cada lado.
+   Esta classe ocupa a largura inteira da JANELA e se ancora pelo
+   centro do contêiner, então vale pra qualquer soma de margens.
+   Em lg (menu lateral fixo), volta o sangramento de antes. */
+.mapa-borda-a-borda{width:100vw;margin-left:calc(50% - 50vw)}
+@media(min-width:1024px){.mapa-borda-a-borda{width:auto;margin-left:-2.5rem;margin-right:-2.5rem}}

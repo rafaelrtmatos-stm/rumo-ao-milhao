@@ -24,8 +24,10 @@
 //     montarCentral devolve em `canceladas` — e só vira linha quando
 //     a bolinha de hoje está LIVRE (se o lote vendeu ou foi
 //     reservado de novo, vale o estado de hoje);
-//   · o mapa ocupa a LARGURA TODA da tela nesta tela (sangra as
-//     margens da página e do cartão: -mx-7 no celular, sm:-mx-10).
+//   · o mapa ocupa a LARGURA TODA da tela nesta tela: de borda a
+//     borda da JANELA (classe mapa-borda-a-borda, 29/12/2026 — o
+//     sangramento antigo, -mx-7, compensava 28px mas a soma real
+//     das margens é 44px no celular e o mapa ficava encaixotado).
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
@@ -118,7 +120,7 @@ ok(telaTsx.includes(">Limpar</button>") && telaTsx.includes(">Pronto</button>") 
 ok(!telaTsx.includes("Só reservas vencidas"), "tela: o cartão 'Só reservas vencidas' saiu (virou a caixinha de status no funil)");
 ok(!telaTsx.includes("Classificação do mapa"), "tela: o bloco 'Classificação do mapa' saiu (os números moram no funil)");
 ok(!telaTsx.includes("mon-corretores"), "tela: a fileira de chips que rolava pro lado segue fora");
-ok(telaTsx.includes("-mx-7 sm:-mx-10"), "tela: o mapa sangra as margens e ocupa a largura toda");
+ok(telaTsx.includes("mapa-borda-a-borda"), "tela: o mapa vai de borda a borda da janela (classe mapa-borda-a-borda)");
 ok(servidor.includes('m.estado === "cancelada"') && servidor.includes("canceladas: [...canceladas]"), "servidor: montarCentral guarda e devolve as chaves das canceladas");
 
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }

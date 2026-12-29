@@ -68,11 +68,14 @@ ok(camada.includes('role="status"'), "3. a linha de informação do lote tocado 
 ok(camada.includes("<DeQuem"), "3. o 'Quem vendeu?' está dentro da camada");
 // Desde a correção do pulo do Reservar (28/12/2026 21:34) a barra
 // mora na variável blocosReserva e é RENDERIZADA dentro do contêiner
-// do mapa (que está dentro da camada) — o que o teste trava é isso:
-// a pilha flutuante está na camada e a barra está na pilha.
-ok(camada.includes("{blocosReserva}"), "3. a pilha flutuante do fluxo (barra/confirmação/avisos) é renderizada dentro da camada, sobre o mapa");
-ok(entre(mapa, "const blocosReserva", "const temBlocosReserva").includes("<BarraSelecaoLotes"), "3. a barra de seleção (chips/Opções/Iniciar venda) está na pilha flutuante da camada");
-ok(camada.includes('telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] -mx-7 sm:-mx-10"'), "3. na tela cheia o mapa estica; fora dela, a altura de sempre e a largura toda da tela (sangra as margens, 28/12/2026)");
+// do mapa (que está dentro da camada). Desde 29/12/2026 11:43 a
+// pilha NÃO entra na vista de tela cheia (o cartão do Reservar
+// girava junto e cobria o mapa deitado): temBlocosReserva é falso
+// em tela cheia — a seleção fica nos estados e ele sai pra confirmar.
+ok(camada.includes("{blocosReserva}"), "3. a pilha flutuante do fluxo (barra/confirmação/avisos) é renderizada dentro do contêiner do mapa");
+ok(mapa.includes("const temBlocosReserva = !telaCheia &&"), "3. em tela cheia a pilha flutuante NÃO aparece (só o mapa, Sair, zoom e a faixa de informação)");
+ok(entre(mapa, "const blocosReserva", "const temBlocosReserva").includes("<BarraSelecaoLotes"), "3. a barra de seleção (chips/Opções/Iniciar venda) está na pilha flutuante");
+ok(camada.includes('telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] mapa-borda-a-borda max-lg:rounded-none"'), "3. na tela cheia o mapa estica; fora dela, a altura de sempre e o mapa de borda a borda da janela (29/12/2026)");
 
 // ── 4) O botão ──────────────────────────────────────────────────
 const botao = entre(camada, 'aria-label={telaCheia ? "Sair da tela cheia"', "</button>");
