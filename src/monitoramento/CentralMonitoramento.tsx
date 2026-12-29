@@ -1054,13 +1054,17 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       </div>
       <div className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
         style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))", ...(girar ? { top: "50%", left: "50%", right: "auto", bottom: "auto", width: "100dvh", height: "100dvw", transform: "translate(-50%, -50%) rotate(90deg)" } : {}) } : undefined}>
-      {/* Largura total: fora da tela cheia, o mapa vai de BORDA A
-          BORDA da janela (classe mapa-borda-a-borda no index.css,
-          29/12/2026 — o sangramento antigo, -mx-7, compensava 28px
-          mas a soma real das margens é 44px no celular: main p-4 +
-          página px-3 + cartão px-4; o mapa ficava encaixotado);
-          dentro da tela cheia a camada já é a tela inteira e o mapa
-          segue o flex. */}
+      {/* Largura total: fora da tela cheia, SÓ O MAPA vai de BORDA
+          A BORDA da tela (classe mapa-borda-a-borda no index.css,
+          29/12/2026) — a linha de opções e a legenda acima ficam na
+          sangria normal do cartão. O sangramento é por margens
+          negativas iguais à soma exata dos respiros dos ancestrais
+          (45px no celular: main p-4 + página px-3 + borda + cartão
+          px-4): a versão anterior, width:100vw ancorada no centro,
+          renderizou no iPhone dele presa na largura do cartão, com
+          o cartãozinho do Último PDF e os botões cortados (print
+          das 18:44). Dentro da tela cheia a camada já é a tela
+          inteira e o mapa segue o flex. */}
       <div className={`relative rounded-2xl overflow-hidden ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] mapa-borda-a-borda max-lg:rounded-none"}`}>
         <MapaToque key={atual.id} ref={mapaRef} dev={atual.dev} bolas={bolas} escolhidos={sel} girado={girar} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
         {/* Pilha do canto superior esquerdo do mapa (prévia
