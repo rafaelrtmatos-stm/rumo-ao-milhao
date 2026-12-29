@@ -167,6 +167,7 @@ import { LegendaCorretores, useDonosDosLotes } from "./components/DonosDosLotes"
 import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from "./components/MapaLeafletViewer";
 import { BarraSelecaoLotes } from "./components/BarraSelecaoLotes";
 import { agruparPorQuadra, alternarSelecao, bloqueioParaVenda, dividirSelecaoParaVenda, grupoPrincipal, resumoSituacaoSelecao, type BloqueioVenda, type SituacaoSelecao } from "./lib/selecaoLotes";
+import { diffLotesInfo, diffPontos } from "./lib/pontosDelta";
 import { COR_DO_DONO } from "./monitoramento/coresCorretor";
 // ABERTURA RÁPIDA: Monitoramento carrega sob demanda (chunk separado) —
 // o pacote inicial não precisa dele para abrir a primeira tela.
@@ -5818,12 +5819,52 @@ const LotDashboard = ({
       .map((item) => item.lote);
   const isMultiLote = (lote: string) => lote.includes(",") && lote.split(",").filter((s: string) => s.trim()).length > 1;
 
-  const persistDev = (nextDev: Empreendimento) => {
+  // Aplica o cadastro na TELA (estado + refs), sem gravar nada: é a
+  // metade visual do persistDev. As trocas de situação usam isto pra
+  // bolinha mudar NA HORA do toque (otimista) enquanto o salvamento
+  // delta confirma por trás (pacote de velocidade, 28/12/2026).
+  const aplicarDevLocal = (nextDev: Empreendimento): Empreendimento => {
     const recalculado = recalcularEstatisticasEmpreendimento(nextDev, sales);
     latestDevRef.current = recalculado;
     latestPontosRef.current = (recalculado as any).mapaPontos || [];
     setLocalDev(recalculado);
-    onSaveDev(recalculado);
+    return recalculado;
+  };
+
+  const persistDev = (nextDev: Empreendimento) => {
+    onSaveDev(aplicarDevLocal(nextDev));
+  };
+
+  // Salvamento delta de uma troca de situação já aplicada na tela:
+  // viajam só os pontos/lotes alterados (diff contra o cadastro de
+  // ANTES da troca), pontos primeiro e lotesInfo depois, adotando a
+  // versão devolvida no estado local. Devolve a versão final.
+  const salvarDeltaStatus = async (baseDev: Empreendimento, nextDev: Empreendimento): Promise<number> => {
+    const altPontos = diffPontos((baseDev as any).mapaPontos || [], (nextDev as any).mapaPontos || []);
+    const altLotes = diffLotesInfo(baseDev.lotesInfo || {}, nextDev.lotesInfo || {});
+    let v = (baseDev as any)._versao;
+    if (altPontos.length) {
+      v = await dbService.salvarPontosAlteradosEmpreendimento(baseDev.id, altPontos, v, (nextDev as any).mapaPontos);
+    }
+    if (altLotes.length) {
+      v = await dbService.salvarLotesAlteradosEmpreendimento(baseDev.id, altLotes, v, nextDev.lotesInfo);
+    }
+    if (latestDevRef.current && (latestDevRef.current as any).id === baseDev.id) {
+      latestDevRef.current = { ...latestDevRef.current, _versao: v } as Empreendimento;
+    }
+    setLocalDev((prev: any) => (prev && prev.id === baseDev.id ? { ...prev, _versao: v } : prev));
+    return v;
+  };
+
+  // Falha do salvamento delta depois da repintura otimista: a tela
+  // volta pro que está no servidor (nada de cor falsa) e o usuário é
+  // avisado. Conflito de versão já tem o aviso próprio
+  // (ConflitoVersaoAviso) — aqui é só reverter.
+  const tratarFalhaDeltaStatus = async (devId: string, e: unknown) => {
+    if (!(e instanceof ErroConflitoVersao)) {
+      alert("Erro ao salvar a nova situação do lote. A tela voltou pro que está salvo no servidor.\n\n" + (e instanceof Error ? e.message : String(e)));
+    }
+    await reverterParaServidor(devId);
   };
 
   const copyScriptForChatGPT = async () => {
@@ -7804,16 +7845,21 @@ const LotDashboard = ({
     const nextPontos = montarPontosComStatus(ponto, status, venda);
     let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, status, { origem: "mapa", venda, removerVinculoAtivo: status === "disponivel", usuario: rotuloLogado() });
     nextDev = { ...nextDev, mapaPontos: nextPontos } as Empreendimento;
-    persistDev(nextDev);
+    // Otimista (pacote de velocidade, 28/12/2026): a bolinha muda NA
+    // HORA e o salvamento delta confirma por trás; falhou, a tela
+    // volta pro servidor e avisa.
+    aplicarDevLocal(nextDev);
+    void salvarDeltaStatus(localDev, nextDev).catch((e) => tratarFalhaDeltaStatus(localDev.id, e));
     // Sync com Gerenciador de Lotes
     if (onMarkerSaved) onMarkerSaved(ponto.quadra, ponto.lote, status, ponto.observacao || "");
     setSelectedPoint(null);
   };
 
   // Troca direta de situação pela ficha do lote (área "Situação do lote").
-  // Pede confirmação curta (o status novo aparece no site público em segundos)
-  // e grava os pontos na API ANTES de aplicar na tela: se a gravação falhar,
-  // mostra o erro e a bolinha NÃO muda de cor (nada de sucesso falso).
+  // Pede confirmação curta (o status novo aparece no site público em
+  // segundos) e aplica na tela NA HORA (otimista): o salvamento delta
+  // confirma por trás — falhou, a tela volta pro que está no servidor
+  // e o erro aparece (nada de sucesso falso: a cor só fica se salvar).
   const alterarStatusPonto = async (ponto: any, novoStatus: MapaLoteStatus) => {
     const statusAtual = normalizeMapaStatus(ponto.status);
     if (novoStatus === statusAtual || alterandoStatus) return;
@@ -7826,33 +7872,16 @@ const LotDashboard = ({
     }
     msg += `\n\nConfirmar a alteração?`;
     if (!window.confirm(msg)) return;
-    const nextPontos = montarPontosComStatus(ponto, novoStatus, venda);
     setAlterandoStatus(true);
-    let versaoDevolvida: number;
-    try {
-      // Pela fila do dbService, com a trava de versão. Conflito usa o
-      // MESMO aviso (ConflitoVersaoAviso) — nada de alert genérico.
-      versaoDevolvida = await dbService.salvarPontosEmpreendimento(
-        localDev.id,
-        nextPontos,
-        (localDev as any)._versao
-      );
-    } catch (e) {
-      if (!(e instanceof ErroConflitoVersao)) {
-        alert("Erro ao salvar a nova situação do lote. Nada foi alterado — a bolinha mantém a cor atual.\n\n" + (e instanceof Error ? e.message : String(e)));
-      }
-      setAlterandoStatus(false);
-      return;
-    }
+    const nextPontos = montarPontosComStatus(ponto, novoStatus, venda);
     let nextDev = updateLoteStatusInEmpreendimento(localDev, sales, ponto.quadra, ponto.lote, novoStatus, { origem: "mapa", venda, removerVinculoAtivo: novoStatus === "disponivel", usuario: rotuloLogado() });
-    // Adota a versão devolvida ANTES do persistDev: o upsert inteiro
-    // que ele dispara parte dela, sem autoconflito.
-    nextDev = { ...nextDev, mapaPontos: nextPontos, _versao: versaoDevolvida } as Empreendimento;
-    persistDev(nextDev);
+    nextDev = { ...nextDev, mapaPontos: nextPontos } as Empreendimento;
+    aplicarDevLocal(nextDev);
+    setAlterandoStatus(false);
     // Sync com Gerenciador de Lotes
     if (onMarkerSaved) onMarkerSaved(ponto.quadra, ponto.lote, novoStatus, ponto.observacao || "");
-    setAlterandoStatus(false);
     setSelectedPoint(null);
+    void salvarDeltaStatus(localDev, nextDev).catch((e) => tratarFalhaDeltaStatus(localDev.id, e));
   };
 
   // ── Seleção múltipla no Ver Mapa (28/12/2026) ──────────────────
@@ -7951,32 +7980,22 @@ const LotDashboard = ({
     const pulados = selecionados.length - alvos.length;
     if (pulados > 0) msg += `\n\n${pulados} ${pulados === 1 ? "lote fica" : "lotes ficam"} de fora (já está nesse status ou tem venda vinculada).`;
     if (!window.confirm(msg)) return;
+    setAlterandoStatus(true);
     const idsAlvos = new Set(alvos.map((p) => p.id));
     const nextPontos = mapaPontos.map((p) => (idsAlvos.has(p.id) ? pontoComNovoStatus(p, novoStatus, vendaDoLote(p.quadra, p.lote, p.vendaId)) : p));
-    setAlterandoStatus(true);
-    let versaoDevolvida: number;
-    try {
-      versaoDevolvida = await dbService.salvarPontosEmpreendimento(
-        localDev.id,
-        nextPontos,
-        (localDev as any)._versao
-      );
-    } catch (e) {
-      if (!(e instanceof ErroConflitoVersao)) {
-        alert("Erro ao salvar a nova situação dos lotes. Nada foi alterado — as bolinhas mantêm a cor atual.\n\n" + (e instanceof Error ? e.message : String(e)));
-      }
-      setAlterandoStatus(false);
-      return;
-    }
     let nextDev = localDev;
     for (const p of alvos) {
       nextDev = updateLoteStatusInEmpreendimento(nextDev, sales, p.quadra, p.lote, novoStatus, { origem: "mapa", venda: vendaDoLote(p.quadra, p.lote, p.vendaId), removerVinculoAtivo: novoStatus === "disponivel", usuario: rotuloLogado() });
     }
-    nextDev = { ...nextDev, mapaPontos: nextPontos, _versao: versaoDevolvida } as Empreendimento;
-    persistDev(nextDev);
-    if (onMarkerSaved) for (const p of alvos) onMarkerSaved(p.quadra, p.lote, novoStatus, p.observacao || "");
+    nextDev = { ...nextDev, mapaPontos: nextPontos } as Empreendimento;
+    // Otimista (pacote de velocidade, 28/12/2026): aplica na tela na
+    // hora e confirma por trás com o salvamento delta; falhou, a
+    // tela volta pro servidor e avisa.
+    aplicarDevLocal(nextDev);
     setAlterandoStatus(false);
+    if (onMarkerSaved) for (const p of alvos) onMarkerSaved(p.quadra, p.lote, novoStatus, p.observacao || "");
     setSelMapaIds([]);
+    void salvarDeltaStatus(localDev, nextDev).catch((e) => tratarFalhaDeltaStatus(localDev.id, e));
   };
 
   // "Iniciar venda" da barra da seleção: abre a Nova Venda com a
@@ -34830,14 +34849,34 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         }],
       };
     });
-    let versao: number;
+    // Otimista + delta (pacote de velocidade, 28/12/2026): a tela
+    // assume a marcação NA HORA e o servidor confirma por trás com
+    // os salvamentos enxutos (só os pontos/lotes alterados, com
+    // reconciliação de conflito). As duas gravações continuam
+    // AGUARDADAS — quem chama (o botão Reservar) só posta no grupo
+    // depois da confirmação. Falhou, a tela volta pro servidor.
+    const devMarcado = { ...nextDev, mapaPontos: pontos } as Empreendimento;
+    const devTela = recalcularEstatisticasEmpreendimento(devMarcado, sales) as Empreendimento;
+    setDevelopments((prev) => prev.map((d) => (d.id === dev.id ? devTela : d)));
+    const altPontos = diffPontos((dev as any).mapaPontos || [], pontos);
+    const altLotes = diffLotesInfo(dev.lotesInfo || {}, devMarcado.lotesInfo || {});
     try {
-      versao = await dbService.salvarPontosEmpreendimento(dev.id, pontos, (dev as any)._versao);
+      let versao = (dev as any)._versao as number;
+      if (altPontos.length) {
+        versao = await dbService.salvarPontosAlteradosEmpreendimento(dev.id, altPontos, versao, pontos);
+      }
+      if (altLotes.length) {
+        versao = await dbService.salvarLotesAlteradosEmpreendimento(dev.id, altLotes, versao, devMarcado.lotesInfo);
+      }
+      setDevelopments((prev) => prev.map((d) => (d.id === dev.id ? ({ ...d, _versao: versao } as Empreendimento) : d)));
     } catch (e) {
+      const fresco = await dbService.recarregarEmpreendimentoDoServidor(dev.id).catch(() => null);
+      if (fresco) {
+        setDevelopments((prev) => prev.map((d) => (d.id === dev.id ? fresco : d)));
+      }
       if (e instanceof ErroConflitoVersao) throw new Error("O cadastro mudou em outro lugar — atualize a tela e tente de novo.");
       throw e;
     }
-    saveDev({ ...nextDev, mapaPontos: pontos, _versao: versao } as Empreendimento);
   };
 
   const handleEditVenda = (venda: Venda) => {
