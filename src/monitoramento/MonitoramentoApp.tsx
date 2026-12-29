@@ -290,8 +290,10 @@ export function MonitoramentoApp({
   /** Atalho pra aba WhatsApp (decisão do Rafael, 22/12/2026 à
    *  noite): conversas e conexão moram lá, não mais aqui. */
   onAbrirWhatsapp?: () => void;
-  /** Marcar lote: reservado por mim abre a Nova Venda já com o lote. */
-  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+  /** Marcar lote: reservado por mim abre a Nova Venda já com o lote.
+   *  Seleção multi-quadra: as outras quadras vão em `extras`
+   *  (lotes adicionais) — correção 29/12/2026. */
+  onCadastrarVenda?: (devId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) => void;
   /** Seleção múltipla no mapa: Opções gravam o status no cadastro
    *  (maquinário do App, nas duas listas). */
   onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: "disponivel" | "reservado" | "indisponivel") => Promise<void>;

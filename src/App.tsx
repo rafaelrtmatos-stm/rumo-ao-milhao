@@ -167,6 +167,7 @@ import { LegendaCorretores, useDonosDosLotes } from "./components/DonosDosLotes"
 import MapaLeafletViewer, { type MapaLeafletApi, type PontoMapaLeaflet } from "./components/MapaLeafletViewer";
 import { BarraSelecaoLotes } from "./components/BarraSelecaoLotes";
 import { agruparPorQuadra, alternarSelecao, bloqueioParaVenda, dividirSelecaoParaVenda, grupoPrincipal, resumoSituacaoSelecao, type BloqueioVenda, type SituacaoSelecao } from "./lib/selecaoLotes";
+import { montarParesDaVenda } from "./lib/lotesDaVenda";
 import { diffLotesInfo, diffPontos } from "./lib/pontosDelta";
 import { COR_DO_DONO } from "./monitoramento/coresCorretor";
 // ABERTURA RÁPIDA: Monitoramento carrega sob demanda (chunk separado) —
@@ -559,17 +560,9 @@ function normalizeLotKeyPart(value?: string | number | null): string {
   return normalizeLotText(value).toUpperCase();
 }
 
-/**
- * Quebra uma string de lotes em array de lotes individuais.
- * Suporta: "9,8" → ["9","8"], "9;8" → ["9","8"], "9 e 8" → ["9","8"]
- * NÃO expande intervalos — use normalizeLotsInput para isso.
- */
-function parseLotesInput(input: string): string[] {
-  return input
-    .split(/[,;]|\se\s/i)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
+// parseLotesInput e parseQuadrasLotesInput moram em
+// lib/lotesDaVenda (29/12/2026) — a montagem dos lotes da venda
+// (campo principal + adicionais) é conta pura testável de lá.
 
 /**
  * Função central para normalizar entrada de lotes.
@@ -629,21 +622,7 @@ function expandLotesInput(input: string): string[] {
   return normalizeLotsInput(input);
 }
 
-/**
- * A partir dos campos quadra e lote (que podem ser múltiplos),
- * retorna pares [{quadra, lote}] associando pela ordem quando ambos são múltiplos.
- * Se quadra for única, aplica a mesma quadra para todos os lotes.
- */
-function parseQuadrasLotesInput(quadraInput: string, loteInput: string): { quadra: string; lote: string }[] {
-  const quadras = parseLotesInput(quadraInput);
-  const lotes = parseLotesInput(loteInput);
-  if (quadras.length === 0 || lotes.length === 0) return [];
-  if (quadras.length === 1) {
-    return lotes.map((lote) => ({ quadra: quadras[0], lote }));
-  }
-  // Associação por ordem (A,B com 9,8 → A/9, B/8)
-  return lotes.map((lote, i) => ({ quadra: quadras[i] ?? quadras[quadras.length - 1], lote }));
-}
+// (parseQuadrasLotesInput: ver lib/lotesDaVenda.)
 
 function getQuadraList(dev?: Empreendimento | null): string[] {
   const quadrasSet = new Set<string>();
@@ -20421,6 +20400,22 @@ const VendasSection = ({
   useEffect(() => {
     if (initialSaleData) {
       setSaleData((prev) => ({ ...prev, ...initialSaleData }));
+      // Lotes adicionais do prefill: o Ver Mapa e o Monitoramento
+      // mandam as OUTRAS quadras da seleção em lotesAdicionais —
+      // o formulário precisa CARREGAR os grupos no estado, senão
+      // eles nem aparecem na tela (e, até a correção de
+      // 29/12/2026, nem salvando apareciam no registro).
+      const extras = (initialSaleData as any).lotesAdicionais;
+      if (Array.isArray(extras)) {
+        setLotesAdicionais(
+          extras
+            .map((g: any) => ({
+              quadra: String(g?.quadra ?? ""),
+              lotes: String(g?.lotes ?? g?.lote ?? ""),
+            }))
+            .filter((g) => g.quadra && g.lotes)
+        );
+      }
     }
   }, [initialSaleData]);
 
@@ -21240,9 +21235,16 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
     }
 
     // ── Multi-lote: quebrar lote e quadra por separadores ──────────────────
-    const pares = parseQuadrasLotesInput(
+    // CORREÇÃO (29/12/2026, ordem do Rafael): os grupos de "lotes
+    // adicionais" entram na conta — antes o salvamento lia SÓ o
+    // campo principal e o adicional não virava registro nem
+    // bolinha (venda da Lilian, Q11: valor de 2 lotes, registro
+    // de 1). A montagem completa é a conta pura montarParesDaVenda
+    // (lib/lotesDaVenda): principal + adicionais, sem repetir lote.
+    const pares = montarParesDaVenda(
       String(saleData.quadra || ""),
-      String(saleData.numeroLote || "")
+      String(saleData.numeroLote || ""),
+      lotesAdicionais
     );
 
     if (pares.length === 0) {
@@ -34798,9 +34800,13 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
     }).catch((e) => alert(e?.status === 404 ? "Não achei os dados dessa reserva. Abra a Nova Venda e cole a mensagem do cliente em Cadastro Colado." : `${e?.message || "Não consegui abrir a reserva."} Abra o link de novo.`));
   }, []);
 
-  /** Marcar lote: o que está reservado por ele abre a Nova Venda. */
-  const cadastrarVendaDoMapa = (empreendimentoId: string, quadra: string, lotes: string[]) =>
-    handleStartSale({ empreendimentoId, quadra, numeroLote: lotes.join(", ") });
+  /** Marcar lote: o que está reservado por ele abre a Nova Venda.
+   *  Seleção multi-quadra (Monitoramento): a quadra principal vai
+   *  no campo principal e as OUTRAS quadras vão como lotes
+   *  adicionais — igual ao Ver Mapa (correção 29/12/2026: antes
+   *  elas caíam fora aqui e nem chegavam ao formulário). */
+  const cadastrarVendaDoMapa = (empreendimentoId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) =>
+    handleStartSale({ empreendimentoId, quadra, numeroLote: lotes.join(", "), ...(extras && extras.length ? { lotesAdicionais: extras } : {}) } as any);
 
   /** Seleção múltipla no mapa do Monitoramento (27/12/2026): as
    *  Opções da barra gravam o status no cadastro pelo MESMO
