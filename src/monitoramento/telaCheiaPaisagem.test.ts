@@ -44,7 +44,7 @@ function entre(texto: string, a: string, b?: string): string {
 ok(tela.includes("const [retrato, setRetrato] = useState"), "1. a tela acompanha se o aparelho está em retrato");
 ok(tela.includes('window.addEventListener("resize", conferir)') && tela.includes('window.addEventListener("orientationchange", conferir)'), "1. resize e orientationchange atualizam o retrato (virar o aparelho desfaz o giro)");
 ok(tela.includes("const girar = telaCheia && retrato;"), "1. gira só com tela cheia ligada E aparelho em retrato");
-const camada = entre(tela, "<div ref={fsRef}", "<details");
+const camada = entre(tela, '<div className={telaCheia ? "fixed inset-0', "<details");
 ok(camada.includes('rotate(90deg)'), "1. a camada gira 90° por CSS");
 ok(camada.includes('width: "100dvh"') && camada.includes('height: "100dvw"'), "1. girada, a camada troca largura por altura da tela (deitada de ponta a ponta)");
 ok(camada.includes('transform: "translate(-50%, -50%) rotate(90deg)"'), "1. o giro é em volta do centro da tela");

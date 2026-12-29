@@ -57,7 +57,7 @@ export function BarraSelecaoLotes({
     await onMarcar?.(status);
   };
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 space-y-2.5" data-barra-selecao="true">
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-2.5 space-y-2" data-barra-selecao="true">
       <div className="flex items-center gap-2">
         <p className="flex-1 min-w-0 text-sm font-bold text-slate-700">
           {n} {n === 1 ? "lote selecionado" : "lotes selecionados"}
@@ -69,9 +69,9 @@ export function BarraSelecaoLotes({
       </div>
       <div className="flex flex-wrap gap-1.5">
         {itens.map((i) => (
-          <span key={i.chave} className="inline-flex items-center gap-1 rounded-full bg-slate-100 pl-3 pr-1 py-1 text-sm font-bold text-slate-800">
+          <span key={i.chave} className="inline-flex items-center gap-1 rounded-full bg-slate-100 pl-2.5 pr-0.5 py-0.5 text-sm font-bold text-slate-800">
             {i.rotulo}
-            <button type="button" onClick={() => onTirar(i.chave)} disabled={salvando} aria-label={`Tirar ${i.rotulo}`} className="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 active:bg-slate-200 disabled:opacity-50">
+            <button type="button" onClick={() => onTirar(i.chave)} disabled={salvando} aria-label={`Tirar ${i.rotulo}`} className="w-6 h-6 rounded-full flex items-center justify-center text-slate-500 active:bg-slate-200 disabled:opacity-50">
               <X size={14} />
             </button>
           </span>
@@ -82,7 +82,7 @@ export function BarraSelecaoLotes({
         {onMarcar && (
           <div className="relative flex-1">
             <button type="button" aria-expanded={menu} disabled={salvando} onClick={() => setMenu((v) => !v)}
-              className="w-full min-h-[52px] rounded-xl border-2 border-slate-800 bg-white text-slate-900 text-[15px] font-bold active:bg-slate-50 disabled:opacity-50">
+              className="w-full min-h-[44px] rounded-xl border-2 border-slate-800 bg-white text-slate-900 text-[15px] font-bold active:bg-slate-50 disabled:opacity-50">
               Opções {menu ? "▴" : "▾"}
             </button>
             {menu && (
@@ -101,12 +101,12 @@ export function BarraSelecaoLotes({
         )}
         {onReservar && (
           <button type="button" onClick={onReservar} disabled={salvando}
-            className="flex-1 min-h-[52px] rounded-xl bg-[#f59e0b] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50">
+            className="flex-1 min-h-[44px] rounded-xl bg-[#f59e0b] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50">
             Reservar
           </button>
         )}
         <button type="button" onClick={onIniciarVenda} disabled={salvando}
-          className={`${onMarcar || onReservar ? "flex-1" : "w-full"} min-h-[52px] rounded-xl bg-[#4d7c2a] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50`}>
+          className={`${onMarcar || onReservar ? "flex-1" : "w-full"} min-h-[44px] rounded-xl bg-[#4d7c2a] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50`}>
           {salvando ? "Salvando…" : "Iniciar venda"}
         </button>
       </div>
