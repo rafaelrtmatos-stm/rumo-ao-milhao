@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Link2, Minus, Pencil, Plus, X } from "lucide-react";
+import { Check, ChevronRight, Copy, Link2, Minus, Pencil, Plus, X } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
 import { GestosMapa, rolagemParaFracao, type AcaoGesto, type CtxGestos } from "../lib/pincaMapa";
 import { RESPIRO_TOPO_IOS, ehAppInstaladoIos } from "../whatsapp/areaSegura";
@@ -25,6 +25,27 @@ export const PAGINA_DO_MAPA: Record<string, string> = {
 };
 export const linkDoMapa = (devId: string): string | null =>
   PAGINA_DO_MAPA[devId] ? SITE + PAGINA_DO_MAPA[devId] : null;
+
+// MAPA FINAL (29/12/2026): página enxuta do funil de reservas do site.
+// Só os empreendimentos que têm essa página ganham a linha no cartão.
+export const PAGINA_FINAL: Record<string, string> = {
+  "1798049392345": "/paes-final/",
+};
+export const linkMapaFinal = (devId: string): string | null =>
+  PAGINA_FINAL[devId] ? SITE + PAGINA_FINAL[devId] : null;
+
+async function copiarTexto(texto: string) {
+  try {
+    await navigator.clipboard.writeText(texto);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = texto;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+  }
+}
 
 const VAZIO = { ligado: false, lotes: {} as MapaReservas["lotes"], config: CONFIG_MAPA_PADRAO };
 
@@ -89,16 +110,7 @@ function BotaoLink({ devId }: { devId: string }) {
   const link = linkDoMapa(devId);
   if (!link) return null;
   const copiar = async () => {
-    try {
-      await navigator.clipboard.writeText(link);
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = link;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-    }
+    await copiarTexto(link);
     setCopiado(true);
     setTimeout(() => setCopiado(false), 2200);
   };
@@ -110,6 +122,29 @@ function BotaoLink({ devId }: { devId: string }) {
   );
 }
 
+/** Linha compacta do Mapa Final, irmã da linha do Mapa de reservas no
+ *  cartão do empreendimento (29/12/2026): nome à esquerda e o Copiar
+ *  link discreto à direita. Só aparece onde há página Final. */
+function LinhaMapaFinal({ devId }: { devId: string }) {
+  const [copiado, setCopiado] = useState(false);
+  const link = linkMapaFinal(devId);
+  if (!link) return null;
+  const copiar = async () => {
+    await copiarTexto(link);
+    setCopiado(true);
+    setTimeout(() => setCopiado(false), 2200);
+  };
+  return (
+    <div className="rounded-2xl border bg-blue-50 border-blue-200 flex items-center gap-2 pl-3 pr-3">
+      <p className="flex-1 min-w-0 text-[15px] font-bold text-slate-800 py-3">Mapa Final</p>
+      <button onClick={copiar} aria-label="Copiar link do Mapa Final" className="flex items-center gap-1.5 text-slate-500 text-[13px] font-bold active:scale-95 shrink-0 py-3">
+        {copiado ? <Check size={16} className="text-emerald-600" /> : <Copy size={16} />}
+        {copiado ? "Copiado" : "Copiar link"}
+      </button>
+    </div>
+  );
+}
+
 function Chave({ ligado, disabled, onClick, rotulo }: { ligado: boolean; disabled: boolean; onClick: () => void; rotulo?: string }) {
   return (
     <button
@@ -117,7 +152,7 @@ function Chave({ ligado, disabled, onClick, rotulo }: { ligado: boolean; disable
       aria-checked={ligado}
       aria-label={rotulo || "Mapa de reservas no site"}
       disabled={disabled}
-      onClick={onClick}
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
       className="h-11 w-16 shrink-0 flex items-center justify-center disabled:opacity-40"
     >
       <span className={`w-14 h-8 rounded-full p-1 transition-colors ${ligado ? "bg-blue-600" : "bg-slate-300"}`}>
@@ -145,9 +180,11 @@ const OPCOES: { chave: keyof ConfigMapaReservas; titulo: string; descricao: stri
   },
 ];
 
-/** Faixa no cartão do empreendimento: barrinha que encolhe. Fechada,
- *  resume o que está ligado; aberta, mostra as três opções do pacote
- *  automático (27/12/2026), os números de hoje e o grupo do mapa. */
+/** Faixa no cartão do empreendimento: desde 29/12/2026 é UMA LINHA só
+ *  ("Mapa de reservas ativado/desativado" + setinha + chave), sem
+ *  parágrafos. Tocar na linha abre as opções de sempre (Copiar link,
+ *  Editar e as três opções do pacote automático, com os números de
+ *  hoje e o grupo do mapa). Embaixo, a linha do Mapa Final, onde há. */
 export const FaixaMapaReservas: React.FC<{
   dev: Empreendimento;
   ctl: ControleMapas;
@@ -217,66 +254,67 @@ export const FaixaMapaReservas: React.FC<{
     }
     setOcupado(false);
   };
-  const ligadas = OPCOES.filter((o) => cfg[o.chave]).map((o) => o.titulo);
-  const resumo = ctl.estado === "erro"
-    ? "Não consegui carregar."
-    : !temPagina
-      ? "O site deste empreendimento ainda não está pronto."
-      : !m.ligado
-        ? "Desligado. O site mostra o oficial."
-        : cfg.automatico
-          ? `Ligado no Automático. ${lotesTxt(auto.livres)} entram sozinhos${auto.meus ? `, ${auto.meus} reservado${auto.meus === 1 ? "" : "s"} seu${auto.meus === 1 ? "" : "s"}` : ""}.`
-          : `Ligado. O site mostra ${lotesTxt(livres)}${reservados ? ` e ${reservados} reservado${reservados === 1 ? "" : "s"}` : ""}.`;
   return (
-    <div className="px-5 pb-3">
-      <div className={`rounded-2xl border p-3 ${m.ligado ? "bg-blue-50 border-blue-200" : "bg-slate-50 border-slate-200"}`}>
-        <div className="flex items-center gap-2">
-          <div className="flex-1 min-w-0">
-            <p className="text-[15px] font-bold text-slate-800">Mapa de reservas</p>
-            <p className="text-[13px] text-slate-500 leading-snug">{resumo}</p>
-            {m.ligado && ligadas.length > 0 && (
-              <p className="text-[12px] text-blue-800 leading-snug mt-0.5">Opções ligadas: {ligadas.join(" · ")}</p>
-            )}
-          </div>
+    <div className="px-5 pb-3 space-y-2">
+      <div className={`rounded-2xl border ${m.ligado ? "bg-blue-50 border-blue-200" : "bg-slate-50 border-slate-200"}`}>
+        {/* Linha única (29/12/2026): "Mapa de reservas ativado/desativado"
+            + setinha + a chave. Tocar na linha abre as opções de sempre
+            (Copiar link, Editar e as três opções do pacote); a chave
+            liga/desliga sem abrir (stopPropagation na Chave). Sem
+            parágrafos de explicação na linha. */}
+        <div
+          className="flex items-center gap-1 pl-3 pr-1 cursor-pointer"
+          onClick={() => setAberto(!aberto)}
+          role="button"
+          aria-expanded={aberto}
+          aria-label="Mapa de reservas: abrir opções"
+        >
+          <p className="flex-1 min-w-0 text-[15px] font-bold text-slate-800 py-3">
+            {m.ligado ? "Mapa de reservas ativado" : "Mapa de reservas desativado"}
+          </p>
+          <ChevronRight size={16} className={`text-slate-400 shrink-0 transition-transform ${aberto ? "rotate-90" : ""}`} />
           <Chave ligado={m.ligado} disabled={!podeEditar || !temPagina || ocupado || ctl.estado !== "ok"} onClick={alternar} />
         </div>
-        <div className="flex gap-2 mt-2 [&>*]:flex-1">
-          <BotaoLink devId={dev.id} />
-          {podeEditar && (
-            <button onClick={onEditar} disabled={ctl.estado !== "ok"} className="h-11 px-3 rounded-xl bg-white border border-slate-200 text-slate-700 text-[13px] font-bold flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-40">
-              <Pencil size={15} /> Editar
-            </button>
-          )}
-          <button onClick={() => setAberto(!aberto)} aria-expanded={aberto} className="h-11 px-3 rounded-xl bg-white border border-slate-200 text-slate-700 text-[13px] font-bold flex items-center justify-center gap-1.5 active:scale-95">
-            {aberto ? <ChevronUp size={15} /> : <ChevronDown size={15} />} Opções
-          </button>
-        </div>
+        {ctl.estado === "erro" && (
+          <p className="px-3 pb-3 text-[13px] text-red-700">Não consegui carregar.</p>
+        )}
         {aberto && (
-          <div className="mt-3 pt-3 border-t border-blue-100 space-y-3">
-            {!m.ligado && <p className="text-[12px] text-slate-500 leading-snug">As opções só valem com o Mapa de reservas ligado.</p>}
-            {OPCOES.map((o) => (
-              <div key={o.chave} className="flex items-start gap-2">
-                <div className="flex-1 min-w-0">
-                  <p className="text-[14px] font-bold text-slate-800">{o.titulo}</p>
-                  <p className="text-[12px] text-slate-500 leading-snug">{o.descricao}</p>
+          <div className="px-3 pb-3">
+            <div className="flex gap-2 [&>*]:flex-1">
+              <BotaoLink devId={dev.id} />
+              {podeEditar && (
+                <button onClick={onEditar} disabled={ctl.estado !== "ok"} className="h-11 px-3 rounded-xl bg-white border border-slate-200 text-slate-700 text-[13px] font-bold flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-40">
+                  <Pencil size={15} /> Editar
+                </button>
+              )}
+            </div>
+            <div className="mt-3 pt-3 border-t border-blue-100 space-y-3">
+              {!m.ligado && <p className="text-[12px] text-slate-500 leading-snug">As opções só valem com o Mapa de reservas ligado.</p>}
+              {OPCOES.map((o) => (
+                <div key={o.chave} className="flex items-start gap-2">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[14px] font-bold text-slate-800">{o.titulo}</p>
+                    <p className="text-[12px] text-slate-500 leading-snug">{o.descricao}</p>
+                  </div>
+                  <Chave rotulo={o.titulo} ligado={cfg[o.chave]} disabled={!podeEditar || ocupado || ctl.estado !== "ok"} onClick={() => alternarOpcao(o.chave)} />
                 </div>
-                <Chave rotulo={o.titulo} ligado={cfg[o.chave]} disabled={!podeEditar || ocupado || ctl.estado !== "ok"} onClick={() => alternarOpcao(o.chave)} />
+              ))}
+              <div className="rounded-xl bg-white/70 border border-blue-100 p-2.5 space-y-1">
+                <p className="text-[12px] text-slate-600 leading-snug">
+                  <b>Hoje:</b> {cfg.automatico
+                    ? `${lotesTxt(auto.livres)} entram sozinhos · ${auto.meus} reservado${auto.meus === 1 ? "" : "s"} seus · ${auto.outros} de outros corretores.`
+                    : `${lotesTxt(livres)} no mapa · ${reservados} reservado${reservados === 1 ? "" : "s"} por clientes.`}
+                </p>
+                <p className="text-[12px] text-slate-600 leading-snug">
+                  <b>Grupo deste mapa:</b> {grupos === null ? "carregando…" : grupos.length ? grupos.join(", ") : "nenhum grupo liberado encontrado — a marcação automática não tem onde postar."}
+                </p>
               </div>
-            ))}
-            <div className="rounded-xl bg-white/70 border border-blue-100 p-2.5 space-y-1">
-              <p className="text-[12px] text-slate-600 leading-snug">
-                <b>Hoje:</b> {cfg.automatico
-                  ? `${lotesTxt(auto.livres)} entram sozinhos · ${auto.meus} reservado${auto.meus === 1 ? "" : "s"} seus · ${auto.outros} de outros corretores.`
-                  : `${lotesTxt(livres)} no mapa · ${reservados} reservado${reservados === 1 ? "" : "s"} por clientes.`}
-              </p>
-              <p className="text-[12px] text-slate-600 leading-snug">
-                <b>Grupo deste mapa:</b> {grupos === null ? "carregando…" : grupos.length ? grupos.join(", ") : "nenhum grupo liberado encontrado — a marcação automática não tem onde postar."}
-              </p>
             </div>
           </div>
         )}
-        {erro && <p role="alert" className="text-[13px] text-red-700 mt-2">{erro}</p>}
+        {erro && <p role="alert" className="px-3 pb-3 text-[13px] text-red-700">{erro}</p>}
       </div>
+      <LinhaMapaFinal devId={dev.id} />
     </div>
   );
 };
