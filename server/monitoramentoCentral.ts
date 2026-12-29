@@ -62,6 +62,25 @@ export interface HorarioCentral {
   grupo: string;
   msg: string;
   texto: string;
+  /** Trilha da EDITADA nas listas (28/12/2026, prévia aprovada): a
+   *  mensagem desta marcação foi editada no grupo — a versão que
+   *  vale é ESTA (a linha normal), com a hora da última edição e as
+   *  versões anteriores logo abaixo, da mais recente pra mais
+   *  antiga. O texto de cada versão anterior vem do evento da
+   *  trilha (gravado na edição) ou da linha corrigida da marcação;
+   *  quando nenhum dos dois guarda, vai vazio e a tela mostra a
+   *  versão sem a citação — nada é inventado. */
+  editadaEm?: string;
+  anteriores?: { lotes: { q: string; l: string }[]; texto: string }[];
+  /** Trilha da APAGADA nas listas (28/12/2026, prévia aprovada): a
+   *  mensagem foi apagada no grupo — a marcação foi desfeita e o
+   *  lote liberado (o fundo NÃO muda), mas o item FICA na lista,
+   *  opaco, com a hora em que apagou. Itens assim têm s "outro" e
+   *  nunca entram em Contando/Vencidas: vivem na aba Histórico. */
+  apagadaEm?: string;
+  /** Tipo da marcação apagada ("venda" | "marcacao"), pra frase do
+   *  item ("a venda/a reserva foi desfeita e o lote liberado"). */
+  tipoMarcacao?: string;
 }
 export interface PendenciaCentral {
   id: string;
@@ -229,6 +248,18 @@ export function montarCentral(e: EntradaCentral) {
   // a chave fica guardada pra classificação do mapa separar, entre os
   // lotes livres de hoje, os que já tiveram uma reserva cancelada.
   const canceladas = new Set<string>();
+  // Linhas que a trilha das listas reaproveita (28/12/2026): a
+  // cancelada por MENSAGEM APAGADA guarda o texto original da
+  // mensagem (o item continua na lista, opaco) e a corrigida guarda
+  // o texto da versão anterior de uma edição — agrupadas pela
+  // mensagem (mensagem_id = id da linha em mon_mensagens).
+  const apagadasPorMensagem = new Map<string, MarcacaoBanco[]>();
+  const corrigidasPorMensagem = new Map<string, MarcacaoBanco[]>();
+  const guardarLinha = (mapa: Map<string, MarcacaoBanco[]>, m: MarcacaoBanco) => {
+    const k = String(m.mensagem_id || "");
+    if (!k) return;
+    mapa.set(k, [...(mapa.get(k) || []), m]);
+  };
   for (const m of [...e.marcacoes].sort((a, b) => +new Date(a.ocorrida_em) - +new Date(b.ocorrida_em))) {
     const texto = /etapa/i.test(m.texto_original || "") ? m.texto_original || "" : "";
     const kd = `${m.empreendimento_id}|${texto}`;
@@ -236,9 +267,10 @@ export function montarCentral(e: EntradaCentral) {
     const emp = donos.get(kd)!;
     if (m.estado === "cancelada") {
       if (emp) { const k = chaveDoLote(m.quadra, m.lote); canceladas.add(`${canon(emp, k)}|${k}`); }
+      if (m.data?.origem === "mensagem_apagada") guardarLinha(apagadasPorMensagem, m);
       continue;
     }
-    if (m.estado === "corrigida") continue;
+    if (m.estado === "corrigida") { guardarLinha(corrigidasPorMensagem, m); continue; }
     if (m.estado === "liberada" && m.data?.encerradaPor !== "prazo_vencido") continue;
     if (!emp) continue;
     const ini = +new Date(m.ocorrida_em);
@@ -337,6 +369,49 @@ export function montarCentral(e: EntradaCentral) {
     final.set(chave, r);
   }
 
+  // ── Trilha por mensagem (28/12/2026) ─────────────────────────
+  // Os eventos brutos agrupados pela mensagem: a chave do detalhe
+  // (grupoJid:mensagemId) é o mensagem_id das linhas de
+  // mon_marcacoes. É a ponte entre a trilha de mon_historico e os
+  // itens das listas — a EDITADA enriquece o item que vale (abaixo,
+  // nos horários) e a APAGADA vira item próprio (depois dos
+  // horários). Os eventos resolvidos pro histórico do lote seguem
+  // na seção própria, mais abaixo, sem mudança.
+  interface EventoMsg {
+    tipo: "editada" | "apagada"; em: string;
+    de: { q: string; l: string }[]; para: { q: string; l: string }[];
+    marcadaEm: string; corretorNome: string; tipoMarcacao: string;
+    empreendimento: string; textoAntes: string; texto: string;
+    grupo: string; msg: string;
+  }
+  const eventosPorMensagem = new Map<string, EventoMsg[]>();
+  for (const ev of e.eventos || []) {
+    if (ev.acao !== "editada" && ev.acao !== "apagada") continue;
+    const det: any = ev.detalhe || {};
+    if (typeof det.mensagemId !== "string" || typeof det.grupoJid !== "string") continue;
+    const lotes = (lista: unknown): { q: string; l: string }[] =>
+      (Array.isArray(lista) ? lista : []).flatMap((c: unknown) => {
+        if (typeof c !== "string") return [];
+        const i = c.indexOf("-");
+        if (i <= 0 || i === c.length - 1) return [];
+        return [{ q: c.slice(0, i), l: c.slice(i + 1) }];
+      });
+    const item: EventoMsg = {
+      tipo: ev.acao, em: ev.em,
+      de: lotes(det.deChaves), para: lotes(det.paraChaves),
+      marcadaEm: typeof det.marcadaEm === "string" ? det.marcadaEm : "",
+      corretorNome: typeof det.corretorNome === "string" ? det.corretorNome : "",
+      tipoMarcacao: det.tipoMarcacao === "venda" ? "venda" : "marcacao",
+      empreendimento: typeof det.empreendimento === "string" ? det.empreendimento : "",
+      textoAntes: typeof det.textoAntes === "string" ? det.textoAntes : "",
+      texto: typeof det.texto === "string" ? det.texto : "",
+      grupo: det.grupoJid, msg: det.mensagemId,
+    };
+    const chaveMsg = `${det.grupoJid}:${det.mensagemId}`;
+    eventosPorMensagem.set(chaveMsg, [...(eventosPorMensagem.get(chaveMsg) || []), item]);
+  }
+  for (const lista of eventosPorMensagem.values()) lista.sort((a, b) => +new Date(a.em) - +new Date(b.em));
+
   // ── Horários: uma linha por marcação ─────────────────────────
   const horarios: HorarioCentral[] = [];
   for (const [chave, x] of porLote) {
@@ -352,11 +427,74 @@ export function montarCentral(e: EntradaCentral) {
       const st = status.get(x.emp)?.get(x.k) || "";
       const venceu = (m.m.estado === "liberada" && m.m.data?.encerradaPor === "prazo_vencido") || (ABERTA.has(m.m.estado) && m.fim <= agora);
       const semDestino = venceu && !(r && r.s !== "vencida") && !["vendido", "indisponivel", "bloqueado", "reservado"].includes(st);
+      // Trilha da EDITADA: a mensagem desta marcação foi editada no
+      // grupo — esta linha é a versão que VALE; a hora da última
+      // edição e as versões anteriores (da mais recente pra mais
+      // antiga) vão junto pro item mostrar a cadeia. Só entra se o
+      // lote desta linha está no destino da última edição (é a
+      // versão atual da mensagem).
+      const evsMsg = eventosPorMensagem.get(String(m.m.mensagem_id || "")) || [];
+      const eds = evsMsg.filter((ev) => ev.tipo === "editada");
+      let editadaEm: string | undefined;
+      let anteriores: HorarioCentral["anteriores"];
+      if (eds.length) {
+        const ultima = eds[eds.length - 1];
+        const kEste = chaveDoLote(x.q, x.l);
+        if (ultima.para.some((y) => chaveDoLote(y.q, y.l) === kEste)) {
+          editadaEm = ultima.em;
+          const corrigidas = corrigidasPorMensagem.get(String(m.m.mensagem_id || "")) || [];
+          anteriores = [...eds].reverse().map((ev) => ({
+            lotes: ev.de,
+            // O texto da versão anterior: primeiro o que o evento
+            // guardou na edição; sem ele, o da linha corrigida da
+            // marcação (quando a troca preservou a linha antiga);
+            // sem nenhum dos dois, vazio — a tela mostra a versão
+            // sem a citação.
+            texto: (ev.textoAntes || String(corrigidas.find((cm) => ev.de.some((y) => chaveDoLote(y.q, y.l) === chaveDoLote(cm.quadra, cm.lote)))?.texto_original || "")).slice(0, 160),
+          }));
+        }
+      }
       horarios.push({
         id: m.m.id, emp: x.emp, q: x.q, l: x.l, c: m.c, em: m.m.ocorrida_em, fim: new Date(m.fim).toISOString(),
         s: conta ? "contando" : r && r.c === m.c && r.s !== "contando" ? (r.s as any) : r ? "outro" : "vencida",
         semDestino,
         grupo: p?.[1] || String(m.m.data?.grupoJid || ""), msg: p?.[2] || "", texto: String(m.m.texto_original || "").slice(0, 160),
+        ...(editadaEm ? { editadaEm, anteriores } : {}),
+      });
+    }
+  }
+  horarios.sort((a, b) => +new Date(b.em) - +new Date(a.em));
+
+  // ── Itens da APAGADA nas listas (28/12/2026) ─────────────────
+  // A marcação desfeita pela mensagem apagada não entra nas linhas
+  // acima (a linha cancelada não segura o lote — o fundo NÃO muda),
+  // mas o item FICA na lista da aba Histórico, opaco, com a hora em
+  // que apagou: um item por lote do que a mensagem marcava. O texto
+  // vem da linha cancelada da marcação (ela guarda o original) ou
+  // do texto que o evento guardou; sem nenhum dos dois, o item
+  // entra sem citação — nada é inventado. Sem empreendimento
+  // reconhecido, o item não entra (igual aos eventos resolvidos).
+  for (const [chaveMsg, evs] of eventosPorMensagem) {
+    const ap = [...evs].reverse().find((ev) => ev.tipo === "apagada");
+    if (!ap || !ap.de.length) continue;
+    const empBase = encontrarEmpreendimento(e.linhas, ap.empreendimento, "")?.id;
+    if (!empBase) continue;
+    const linhasAp = apagadasPorMensagem.get(chaveMsg) || [];
+    const emAp = ap.marcadaEm || linhasAp[0]?.ocorrida_em || "";
+    if (!emAp) continue;
+    const cAp = linhasAp[0]
+      ? achar(linhasAp[0].corretor_nome || "", linhasAp[0].corretor_jid)
+      : achar(ap.corretorNome || "");
+    const textoAp = String(linhasAp[0]?.texto_original || ap.texto || "").slice(0, 160);
+    const fimAp = ap.tipoMarcacao === "marcacao" ? new Date(+new Date(emAp) + prazoMs).toISOString() : emAp;
+    for (const loteAp of ap.de) {
+      const k = chaveDoLote(loteAp.q, loteAp.l);
+      const linhaLote = linhasAp.find((cm) => chaveDoLote(cm.quadra, cm.lote) === k);
+      horarios.push({
+        id: linhaLote?.id || `apagada:${chaveMsg}:${k}`,
+        emp: canon(empBase, k), q: loteAp.q, l: loteAp.l, c: cAp, em: emAp, fim: fimAp,
+        s: "outro", semDestino: false, grupo: ap.grupo, msg: ap.msg, texto: textoAp,
+        apagadaEm: ap.em, tipoMarcacao: ap.tipoMarcacao,
       });
     }
   }

@@ -5435,6 +5435,14 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                 ? row.remetente_nome
                 : m.remetenteNome || null,
             tipoMarcacao,
+            // Os dois textos (28/12/2026): a lista do Monitoramento
+            // mostra a versão anterior LOGO ABAIXO da nova — sem o
+            // texto guardado aqui, a edição sobrescreve o
+            // texto_original da mensagem e a versão antiga se perde
+            // (a linha da marcação corrigida só guarda o texto
+            // quando a troca de lote preserva a linha antiga).
+            textoAntes: textoAntes || null,
+            textoDepois: novoTexto || null,
           });
           if (antigo.etiqueta) {
             // Marcação estruturada da etiqueta da aba: a edição de
@@ -5608,7 +5616,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     try {
       const { data } = await supabase
         .from("mon_mensagens")
-        .select("id, resultado, tipo_midia, remetente_nome, recebida_em")
+        .select("id, resultado, tipo_midia, remetente_nome, recebida_em, texto_original")
         .eq("user_id", userId)
         .eq("grupo_jid", jid)
         .eq("mensagem_id", alvoId)
@@ -5697,6 +5705,14 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
                 ? row.remetente_nome
                 : null,
             tipoMarcacao: antigo.tipo === "venda" ? "venda" : "marcacao",
+            // O texto da mensagem apagada (28/12/2026): o item fica
+            // na lista do Monitoramento, opaco e legível — o texto
+            // também vive na linha cancelada da marcação; guardar
+            // aqui deixa a lista independente dessa correspondência.
+            texto:
+              typeof row.texto_original === "string"
+                ? row.texto_original
+                : null,
           }
         );
       }

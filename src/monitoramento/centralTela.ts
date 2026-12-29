@@ -5,7 +5,22 @@ import type { Bola } from "./MapaToque";
 
 export interface CorretorTela { id: string; nome: string; cor: string; nomes?: string[]; jids?: string[]; antigos?: string[]; dono?: boolean }
 export interface LoteTela { emp: string; k: string; q: string; l: string; c: string; s: "vendido" | "possivel" | "contando" | "vencida"; em: string; fonte: string; grupo: string; pdf?: boolean }
-export interface HorarioTela { id: string; emp: string; q: string; l: string; c: string; em: string; fim: string; s: "contando" | "vendido" | "possivel" | "vencida" | "outro"; semDestino?: boolean; grupo: string; msg: string; texto: string }
+export interface HorarioTela {
+  id: string; emp: string; q: string; l: string; c: string; em: string; fim: string; s: "contando" | "vendido" | "possivel" | "vencida" | "outro"; semDestino?: boolean; grupo: string; msg: string; texto: string;
+  /** Trilha nas listas (28/12/2026): a mensagem foi EDITADA —
+   *  editadaEm é a hora da última edição e anteriores traz as
+   *  versões anteriores (mais recente primeiro), com os lotes que
+   *  valiam e o texto da versão quando o registro guarda. */
+  editadaEm?: string;
+  anteriores?: { lotes: { q: string; l: string }[]; texto: string }[];
+  /** A mensagem foi APAGADA no grupo: o item fica na lista
+   *  (Histórico), opaco, com a hora em que apagou; a marcação foi
+   *  desfeita e o lote liberado. */
+  apagadaEm?: string;
+  /** "venda" | "marcacao" — só nos itens de apagada, pra frase do
+   *  desfecho ("a venda/a reserva foi desfeita..."). */
+  tipoMarcacao?: string;
+}
 export interface PendenciaTela {
   id: string; ids: string[]; t: "dup" | "pos" | "msg"; titulo: string; mapa: string; detalhe: string;
   opcoes: { rotulo: string; r: string }[]; conversa: { jid: string; mensagemId: string } | null; em: string;
