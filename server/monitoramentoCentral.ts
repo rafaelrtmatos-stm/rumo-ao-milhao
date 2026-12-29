@@ -229,7 +229,39 @@ export function montarCentral(e: EntradaCentral) {
     return l ? e.nomeMapa(l) : "";
   };
 
-  interface Marca { m: MarcacaoBanco; c: string; ini: number; fim: number }
+  // ── Prova de descida (29/12/2026) ────────────────────────────
+  // Uma marcação ABERTA só segura o lote — e só gera timer no
+  // Contando — se ela DESCEU pro cadastro: ou a própria linha
+  // guarda o carimbo da descida (data.descida.aplicada), ou o
+  // histórico da bolinha prova que foi ESTA mensagem que reservou
+  // o lote (a derivação pode regravar a linha e apagar o carimbo;
+  // o histórico da bolinha é a fonte da verdade, igual na
+  // descida). Marcação pendente que NÃO desceu (barrada porque o
+  // lote já estava reservado, recado que o cadastro não acolheu)
+  // não conta timer: ela vive na Revisão/pendências. Foi o caso
+  // da Q11 do Paes: o Contando contava a marcação do Ivanilson
+  // pro L16 (que nunca desceu — a reserva do cadastro era a do
+  // Rafael) e o recado das 16:14 pro L17 (a reserva real era a
+  // das 13:49, já vencida).
+  const provasDescida = new Set<string>();
+  for (const l of e.linhas) {
+    for (const p of l.data?.mapaPontos || []) {
+      const hist = Array.isArray((p as any)?.historico) ? (p as any).historico : [];
+      for (const h of hist) {
+        if (h?.origem !== "monitoramento" || typeof h?.mensagemId !== "string" || !h.mensagemId) continue;
+        if (String(h?.para ?? h?.novoStatus ?? "").trim().toLowerCase() !== "reservado") continue;
+        provasDescida.add(`${h?.chave || chaveDoLote(p?.quadra, p?.lote)}|${h.mensagemId}`);
+        provasDescida.add(`${chaveDoLote(p?.quadra, p?.lote)}|${h.mensagemId}`);
+      }
+    }
+  }
+  const desceu = (m: MarcacaoBanco): boolean => {
+    if ((m.data as any)?.descida?.aplicada === true) return true;
+    const curto = String(m.mensagem_id || "").split(":").pop() || "";
+    return !!curto && provasDescida.has(`${chaveDoLote(m.quadra, m.lote)}|${curto}`);
+  };
+
+  interface Marca { m: MarcacaoBanco; c: string; ini: number; fim: number; desceu: boolean }
   const porLote = new Map<string, { emp: string; k: string; q: string; l: string; marcas: Marca[] }>();
   const pegar = (emp: string, q: unknown, l: unknown) => {
     const k = chaveDoLote(q, l);
@@ -276,6 +308,7 @@ export function montarCentral(e: EntradaCentral) {
     const ini = +new Date(m.ocorrida_em);
     pegar(emp, m.quadra, m.lote).marcas.push({
       m, ini, c: achar(m.corretor_nome || "", m.corretor_jid), fim: m.expira_em ? +new Date(m.expira_em) : ini + prazoMs,
+      desceu: desceu(m),
     });
   }
   const guardados = new Set((e.guardados || []).map((g) => {
@@ -327,7 +360,9 @@ export function montarCentral(e: EntradaCentral) {
     const a = x.marcas[0];
     const grupoDe = (m?: Marca) => String(m?.m.data?.grupoJid || String(m?.m.mensagem_id || "").split(":")[0] || "");
     // Outro corretor marcou enquanto a reserva do primeiro valia.
-    const dona = x.marcas.find((m) => ABERTA.has(m.m.estado) && m.fim > agora) || x.marcas.find((m) => m.m.estado === "confirmada") || a;
+    // Só é dona quem está aberta, no prazo E desceu pro cadastro
+    // (29/12/2026): marcação pendente sem descida não segura lote.
+    const dona = x.marcas.find((m) => ABERTA.has(m.m.estado) && m.desceu && m.fim > agora) || x.marcas.find((m) => m.m.estado === "confirmada") || a;
     const rival = dona && x.marcas.find((m) => m.c && m.c !== dona.c && m.ini >= dona.ini && m.ini < dona.fim);
     const decidido = (id: string) => {
       const d = e.decisoes[id];
@@ -346,8 +381,8 @@ export function montarCentral(e: EntradaCentral) {
       r = por(achar(venda.vendedor), "vendido", venda.data, "sistema", grupoDe(a));
     } else if (dona) {
       const outros = new Set(x.marcas.map((m) => m.c));
-      if (ABERTA.has(dona.m.estado) && dona.fim > agora && !vermelho) r = por(dona.c, "contando", dona.m.ocorrida_em, "grupo", grupoDe(dona));
-      else if (vermelho && (dona.m.estado === "confirmada" || (vistoVermelho.get(chave) || []).some((t) => t >= dona.ini && t <= dona.fim) || (ABERTA.has(dona.m.estado) && dona.fim > agora))) r = por(dona.c, "vendido", dona.m.ocorrida_em, "grupo", grupoDe(dona));
+      if (ABERTA.has(dona.m.estado) && dona.desceu && dona.fim > agora && !vermelho) r = por(dona.c, "contando", dona.m.ocorrida_em, "grupo", grupoDe(dona));
+      else if (vermelho && (dona.m.estado === "confirmada" || (vistoVermelho.get(chave) || []).some((t) => t >= dona.ini && t <= dona.fim) || (ABERTA.has(dona.m.estado) && dona.desceu && dona.fim > agora))) r = por(dona.c, "vendido", dona.m.ocorrida_em, "grupo", grupoDe(dona));
       else if (vermelho) {
         const d = decidido(`pos:${chave}`);
         if (d) r = d.r ? por(d.r, "vendido", dona.m.ocorrida_em, "voce", grupoDe(dona)) : null;
@@ -418,7 +453,7 @@ export function montarCentral(e: EntradaCentral) {
     const r = final.get(chave);
     for (const m of x.marcas) {
       const p = /^([^:]+@g\.us):(.+)$/.exec(m.m.mensagem_id || "");
-      const conta = ABERTA.has(m.m.estado) && m.fim > agora && r?.s === "contando" && r.c === m.c;
+      const conta = ABERTA.has(m.m.estado) && m.desceu && m.fim > agora && r?.s === "contando" && r.c === m.c;
       // Vencida sem destino: venceu pelo prazo (liberada por
       // prazo_vencido, ou aberta com o prazo já estourado) e o lote
       // não teve outro destino: o resultado final não é venda nem
@@ -426,7 +461,9 @@ export function montarCentral(e: EntradaCentral) {
       // reservada (reserva nova pelo site/manual também tira da aba).
       const st = status.get(x.emp)?.get(x.k) || "";
       const venceu = (m.m.estado === "liberada" && m.m.data?.encerradaPor === "prazo_vencido") || (ABERTA.has(m.m.estado) && m.fim <= agora);
-      const semDestino = venceu && !(r && r.s !== "vencida") && !["vendido", "indisponivel", "bloqueado", "reservado"].includes(st);
+      // Quem nunca desceu nunca FOI uma reserva: não vira "reserva
+      // vencida" quando o prazo da marcação passa (29/12/2026).
+      const semDestino = venceu && m.desceu && !(r && r.s !== "vencida") && !["vendido", "indisponivel", "bloqueado", "reservado"].includes(st);
       // Trilha da EDITADA: a mensagem desta marcação foi editada no
       // grupo — esta linha é a versão que VALE; a hora da última
       // edição e as versões anteriores (da mais recente pra mais
