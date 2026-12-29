@@ -150,6 +150,17 @@ teste("campainha vai sem nome nem número", !/5593|Ana/.test(JSON.stringify(push
 teste("corretor não recebe ligação", (await api("ligacao", undefined, "n")).s === 403);
 await hook("call", { id: "C1", from: ANA, status: "timeout" });
 teste("parou de tocar: some", (await api("ligacao")).j.ligacao === null);
+
+// Histórico de chamadas (29/12/2026): desfecho e rota /whatsapp/ligacoes
+const DF = x.desfechoLigacao, T0 = Date.parse("2026-12-26T10:00:00Z");
+teste("desfecho pelo evento de fim", DF({ status: "accept", em: "2026-12-26T10:00:00Z", fim_em: "2026-12-26T10:03:00Z" }, T0) === "atendida" && DF({ status: "reject", em: "2026-12-26T10:00:00Z", fim_em: "2026-12-26T10:00:20Z" }, T0) === "recusada" && DF({ status: "timeout", em: "2026-12-26T10:00:00Z", fim_em: "2026-12-26T10:00:45Z" }, T0) === "nao_atendida" && DF({ status: "terminate", em: "2026-12-26T10:00:00Z", fim_em: "2026-12-26T10:05:00Z" }, T0) === "encerrada");
+teste("sem fim: tocando é só no minuto; depois, não atendida", DF({ status: "tocando", em: "2026-12-26T10:00:00Z", fim_em: null }, T0 + 30_000) === "tocando" && DF({ status: "tocando", em: "2026-12-26T10:00:00Z", fim_em: null }, T0 + 3600_000) === "nao_atendida");
+await hook("call", { id: "C2", from: ANA, status: "offer" });
+await hook("call", { id: "C2", from: ANA, status: "accept" });
+tab.mon_ligacoes.push({ id: "C0", jid: ANA, nome: "Ana", video: true, em: new Date(Date.now() - 2 * 3600_000).toISOString(), fim_em: null, status: "tocando" });
+r = await api("ligacoes");
+teste("histórico: mais nova primeiro, com desfecho e número", r.s === 200 && r.j.ligacoes?.length === 3 && r.j.ligacoes[0].id === "C2" && r.j.ligacoes[0].desfecho === "atendida" && r.j.ligacoes[1].id === "C1" && r.j.ligacoes[1].desfecho === "nao_atendida" && r.j.ligacoes[2].id === "C0" && r.j.ligacoes[2].desfecho === "nao_atendida" && r.j.ligacoes[2].video === true && r.j.ligacoes[0].numero === "(93) 99111-1111", JSON.stringify(r.j).slice(0, 400));
+teste("histórico é só do administrador", (await api("ligacoes", undefined, "n")).s === 403);
 r = await api("avisos");
 teste("chave dos avisos fica igual", r.s === 200 && r.j.chave.length > 60 && (await api("avisos")).j.chave === r.j.chave && !JSON.stringify(r.j).includes(tab.mon_push[0].dados.privateKey), JSON.stringify(r));
 

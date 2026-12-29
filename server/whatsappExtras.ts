@@ -68,6 +68,25 @@ export function extrairLigacoes(body: any): Ligacao[] {
   return saida;
 }
 
+export type DesfechoLigacao = "tocando" | "atendida" | "recusada" | "nao_atendida" | "encerrada";
+/** O desfecho que o evento gravado conta (botão de chamadas, 29/12/2026):
+ *  é o status do evento de FIM que a Evolution mandou — nada além disso.
+ *  Sem evento de fim e já passou o toque (60s), ninguém atendeu no que o
+ *  sistema enxerga: "nao_atendida". */
+export function desfechoLigacao(
+  l: { status?: string | null; em: string; fim_em?: string | null },
+  agora: number = Date.now()
+): DesfechoLigacao {
+  if (l.fim_em) {
+    const s = String(l.status || "").toLowerCase();
+    if (s === "accept") return "atendida";
+    if (s === "reject") return "recusada";
+    if (s === "timeout") return "nao_atendida";
+    return "encerrada";
+  }
+  return agora - Date.parse(l.em) < 60_000 ? "tocando" : "nao_atendida";
+}
+
 const EVENTOS = ["MESSAGES_UPDATE", "MESSAGES_DELETE", "CALL", "MESSAGES_EDITED"];
 /** Monta o novo cadastro do aviso da Evolution com os eventos que faltam,
  *  sem mexer no resto. null = não falta nada ou não é seguro mexer. */
@@ -269,6 +288,36 @@ export function criarWhatsappExtras(router: Router, d: DepsExtras) {
       .gte("em", new Date(Date.now() - 60_000).toISOString()).order("em", { ascending: false }).limit(1);
     const l: any = data?.[0];
     return res.json({ ok: true, ligacao: l ? { ...l, numero: l.jid ? numeroDoContato(l.jid) : "", fotoUrl: l.jid ? await d.foto(l.jid).catch(() => null) : null } : null });
+  });
+
+  /** Histórico de chamadas (botão de telefone da aba WhatsApp,
+   *  29/12/2026): quem ligou, quando e o desfecho que o evento
+   *  trouxe. Só leitura da mon_ligacoes — a captura é do webhook
+   *  (tratarLigacoes) e funciona com o sistema fechado. */
+  router.get("/whatsapp/ligacoes", async (req: any, res: any) => {
+    if (!d.exigirAdmin(req, res)) return;
+    const s = db();
+    if (!s) return res.json({ ok: true, ligacoes: [] });
+    const limite = Math.min(100, Math.max(1, Number(req.query?.limite) || 50));
+    const { data } = await s.from("mon_ligacoes").select("id, jid, nome, video, em, fim_em, status")
+      .order("em", { ascending: false }).limit(limite);
+    let resolverNome: ((jid: string) => string) | null = null;
+    try { resolverNome = await d.nomes(); } catch { /* nome salvo na hora já serve */ }
+    const agora = Date.now();
+    const ligacoes = ((data || []) as any[])
+      .slice()
+      .sort((a, b) => Date.parse(b.em) - Date.parse(a.em))
+      .map((l) => ({
+        id: l.id,
+        jid: l.jid || "",
+        nome: l.nome || (l.jid && resolverNome ? resolverNome(l.jid) : "") || "",
+        numero: l.jid ? numeroDoContato(l.jid) : "",
+        video: !!l.video,
+        em: l.em,
+        fimEm: l.fim_em || null,
+        desfecho: desfechoLigacao(l, agora),
+      }));
+    return res.json({ ok: true, ligacoes });
   });
 
   // ── Notificação com o sistema fechado ─────────────────────

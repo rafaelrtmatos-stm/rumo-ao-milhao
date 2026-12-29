@@ -120,6 +120,7 @@ import {
 } from "../monitoramento/origemVolta";
 // Só o administrador abre, e só então o navegador baixa.
 const Transmissao = React.lazy(() => import("./Transmissao"));
+const HistoricoChamadas = React.lazy(() => import("./HistoricoChamadas").then((m) => ({ default: m.HistoricoChamadas })));
 
 // FRENTE 3 (rodada recibo 22/12/2026): "é celular" pela MESMA
 // fronteira das classes max-md/md do Tailwind (768px) — o
@@ -2406,6 +2407,13 @@ export default function WhatsappApp({
     window.addEventListener("whatsapp-nova", nova);
     return () => window.removeEventListener("whatsapp-nova", nova);
   }, []);
+  // Botão de telefone do topo (29/12/2026): histórico de chamadas.
+  const [chamadasAberta, setChamadasAberta] = useState(false);
+  useEffect(() => {
+    const abrir = () => setChamadasAberta(true);
+    window.addEventListener("whatsapp-chamadas", abrir);
+    return () => window.removeEventListener("whatsapp-chamadas", abrir);
+  }, []);
   const conversarCom = async (participante: string, nome: string) => {
     const erro = await abrirContato({ participante, nome, grupo: selJid });
     if (erro && !grupoAberto) setErroEnvio(erro);
@@ -4497,6 +4505,14 @@ export default function WhatsappApp({
           onMudou={() => { void carregarConversa(selJid, { silencioso: true }); void carregarLista(true); }}
           onVoltar={() => setGrupoAberto(false)}
         />
+      )}
+      {chamadasAberta && (
+        <React.Suspense fallback={null}>
+          <HistoricoChamadas
+            onFechar={() => setChamadasAberta(false)}
+            onAbrirConversa={(jid) => { setChamadasAberta(false); setVista("conversas"); abrirConversa(jid); }}
+          />
+        </React.Suspense>
       )}
       {novaAberta && createPortal(
         <div className="fixed inset-0 z-[260] flex items-start sm:items-center justify-center bg-black/45 p-4 pt-[max(4rem,env(safe-area-inset-top))]" onClick={() => setNovaAberta(false)}>
