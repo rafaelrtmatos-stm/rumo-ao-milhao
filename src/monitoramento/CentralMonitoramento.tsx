@@ -751,6 +751,73 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     } catch { /* mantém o cartão como está pra ele tentar de novo */ }
     setRepostando(false);
   };
+  // Blocos do fluxo da SELEÇÃO/RESERVA (aviso de sucesso, cartão de
+  // falha do post e a barra/cartão de confirmação): eles FLUTUAM
+  // sobre o rodapé do mapa, no mesmo padrão da barra do Ver Mapa
+  // (App.tsx) — nunca ocupam espaço no layout. Motivo (bug do
+  // Rafael, 28/12/2026 21:34): em fluxo, na tela cheia o mapa é
+  // flex-1 e ENCOLHIA a cada passo do Reservar (a barra aparece →
+  // vira o cartão de confirmação → some → entra o aviso), e a cada
+  // repintada no tamanho novo o MapaToque segura a vista no
+  // enquadramento — a vista "voltava pro meio" do mapa. No Iniciar
+  // venda a barra flutua sobre o mapa, por isso o clique ficava no
+  // lugar. Flutuando, nem o mapa muda de tamanho nem a página muda
+  // de altura durante o fluxo: a vista fica onde ele está, do
+  // início ao fim, igual ao Iniciar venda.
+  const blocosReserva = (
+    <>
+      {avisoReserva && (
+        <p role="status" className="pointer-events-auto rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900 shadow">{avisoReserva}</p>
+      )}
+      {postPendente && (
+        <div role="alert" className="pointer-events-auto rounded-xl border border-amber-400 bg-amber-50 px-3 py-2.5 shadow">
+          <p className="text-sm font-bold text-amber-900">Reserva feita, mas a mensagem do grupo falhou</p>
+          <p className="mt-0.5 text-[13px] text-amber-900">
+            {agruparPorQuadra(postPendente.lotes).map((g) => `Q${g.quadra}: Lotes ${g.lotes.map((l) => l.lote).join(" e ")}`).join(" · ")} — {nomeMapaDe(d, postPendente.devId)} já está reservado no seu nome; só o post no grupo{postPendente.gruposFalha.length ? ` (${postPendente.gruposFalha.join(", ")})` : ""} não saiu: {postPendente.motivo}.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" disabled={repostando} onClick={() => void repostarReserva()} className="flex-1 min-h-[44px] rounded-xl bg-amber-500 text-white text-sm font-bold disabled:opacity-60">{repostando ? "Postando…" : "Tentar postar de novo"}</button>
+            <button type="button" onClick={() => setPostPendente(null)} className="min-h-[44px] px-4 rounded-xl border border-amber-400 bg-white text-sm font-bold text-amber-900">Deixar pra depois</button>
+          </div>
+        </div>
+      )}
+      {itensSel.length > 0 && (
+        <div className="pointer-events-auto">
+          {confirmandoReserva ? (
+            <div className="rounded-2xl border border-slate-300 bg-white p-3 shadow">
+              <p className="text-sm font-bold text-slate-900">Reservar estes lotes?</p>
+              <div className="mt-1.5 space-y-0.5">
+                {agruparPorQuadra(divReserva.permitidos.map(({ p }) => p)).map((g) => (
+                  <p key={g.quadra} className="text-sm text-slate-800">Quadra {g.quadra} · Lotes {g.lotes.map((p) => p.lote).join(" e ")}</p>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[13px] text-slate-600">A reserva entra no seu nome e a marcação é postada no grupo do empreendimento.</p>
+              {divReserva.barrados.length > 0 && (
+                <p className="mt-1.5 text-[13px] font-semibold text-amber-800">Ficam de fora: {divReserva.barrados.map(({ p, bloqueio }) => `Q${p.quadra} L${p.lote} — ${motivoBloqueioReserva(bloqueio)}`).join(" · ")}</p>
+              )}
+              {erroSel && <p role="alert" className="mt-1.5 text-sm font-semibold text-red-700">{erroSel}</p>}
+              <div className="mt-2.5 flex gap-2">
+                <button type="button" disabled={reservando} onClick={() => setConfirmandoReserva(false)} className="min-h-[48px] px-5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 disabled:opacity-60">Cancelar</button>
+                <button type="button" disabled={reservando} onClick={() => void confirmarReservaSel()} className="flex-1 min-h-[48px] rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-60">{reservando ? "Reservando…" : "Confirmar reserva"}</button>
+              </div>
+            </div>
+          ) : (
+            <BarraSelecaoLotes
+              itens={itensSel.map((p) => ({ chave: p.k, rotulo: `Q${p.quadra} L${p.lote}` }))}
+              onTirar={(k) => setSel((s) => alternarSelecao(s, k))}
+              onLimpar={() => { setSel([]); setErroSel(""); }}
+              onIniciarVenda={iniciarVendaSel}
+              onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
+              onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}
+              salvando={salvandoSel}
+              erro={erroSel}
+            />
+          )}
+        </div>
+      )}
+    </>
+  );
+  const temBlocosReserva = !!(avisoReserva || postPendente || itensSel.length > 0);
   return (
     <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`}>
       <div className="mon-filtros">
@@ -819,60 +886,20 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           className={`absolute left-2.5 top-2.5 z-10 h-11 rounded-xl bg-white shadow-md flex items-center justify-center gap-1.5 text-slate-900 ${telaCheia ? "px-3.5 text-sm font-bold" : "w-11"}`}>
           {telaCheia ? <><Minimize2 size={18} />Sair</> : <Maximize2 size={20} />}
         </button>
+        {/* Os blocos do fluxo de reservar flutuam sobre o rodapé do
+            mapa (ver blocosReserva): a pilha não ocupa layout, então
+            o mapa nunca muda de tamanho durante o fluxo. Fora dos
+            cartões, o toque atravessa e o mapa segue arrastável. */}
+        {temBlocosReserva && (
+          <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex max-h-[calc(100%-4rem)] flex-col gap-2 overflow-y-auto">
+            {blocosReserva}
+          </div>
+        )}
       </div>
       {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
       <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}{(() => { const selo = seloInfo(toque); return selo ? <> <span className={`inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-black uppercase tracking-wide ${selo.classe}`}>{selo.rotulo}</span></> : null; })()}</> : "Toque em uma bolinha."}</p>
       {d.admin && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
         <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
-      )}
-      {avisoReserva && (
-        <p role="status" className="mt-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900">{avisoReserva}</p>
-      )}
-      {postPendente && (
-        <div role="alert" className="mt-2 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2.5">
-          <p className="text-sm font-bold text-amber-900">Reserva feita, mas a mensagem do grupo falhou</p>
-          <p className="mt-0.5 text-[13px] text-amber-900">
-            {agruparPorQuadra(postPendente.lotes).map((g) => `Q${g.quadra}: Lotes ${g.lotes.map((l) => l.lote).join(" e ")}`).join(" · ")} — {nomeMapaDe(d, postPendente.devId)} já está reservado no seu nome; só o post no grupo{postPendente.gruposFalha.length ? ` (${postPendente.gruposFalha.join(", ")})` : ""} não saiu: {postPendente.motivo}.
-          </p>
-          <div className="mt-2 flex gap-2">
-            <button type="button" disabled={repostando} onClick={() => void repostarReserva()} className="flex-1 min-h-[44px] rounded-xl bg-amber-500 text-white text-sm font-bold disabled:opacity-60">{repostando ? "Postando…" : "Tentar postar de novo"}</button>
-            <button type="button" onClick={() => setPostPendente(null)} className="min-h-[44px] px-4 rounded-xl border border-amber-400 bg-white text-sm font-bold text-amber-900">Deixar pra depois</button>
-          </div>
-        </div>
-      )}
-      {itensSel.length > 0 && (
-        <div className="mt-2">
-          {confirmandoReserva ? (
-            <div className="rounded-2xl border border-slate-300 bg-white p-3 shadow-sm">
-              <p className="text-sm font-bold text-slate-900">Reservar estes lotes?</p>
-              <div className="mt-1.5 space-y-0.5">
-                {agruparPorQuadra(divReserva.permitidos.map(({ p }) => p)).map((g) => (
-                  <p key={g.quadra} className="text-sm text-slate-800">Quadra {g.quadra} · Lotes {g.lotes.map((p) => p.lote).join(" e ")}</p>
-                ))}
-              </div>
-              <p className="mt-1.5 text-[13px] text-slate-600">A reserva entra no seu nome e a marcação é postada no grupo do empreendimento.</p>
-              {divReserva.barrados.length > 0 && (
-                <p className="mt-1.5 text-[13px] font-semibold text-amber-800">Ficam de fora: {divReserva.barrados.map(({ p, bloqueio }) => `Q${p.quadra} L${p.lote} — ${motivoBloqueioReserva(bloqueio)}`).join(" · ")}</p>
-              )}
-              {erroSel && <p role="alert" className="mt-1.5 text-sm font-semibold text-red-700">{erroSel}</p>}
-              <div className="mt-2.5 flex gap-2">
-                <button type="button" disabled={reservando} onClick={() => setConfirmandoReserva(false)} className="min-h-[48px] px-5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 disabled:opacity-60">Cancelar</button>
-                <button type="button" disabled={reservando} onClick={() => void confirmarReservaSel()} className="flex-1 min-h-[48px] rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-60">{reservando ? "Reservando…" : "Confirmar reserva"}</button>
-              </div>
-            </div>
-          ) : (
-            <BarraSelecaoLotes
-              itens={itensSel.map((p) => ({ chave: p.k, rotulo: `Q${p.quadra} L${p.lote}` }))}
-              onTirar={(k) => setSel((s) => alternarSelecao(s, k))}
-              onLimpar={() => { setSel([]); setErroSel(""); }}
-              onIniciarVenda={iniciarVendaSel}
-              onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
-              onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}
-              salvando={salvandoSel}
-              erro={erroSel}
-            />
-          )}
-        </div>
       )}
       </div>
       {fx && (
