@@ -538,12 +538,14 @@ async function main() {
   }
 
   // ── 9b) A mesma fusão com o post dizendo "Vendido" ─────────
-  // Desde a caixinha "Enviar reserva no grupo" (28/12/2026), o
-  // post do Reservar sai com a palavra "Vendido" na 4ª linha. O
-  // que manda na descida é o resultado persistido pelo envio
-  // (tipo "marcacao", origem "mapa") — a palavra do texto não
-  // reclassifica a marcação: funde igual e o desfazer devolve
-  // "reservado" igual.
+  // Um post no grupo com a palavra "Vendido" na 4ª linha sobre
+  // uma reserva gravada com aguardandoGrupo: era o post do
+  // Reservar com a caixinha (28/12/2026); desde 29/12/2026 o
+  // sistema não posta mais — mas se ELE postar na mão nesse
+  // formato, a fusão é a mesma. O que manda na descida é o
+  // resultado persistido (tipo "marcacao", origem "mapa") — a
+  // palavra do texto não reclassifica a marcação: funde igual e
+  // o desfazer devolve "reservado" igual.
   {
     const supa = criarSupabaseFalso();
     semearCadastros(supa);

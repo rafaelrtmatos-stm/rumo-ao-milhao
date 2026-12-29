@@ -45,9 +45,10 @@ t("reservado: padrão segue Vendido", montarTextosMarcacao([{ quadra: "37", lote
   t("plano: todo texto tem 5 linhas com Reservado na 4ª", plano.every((p) => p.texto.split("\n").length === 5 && p.texto.split("\n")[3] === "Reservado"));
 }
 {
-  // Caixinha "Enviar reserva no grupo" (28/12/2026): quando ele
-  // manda postar, a rota pede o plano com a situação "Vendido" —
-  // a mesma marcação de 5 linhas, com "Vendido" na 4ª.
+  // O plano com a situação "Vendido" (a mesma marcação de 5
+  // linhas, com "Vendido" na 4ª) — era o que a rota do Reservar
+  // mandava pro grupo; a função segue como referência do formato
+  // das marcações que ELE posta na mão.
   const planoV = planoPostagemReserva(
     [{ quadra: "10", lote: "15" }, { quadra: "9", lote: "2" }, { quadra: "10", lote: "14" }],
     "Paes de Carvalho",
@@ -59,11 +60,12 @@ t("reservado: padrão segue Vendido", montarTextosMarcacao([{ quadra: "37", lote
   t("plano vendido: todo texto tem 5 linhas com Vendido na 4ª", planoV.every((p) => p.texto.split("\n").length === 5 && p.texto.split("\n")[3] === "Vendido"));
 }
 {
-  // A rota do Reservar (monitoramentoWebhook) pede o plano com
-  // "Vendido": é ela que a tela chama quando a caixinha "Enviar
-  // reserva no grupo" está marcada — sem a caixinha, nem chama.
+  // A rota reservar-grupo foi DESLIGADA (ordem do Rafael,
+  // 29/12/2026: postagem no grupo é tudo manual, feita por ele):
+  // responde postado=false com motivo "postagem_desligada" e não
+  // monta plano nem envia nada.
   const webhook = readFileSync(new URL("./monitoramentoWebhook.ts", import.meta.url), "utf8");
-  t("rota reservar-grupo: o plano sai como Vendido", webhook.includes('planoPostagemReserva(lotesBrutos, g.nomeGrupo, "Vendido")'));
+  t("rota reservar-grupo desligada", webhook.includes('motivo: "postagem_desligada"') && !webhook.includes("planoPostagemReserva(lotesBrutos"), webhook.slice(0, 0));
 }
 
 // ── Entrada e telefone ────────────────────────────────────────
@@ -155,13 +157,13 @@ const entradaBase = { codigo: "abc123abc123abc123abc123", empreendimentoId: EMP,
     const r = await processarReservaAutomatica(depsDe(db, envios), entradaBase);
     t("desligado = nada faz", r.feito === false && (r as any).motivo === "desligado" && envios.length === 0 && !db.reservas_site[0].automatico_em, r);
   }
-  // Livre + ligado: posta no grupo no formato exato + Pix com valor.
+  // Livre + ligado: NADA no grupo (ordem do Rafael, 29/12/2026:
+  // "nada de enviar para o grupo") + Pix com valor segue igual.
   {
     const db = dbBase(); const envios: any[] = [];
     const r: any = await processarReservaAutomatica(depsDe(db, envios), entradaBase);
-    const texto = envios.find((e) => e.tipo === "texto");
-    t("livre+ligado posta no grupo certo", !!texto && texto.jid === JID, envios);
-    t("texto exato do formato dele", texto?.texto === "Lote 9\nQuadra 37\nPaes de Carvalho\nVendido\nRafael Tavares", texto);
+    t("livre+ligado NÃO posta no grupo", !envios.some((e) => e.tipo === "texto"), envios);
+    t("resumo marca a postagem desligada", r.grupo?.postagemDesligada === true, r.grupo);
     const img = envios.find((e) => e.tipo === "imagem");
     t("Pix foi pro cliente", !!img && img.numero === "5593988887777", envios.map((e) => e.tipo));
     t("esperou ~5s antes do Pix", envios.some((e) => e.tipo === "esperou" && e.ms === 5000));
@@ -184,22 +186,24 @@ const entradaBase = { codigo: "abc123abc123abc123abc123", empreendimentoId: EMP,
     const r = await processarReservaAutomatica(depsDe(db, envios), entradaBase);
     t("já processado não repete", r.feito === false && envios.length === 0, r);
   }
-  // Dois grupos: posta nos dois.
+  // Dois grupos: mesmo com o mapa rodando em dois grupos, o
+  // automático não posta em NENHUM (ordem de 29/12/2026).
   {
     const db = dbBase([JID2]);
     db.mon_marcacoes.push({ empreendimento_id: "PAES DE CARVALHO", mensagem_id: "mx0", user_id: "dono" });
     const envios: any[] = [];
     await processarReservaAutomatica(depsDe(db, envios), entradaBase);
-    const jids = envios.filter((e) => e.tipo === "texto").map((e) => e.jid).sort();
-    t("mapa em dois grupos = marca nos dois", JSON.stringify(jids) === JSON.stringify([JID, JID2].sort()), jids);
+    t("mapa em dois grupos = automático não posta em nenhum", !envios.some((e) => e.tipo === "texto"), envios);
+    t("mas o Pix sai igual", envios.some((e) => e.tipo === "imagem"), envios.map((e) => e.tipo));
   }
-  // Grupo fora dos liberados: não posta nele.
+  // Grupo fora dos liberados: também nenhum texto (nenhum grupo
+  // recebe nada do automático).
   {
     const db = dbBase(["120363000000000000@g.us"]);
     db.mon_marcacoes.push({ empreendimento_id: "PAES DE CARVALHO", mensagem_id: "mx0", user_id: "dono" });
     const envios: any[] = [];
     await processarReservaAutomatica(depsDe(db, envios), entradaBase);
-    t("grupo não liberado fica de fora", !envios.some((e) => e.tipo === "texto" && e.jid === "120363000000000000@g.us"), envios);
+    t("nenhum texto sai pra grupo nenhum", !envios.some((e) => e.tipo === "texto"), envios);
   }
   // ── Cartão Pix completo (sharp + SVG, decisão 28/12) ───────
   {
