@@ -289,12 +289,51 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
   const texto = (h: HorarioTela, l: string) => `${nomeC(d, h.c)}: Q${h.q}, LT${l}-${semEtapa(nomeMapaDe(d, h.emp)) || "outro mapa"}`;
   // A MESMA linha nas três abas: corretor, quadra/lotes, mapa, a
   // situação à direita, quando marcou, o prazo e a mensagem original.
+  // Com trilha (28/12/2026, prévia aprovada pelo Rafael): a APAGADA
+  // continua na lista, OPACA, com o selo e a hora em que apagou (a
+  // marcação foi desfeita e o lote liberado — o fundo não muda); a
+  // EDITADA mostra a versão que vale com o selo e a hora da edição
+  // e as versões anteriores logo abaixo dela. Na aba Contando a
+  // linha segue a de sempre (o relógio manda); a trilha aparece no
+  // Histórico e nas Reservas vencidas.
   const linha = (h: HorarioTela, l: string, direita: React.ReactNode) => (
     <button key={h.id} type="button" disabled={!h.msg} onClick={() => abrir({ jid: h.grupo, mensagemId: h.msg })}
       className="w-full py-2.5 border-t border-slate-100 first:border-t-0 text-left enabled:active:bg-slate-50">
-      <span className="flex items-start justify-between gap-2"><span className="min-w-0 text-[13px] text-slate-900">{texto(h, l)}</span>{direita}</span>
-      <span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · prazo até {quandoCurto(h.fim)}</span>
-      {h.texto && <span className="block text-xs text-slate-500 truncate">“{h.texto.replace(/\s+/g, " ")}”</span>}
+      {h.apagadaEm ? (
+        <span className="block rounded-xl bg-red-50 px-2 py-2">
+          <span className="flex items-start justify-between gap-2">
+            <span className="min-w-0 text-[13px] text-slate-900 opacity-60">{texto(h, l)}</span>
+            <span className="shrink-0 rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">APAGADA</span>
+          </span>
+          <span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · apagada no grupo <b className="text-red-700">{quandoCurto(h.apagadaEm)}</b></span>
+          {h.texto && <span className="block text-xs text-slate-500 truncate opacity-60">“{h.texto.replace(/\s+/g, " ")}”</span>}
+          <span className="block text-xs text-slate-500 opacity-60">{h.tipoMarcacao === "venda" ? "a venda foi desfeita" : "a reserva foi desfeita"} e o lote liberado</span>
+        </span>
+      ) : h.editadaEm && qual !== "contando" ? (
+        <>
+          <span className="block rounded-xl bg-amber-50 px-2 py-2">
+            <span className="flex items-start justify-between gap-2">
+              <span className="min-w-0 text-[13px] text-slate-900">{texto(h, l)}</span>
+              <span className="shrink-0 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-slate-900">EDITADA</span>
+            </span>
+            <span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · editada <b className="text-amber-800">{quandoCurto(h.editadaEm)}</b></span>
+            {h.texto && <span className="block text-xs text-slate-500 truncate">“{h.texto.replace(/\s+/g, " ")}”</span>}
+          </span>
+          {(h.anteriores || []).map((a, i) => (
+            <span key={i} className="mt-1.5 ml-2 block border-l-2 border-amber-400 pl-2 opacity-60">
+              <span className="inline-block rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">VERSÃO ANTERIOR</span>
+              <span className="block text-[13px] text-slate-900">{nomeC(d, h.c)}: {porQuadra(a.lotes).map(([q, ls]) => `${q}, LT${ls}`).join(" · ")}-{semEtapa(nomeMapaDe(d, h.emp)) || "outro mapa"} · marcou {quandoCurto(h.em)}</span>
+              {a.texto && <span className="block text-xs text-slate-500 truncate">“{a.texto.replace(/\s+/g, " ")}”</span>}
+            </span>
+          ))}
+        </>
+      ) : (
+        <>
+          <span className="flex items-start justify-between gap-2"><span className="min-w-0 text-[13px] text-slate-900">{texto(h, l)}</span>{direita}</span>
+          <span className="block text-xs text-slate-500">Marcou {quandoCurto(h.em)} · prazo até {quandoCurto(h.fim)}</span>
+          {h.texto && <span className="block text-xs text-slate-500 truncate">“{h.texto.replace(/\s+/g, " ")}”</span>}
+        </>
+      )}
     </button>
   );
   return (
