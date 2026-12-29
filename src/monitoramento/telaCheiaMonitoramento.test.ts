@@ -67,7 +67,7 @@ ok(camada.includes("<MapaToque"), "3. o mapa está dentro da camada");
 ok(camada.includes('role="status"'), "3. a linha de informação do lote tocado está dentro da camada");
 ok(camada.includes("<DeQuem"), "3. o 'Quem vendeu?' está dentro da camada");
 ok(camada.includes("<BarraSelecaoLotes"), "3. a barra de seleção (chips/Opções/Iniciar venda) está dentro da camada");
-ok(camada.includes('telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px]"'), "3. na tela cheia o mapa estica; fora dela, a altura de sempre");
+ok(camada.includes('telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] -mx-7 sm:-mx-10"'), "3. na tela cheia o mapa estica; fora dela, a altura de sempre e a largura toda da tela (sangra as margens, 28/12/2026)");
 
 // ── 4) O botão ──────────────────────────────────────────────────
 const botao = entre(camada, 'aria-label={telaCheia ? "Sair da tela cheia"', "</button>");

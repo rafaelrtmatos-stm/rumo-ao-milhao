@@ -1,26 +1,35 @@
-// Testes do FILTRO DE CORRETORES do "Mapa por corretor" (pedido do
-// Rafael, 28/12/2026, prévia final aprovada). Rodar:
+// Testes do FUNIL ÚNICO de filtros do "Mapa por corretor" (pedido do
+// Rafael, 28/12/2026; desenho C aprovado de manhã e TELA
+// SIMPLIFICADA aprovada à noite). Rodar:
 // ./node_modules/.bin/tsx src/monitoramento/filtroCorretoresMapa.test.ts
 //
 // O que trava aqui:
-//   · a lista suspensa (desenho C: botão verde com funil + "Filtrar
-//     corretores" + selo com o nº de marcados) substitui a fileira de
-//     chips que rolava pro lado — o mapa mostra só as marcações dos
-//     corretores marcados; sem filtro (null), todos, como sempre foi;
-//   · o cartão "Só reservas vencidas" filtra a vista pras bolinhas de
-//     reserva vencida, sem mexer no botão "Reservas vencidas" de cima;
+//   · um funil só acima do mapa: botão DISCRETO "Filtros" (na cor do
+//     fundo do cartão, funilzinho verde de detalhe, selo clarinho) —
+//     nada de botão verde cheio, nada de cartão "Só reservas
+//     vencidas" nem de bloco "Classificação do mapa" empilhados;
+//   · dentro do funil, DUAS seções com caixinha de múltipla escolha:
+//     STATUS DAS BOLINHAS (vendidos, contando, vencidas, canceladas,
+//     livres — cada um com o número da classificação ao lado) e
+//     CORRETORES (bolinha de cor + contagens de cada um). Seção sem
+//     nada marcado (null) não restringe; com os dois marcados, o
+//     mapa mostra a interseção;
 //   · a classificação do mapa fecha no total de lotes: vendidos +
-//     contando + vencidas + canceladas + livres = total, e a última
-//     linha soma Total livres = livres + vencidas + canceladas.
-//     "Cancelada" é o sinal real do servidor: marcação encerrada com
-//     estado "cancelada" (desistência no grupo ou mensagem apagada),
-//     que montarCentral devolve em `canceladas` — e só vira linha da
-//     classificação quando a bolinha de hoje está LIVRE (se o lote
-//     vendeu ou foi reservado de novo, vale o estado de hoje).
+//     contando + vencidas + canceladas + livres = total, e Total
+//     livres = livres + vencidas + canceladas. Os números moram no
+//     funil, ao lado de cada status — a conta é a MESMA
+//     (statusDaBolinha é a fonte única do bucket). "Cancelada" é o
+//     sinal real do servidor: marcação encerrada com estado
+//     "cancelada" (desistência no grupo ou mensagem apagada), que
+//     montarCentral devolve em `canceladas` — e só vira linha quando
+//     a bolinha de hoje está LIVRE (se o lote vendeu ou foi
+//     reservado de novo, vale o estado de hoje);
+//   · o mapa ocupa a LARGURA TODA da tela nesta tela (sangra as
+//     margens da página e do cartão: -mx-7 no celular, sm:-mx-10).
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { canceladasDoMapa, classificacaoDoMapa, pontoVisivelNoFiltro, type CentralTela, type PontoCorretor } from "./centralTela";
+import { canceladasDoMapa, classificacaoDoMapa, pontoVisivelNoFiltro, statusDaBolinha, type CentralTela, type PontoCorretor, type StatusBolinha } from "./centralTela";
 
 let falhas = 0;
 function ok(cond: boolean, nome: string) {
@@ -29,18 +38,44 @@ function ok(cond: boolean, nome: string) {
 }
 
 const ponto = (tipo: PontoCorretor["tipo"], c = ""): PontoCorretor => ({ tipo, c });
+const SEM_CANC = new Set<string>();
+
+// ── statusDaBolinha (a mesma conta da classificação) ────────────
+ok(statusDaBolinha("1-1", ponto("vendido", "a"), SEM_CANC) === "vendidos", "status: vendido → vendidos");
+ok(statusDaBolinha("1-2", ponto("semCorretor"), SEM_CANC) === "vendidos", "status: vendido sem corretor → vendidos");
+ok(statusDaBolinha("1-3", ponto("possivel", "b"), SEM_CANC) === "vendidos", "status: possível venda → vendidos");
+ok(statusDaBolinha("1-4", ponto("contando", "a"), SEM_CANC) === "contando", "status: contando → contando");
+ok(statusDaBolinha("1-5", ponto("reservado"), SEM_CANC) === "contando", "status: reservado do sistema → contando");
+ok(statusDaBolinha("1-6", ponto("vencida", "b"), SEM_CANC) === "vencidas", "status: vencida → vencidas");
+ok(statusDaBolinha("1-7", ponto("livre"), new Set(["1-7"])) === "canceladas", "status: livre com passado de cancelada → canceladas");
+ok(statusDaBolinha("1-8", ponto("livre"), SEM_CANC) === "livres", "status: livre → livres");
+ok(statusDaBolinha("1-9", ponto("vendido", "a"), new Set(["1-9"])) === "vendidos", "status: cancelada que vendeu depois vale o estado de hoje");
 
 // ── pontoVisivelNoFiltro ─────────────────────────────────────────
-ok(pontoVisivelNoFiltro(ponto("vendido", "a"), null, false), "sem filtro: vendido aceso");
-ok(pontoVisivelNoFiltro(ponto("livre"), null, false), "sem filtro: livre aceso");
-ok(pontoVisivelNoFiltro(ponto("vendido", "a"), new Set(["a"]), false), "marcado: o dele aceso");
-ok(!pontoVisivelNoFiltro(ponto("vendido", "b"), new Set(["a"]), false), "não marcado: apaga");
-ok(!pontoVisivelNoFiltro(ponto("livre"), new Set(["a"]), false), "com filtro de corretor, livre apaga (igual ao filtro antigo de um só)");
-ok(!pontoVisivelNoFiltro(ponto("semCorretor"), new Set(["a"]), false), "com filtro de corretor, vendido sem corretor apaga");
-ok(pontoVisivelNoFiltro(ponto("vencida", "b"), null, true), "só vencidas: a vencida acesa mesmo sem filtro de corretor");
-ok(!pontoVisivelNoFiltro(ponto("contando", "b"), null, true), "só vencidas: contando apaga");
-ok(!pontoVisivelNoFiltro(ponto("livre"), null, true), "só vencidas: livre apaga");
-ok(pontoVisivelNoFiltro(ponto("vencida", "a"), new Set(["a"]), true) && !pontoVisivelNoFiltro(ponto("vencida", "b"), new Set(["a"]), true), "só vencidas + corretor: só a vencida do marcado");
+const vis = (k: string, p: PontoCorretor, m: ReadonlySet<string> | null, s: ReadonlySet<StatusBolinha> | null, canc: ReadonlySet<string> = SEM_CANC) =>
+  pontoVisivelNoFiltro(p, m, s, statusDaBolinha(k, p, canc));
+// Sem filtro nenhum: tudo aceso, como sempre foi.
+ok(vis("1-1", ponto("vendido", "a"), null, null), "sem filtro: vendido aceso");
+ok(vis("1-8", ponto("livre"), null, null), "sem filtro: livre aceso");
+// Só corretor (o comportamento do desenho C).
+ok(vis("1-1", ponto("vendido", "a"), new Set(["a"]), null), "só corretor: o dele aceso");
+ok(!vis("1-1", ponto("vendido", "b"), new Set(["a"]), null), "só corretor: o de outro apaga");
+ok(!vis("1-8", ponto("livre"), new Set(["a"]), null), "só corretor: livre apaga (igual ao filtro antigo de um só)");
+ok(!vis("1-2", ponto("semCorretor"), new Set(["a"]), null), "só corretor: vendido sem corretor apaga");
+// Só status.
+ok(vis("1-1", ponto("vendido", "a"), null, new Set(["vendidos"])), "só status: vendido aceso em vendidos");
+ok(!vis("1-4", ponto("contando", "a"), null, new Set(["vendidos"])), "só status: contando apaga em vendidos");
+ok(!vis("1-8", ponto("livre"), null, new Set(["vendidos"])), "só status: livre apaga em vendidos");
+ok(vis("1-6", ponto("vencida", "b"), null, new Set(["vencidas"])), "só status: vencida de qualquer corretor acesa em vencidas (o antigo atalho, agora no funil)");
+ok(!vis("1-4", ponto("contando", "b"), null, new Set(["vencidas"])), "só status: contando apaga em vencidas");
+ok(vis("1-7", ponto("livre"), null, new Set(["canceladas"]), new Set(["1-7"])), "só status: livre com passado de cancelada acesa em canceladas");
+ok(!vis("1-7", ponto("livre"), null, new Set(["livres"]), new Set(["1-7"])), "só status: a mesma bolinha apaga em livres (cancelada não é livre na classificação)");
+ok(vis("1-8", ponto("livre"), null, new Set(["livres"])), "só status: livre aceso em livres");
+// Combinado = interseção das duas seções.
+ok(vis("1-6", ponto("vencida", "a"), new Set(["a"]), new Set(["vencidas"])), "combinado: vencida do corretor marcado acesa");
+ok(!vis("1-6", ponto("vencida", "b"), new Set(["a"]), new Set(["vencidas"])), "combinado: vencida de outro corretor apaga");
+ok(!vis("1-1", ponto("vendido", "a"), new Set(["a"]), new Set(["vencidas"])), "combinado: vendido do marcado apaga (status não marcado)");
+ok(vis("1-1", ponto("vendido", "a"), new Set(["a"]), new Set(["vendidos", "vencidas"])), "combinado: dois status marcados valem os dois");
 
 // ── canceladasDoMapa ─────────────────────────────────────────────
 const tela = { canceladas: ["A|1-1", "A|1-2", "B|1-1", "A|10-3"] } as unknown as CentralTela;
@@ -73,14 +108,17 @@ ok(cl.totalLivres === 3 && cl.totalLivres === cl.livres + cl.vencidas + cl.cance
 const aqui = dirname(fileURLToPath(import.meta.url));
 const telaTsx = readFileSync(join(aqui, "CentralMonitoramento.tsx"), "utf8");
 const servidor = readFileSync(join(aqui, "../../server/monitoramentoCentral.ts"), "utf8");
-ok(telaTsx.includes("Filtrar corretores") && telaTsx.includes("bg-[#5da23a]"), "tela: botão do desenho C (verde, funil, Filtrar corretores)");
-ok(telaTsx.includes("marcados ? marcados.length : listaCorretores.length"), "tela: selo do botão = nº de marcados (ou o total, sem filtro)");
-ok(telaTsx.includes('type="checkbox"') && telaTsx.includes("alternarCorretor"), "tela: lista suspensa com caixinha de múltipla escolha");
-ok(telaTsx.includes(">Limpar</button>") && telaTsx.includes(">Pronto</button>"), "tela: rodapé da lista com Limpar e Pronto");
-ok(!telaTsx.includes("mon-corretores"), "tela: a fileira de chips que rolava pro lado saiu");
-ok(telaTsx.includes("Só reservas vencidas") && telaTsx.includes("setSoVencidas"), "tela: cartão 'Só reservas vencidas' presente e tocável");
-ok(telaTsx.includes("Classificação do mapa") && telaTsx.includes("Reservas canceladas") && telaTsx.includes("Total livres (livres + vencidas + canceladas)"), "tela: classificação com canceladas e a linha do Total livres");
-ok(telaTsx.includes("classificacaoDoMapa(todos, canceladasDoMapa(d, atual.id))"), "tela: classificação conta o mapa inteiro (fecha no total de lotes)");
+ok(telaTsx.includes(">Filtros</span>") && !telaTsx.includes("Filtrar corretores"), "tela: botão chama só 'Filtros'");
+ok(!telaTsx.includes("bg-[#5da23a]") && telaTsx.includes("border border-slate-300 bg-white") && telaTsx.includes('className="shrink-0 text-[#4d7c2a]"'), "tela: botão discreto na cor do fundo (sem o verde cheio; funil verde só de detalhe)");
+ok(telaTsx.includes("marcasAtivas > 0 ? marcasAtivas : listaCorretores.length"), "tela: selo do botão = marcas ativas das duas seções (ou o total de corretores, sem filtro)");
+ok(telaTsx.includes("Sem nada marcado, o mapa mostra tudo") && telaTsx.includes("Status das bolinhas") && telaTsx.includes("alternarStatus"), "tela: funil aberto com a regra escrita e a seção de status");
+ok(telaTsx.includes("classificacaoDoMapa(todos, cancSet)") && telaTsx.includes("linhasStatus"), "tela: os números ao lado dos status vêm da classificação do mapa inteiro");
+ok(telaTsx.includes('type="checkbox"') && telaTsx.includes("alternarCorretor"), "tela: seção de corretores com caixinha de múltipla escolha");
+ok(telaTsx.includes(">Limpar</button>") && telaTsx.includes(">Pronto</button>") && telaTsx.includes("setMarcados(null); setStatusMarcados(null);"), "tela: rodapé com Limpar (as duas seções) e Pronto");
+ok(!telaTsx.includes("Só reservas vencidas"), "tela: o cartão 'Só reservas vencidas' saiu (virou a caixinha de status no funil)");
+ok(!telaTsx.includes("Classificação do mapa"), "tela: o bloco 'Classificação do mapa' saiu (os números moram no funil)");
+ok(!telaTsx.includes("mon-corretores"), "tela: a fileira de chips que rolava pro lado segue fora");
+ok(telaTsx.includes("-mx-7 sm:-mx-10"), "tela: o mapa sangra as margens e ocupa a largura toda");
 ok(servidor.includes('m.estado === "cancelada"') && servidor.includes("canceladas: [...canceladas]"), "servidor: montarCentral guarda e devolve as chaves das canceladas");
 
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }

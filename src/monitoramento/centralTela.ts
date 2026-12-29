@@ -168,13 +168,32 @@ export function canceladasDoMapa(d: CentralTela, emp: string): Set<string> {
   }
   return s;
 }
-/** A bolinha fica acesa com o filtro de corretores (marcados = null
- *  mostra todos, como sempre foi) e com o atalho "Só reservas
- *  vencidas". Sem corretor (livre, reservado do sistema, vendido sem
- *  corretor), filtro de corretor ligado apaga — igual ao filtro de um
- *  corretor só que existia antes. */
-export function pontoVisivelNoFiltro(p: PontoCorretor, marcados: ReadonlySet<string> | null, soVencidas: boolean): boolean {
-  if (soVencidas && p.tipo !== "vencida") return false;
+/** Status da bolinha no funil único de filtros (28/12/2026): cada
+ *  bolinha cai em UMA destas linhas — as mesmas da antiga
+ *  classificação do mapa, que virou a seção de status do filtro. */
+export type StatusBolinha = "vendidos" | "contando" | "vencidas" | "canceladas" | "livres";
+/** A linha do status de uma bolinha: vendido sem corretor e possível
+ *  venda contam como vendidos (no mapa estão vermelhos); reservado
+ *  pelo sistema (site/manual, sem marcação de corretor) conta nos
+ *  reservados; lote livre que já teve reserva cancelada sai dos
+ *  livres pras canceladas. É a mesma conta da classificação — uma
+ *  fonte só, pra o número ao lado do status no filtro bater sempre
+ *  com o total do mapa. */
+export function statusDaBolinha(k: string, p: PontoCorretor, canceladas: ReadonlySet<string>): StatusBolinha {
+  if (p.tipo === "vendido" || p.tipo === "semCorretor" || p.tipo === "possivel") return "vendidos";
+  if (p.tipo === "contando" || p.tipo === "reservado") return "contando";
+  if (p.tipo === "vencida") return "vencidas";
+  if (canceladas.has(k)) return "canceladas";
+  return "livres";
+}
+/** A bolinha fica acesa no funil único (corretores + status):
+ *  seção sem nada marcado (null) NÃO restringe — mostra tudo daquela
+ *  seção, como sempre foi; com os dois marcados, vale a interseção.
+ *  Sem corretor (livre, reservado do sistema, vendido sem corretor),
+ *  filtro de corretor ligado apaga — igual ao filtro de um corretor
+ *  só que existia antes. */
+export function pontoVisivelNoFiltro(p: PontoCorretor, marcados: ReadonlySet<string> | null, statusMarcados: ReadonlySet<StatusBolinha> | null, statusDoPonto: StatusBolinha): boolean {
+  if (statusMarcados && !statusMarcados.has(statusDoPonto)) return false;
   if (!marcados) return true;
   return !!p.c && marcados.has(p.c);
 }
@@ -189,10 +208,11 @@ export interface ClassificacaoMapa { vendidos: number; contando: number; vencida
 export function classificacaoDoMapa(ps: Record<string, PontoCorretor>, canceladas: ReadonlySet<string>): ClassificacaoMapa {
   let vendidos = 0, contando = 0, vencidas = 0, canc = 0, livres = 0;
   for (const [k, p] of Object.entries(ps)) {
-    if (p.tipo === "vendido" || p.tipo === "semCorretor" || p.tipo === "possivel") vendidos++;
-    else if (p.tipo === "contando" || p.tipo === "reservado") contando++;
-    else if (p.tipo === "vencida") vencidas++;
-    else if (canceladas.has(k)) canc++;
+    const s = statusDaBolinha(k, p, canceladas);
+    if (s === "vendidos") vendidos++;
+    else if (s === "contando") contando++;
+    else if (s === "vencidas") vencidas++;
+    else if (s === "canceladas") canc++;
     else livres++;
   }
   return { vendidos, contando, vencidas, canceladas: canc, livres, totalLivres: livres + vencidas + canc, total: vendidos + contando + vencidas + canc + livres };
