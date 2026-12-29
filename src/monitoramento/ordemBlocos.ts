@@ -49,6 +49,14 @@ export function ordenarBlocos(salva?: readonly string[] | null): string[] {
   return saida;
 }
 
+/** Duas ordens são a mesma? (mesmos ids, na mesma posição).
+ *  É a conta que a Configuração usa pra saber se o rascunho que
+ *  ele montou com as setas difere da ordem salva — sem diferir,
+ *  não há o que gravar no OK. */
+export function mesmaOrdem(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
 /** Sobe (dir = -1) ou desce (dir = +1) um bloco na ordem; nas
  *  pontas (ou com id fora da lista) devolve a ordem sem mudar. */
 export function moverBloco(ordem: readonly string[], id: string, dir: -1 | 1): string[] {
