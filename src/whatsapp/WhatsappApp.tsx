@@ -108,6 +108,7 @@ import {
   lerMidiaPreload,
 } from "./preloadStore";
 import { rotuloListaWhatsapp } from "./rotuloLista";
+import { alvoDaCitacao, citacaoCarregada, textoApagada, AVISO_CITADA_ANTIGA } from "./citacao";
 import {
   alvoDaAbertura,
   contarAposPosicao,
@@ -1232,6 +1233,7 @@ function Bolha({
   citadaResolvida,
   primeiraDoBloco,
   destaque,
+  onCitada,
   onMenu,
   onAbrirMidia,
   onPedirTranscricao,
@@ -1248,6 +1250,8 @@ function Bolha({
   primeiraDoBloco: boolean;
   /** Deep link do painel do Monitoramento: a mensagem alvo pisca. */
   destaque?: boolean;
+  /** Toque na miniatura da citada: vai até a mensagem original. */
+  onCitada?: (id: string) => void;
   onMenu: (id: string | null) => void;
   onAbrirMidia?: (dados: MidiaAberta) => void;
   onPedirTranscricao?: (msg: MensagemItem) => Promise<string>;
@@ -1271,9 +1275,11 @@ function Bolha({
       msg.tipoMidia === "audio" ||
       msg.tipoMidia === "documento" ||
       msg.tipoMidia === "figurinha");
-  // Apagada por mim: só eu ainda vejo o que era.
-  const vista: MensagemItem = apagada && msg.tipoAntes ? { ...msg, tipoMidia: msg.tipoAntes } : msg;
-  const guardada = apagada && (!!msg.texto || (!!msg.tipoAntes && msg.tipoAntes !== "texto"));
+  // Apagada na conversa comum = jeito do WhatsApp (28/12/2026):
+  // a bolha fica no lugar, no histórico, só com o aviso — o
+  // conteúdo NÃO aparece aqui. (O conteúdo preservado, opaco, é
+  // a apresentação das LISTAS do Monitoramento, outra superfície.)
+  const alvoCitacao = alvoDaCitacao(msg);
   const segurar = useSegurar(() => { if (!apagada) onMenu(msg.id); });
   return (
     <div
@@ -1327,11 +1333,23 @@ function Bolha({
           {citada && !apagada && (
             <div
               className="rounded-md px-2 py-1 mb-1 overflow-hidden"
+              {...(alvoCitacao && onCitada
+                ? {
+                    role: "button" as const,
+                    title: "Ir para a mensagem",
+                    "aria-label": "Ir para a mensagem citada",
+                    onClick: (e: React.MouseEvent) => {
+                      e.stopPropagation();
+                      onCitada(alvoCitacao);
+                    },
+                  }
+                : {})}
               style={{
                 backgroundColor: minha
                   ? "rgba(0,0,0,0.06)"
                   : "rgba(0,0,0,0.05)",
                 borderLeft: `3px solid ${minha ? "#00a884" : "#53bdeb"}`,
+                ...(alvoCitacao && onCitada ? { cursor: "pointer" } : {}),
               }}
             >
               <div
@@ -1354,21 +1372,13 @@ function Bolha({
               </div>
             </div>
           )}
-          {guardada && (
-            <div className="pb-1 mb-1 border-b border-black/10">
-              {vista.tipoMidia !== "texto" && vista.tipoMidia !== "apagada" && (
-                <ConteudoMidia jid={jid ?? null} msg={vista} minha={minha} fotoAudio={fotoAudio} onAbrirMidia={onAbrirMidia} />
-              )}
-              {msg.texto && <div className="text-[14.2px] leading-[19px] whitespace-pre-wrap break-words"><TextoComLinks texto={msg.texto} /></div>}
-            </div>
-          )}
           {apagada ? (
             <div
               className="flex items-center gap-1.5 italic text-[14px] pr-12 pb-1"
               style={{ color: "#8696a0" }}
             >
               <Ban size={15} />
-              <span>{minha ? "Você apagou para todos." : "Mensagem apagada"}{guardada ? " Só você vê." : ""}</span>
+              <span>{textoApagada(minha)}</span>
             </div>
           ) : (
             <>
@@ -1395,7 +1405,7 @@ function Bolha({
               )}
               {msg.texto && (
                 <div className="text-[14.2px] leading-[19px] whitespace-pre-wrap break-words pr-1">
-                  {apagada ? msg.texto : <TextoComLinks texto={msg.texto} />}
+                  <TextoComLinks texto={msg.texto} />
                   {/* espaço pro relógio dentro da bolha */}
                   <span className="inline-block w-16" />
                 </div>
@@ -2171,6 +2181,29 @@ export default function WhatsappApp({
     }
     setSetaAbaixo({ visivel: false, count: 0 });
   }, [marcarVisto, rolarProFim]);
+
+  // Toque na miniatura da CITADA (28/12/2026, igual ao WhatsApp):
+  // rola até a mensagem original e a destaca pelo mesmo mecanismo
+  // do deep link/destaque. Se a original é antiga e não está entre
+  // as mensagens carregadas, avisa — igual à busca da conversa
+  // ("antiga e não está aberta na conversa"), sem inventar alcance.
+  const [avisoCitada, setAvisoCitada] = useState(false);
+  useEffect(() => {
+    if (!avisoCitada) return;
+    const t = setTimeout(() => setAvisoCitada(false), 3600);
+    return () => clearTimeout(t);
+  }, [avisoCitada]);
+  const irParaCitada = useCallback((id: string) => {
+    const conv = conversaRef.current;
+    if (conv && citacaoCarregada(conv.mensagens || [], id)) {
+      setDestaqueMsgId(id);
+      document
+        .querySelector(`[data-mid="${CSS.escape(id)}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      setAvisoCitada(true);
+    }
+  }, []);
 
   // Abertura na posição salva: roda UMA vez por abertura (cache ou
   // rede, quem pintar primeiro), depois que as bolhas existem.
@@ -3557,6 +3590,17 @@ export default function WhatsappApp({
                       </span>
                     </div>
                   )}
+                  {avisoCitada && (
+                    <div className="flex justify-center mt-2">
+                      <span
+                        className="rounded-lg px-3 py-1.5 text-[12.5px] shadow-sm"
+                        style={{ backgroundColor: "#fdf3c6", color: "#54656f" }}
+                        role="status"
+                      >
+                        {AVISO_CITADA_ANTIGA}
+                      </span>
+                    </div>
+                  )}
                   {conversa && conversa.mensagens.length === 0 && (
                     <div className="flex justify-center mt-4">
                       <span
@@ -3600,6 +3644,7 @@ export default function WhatsappApp({
                           ehGrupo={conversa.tipo === "grupo"}
                           jid={selJid}
                           destaque={m.id === destaqueMsgId}
+                          onCitada={irParaCitada}
                           onAbrirMidia={setMidiaAberta}
                           onPedirTranscricao={pedirTranscricao}
                           primeiraDoBloco={primeiraDoBloco}
@@ -3609,7 +3654,7 @@ export default function WhatsappApp({
                                   autor: citadaRes.autor,
                                   texto:
                                     citadaRes.tipoMidia === "apagada"
-                                      ? "Mensagem apagada"
+                                      ? textoApagada(!!citadaRes.deMim)
                                       : citadaRes.texto ||
                                         ROTULO_MIDIA[citadaRes.tipoMidia] ||
                                         "Mensagem",
