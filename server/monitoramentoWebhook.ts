@@ -181,7 +181,7 @@ import {
 } from "./monitoramentoDescida.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
 import { nomeDeArquivoNaoEMapa } from "./mapaBolinhas.js";
-import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type AjustesMonitor, type Decisao, type PendenciaCentral } from "./monitoramentoCentral.js";
+import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, normalizarOrdemBlocos, partesDaMensagem, sugestoesDaMensagem, type AjustesMonitor, type Decisao, type PendenciaCentral } from "./monitoramentoCentral.js";
 import { nomeDoCorretor, tituloMapa } from "../src/monitoramento/marcarTexto.js";
 import { rankingDeCorretores, reservasDeAgora, type MarcacaoResumo } from "../src/monitoramento/resumoSimples.js";
 import { vencerReservas } from "./monitoramentoVencimento.js";
@@ -1559,6 +1559,11 @@ function registrarEmpreendimentoDoGrupo(jid: string, empreendimento: string) {
 }
 
 const CHAVE_AJUSTES_MONITOR = "monitorAjustes";
+/** Ordem dos blocos do Painel, POR usuário (29/12/2026): mapa
+ *  id-do-usuário → ids dos blocos na ordem que ele salvou. Mora
+ *  na config compartilhada como as demais chaves do Monitoramento,
+ *  mas o valor é pessoal — cada um só lê e grava o seu. */
+const CHAVE_ORDEM_BLOCOS = "monitorOrdemBlocos";
 let ajustesCache: { valor: AjustesMonitor; expira: number } | null = null;
 /** Ajustes da aba Configuração do Monitoramento (cache de 30 s). */
 async function lerAjustesMonitor(): Promise<AjustesMonitor> {
@@ -9269,6 +9274,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         historico: u.isAdmin ? [...historico, ...avisos.historico].sort((a, b) => +new Date(b.em) - +new Date(a.em)) : [],
         empreendimentos: comMapa.filter((l) => !c.absorvidos.includes(l.id)).map((l) => ({ id: l.id, nome: tituloMapa(l.data.nome) })).sort((a, b) => a.nome.localeCompare(b.nome, "pt", { numeric: true })),
         mapas, grupos, ajustes, prazoHoras: prazo, avisoMin: estado.config.avisoReservaMin,
+        // A ordem dos blocos DESTE usuário (vazia = a de sempre).
+        ordemBlocos: normalizarOrdemBlocos((cfg?.[CHAVE_ORDEM_BLOCOS] as Record<string, unknown> | undefined)?.[u.id]),
       });
     } catch (e: any) {
       return res.status(502).json({ error: e?.message || "Não consegui montar o Monitoramento." });
@@ -9330,8 +9337,23 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   });
 
   router.post("/monitoramento/central/config", async (req: any, res: any) => {
-    if (!exigirAdmin(req, res)) return;
     const b = req.body || {};
+    // Ordem dos blocos do Painel (29/12/2026): é DE CADA usuário —
+    // qualquer usuário logado salva a PRÓPRIA ordem (gravada no
+    // mapa por usuário), sem tocar na dos outros. As demais
+    // configurações desta rota seguem só do admin, abaixo.
+    if (b.ordemBlocos !== undefined) {
+      const u = exigirUsuario(req, res);
+      if (!u) return;
+      const cfg = await lerConfigCompartilhada().catch(() => null);
+      const mapa: Record<string, string[]> = { ...((cfg?.[CHAVE_ORDEM_BLOCOS] as Record<string, string[]> | undefined) || {}) };
+      mapa[u.id] = normalizarOrdemBlocos(b.ordemBlocos);
+      const gravou = await gravarChaveConfigCompartilhada(CHAVE_ORDEM_BLOCOS, mapa);
+      const soOrdem = !b.ajustes && !b.corretores && b.prazoHoras === undefined && b.avisoMin === undefined;
+      if (!gravou) return res.status(502).json({ error: "Não consegui salvar. Tente de novo." });
+      if (soOrdem) return res.json({ ok: true });
+    }
+    if (!exigirAdmin(req, res)) return;
     let ok = true;
     if (b.ajustes) {
       const valor = normalizarAjustes(b.ajustes);

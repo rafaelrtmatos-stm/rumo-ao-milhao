@@ -642,6 +642,29 @@ export interface AjustesMonitor {
   bolinhasPdf: boolean;
   grupos: Record<string, AjusteGrupo>;
 }
+/** Blocos do Painel do Monitoramento que ele ordena pela
+ *  engrenagem (29/12/2026) — os MESMOS ids do cliente
+ *  (src/monitoramento/ordemBlocos.ts); os testes prendem os dois
+ *  lados. A ordem salva é DE CADA usuário: o servidor guarda e
+ *  devolve só os ids que ele salvou (a junção com a ordem padrão
+ *  é conta do cliente, em ordenarBlocos). */
+export const BLOCOS_MONITORAMENTO_IDS = ["vencendo", "ranking", "horarios", "precisa", "mapa", "mapas", "grupos"] as const;
+/** Limpa a ordem vinda da tela: só ids conhecidos, sem repetir,
+ *  na ordem em que vieram. Qualquer outra coisa vira []. */
+export function normalizarOrdemBlocos(v: unknown): string[] {
+  const conhecidos = new Set<string>(BLOCOS_MONITORAMENTO_IDS as readonly string[]);
+  const vistos = new Set<string>();
+  const saida: string[] = [];
+  if (Array.isArray(v)) {
+    for (const x of v) {
+      if (typeof x === "string" && conhecidos.has(x) && !vistos.has(x)) {
+        vistos.add(x);
+        saida.push(x);
+      }
+    }
+  }
+  return saida;
+}
 export function normalizarAjustes(b: any): AjustesMonitor {
   const sim = (v: unknown, padrao: boolean) => (typeof v === "boolean" ? v : padrao);
   const grupos: Record<string, AjusteGrupo> = {};

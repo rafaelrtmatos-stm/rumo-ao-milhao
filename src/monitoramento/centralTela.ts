@@ -54,6 +54,11 @@ export interface CentralTela {
   canceladas?: string[];
   mapas: { id: string; emp: string; nome: string; em: string; arquivo: string; grupo: string; vermelhos: number; erro: string; salvo?: boolean }[];
   grupos: GrupoTela[]; ajustes: AjustesTela; prazoHoras: number; avisoMin: number;
+  /** Ordem dos blocos do Painel que ESTE usuário salvou no
+   *  servidor (ordem dele, 29/12/2026 — engrenagem → Configurações
+   *  do Monitoramento). Ausente/vazia = a ordem de sempre
+   *  (ordemBlocos.ts). A junção com a padrão é conta do cliente. */
+  ordemBlocos?: string[];
 }
 
 export const PERIODOS = ["Hoje", "Ontem", "7 dias", "30 dias", "Este mês", "Tudo", "Personalizado"] as const;

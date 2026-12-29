@@ -1,8 +1,13 @@
 // Aba Configuração do Monitoramento. Tudo salva na hora.
+// É a tela que a engrenagem da página abre (29/12/2026): as
+// configurações DESTA aba moram aqui — a primeira é a ordem dos
+// blocos do Painel, pedido dele.
 import React, { useState } from "react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 import { ConexaoWhatsappLive } from "./ConexaoWhatsapp";
 import type { Mandar } from "./CentralMonitoramento";
 import type { AjustesTela, CentralTela, CorretorTela } from "./centralTela";
+import { BLOCOS_MONITORAMENTO, moverBloco, ordenarBlocos } from "./ordemBlocos";
 import { Cartao, Chave, Opcao, Pilula } from "./pecasCentral";
 
 export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Mandar }) {
@@ -36,6 +41,9 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
   return (
     <>
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
+      <Cartao chave="config-ordem" titulo="Ordem dos blocos do Painel">
+        <OrdemDosBlocos d={d} ocupado={ocupado} onSalvar={(ordemBlocos) => void salvar({ ordemBlocos })} />
+      </Cartao>
       <Cartao chave="config-whatsapp" titulo="WhatsApp"><ConexaoWhatsappLive /></Cartao>
       <Cartao chave="config-reserva" titulo="Reserva">
         <Opcao titulo="Tempo da reserva" texto="Vale para as próximas marcações">{passo("o tempo", `${d.prazoHoras}h`, () => void salvar({ prazoHoras: Math.max(1, d.prazoHoras - 1) }), () => void salvar({ prazoHoras: Math.min(168, d.prazoHoras + 1) }))}</Opcao>
@@ -64,6 +72,36 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
           </div>
         )}
       </Cartao>
+    </>
+  );
+}
+
+/** Ordem dos blocos do Painel (pedido dele, 29/12/2026): subir e
+ *  descer cada bloco; cada toque salva na hora, na conta dele
+ *  (POST central/config com `ordemBlocos` — o servidor guarda por
+ *  usuário e a Central devolve em d.ordemBlocos, então reabrir o
+ *  app mantém a ordem). A lista mostrada já é a ordem vigente
+ *  (salva juntada com a padrão, em ordenarBlocos). */
+function OrdemDosBlocos({ d, ocupado, onSalvar }: { d: CentralTela; ocupado: boolean; onSalvar: (ordem: string[]) => void }) {
+  const ordem = ordenarBlocos(d.ordemBlocos);
+  const seta = "w-11 h-11 shrink-0 rounded-xl border border-slate-300 bg-white flex items-center justify-center text-slate-800 disabled:opacity-40 active:scale-95";
+  return (
+    <>
+      <p className="text-xs text-slate-500 pb-1">O que vem primeiro no Painel do Monitoramento. Mexeu, salvou — vale na sua conta, em qualquer aparelho.</p>
+      {ordem.map((id, i) => {
+        const b = BLOCOS_MONITORAMENTO.find((x) => x.id === id);
+        if (!b) return null;
+        return (
+          <div key={id} className="flex items-center gap-2 min-h-[52px] border-t border-slate-100 first:border-t-0 py-1">
+            <div className="flex-1 min-w-0">
+              <p className="text-base font-semibold text-slate-900">{b.rotulo}</p>
+              {b.nota && <p className="text-xs text-slate-500">{b.nota}</p>}
+            </div>
+            <button type="button" aria-label={`Subir ${b.rotulo}`} disabled={ocupado || i === 0} onClick={() => onSalvar(moverBloco(ordem, id, -1))} className={seta}><ArrowUp size={20} /></button>
+            <button type="button" aria-label={`Descer ${b.rotulo}`} disabled={ocupado || i === ordem.length - 1} onClick={() => onSalvar(moverBloco(ordem, id, 1))} className={seta}><ArrowDown size={20} /></button>
+          </div>
+        );
+      })}
     </>
   );
 }

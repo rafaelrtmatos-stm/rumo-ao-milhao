@@ -36161,7 +36161,14 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           onGoDashboard={() => setSection("dashboard")}
           onNovaConversa={section === "whatsapp" && isAdmin ? () => window.dispatchEvent(new Event("whatsapp-nova")) : undefined}
           onAbrirChamadas={section === "whatsapp" && isAdmin ? () => window.dispatchEvent(new Event("whatsapp-chamadas")) : undefined}
-          onOpenConfig={() => {
+          onOpenConfig={section === "monitoramento" && isAdmin ? () => window.dispatchEvent(new Event("monitoramento-config")) : () => {
+            // Engrenagem = Configurações GERAIS do Rumo — exceto no
+            // Monitoramento (ordem dele, 29/12/2026): lá a engrenagem
+            // abre as configurações DA ABA (a Central ouve o evento e
+            // mostra a vista Configuração, onde mora a ordem dos
+            // blocos). Mesmo padrão dos botões do WhatsApp acima.
+            // Para não-admin e nas outras seções, nada muda; as
+            // Configurações gerais seguem também no menu lateral.
             setSection("config");
             try { localStorage.setItem('lastSection', 'config'); } catch {}
           }}
