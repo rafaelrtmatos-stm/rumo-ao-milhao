@@ -23,9 +23,15 @@ import { MarcarLote } from "./MarcarLote";
 import { quandoCurto } from "./marcarTexto";
 import { Abas, BotaoFiltro, Cartao, Chave, EscolhaPeriodo, ListaEscolhas, MiniBola, Opcao, Pilula, Selecao, VerTodos } from "./pecasCentral";
 import { relogioRegressivo } from "./resumoSimples";
+import { consumirOrigemVolta, gravarOrigemVolta, type OrigemVolta } from "./origemVolta";
 
 export type Mandar = (rota: string, corpo: any) => Promise<void>;
 type Conversa = { jid: string; mensagemId: string } | null;
+/** Origem de retorno de uma abertura de conversa (origemVolta.ts):
+ *  de qual área do painel a conversa foi aberta — é ela que faz o
+ *  voltar da conversa retornar pra mesma área, aba e rolagem. */
+type OrigemAbrir = { area: string; aba?: string };
+type AbrirConversa = (c: Conversa, origem?: OrigemAbrir) => void;
 /** Resultado estruturado da rota POST /monitoramento/reservar-grupo. */
 type ResultadoPostagemReserva = {
   postado: boolean;
@@ -95,11 +101,28 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   }, [carregar]);
 
   // A aba WhatsApp lê "rumo_wa_abrir", abre a conversa e destaca a mensagem.
-  const abrirConversa = useCallback((c: Conversa) => {
+  // Com origem (área de reservas e demais listas do painel), grava
+  // também a MEMÓRIA DE ORIGEM: o voltar da conversa retorna pra
+  // esta tela, na mesma aba do cartão e na mesma rolagem.
+  const abrirConversa = useCallback<AbrirConversa>((c, origem) => {
     if (!c) return;
     try { sessionStorage.setItem("rumo_wa_abrir", JSON.stringify(c)); } catch { /* abre sem destacar */ }
+    if (origem) gravarOrigemVolta({ ...origem, jid: c.jid, rolagem: window.scrollY, em: Date.now() });
     onAbrirWhatsapp?.();
   }, [onAbrirWhatsapp]);
+
+  // MEMÓRIA DE ORIGEM (28/12/2026): voltando de uma conversa aberta
+  // daqui, o painel reabre na mesma área — consome a origem (uso
+  // único) na montagem e devolve a rolagem salva; a aba do cartão
+  // Horários entra pelo abaInicial, abaixo.
+  const [origemVolta] = useState<OrigemVolta | null>(() => consumirOrigemVolta());
+  useEffect(() => {
+    if (!origemVolta?.rolagem) return;
+    const alvo = origemVolta.rolagem;
+    const t1 = setTimeout(() => window.scrollTo(0, alvo), 80);
+    const t2 = setTimeout(() => window.scrollTo(0, alvo), 450);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [origemVolta]);
 
   if (!d) return <p className="text-sm font-semibold text-slate-500 py-10 text-center">{erro || "Carregando…"}</p>;
   return (
@@ -112,7 +135,7 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
           <button type="button" onClick={() => setMarcando(true)} className="w-full min-h-[52px] rounded-2xl bg-[#4d7c2a] text-white text-base font-bold active:opacity-90">+ Marcar lote</button>
           {d.admin && <Vencendo d={d} abrir={abrirConversa} />}
           <Ranking d={d} />
-          <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} />
+          <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} abaInicial={origemVolta?.area === "horarios" ? origemVolta.aba : undefined} />
           {d.admin && <Precisa d={d} mandar={mandar} abrir={abrirConversa} />}
           <MapaCorretor d={d} developments={developments} mandar={mandar} onCadastrarVenda={onCadastrarVenda}
             onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status, opcoes) => { await onMarcarStatusLotes(devId, lotes, status, opcoes); void carregar(); } : undefined}
@@ -140,7 +163,7 @@ function useAgora(ms: number) {
 }
 
 // ── Aviso antes de vencer (só na tela dele) ─────────────────────
-function Vencendo({ d, abrir }: { d: CentralTela; abrir: (c: Conversa) => void }) {
+function Vencendo({ d, abrir }: { d: CentralTela; abrir: AbrirConversa }) {
   const agora = useAgora(20_000);
   const meus = new Set(d.corretores.filter((c) => c.dono).map((c) => c.id));
   const perto = d.horarios.filter((h) => h.s === "contando" && meus.has(h.c) && +new Date(h.fim) > agora && +new Date(h.fim) - agora <= d.avisoMin * 60_000);
@@ -148,7 +171,7 @@ function Vencendo({ d, abrir }: { d: CentralTela; abrir: (c: Conversa) => void }
   return (
     <section role="status" className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2">
       {perto.map((h) => (
-        <button key={h.id} type="button" onClick={() => abrir(h.msg ? { jid: h.grupo, mensagemId: h.msg } : null)} className="w-full min-h-[40px] text-left text-sm font-semibold text-amber-900">
+        <button key={h.id} type="button" onClick={() => abrir(h.msg ? { jid: h.grupo, mensagemId: h.msg } : null, { area: "vencendo" })} className="w-full min-h-[40px] text-left text-sm font-semibold text-amber-900">
           Sua reserva Q{h.q}, LT{h.l}, {semEtapa(nomeMapaDe(d, h.emp))}, vence em {Math.max(1, Math.ceil((+new Date(h.fim) - agora) / 60_000))} min.
         </button>
       ))}
@@ -245,8 +268,10 @@ function Relogio({ fim, aviso }: { fim: string; aviso: number }) {
 }
 const CHAVE_ORDEM = "monitoramento-ordem-horarios";
 const ORDEM_INICIAL: Record<string, Ordem> = { contando: "crescente", historico: "decrescente", vencidas: "decrescente" };
-function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) => void; aoZerar: () => void }) {
-  const [qual, setQual] = useState("contando");
+function Horarios({ d, abrir, aoZerar, abaInicial }: { d: CentralTela; abrir: AbrirConversa; aoZerar: () => void; abaInicial?: string }) {
+  // Voltando de uma conversa aberta daqui, a aba é a que ele
+  // estava (memória de origem); na abertura normal, "contando".
+  const [qual, setQual] = useState(() => abaInicial || "contando");
   const [grupo, setGrupo] = useState("");
   const [emp, setEmp] = useState("");
   const [p, setP] = useState({ periodo: "Tudo", de: "", ate: "" });
@@ -297,7 +322,7 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
   // linha segue a de sempre (o relógio manda); a trilha aparece no
   // Histórico e nas Reservas vencidas.
   const linha = (h: HorarioTela, l: string, direita: React.ReactNode) => (
-    <button key={h.id} type="button" disabled={!h.msg} onClick={() => abrir({ jid: h.grupo, mensagemId: h.msg })}
+    <button key={h.id} type="button" disabled={!h.msg} onClick={() => abrir({ jid: h.grupo, mensagemId: h.msg }, { area: "horarios", aba: qual })}
       className="w-full py-2.5 border-t border-slate-100 first:border-t-0 text-left enabled:active:bg-slate-50">
       {h.apagadaEm ? (
         <span className="block rounded-xl bg-red-50 px-2 py-2">
@@ -368,7 +393,7 @@ function Horarios({ d, abrir, aoZerar }: { d: CentralTela; abrir: (c: Conversa) 
 
 // ── Precisa de você ─────────────────────────────────────────────
 const ETIQUETA = { dup: ["Duplicidade", "bg-red-100 text-red-800"], pos: ["Possível venda", "bg-violet-100 text-violet-800"], msg: ["Mensagem", "bg-amber-100 text-amber-900"] } as const;
-function Precisa({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: (c: Conversa) => void }) {
+function Precisa({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: AbrirConversa }) {
   const [hist, setHist] = useState(false);
   const [salvando, setSalvando] = useState("");
   const [erro, setErro] = useState<{ id: string; t: string } | null>(null);
@@ -420,7 +445,7 @@ function Precisa({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: 
 }
 function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
   p: PendenciaTela; d: CentralTela; ocupado: boolean; erro: string;
-  decidir: (p: PendenciaTela, r: string | null, rotulo: string) => Promise<void>; pdf: (p: PendenciaTela, emp: string) => Promise<void>; abrir: (c: Conversa) => void;
+  decidir: (p: PendenciaTela, r: string | null, rotulo: string) => Promise<void>; pdf: (p: PendenciaTela, emp: string) => Promise<void>; abrir: AbrirConversa;
 }) {
   const [outro, setOutro] = useState(false);
   const ehPdf = p.id.startsWith("pdf:");
@@ -437,7 +462,7 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
         {p.opcoes.map((o, i) => <Pilula key={o.r + i} on={i === 0} disabled={ocupado} onClick={() => void decidir(p, o.r, o.rotulo)}>{o.rotulo}</Pilula>)}
         {p.t === "msg" && !p.soVer && <Pilula on={!p.opcoes.length && !outro} disabled={ocupado} onClick={() => setOutro((v) => !v)}>{p.opcoes.length ? "Outro mapa" : ehPdf ? "Escolher mapa" : "Dizer o lote"}</Pilula>}
         {p.t === "msg" && <Pilula disabled={ocupado} onClick={() => void decidir(p, "ignorar", p.soVer ? "Já vi" : ehPdf ? "Não é mapa" : "Não é marcação")}>{p.soVer ? "Já vi" : ehPdf ? "Não é mapa" : "Não é marcação"}</Pilula>}
-        {p.conversa && <Pilula onClick={() => abrir(p.conversa)}>Ver conversa</Pilula>}
+        {p.conversa && <Pilula onClick={() => abrir(p.conversa, { area: "precisa" })}>Ver conversa</Pilula>}
         {ocupado && <Loader2 size={18} className="animate-spin text-slate-500" />}
       </div>
       {outro && (
@@ -1008,7 +1033,7 @@ function Mapas({ d, aoErrar }: { d: CentralTela; aoErrar: (t: string) => void })
 }
 
 // ── Grupos monitorados ──────────────────────────────────────────
-function Grupos({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: (c: Conversa) => void }) {
+function Grupos({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: AbrirConversa }) {
   const [aberto, setAberto] = useState("");
   const [add, setAdd] = useState<{ jid: string; nome: string }[] | "carregando" | null>(null);
   const [busca, setBusca] = useState("");
@@ -1066,7 +1091,7 @@ function Grupos({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: (
                   void ajustar(g, { emps: ids });
                 }}>{semEtapa(e.nome)}</Pilula>)}
               </div>
-              <div className="flex gap-2 mt-3 pt-3 border-t border-slate-200"><Pilula onClick={() => abrir({ jid: g.jid, mensagemId: "" })}>Ver conversa</Pilula><Pilula vermelho disabled={ocupado} onClick={() => { if (window.confirm(`Tirar "${g.nome}" da lista? As mensagens não são apagadas.`)) void mudarLista((j) => j.filter((x) => x !== g.jid)); }}>Tirar da lista</Pilula></div>
+              <div className="flex gap-2 mt-3 pt-3 border-t border-slate-200"><Pilula onClick={() => abrir({ jid: g.jid, mensagemId: "" }, { area: "grupos" })}>Ver conversa</Pilula><Pilula vermelho disabled={ocupado} onClick={() => { if (window.confirm(`Tirar "${g.nome}" da lista? As mensagens não são apagadas.`)) void mudarLista((j) => j.filter((x) => x !== g.jid)); }}>Tirar da lista</Pilula></div>
             </div>
           )}
         </div>
