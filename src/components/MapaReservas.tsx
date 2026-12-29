@@ -13,6 +13,7 @@ import {
   type ConfigMapaReservas,
   type MapaReservas,
   type MudancaMapaReservas,
+  type SituacaoReserva,
 } from "../../server/mapaReservas";
 import type { Empreendimento } from "../types";
 
@@ -93,6 +94,35 @@ export function contarMapa(dev: Empreendimento, lotes: MapaReservas["lotes"]) {
     else livres++;
   }
   return { livres, reservados, vendidos };
+}
+
+export type SituacaoMapaReservas = "vendido" | "meu" | "cliente" | "livre" | "ocupado";
+
+/** Situação da bolinha NA TELA do Mapa de Reservas (o editor). Além da
+ *  lista manual (mapas_reserva.lotes), lê a bolinha OFICIAL pelo autor
+ *  — a mesma regra do site (classificarPontoCliente): reserva ATIVA
+ *  do Rafael no oficial aparece "meu" (preta) esteja ou não na lista
+ *  (correção 29/12/2026: reserva feita pelo Empreendimentos ou pelo
+ *  Monitoramento não entra na lista, mas é dele — aparecia vermelha).
+ *  Reserva ativa de OUTRO corretor é vermelha mesmo se o lote estiver
+ *  na lista (o fluxo do grupo já tira a chave da lista; aqui fica a
+ *  garantia na pintura). `mudanca` é a escolha pendente dele na tela:
+ *  true = pôr na lista, false = tirar, undefined = sem toque. */
+export function situacaoMapaReservas(
+  ponto: any,
+  naLista: SituacaoReserva | undefined,
+  mudanca: boolean | undefined,
+  agoraMs: number = Date.now(),
+): SituacaoMapaReservas {
+  const of = ponto?.status || "disponivel";
+  if (vendidoNoOficial(of)) return "vendido";
+  if (mudanca !== undefined) return mudanca ? "meu" : of === "reservado" ? "ocupado" : "livre";
+  if (naLista === "reservado") return "cliente";
+  const classe = classificarPontoCliente(ponto, agoraMs);
+  if (classe === "dele") return "meu";
+  if (classe === "outro") return "ocupado";
+  if (naLista === "livre") return "meu";
+  return of === "reservado" ? "ocupado" : "livre";
 }
 
 // Os lotes da 1ª etapa do Paes estão todos também na 2ª, e é nela que ele
@@ -341,11 +371,10 @@ export const EditorMapaReservas: React.FC<{
   const pontos = useMemo(
     () =>
       ((d.mapaPontos || []) as any[])
-        .map((p) => ({ k: chaveReserva(p.quadra, p.lote), q: p.quadra, l: p.lote, x: Number(p.xPercent), y: Number(p.yPercent) }))
+        .map((p) => ({ k: chaveReserva(p.quadra, p.lote), q: p.quadra, l: p.lote, x: Number(p.xPercent), y: Number(p.yPercent), ponto: p }))
         .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y)),
     [d.mapaPontos],
   );
-  const oficial = useMemo(() => statusOficial(dev), [dev]);
   const W = Number(d.mapaImagemNaturalWidth) || 1600;
   const H = Number(d.mapaImagemNaturalHeight) || 1000;
   // Recorte = caixa das bolinhas, como no site.
@@ -407,17 +436,13 @@ export const EditorMapaReservas: React.FC<{
     setZoom(Math.min(4, Math.max(zoomMin, novo)));
   };
 
-  // Cores DESTA tela (Rafael, 25/12/2026): amarelo = reservei (no site sai
-  // azul); azul = livre no oficial, dá para reservar; vermelho = vendido ou
-  // reservado no oficial; roxo = um cliente já reservou pelo link.
-  type Situacao = "vendido" | "meu" | "cliente" | "livre" | "ocupado";
-  const situacao = (k: string): Situacao => {
-    const of = oficial.get(k);
-    if (vendidoNoOficial(of)) return "vendido";
-    if (k in mud ? mud[k] : salvo.lotes[k] === "livre") return "meu";
-    if (!(k in mud) && salvo.lotes[k] === "reservado") return "cliente";
-    return of === "reservado" ? "ocupado" : "livre";
-  };
+  // Cores DESTA tela: preto = meu (na lista OU reserva minha ativa no
+  // oficial, pela regra do autor — situacaoMapaReservas); azul = livre
+  // no oficial, dá para reservar; vermelho = vendido ou reservado por
+  // outro no oficial; roxo = um cliente já reservou pelo link.
+  type Situacao = SituacaoMapaReservas;
+  const situacao = (p: (typeof pontos)[number]): Situacao =>
+    situacaoMapaReservas(p.ponto, salvo.lotes[p.k], p.k in mud ? mud[p.k] : undefined);
   const COR: Record<Situacao, string> = { vendido: "#ef4444", ocupado: "#ef4444", livre: "#3b82f6", meu: "#111827", cliente: "#7c3aed" };
 
   // Toque de escolha (a máquina de gestos já separou toque de arrasto
@@ -441,11 +466,17 @@ export const EditorMapaReservas: React.FC<{
     }
     if (!melhor) return;
     const nome = `Quadra ${melhor.q} Lote ${melhor.l}`;
-    const s = situacao(melhor.k);
+    const s = situacao(melhor);
     if (s === "vendido") return setAviso(`${nome} está vendido no mapa oficial.`);
     if (s === "cliente") {
       setMud({ ...mud, [melhor.k]: false });
       return setAviso(`${nome} foi reservado por um cliente no site. Ao salvar, ele sai do mapa de reservas.`);
+    }
+    if (s === "meu" && !(melhor.k in mud) && !salvo.lotes[melhor.k]) {
+      // Preto pelo autor: a reserva é dele no mapa oficial e o lote nem
+      // está na lista — tirar da lista não mudaria nada. Quem manda é
+      // a reserva oficial.
+      return setAviso(`${nome} está reservado por você no mapa oficial — por isso aparece preto aqui. Para tirar, cancele a reserva no mapa oficial.`);
     }
     const vaiPor = s !== "meu";
     const n = { ...mud };
@@ -500,8 +531,8 @@ export const EditorMapaReservas: React.FC<{
   const aoCancelar = (ev: React.PointerEvent) => gestos.current.cancelar(ev.pointerId);
 
   const qtd = Object.keys(mud).length;
-  const meus = pontos.filter((p) => situacao(p.k) === "meu").length;
-  const temCliente = pontos.some((p) => situacao(p.k) === "cliente");
+  const meus = pontos.filter((p) => situacao(p) === "meu").length;
+  const temCliente = pontos.some((p) => situacao(p) === "cliente");
   const escolhidos = pontos.filter((p) => p.k in mud);
   const poe = escolhidos.filter((p) => mud[p.k]).length, tira = qtd - poe;
   const rotulo = !qtd
@@ -570,7 +601,7 @@ export const EditorMapaReservas: React.FC<{
               />
             )}
             {pontos.map((p) => {
-              const c = px(p), s = situacao(p.k), t = s === "meu" || s === "cliente" ? bola * 1.45 : bola;
+              const c = px(p), s = situacao(p), t = s === "meu" || s === "cliente" ? bola * 1.45 : bola;
               return (
                 <span
                   key={p.k + p.x}
