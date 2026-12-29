@@ -1,4 +1,7 @@
-// Aba Configuração do Monitoramento. Tudo salva na hora.
+// Aba Configuração do Monitoramento. Quase tudo salva na hora;
+// a exceção é a ordem dos blocos do Painel: ela monta no
+// rascunho, mexendo à vontade, e só grava no OK (ajuste dele,
+// 29/12/2026 — salvar a cada toque deixava cada subida lenta).
 // É a tela que a engrenagem da página abre (29/12/2026): as
 // configurações DESTA aba moram aqui — a primeira é a ordem dos
 // blocos do Painel, pedido dele.
@@ -7,7 +10,7 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { ConexaoWhatsappLive } from "./ConexaoWhatsapp";
 import type { Mandar } from "./CentralMonitoramento";
 import type { AjustesTela, CentralTela, CorretorTela } from "./centralTela";
-import { BLOCOS_MONITORAMENTO, moverBloco, ordenarBlocos } from "./ordemBlocos";
+import { BLOCOS_MONITORAMENTO, mesmaOrdem, moverBloco, ordenarBlocos } from "./ordemBlocos";
 import { Cartao, Chave, Opcao, Pilula } from "./pecasCentral";
 
 export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Mandar }) {
@@ -18,6 +21,15 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
     setOcupado(true); setErro("");
     try { await mandar("central/config", corpo); } catch (e: any) { setErro(e?.message || "Não consegui salvar."); }
     setOcupado(false);
+  };
+  /** A gravação ÚNICA da ordem dos blocos, no OK do cartão:
+   *  devolve true quando gravou (o mandar resolve depois de
+   *  recarregar a Central, então d.ordemBlocos já volta novo). */
+  const salvarOrdemBlocos = async (ordemBlocos: string[]): Promise<boolean> => {
+    setOcupado(true); setErro("");
+    try { await mandar("central/config", { ordemBlocos }); return true; }
+    catch (e: any) { setErro(e?.message || "Não consegui salvar."); return false; }
+    finally { setOcupado(false); }
   };
   const aj = (m: Partial<AjustesTela>) => void salvar({ ajustes: { ...d.ajustes, ...m } });
   const passo = (nome: string, valor: string, menos: () => void, mais: () => void) => (
@@ -42,7 +54,7 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
     <>
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
       <Cartao chave="config-ordem" titulo="Ordem dos blocos do Painel">
-        <OrdemDosBlocos d={d} ocupado={ocupado} onSalvar={(ordemBlocos) => void salvar({ ordemBlocos })} />
+        <OrdemDosBlocos d={d} salvando={ocupado} onSalvarOrdem={salvarOrdemBlocos} />
       </Cartao>
       <Cartao chave="config-whatsapp" titulo="WhatsApp"><ConexaoWhatsappLive /></Cartao>
       <Cartao chave="config-reserva" titulo="Reserva">
@@ -76,18 +88,27 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
   );
 }
 
-/** Ordem dos blocos do Painel (pedido dele, 29/12/2026): subir e
- *  descer cada bloco; cada toque salva na hora, na conta dele
- *  (POST central/config com `ordemBlocos` — o servidor guarda por
- *  usuário e a Central devolve em d.ordemBlocos, então reabrir o
- *  app mantém a ordem). A lista mostrada já é a ordem vigente
- *  (salva juntada com a padrão, em ordenarBlocos). */
-function OrdemDosBlocos({ d, ocupado, onSalvar }: { d: CentralTela; ocupado: boolean; onSalvar: (ordem: string[]) => void }) {
-  const ordem = ordenarBlocos(d.ordemBlocos);
+/** Ordem dos blocos do Painel (pedido dele, 29/12/2026; ajuste
+ *  do mesmo dia, 18:04): as setas mexem SÓ no rascunho local —
+ *  sobe e desce na hora, sem gravar nada — e o botão OK grava a
+ *  ordem inteira de uma vez (POST central/config com
+ *  `ordemBlocos`, a mesma rota/persistência por usuário de
+ *  sempre). Sair do painel sem dar OK descarta o rascunho: o
+ *  estado mora neste componente, que desmonta ao sair, e nada é
+ *  gravado sem o OK. Sem rascunho, a lista mostrada é a ordem
+ *  vigente (salva juntada com a padrão, em ordenarBlocos). */
+function OrdemDosBlocos({ d, salvando, onSalvarOrdem }: { d: CentralTela; salvando: boolean; onSalvarOrdem: (ordem: string[]) => Promise<boolean> }) {
+  const salva = ordenarBlocos(d.ordemBlocos);
+  const [rascunho, setRascunho] = useState<string[] | null>(null);
+  const [confirmou, setConfirmou] = useState(false);
+  const ordem = rascunho ?? salva;
+  const mudou = rascunho !== null && !mesmaOrdem(rascunho, salva);
+  const mover = (id: string, dir: -1 | 1) => { setConfirmou(false); setRascunho(moverBloco(ordem, id, dir)); };
+  const darOk = async () => { if (await onSalvarOrdem(ordem)) { setRascunho(null); setConfirmou(true); } };
   const seta = "w-11 h-11 shrink-0 rounded-xl border border-slate-300 bg-white flex items-center justify-center text-slate-800 disabled:opacity-40 active:scale-95";
   return (
     <>
-      <p className="text-xs text-slate-500 pb-1">O que vem primeiro no Painel do Monitoramento. Mexeu, salvou — vale na sua conta, em qualquer aparelho.</p>
+      <p className="text-xs text-slate-500 pb-1">O que vem primeiro no Painel do Monitoramento. Suba e desça à vontade: nada salva até você tocar em OK. Se sair sem dar OK, fica a ordem salva.</p>
       {ordem.map((id, i) => {
         const b = BLOCOS_MONITORAMENTO.find((x) => x.id === id);
         if (!b) return null;
@@ -97,11 +118,22 @@ function OrdemDosBlocos({ d, ocupado, onSalvar }: { d: CentralTela; ocupado: boo
               <p className="text-base font-semibold text-slate-900">{b.rotulo}</p>
               {b.nota && <p className="text-xs text-slate-500">{b.nota}</p>}
             </div>
-            <button type="button" aria-label={`Subir ${b.rotulo}`} disabled={ocupado || i === 0} onClick={() => onSalvar(moverBloco(ordem, id, -1))} className={seta}><ArrowUp size={20} /></button>
-            <button type="button" aria-label={`Descer ${b.rotulo}`} disabled={ocupado || i === ordem.length - 1} onClick={() => onSalvar(moverBloco(ordem, id, 1))} className={seta}><ArrowDown size={20} /></button>
+            <button type="button" aria-label={`Subir ${b.rotulo}`} disabled={salvando || i === 0} onClick={() => mover(id, -1)} className={seta}><ArrowUp size={20} /></button>
+            <button type="button" aria-label={`Descer ${b.rotulo}`} disabled={salvando || i === ordem.length - 1} onClick={() => mover(id, 1)} className={seta}><ArrowDown size={20} /></button>
           </div>
         );
       })}
+      {mudou ? (
+        <div className="pt-3">
+          <p className="text-xs font-semibold text-amber-700 pb-2">Você mudou a ordem, mas ainda não salvou.</p>
+          <div className="flex gap-2">
+            <Pilula on disabled={salvando} onClick={() => void darOk()}>OK — salvar a ordem</Pilula>
+            <Pilula disabled={salvando} onClick={() => { setRascunho(null); setConfirmou(false); }}>Desfazer</Pilula>
+          </div>
+        </div>
+      ) : confirmou ? (
+        <p className="text-xs font-semibold text-green-700 pt-3">Ordem salva — já está valendo no Painel.</p>
+      ) : null}
     </>
   );
 }

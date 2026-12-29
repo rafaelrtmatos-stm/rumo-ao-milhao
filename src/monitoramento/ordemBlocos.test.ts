@@ -5,15 +5,18 @@
 // por usuário. Rodar:
 //   ./node_modules/.bin/tsx src/monitoramento/ordemBlocos.test.ts
 //
-// Cobre: (1) as contas puras (ordenarBlocos/moverBloco);
+// Cobre: (1) as contas puras (ordenarBlocos/moverBloco/mesmaOrdem);
 // (2) a estrutura das telas (a Central renderiza na ordem salva,
-// a Configuração tem o cartão com as setas salvando, o App liga a
-// engrenagem do Monitoramento ao evento da aba).
+// a Configuração tem o cartão da ordem, o App liga a engrenagem
+// do Monitoramento ao evento da aba); (3) o ajuste do OK
+// (29/12/2026 18:04): as setas mexem só no rascunho local e nada
+// grava sem o OK — simulado com as contas puras no contrato do
+// componente, e o OK grava a ordem inteira de uma vez.
 
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { BLOCOS_MONITORAMENTO, ORDEM_PADRAO_BLOCOS, moverBloco, ordenarBlocos } from "./ordemBlocos";
+import { BLOCOS_MONITORAMENTO, ORDEM_PADRAO_BLOCOS, mesmaOrdem, moverBloco, ordenarBlocos } from "./ordemBlocos";
 
 let falhas = 0;
 let total = 0;
@@ -77,10 +80,50 @@ ok(app.includes('setSection("config")'),
   "15. fora do Monitoramento, a engrenagem segue pras Configurações gerais");
 ok(config.includes('titulo="Ordem dos blocos do Painel"') && config.includes("OrdemDosBlocos"),
   "16. a Configuração do Monitoramento tem o cartão da ordem dos blocos");
-ok(config.includes("salvar({ ordemBlocos })") && config.includes("moverBloco(ordem, id, -1)") && config.includes("moverBloco(ordem, id, 1)"),
-  "17. as setas sobem/descem e cada toque salva a ordem na hora");
+ok(config.includes("setRascunho(moverBloco(ordem, id, dir))") && config.includes("mover(id, -1)") && config.includes("mover(id, 1)") && !config.includes("onSalvar(moverBloco") && !config.includes("onSalvarOrdem(moverBloco"),
+  "17. as setas sobem/descem só o rascunho local — nenhum toque chama a gravação");
 ok(config.includes("Subir ${b.rotulo}") || config.includes("`Subir ${b.rotulo}`"),
   "18. cada seta tem nome acessível com o nome do bloco");
+ok(config.includes("OK — salvar a ordem") && config.includes("onSalvarOrdem(ordem)") && config.includes('mandar("central/config", { ordemBlocos })'),
+  "19. o OK do cartão grava a ordem inteira pela mesma rota de sempre (central/config)");
+ok((config.match(/central\/config", \{ ordemBlocos \}/g) || []).length === 1,
+  "20. a ordem dos blocos tem UMA gravação só no arquivo inteiro: a do OK");
+ok(mesmaOrdem(["a", "b"], ["a", "b"]) && mesmaOrdem([], []) && !mesmaOrdem(["a", "b"], ["b", "a"]) && !mesmaOrdem(["a"], ["a", "b"]),
+  "21. mesmaOrdem compara id a id, na posição (é ela que acende o OK)");
+
+// ── 3) O ajuste do OK, simulado no contrato do componente ────
+// O cartão guarda a ordem salva (a que o servidor devolve) e um
+// rascunho local; seta mexe no rascunho; OK copia o rascunho pra
+// gravação; sair sem OK joga o rascunho fora (o componente
+// desmonta). A simulação usa as contas puras de verdade.
+{ // Caso A — mexeu em vários blocos e saiu SEM dar OK.
+  let gravada: string[] = ["mapa", "horarios"];
+  let rascunho: string[] | null = null;
+  const vigente = () => ordenarBlocos(gravada);
+  const exibida = () => rascunho ?? vigente();
+  const mover = (id: string, dir: -1 | 1) => { rascunho = moverBloco(exibida(), id, dir); };
+  mover("mapa", 1); mover("mapa", 1); mover("grupos", -1); mover("ranking", 1);
+  ok(!mesmaOrdem(exibida(), vigente()),
+    "22. sem OK: a lista na tela muda na hora, a cada toque");
+  ok(igual(gravada, ["mapa", "horarios"]),
+    "23. sem OK: nada foi gravado — a ordem salva continua a mesma");
+  rascunho = null; // sair do painel: o componente desmonta e o rascunho some
+  ok(igual(exibida(), vigente()),
+    "24. sem OK: ao reabrir, vale a ordem salva (o rascunho foi descartado)");
+}
+{ // Caso B — montou a ordem e deu OK.
+  let gravada: string[] = ["mapa", "horarios"];
+  let gravacoes = 0;
+  let rascunho: string[] | null = null;
+  const vigente = () => ordenarBlocos(gravada);
+  const exibida = () => rascunho ?? vigente();
+  const mover = (id: string, dir: -1 | 1) => { rascunho = moverBloco(exibida(), id, dir); };
+  for (let i = 0; i < 6; i++) mover("grupos", -1);
+  const darOk = () => { gravada = [...exibida()]; gravacoes++; rascunho = null; };
+  darOk();
+  ok(gravacoes === 1 && gravada[0] === "grupos" && igual(ordenarBlocos(gravada), gravada),
+    "25. com OK: a ordem inteira grava numa escrita só e é ela que vale ao reabrir");
+}
 
 console.log(`\n${total - falhas}/${total} passaram`);
 if (falhas) process.exit(1);
