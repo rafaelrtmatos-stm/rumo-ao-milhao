@@ -6604,10 +6604,14 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   // ── Reservar pelo mapa do Monitoramento (28/12/2026): a reserva
   //    JÁ foi gravada no cadastro pelo app (botão Reservar da barra
   //    de seleção); esta rota só posta a MARCAÇÃO no(s) grupo(s) do
-  //    empreendimento — grupos pela MESMA régua do Reservar
-  //    automático (gruposDoEmpreendimento), textos pelo mesmo
-  //    formato de 5 linhas com a 4ª linha "Reservado"
-  //    (planoPostagemReserva), e o envio pelo MESMO canal das
+  //    empreendimento — e só é chamada quando ele marca a caixinha
+  //    "Enviar reserva no grupo" no cartão de confirmação (sem a
+  //    caixinha, o Reservar não posta nada). Grupos pela MESMA
+  //    régua do Reservar automático (gruposDoEmpreendimento),
+  //    textos pelo mesmo formato de 5 linhas com a 4ª linha
+  //    "Vendido" (planoPostagemReserva com a situação "Vendido" —
+  //    regra dele: postou, sai como "Vendido"), e o envio pelo
+  //    MESMO canal das
   //    marcações feitas no mapa (executarEnvioGrupo com marcar
   //    "marcacao": persiste a mensagem, a sincronização cria a
   //    marcação com o prazo padrão e a descida FUNDE com a reserva
@@ -6637,7 +6641,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       return res.status(404).json({ error: "Não achei esse empreendimento — a reserva ficou gravada, mas nada foi postado." });
     }
     const g = await gruposDoEmpreendimento(supabase, dono, empreendimentoId, cfg);
-    const plano = planoPostagemReserva(lotesBrutos, g.nomeGrupo);
+    const plano = planoPostagemReserva(lotesBrutos, g.nomeGrupo, "Vendido");
     const soJids: string[] = Array.isArray(req.body?.soJids) ? req.body.soJids.map(String) : [];
     const jids = soJids.length ? g.jids.filter((j) => soJids.includes(j)) : g.jids;
     if (!jids.length) {

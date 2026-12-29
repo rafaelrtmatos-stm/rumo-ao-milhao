@@ -50,8 +50,10 @@ export interface LoteQl { quadra: string; lote: string }
 
 /** Uma mensagem por quadra, 5 linhas, sem nenhuma linha a mais.
  *  A 4ª linha é a situação: "Vendido" (padrão, o Reservar
- *  automático) ou "Reservado" (o botão Reservar do mapa do
- *  Monitoramento, 28/12/2026 — a mesma marcação, outra situação). */
+ *  automático — e, desde a caixinha "Enviar reserva no grupo",
+ *  28/12/2026, também o post do botão Reservar do mapa do
+ *  Monitoramento) ou "Reservado" (a mesma marcação, outra
+ *  situação). */
 export function montarTextosMarcacao(lotes: LoteQl[], nomeGrupo: string, situacao: "Vendido" | "Reservado" = "Vendido"): string[] {
   const porQuadra = new Map<string, string[]>();
   for (const l of lotes) {
@@ -65,16 +67,21 @@ export function montarTextosMarcacao(lotes: LoteQl[], nomeGrupo: string, situaca
 
 /** O plano de postagem da RESERVA pelo mapa do Monitoramento
  *  (28/12/2026): os lotes ordenados (quadra e lote, numérico) e,
- *  pra cada quadra, o texto de 5 linhas com "Reservado" e os lotes
- *  dela — é o que a rota manda, um texto por quadra em cada grupo
- *  do empreendimento. Conta pura, testável sem servidor. */
+ *  pra cada quadra, o texto de 5 linhas com a situação pedida e os
+ *  lotes dela — é o que a rota manda, um texto por quadra em cada
+ *  grupo do empreendimento. Conta pura, testável sem servidor.
+ *  A situação padrão é "Reservado"; a rota do Monitoramento pede
+ *  "Vendido" — desde a caixinha "Enviar reserva no grupo"
+ *  (28/12/2026), quando ele manda postar, a mensagem sai como
+ *  "Vendido", no formato dele. */
 export function planoPostagemReserva(
   lotes: LoteQl[],
-  nomeGrupo: string
+  nomeGrupo: string,
+  situacao: "Vendido" | "Reservado" = "Reservado"
 ): { quadra: string; lotes: LoteQl[]; texto: string }[] {
   const cmp = (a: string, b: string) => a.localeCompare(b, "pt", { numeric: true });
   const ordenados = [...lotes].sort((x, y) => cmp(String(x.quadra), String(y.quadra)) || cmp(String(x.lote), String(y.lote)));
-  const textos = montarTextosMarcacao(ordenados, nomeGrupo, "Reservado");
+  const textos = montarTextosMarcacao(ordenados, nomeGrupo, situacao);
   const porQuadra = new Map<string, LoteQl[]>();
   for (const l of ordenados) {
     const q = String(l.quadra);

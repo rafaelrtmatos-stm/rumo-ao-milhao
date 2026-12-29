@@ -246,9 +246,22 @@ ok(central.includes("onReservar={d.admin && onMarcarStatusLotes && onPostarReser
 ok(central.includes("Reservar estes lotes?") && central.includes("Confirmar reserva") && central.includes("Ficam de fora:"),
   "13. Monitoramento: o cartão de confirmação mostra quem entra e quem fica de fora e por quê");
 ok(central.includes("aguardandoGrupo: true") && central.includes("/api/monitoramento/reservar-grupo"),
-  "13. Monitoramento: grava com o carimbo aguardandoGrupo e posta pela rota do servidor");
+  "13. Monitoramento: grava com o carimbo aguardandoGrupo e (com a caixinha) posta pela rota do servidor");
 ok(central.includes("Reserva feita, mas a mensagem do grupo falhou") && central.includes("Tentar postar de novo"),
-  "13. Monitoramento: falha parcial é honesta e oferece tentar o post de novo");
+  "13. Monitoramento: falha parcial (só com a caixinha marcada) é honesta e oferece tentar o post de novo");
+// Caixinha "Enviar reserva no grupo" (28/12/2026, prévia aprovada):
+// por padrão o Reservar NÃO posta nada; só posta com a caixinha
+// marcada, e aí a marcação sai como "Vendido".
+ok(central.includes("const [enviarReservaGrupo, setEnviarReservaGrupo] = useState(false)") && central.includes("Enviar reserva no grupo"),
+  "13. caixinha: o cartão de confirmação tem a caixinha 'Enviar reserva no grupo', desmarcada por padrão");
+ok(central.split("setEnviarReservaGrupo(false)").length - 1 >= 2,
+  "13. caixinha: ela volta a desmarcada ao abrir a confirmação e ao confirmar (nunca herdada)");
+ok(central.includes("if (!enviarGrupo)") && central.includes("nada foi postado no grupo"),
+  "13. caixinha desmarcada: reserva gravada e NENHUMA postagem — o passo do post nem é chamado");
+ok(central.includes("Sem a caixinha: a reserva fica só no sistema, nada vai ao grupo.") && central.includes('a marcação sai no grupo do empreendimento como "Vendido"'),
+  "13. caixinha: os textos do cartão dizem o que acontece com e sem ela (post sai como 'Vendido')");
+ok(central.includes('como "Vendido".`)'),
+  "13. caixinha marcada: o aviso de sucesso diz que a marcação saiu como 'Vendido'");
 ok(app.includes("aguardandoGrupo?: boolean") && app.includes("eraReservaVencidaDe"),
   "13. App: a gravação da reserva carimba o histórico do ponto (fusão) e aposenta a vencida");
 
