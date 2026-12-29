@@ -106,7 +106,7 @@ ok(tela.includes("onLogin(dados)"), "folha da senha: sucesso entrega o login pro
 // ── 6) A fiação no Root: pública só no lugar da parede de login ─────
 ok(main.includes("TelaPublicaContinuar"), "main: Root renderiza a tela pública");
 ok(entre(main, 'if (auth.status === "login")', 'if (auth.status === "setup")').includes("deveMostrarTelaPublica(temCodigoContinuar, false)") || entre(main, "auth.status === \"login\"", "effectivePermissions").includes("deveMostrarTelaPublica(temCodigoContinuar, false)"), "main: a tela pública entra no ramo do login, com código e sem sessão");
-ok(main.includes("<LoginScreen onLogin={handleLogin} />"), "main: sem código do link, a tela de login comum segue igual");
+ok(main.includes("<LoginScreen onLogin={handleLogin} avisoSessao={avisoSessao} />"), "main: sem código do link, a tela de login comum segue igual (o avisoSessao é o aviso de sessão expirada do 401, desligado por padrão)");
 ok(main.includes("temCodigoDoLinkGuardado()"), "main: Root espia o código guardado sem consumir");
 
 console.log(`\n${total - falhas}/${total} PASS`);

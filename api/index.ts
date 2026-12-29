@@ -760,6 +760,20 @@ app.post("/api/auth/logout", (req: any, res) => {
 app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   const u = getRequestUser(req);
+  // Renovação deslizante do token (correção do "Erro 401" ao salvar,
+  // 28/12/2026): quem chegou autenticado por JWT recebe um token
+  // NOVO nesta resposta, e o app o adota — o vencimento de 7 dias
+  // empurra pra frente a cada abertura/revalidação, em vez de o
+  // token morrer no meio do uso e toda gravação voltar 401.
+  // Autenticação NÃO muda: sem token válido, o isAuthenticated
+  // continua barrando com 401 antes de chegar aqui.
+  const tokenRenovado = (req as any).tokenUser?.id
+    ? jwt.sign(
+        { id: u.id, email: u.email, isAdmin: u.isAdmin },
+        AUTH_SECRET,
+        { expiresIn: "7d" }
+      )
+    : undefined;
   try {
     const row = await localUsersService.findById(u.id);
     const publicUser = {
@@ -771,6 +785,7 @@ app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
     };
     res.json({
       ...publicUser,
+      ...(tokenRenovado ? { token: tokenRenovado } : {}),
       // JUNÇÃO CONTRATOS (fase 2): o módulo Contratos lê o usuário
       // atual de `body.user` no formato dele (is_admin). Chave
       // ADITIVA — o front do Rumo continua lendo os campos do topo.
@@ -786,7 +801,7 @@ app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
       },
     });
   } catch {
-    res.json({ id: u.id, email: u.email, isAdmin: false, permissions: {}, profile: {} });
+    res.json({ id: u.id, email: u.email, isAdmin: false, permissions: {}, profile: {}, ...(tokenRenovado ? { token: tokenRenovado } : {}) });
   }
 });
 

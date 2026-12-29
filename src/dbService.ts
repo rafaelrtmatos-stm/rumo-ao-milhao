@@ -63,6 +63,18 @@ export class ErroConflitoVersao extends Error {
   }
 }
 
+// Sessão expirada (401): o token de login venceu (vale 7 dias) e o
+// servidor recusou a gravação. Erro PRÓPRIO, com mensagem clara —
+// antes o 401 caía no erro genérico e a tela mostrava só "Erro 401",
+// sem dizer o que fazer. Quem chama decide o aviso; a recuperação
+// (ir pro login) é do evento EVENTO_SESSAO_EXPIRADA do authFetch.
+export class ErroSessaoExpirada extends Error {
+  constructor() {
+    super('Sua sessão expirou. Faça login novamente para salvar.');
+    this.name = 'ErroSessaoExpirada';
+  }
+}
+
 export function dispararAvisoConflitoVersao(empreendimentoId?: string, versaoAtual?: number | null) {
   try {
     window.dispatchEvent(
@@ -185,6 +197,7 @@ function injectCoordenadas(dev: Empreendimento): Empreendimento {
 async function apiGet<T>(path: string): Promise<T> {
   const res = await authFetch(path);
   if (!res.ok) {
+    if (res.status === 401) throw new ErroSessaoExpirada();
     const err = await res.json().catch(() => ({}));
     throw new Error((err as any)?.error || `Erro ${res.status}`);
   }
@@ -196,6 +209,10 @@ async function apiGet<T>(path: string): Promise<T> {
 // App) e lançam ErroConflitoVersao — quem chama NÃO enfileira pra
 // retentar com a versão velha.
 async function erroDaResposta(res: Response): Promise<Error> {
+  // 401 = sessão expirada: erro próprio e claro (a resposta do
+  // servidor traz `message`, não `error` — era daí que saía o
+  // "Erro 401" seco da tela).
+  if (res.status === 401) return new ErroSessaoExpirada();
   const err: any = await res.json().catch(() => ({}));
   if (res.status === 409 && err?.codigo === 'conflito-versao') {
     dispararAvisoConflitoVersao(err.empreendimentoId, err.versaoAtual);
@@ -213,7 +230,10 @@ async function apiPut(path: string, body: unknown): Promise<any> {
       return await res.json().catch(() => ({}));
     } catch (err: any) {
       // Conflito não se retenta: a versão declarada já era velha.
+      // Sessão expirada também não: repetir com o mesmo token morto
+      // só devolveria outro 401.
       if (err instanceof ErroConflitoVersao) throw err;
+      if (err instanceof ErroSessaoExpirada) throw err;
       attempts++;
       if (attempts >= 2) throw err;
       await new Promise((r) => setTimeout(r, 400));
@@ -230,6 +250,7 @@ async function apiPost(path: string, body: unknown): Promise<any> {
 async function apiDelete(path: string): Promise<void> {
   const res = await authFetch(path, { method: 'DELETE' });
   if (!res.ok) {
+    if (res.status === 401) throw new ErroSessaoExpirada();
     const err = await res.json().catch(() => ({}));
     throw new Error((err as any)?.error || `Erro ${res.status}`);
   }

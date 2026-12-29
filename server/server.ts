@@ -636,6 +636,10 @@ app.get("/api/auth/user", async (req: any, res) => {
         };
         return res.json({
           ...publicUser,
+          // Renovação deslizante (espelho do api/index.ts): token
+          // novo a cada revalidação, pro vencimento não cair no
+          // meio do uso e as gravações voltarem 401.
+          token: signToken({ id: publicUser.id, email: publicUser.email, isAdmin: publicUser.isAdmin }),
           // JUNÇÃO CONTRATOS (fase 2): chave ADITIVA no formato que
           // o módulo Contratos espera (body.user, com is_admin) —
           // o front do Rumo continua lendo os campos do topo.
@@ -651,7 +655,7 @@ app.get("/api/auth/user", async (req: any, res) => {
           },
         });
       } catch {
-        return res.json({ id: payload.id, email: payload.email, isAdmin: payload.isAdmin ?? false, permissions: {}, profile: {} });
+        return res.json({ id: payload.id, email: payload.email, isAdmin: payload.isAdmin ?? false, permissions: {}, profile: {}, token: signToken({ id: payload.id, email: payload.email, isAdmin: payload.isAdmin }) });
       }
     }
     return res.status(401).json({ message: "Token inválido." });
