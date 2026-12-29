@@ -19,10 +19,16 @@ export interface Bola {
   /** contando = anel; vencida = risco; duvida = "?". */
   marca?: "contando" | "vencida" | "duvida";
 }
+/** Largura (px) da versão de exibição gerada no aparelho a partir da
+ * imagem-base: 4096 (a original do Paes tem 6621). Ver gerarLeve. */
+export const LARGURA_LEVE = 4096;
+
 export interface MapaToqueRef {
   mostrar: (k: string, margemEmbaixo: number) => void;
   /** Aproxima e põe o lote no meio. */
   focar: (k: string) => void;
+  /** Enquadra o mapa inteiro (onde estão as bolinhas) na área atual. */
+  enquadrar: () => void;
 }
 
 export function pontosDoMapa(dev: any): PontoMapa[] {
@@ -74,11 +80,102 @@ export const MapaToque = forwardRef<MapaToqueRef, {
 }>(({ dev, bolas, escolhidos, onTocar, onVazio, rotulos, className, girado }, ref) => {
   const pontos = useMemo(() => pontosDoMapa(dev), [dev]);
   const [natural, setNatural] = useState<[number, number]>([Number(dev?.mapaImagemNaturalWidth) || 0, Number(dev?.mapaImagemNaturalHeight) || 0]);
+  // Espelho em ref: os gestos leem o tamanho natural por aqui (a
+  // closure do efeito de gestos não acompanha o estado).
+  const naturalRef = useRef<[number, number]>([Number(dev?.mapaImagemNaturalWidth) || 0, Number(dev?.mapaImagemNaturalHeight) || 0]);
   const altura = natural[0] && natural[1] ? (1000 * natural[1]) / natural[0] : 700;
   const area = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
+  const conteudo = useRef<HTMLDivElement>(null);
   const v = useRef({ e: 1, x: 0, y: 0, pronto: false });
   const url = String(dev?.mapaImagemUrl || dev?.mapaImagemBase64 || "");
+
+  // ── Vista "em voo" do gesto (29/12/2026, pedido de leveza dele) ──
+  // Medido no aparelho de teste: cada passo do arrasto/pinça mudava o
+  // viewBox e o navegador recalculava o SVG inteiro (2.171 peças) a
+  // cada quadro — 31 fps e quadros de até 100ms na tela cheia. Agora,
+  // durante o gesto, quem se mexe é uma transform CSS composta
+  // (translate+scale) sobre a camada do mapa: o navegador compõe o
+  // quadro sem recalcular as bolinhas. No fim do gesto, a transform é
+  // CONVERTIDA de volta pra viewBox (confirmarVoo) e a vista final
+  // fica nítida como sempre. Comandos programáticos (zoom dos botões,
+  // focar, mostrar, enquadrar) descartam o voo e partem da vista
+  // confirmada.
+  const voo = useRef({ k: 1, dx: 0, dy: 0, ativo: false });
+  const aplicarVoo = () => {
+    const el = conteudo.current;
+    if (!el) return;
+    const f = voo.current;
+    el.style.transformOrigin = "0 0";
+    el.style.transform = f.ativo ? `translate(${f.dx}px, ${f.dy}px) scale(${f.k})` : "";
+    el.style.willChange = f.ativo ? "transform" : "";
+  };
+  const descartarVoo = () => { voo.current = { k: 1, dx: 0, dy: 0, ativo: false }; aplicarVoo(); };
+  const confirmarVoo = () => {
+    const f = voo.current;
+    if (!f.ativo) return;
+    const s = v.current, e2 = s.e * f.k;
+    s.x = s.x - f.dx / e2;
+    s.y = s.y - f.dy / e2;
+    s.e = e2;
+    voo.current = { k: 1, dx: 0, dy: 0, ativo: false };
+    aplicarVoo();
+  };
+
+  // ── Versão de EXIBIÇÃO da imagem (29/12/2026) ──
+  // A original do Paes tem 6621×1650 (1,29 MB; ~44 MB decodificada) e
+  // repintá-la inteira a cada quadro é o outro peso. Quando a imagem
+  // carrega, geramos UMA versão de 4096px de largura no próprio
+  // aparelho (sem rede a mais) e ela é exibida enquanto a parte
+  // visível do mapa cabe nela com pixels de sobra pra tela;
+  // aproximou pra ler o lote, volta a original — o zoom de leitura
+  // segue nítido. O "Baixar mapa" não passa por este componente e
+  // segue com a original.
+  const [imgLeve, setImgLeve] = useState("");
+  const imgLeveRef = useRef("");
+  const [usarLeve, setUsarLeve] = useState(false);
+  const usarLeveRef = useRef(false);
+  const leveUrlRef = useRef("");
+  // Trocou a imagem (outro mapa no mesmo componente): a leve antiga
+  // é de outro desenho — descarta e gera a do mapa novo.
+  const urlAnteriorRef = useRef(url);
+  useEffect(() => {
+    if (urlAnteriorRef.current === url) return;
+    urlAnteriorRef.current = url;
+    leveUrlRef.current = "";
+    imgLeveRef.current = "";
+    usarLeveRef.current = false;
+    setImgLeve("");
+    setUsarLeve(false);
+  }, [url]);
+  const gerarLeve = (orig: HTMLImageElement) => {
+    try {
+      const W = LARGURA_LEVE;
+      if (!orig.naturalWidth || orig.naturalWidth <= W || imgLeveRef.current) return;
+      const c = document.createElement("canvas");
+      c.width = W;
+      c.height = Math.round((W * orig.naturalHeight) / orig.naturalWidth);
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(orig, 0, 0, c.width, c.height);
+      c.toBlob((b) => {
+        if (!b) return;
+        imgLeveRef.current = URL.createObjectURL(b);
+        setImgLeve(imgLeveRef.current);
+        pintar(); // aplica a troca pra leve já na vista atual
+      }, "image/webp", 0.82);
+    } catch { /* sem canvas, segue só com a original */ }
+  };
+  const decidirImagem = (larguraVisivelUn: number, larguraTelaPx: number) => {
+    // A leve só entra quando a parte visível, NELA, tem pixels de
+    // sobra pra tela (largura da tela × densidade do aparelho): ela
+    // cobre a vista geral e os zooms leves; aproximou pra ler o
+    // lote, a conta reprova e volta a original, nítida.
+    const leveVisivel = (larguraVisivelUn / 1000) * LARGURA_LEVE;
+    const precisa = larguraTelaPx * Math.min(3, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1) * 0.95;
+    const quer = !!imgLeveRef.current && leveVisivel >= precisa;
+    if (quer !== usarLeveRef.current) { usarLeveRef.current = quer; setUsarLeve(quer); }
+  };
 
   // Raio: menos da metade da distância até a bolinha vizinha.
   const raio = useMemo(() => {
@@ -126,8 +223,10 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     svg.current.setAttribute("viewBox", `${s.x} ${s.y} ${w} ${h}`);
     // De perto a bolinha para de crescer, para não tampar o lote.
     svg.current.style.setProperty("--b", String(Math.min(1, 17 / (raio * s.e))));
+    decidirImagem(w, c.w);
   };
   const enquadrar = () => {
+    descartarVoo();
     const c = tamanhoVisao();
     if (!c?.w || !pontos.length) return;
     const xs = pontos.map((p) => p.x * 10), ys = pontos.map((p) => (p.y * altura) / 100);
@@ -149,6 +248,7 @@ export const MapaToque = forwardRef<MapaToqueRef, {
   }, [altura, raio]);
 
   const zoom = (f: number, px?: number, py?: number) => {
+    descartarVoo();
     const c = tamanhoVisao();
     if (!c) return;
     const s = v.current;
@@ -170,8 +270,10 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     const B = area.current;
     if (!B) return;
     const P = new Map<number, [number, number]>();
-    let andou = 0, varios = false, quadro = 0;
-    const agendar = () => { if (!quadro) quadro = requestAnimationFrame(() => { quadro = 0; pintar(); }); };
+    let andou = 0, varios = false, quadro = 0, timerRoda = 0;
+    // Durante o gesto, o rAF só reaplica a transform CSS da camada
+    // (aplicarVoo) — o viewBox só muda no fim (confirmarVoo+pintar).
+    const agendar = () => { if (!quadro) quadro = requestAnimationFrame(() => { quadro = 0; aplicarVoo(); }); };
     // Os pontos guardados em P vivem no espaço LOCAL (pontoLocal):
     // sem giro é a conta de sempre; com giro, é o que faz o arrasto
     // andar pro lado que o dedo anda na vista deitada e a pinça
@@ -187,10 +289,18 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     const move = (e: PointerEvent) => {
       const o = P.get(e.pointerId);
       if (!o) return;
-      const pl = pontoLocal(e.clientX, e.clientY), n: [number, number] = [pl.x, pl.y], s = v.current;
+      const pl = pontoLocal(e.clientX, e.clientY), n: [number, number] = [pl.x, pl.y];
       if (P.size === 1) {
         andou += Math.hypot(n[0] - o[0], n[1] - o[1]);
-        if (andou > 9 || varios) { s.x -= (n[0] - o[0]) / s.e; s.y -= (n[1] - o[1]) / s.e; agendar(); }
+        if (andou > 9 || varios) {
+          // Arrasto: a camada desliza junto com o dedo (transform),
+          // sem tocar no viewBox até o gesto acabar.
+          const f = voo.current;
+          f.ativo = true;
+          f.dx += n[0] - o[0];
+          f.dy += n[1] - o[1];
+          agendar();
+        }
         P.set(e.pointerId, n);
         return;
       }
@@ -201,15 +311,25 @@ export const MapaToque = forwardRef<MapaToqueRef, {
       const d0 = Math.hypot(o[0] - w[0], o[1] - w[1]) || 1, d1 = Math.hypot(n[0] - w[0], n[1] - w[1]) || 1;
       const mx = (o[0] + w[0]) / 2, my = (o[1] + w[1]) / 2;
       const nx = (n[0] + w[0]) / 2, ny = (n[1] + w[1]) / 2;
-      const ux = s.x + mx / s.e, uy = s.y + my / s.e;
-      s.e = Math.max((tamanhoVisao()?.w || 0) / 1400, (s.e * d1) / d0);
-      s.x = ux - nx / s.e;
-      s.y = uy - ny / s.e;
+      // Pinça no voo: a escala acumula a partir da vista confirmada
+      // (v.e × f.k), com a mesma trava de mínimo do zoom antigo, e o
+      // ponto do conteúdo que está sob o meio ANTIGO dos dedos vai
+      // parar sob o meio NOVO — a âncora é o meio dos dedos, como era.
+      const f = voo.current, s = v.current;
+      const eAlvo = Math.max((tamanhoVisao()?.w || 0) / 1400, (s.e * f.k * d1) / d0);
+      const k2 = eAlvo / s.e;
+      const lx = (mx - f.dx) / f.k, ly = (my - f.dy) / f.k;
+      voo.current = { k: k2, dx: nx - k2 * lx, dy: ny - k2 * ly, ativo: true };
       P.set(e.pointerId, n);
       agendar();
     };
     const sobe = (e: PointerEvent) => {
-      if (!P.delete(e.pointerId) || P.size || varios || andou > 9 || !tocarRef.current) return;
+      const tinha = P.delete(e.pointerId);
+      // Fim do gesto (último dedo saiu): a vista do voo vira viewBox
+      // ANTES do toque ser calculado — o acerto da bolinha usa a
+      // vista confirmada, igual a que ele está vendo.
+      if (!P.size && voo.current.ativo) { confirmarVoo(); pintar(); }
+      if (!tinha || P.size || varios || andou > 9 || !tocarRef.current) return;
       const pl = pontoLocal(e.clientX, e.clientY), s = v.current;
       const x = s.x + pl.x / s.e, y = s.y + pl.y / s.e;
       let melhor: PontoMapa | null = null, dist = 24 / s.e;
@@ -220,11 +340,20 @@ export const MapaToque = forwardRef<MapaToqueRef, {
       if (melhor) tocarRef.current(melhor);
       else if (x >= 0 && x <= 1000 && y >= 0 && y <= altura) vazioRef.current?.(x / 10, (y * 100) / altura);
     };
-    const larga = (e: PointerEvent) => { P.delete(e.pointerId); };
+    const larga = (e: PointerEvent) => { P.delete(e.pointerId); if (!P.size && voo.current.ativo) { confirmarVoo(); pintar(); } };
     const roda = (e: WheelEvent) => {
       e.preventDefault();
       const pl = pontoLocal(e.clientX, e.clientY);
-      zoom(Math.exp(-e.deltaY / 300), pl.x, pl.y);
+      // Roda do mouse: zoom ancorado no cursor, também pelo voo;
+      // confirma sozinho quando a roda para (160ms).
+      const f = voo.current, s = v.current;
+      const eAlvo = Math.max((tamanhoVisao()?.w || 0) / 1400, s.e * f.k * Math.exp(-e.deltaY / 300));
+      const k2 = eAlvo / s.e;
+      const lx = (pl.x - f.dx) / f.k, ly = (pl.y - f.dy) / f.k;
+      voo.current = { k: k2, dx: pl.x - k2 * lx, dy: pl.y - k2 * ly, ativo: true };
+      agendar();
+      window.clearTimeout(timerRoda);
+      timerRoda = window.setTimeout(() => { if (voo.current.ativo) { confirmarVoo(); pintar(); } }, 160);
     };
     const nada = (e: Event) => { if (!(e.target as Element).closest?.("button")) e.preventDefault(); };
     B.addEventListener("pointerdown", desce);
@@ -236,6 +365,7 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     B.addEventListener("touchmove", nada, { passive: false });
     return () => {
       if (quadro) cancelAnimationFrame(quadro);
+      window.clearTimeout(timerRoda);
       B.removeEventListener("pointerdown", desce);
       B.removeEventListener("pointermove", move);
       B.removeEventListener("pointerup", sobe);
@@ -248,7 +378,9 @@ export const MapaToque = forwardRef<MapaToqueRef, {
   }, [pontos, altura, raio]);
 
   useImperativeHandle(ref, () => ({
+    enquadrar: () => enquadrar(),
     focar: (k) => {
+      descartarVoo();
       const p = pontos.find((q) => q.k === k), c = tamanhoVisao();
       if (!p || !c?.w) return;
       const s = v.current;
@@ -258,6 +390,7 @@ export const MapaToque = forwardRef<MapaToqueRef, {
       pintar();
     },
     mostrar: (k, margem) => {
+      descartarVoo();
       const p = pontos.find((q) => q.k === k), c = tamanhoVisao();
       if (!p || !c) return;
       const s = v.current, y = ((p.y * altura) / 100 - s.y) * s.e, limite = c.h - margem - 34;
@@ -268,13 +401,18 @@ export const MapaToque = forwardRef<MapaToqueRef, {
   const marcados = new Set(escolhidos || []);
   return (
     <div ref={area} className={`overflow-hidden bg-slate-200 select-none ${className || "relative"}`} style={{ touchAction: "none", WebkitUserSelect: "none" }}>
+      {/* A camada que o gesto move (transform CSS); o style dela é
+          controlado por aplicarVoo via ref, fora do React, pra não
+          brigar com re-render no meio do gesto. */}
+      <div ref={conteudo} className="absolute inset-0">
       <svg ref={svg} className="block w-full h-full" style={{ maxWidth: "none", touchAction: "none" }}>
         {url && (
-          <image href={url} width={1000} height={altura} preserveAspectRatio="none"
+          <image href={usarLeve && imgLeve ? imgLeve : url} width={1000} height={altura} preserveAspectRatio="none"
             ref={(el) => {
-              if (!el || natural[0]) return;
+              if (!el || !url || leveUrlRef.current === url) return;
+              leveUrlRef.current = url;
               const i = new Image();
-              i.onload = () => i.naturalWidth && setNatural([i.naturalWidth, i.naturalHeight]);
+              i.onload = () => { if (i.naturalWidth) { if (!naturalRef.current[0]) { naturalRef.current = [i.naturalWidth, i.naturalHeight]; setNatural([i.naturalWidth, i.naturalHeight]); } gerarLeve(i); } };
               i.src = url;
             }} />
         )}
@@ -287,6 +425,7 @@ export const MapaToque = forwardRef<MapaToqueRef, {
           </g>
         ))}
       </svg>
+      </div>
       <div className="absolute right-2.5 top-2.5 flex gap-2">
         <button type="button" onClick={() => zoom(1 / 1.8)} aria-label="Afastar" className="w-11 h-11 rounded-xl bg-white shadow-md flex items-center justify-center text-slate-900"><Minus size={20} /></button>
         <button type="button" onClick={() => zoom(1.8)} aria-label="Aproximar" className="w-11 h-11 rounded-xl bg-white shadow-md flex items-center justify-center text-slate-900"><Plus size={20} /></button>

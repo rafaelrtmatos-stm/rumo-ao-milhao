@@ -15,7 +15,7 @@ import {
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
-import { MapaToque, pontosDoMapa, type Bola, type PontoMapa } from "./MapaToque";
+import { MapaToque, pontosDoMapa, type Bola, type MapaToqueRef, type PontoMapa } from "./MapaToque";
 import { BarraSelecaoLotes, type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
 import { agruparPorQuadra, alternarSelecao, bloqueioParaReserva, bloqueioParaVenda, dividirSelecaoParaReserva, dividirSelecaoParaVenda, grupoPrincipal, motivoBloqueioReserva, type BloqueioReserva, type BloqueioVenda } from "../lib/selecaoLotes";
 import { COR_DO_DONO, corDeExibicaoDoCorretor } from "./coresCorretor";
@@ -551,6 +551,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // mapa sabem do giro (prop girado → lib/rotacaoMapa).
   const [telaCheia, setTelaCheia] = useState(false);
   const fsRef = useRef<HTMLDivElement>(null);
+  const mapaRef = useRef<MapaToqueRef | null>(null);
   const [retrato, setRetrato] = useState<boolean>(() => typeof window !== "undefined" && window.innerHeight >= window.innerWidth);
   useEffect(() => {
     const conferir = () => setRetrato(window.innerHeight >= window.innerWidth);
@@ -564,6 +565,18 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     if (telaCheia) void entrarTelaCheiaPaisagem(fsRef.current);
     else sairTelaCheiaPaisagem(fsRef.current);
   }, [telaCheia]);
+  // Ao entrar em tela cheia, ENQUADRA O MAPA INTEIRO (ordem dele,
+  // 29/12/2026 11:43): antes abria no zoom anterior, cortado, "sem
+  // aproveitar o mapa tudinho". O fit roda depois que a camada fixa
+  // (e o giro, quando há) assenta — duplo rAF — e de novo se o giro
+  // ligar/desligar já em tela cheia. Daí em diante o zoom/pinça são
+  // livres, como sempre.
+  useEffect(() => {
+    if (!telaCheia) return;
+    let vivo = true, r1 = 0, r2 = 0;
+    r1 = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => { if (vivo) mapaRef.current?.enquadrar(); }); });
+    return () => { vivo = false; cancelAnimationFrame(r1); cancelAnimationFrame(r2); };
+  }, [telaCheia, girar]);
   // Se ele sair da tela cheia nativa pelo sistema (voltar/Esc), a
   // camada fixa fecha junto.
   useEffect(() => {
@@ -895,7 +908,15 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       )}
     </>
   );
-  const temBlocosReserva = !!(avisoReserva || postPendente || itensSel.length > 0);
+  // Na TELA CHEIA os blocos flutuantes NÃO entram (ordem dele,
+  // 29/12/2026 11:43): com o cartão do Reservar aberto, ele girava
+  // junto e cobria o mapa deitado inteiro. Em tela cheia é SÓ o mapa
+  // (Sair, zoom e a faixa de informação) — a seleção fica preservada
+  // nos estados e ele sai da tela cheia pra confirmar.
+  const temBlocosReserva = !telaCheia && !!(avisoReserva || postPendente || itensSel.length > 0);
+  // Conteúdo da linha de informação do lote tocado — o mesmo texto
+  // embaixo do mapa (tela normal) e na faixa sobre o mapa (tela cheia).
+  const conteudoInfo = () => toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}{(() => { const selo = seloInfo(toque); return selo ? <> <span className={`inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-black uppercase tracking-wide ${selo.classe}`}>{selo.rotulo}</span></> : null; })()}</> : "Toque em uma bolinha.";
   return (
     <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`}>
       <div className="mon-filtros">
@@ -953,13 +974,15 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       </div>
       <div ref={fsRef} className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
         style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))", ...(girar ? { top: "50%", left: "50%", right: "auto", bottom: "auto", width: "100dvh", height: "100dvw", transform: "translate(-50%, -50%) rotate(90deg)" } : {}) } : undefined}>
-      {/* Largura total (28/12/2026): fora da tela cheia, o mapa sangra
-          as margens laterais da página (px-3/sm:p-6) e do cartão
-          (px-4) — 28px no celular, 40px no sm — e ocupa a largura
-          toda da tela, como ele pediu; dentro da tela cheia a camada
-          já é a tela inteira e o mapa segue o flex. */}
-      <div className={`relative rounded-2xl overflow-hidden ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] -mx-7 sm:-mx-10"}`}>
-        <MapaToque key={atual.id} dev={atual.dev} bolas={bolas} escolhidos={sel} girado={girar} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
+      {/* Largura total: fora da tela cheia, o mapa vai de BORDA A
+          BORDA da janela (classe mapa-borda-a-borda no index.css,
+          29/12/2026 — o sangramento antigo, -mx-7, compensava 28px
+          mas a soma real das margens é 44px no celular: main p-4 +
+          página px-3 + cartão px-4; o mapa ficava encaixotado);
+          dentro da tela cheia a camada já é a tela inteira e o mapa
+          segue o flex. */}
+      <div className={`relative rounded-2xl overflow-hidden ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] mapa-borda-a-borda max-lg:rounded-none"}`}>
+        <MapaToque key={atual.id} ref={mapaRef} dev={atual.dev} bolas={bolas} escolhidos={sel} girado={girar} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
         <button type="button" onClick={() => setTelaCheia((v) => !v)} aria-label={telaCheia ? "Sair da tela cheia" : "Ver o mapa em tela cheia"} aria-pressed={telaCheia}
           className={`absolute left-2.5 top-2.5 z-10 h-11 rounded-xl bg-white shadow-md flex items-center justify-center gap-1.5 text-slate-900 ${telaCheia ? "px-3.5 text-sm font-bold" : "w-11"}`}>
           {telaCheia ? <><Minimize2 size={18} />Sair</> : <Maximize2 size={20} />}
@@ -973,10 +996,16 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
             {blocosReserva}
           </div>
         )}
+        {/* Na tela cheia, a informação do lote vira uma FAIXA fina
+            sobre a base do mapa (prévia aprovada da paisagem): a
+            linha de baixo some e nada mais divide a tela com o mapa. */}
+        {telaCheia && (
+          <p role="status" className="absolute inset-x-0 bottom-0 z-10 bg-slate-900/70 px-3 py-1.5 text-[13px] text-white">{conteudoInfo()}</p>
+        )}
       </div>
-      {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
-      <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}{(() => { const selo = seloInfo(toque); return selo ? <> <span className={`inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-black uppercase tracking-wide ${selo.classe}`}>{selo.rotulo}</span></> : null; })()}</> : "Toque em uma bolinha."}</p>
-      {d.admin && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
+      {fx && !telaCheia && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
+      {!telaCheia && <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{conteudoInfo()}</p>}
+      {d.admin && !telaCheia && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
         <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
       )}
       </div>
