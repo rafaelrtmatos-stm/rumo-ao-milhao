@@ -2489,6 +2489,7 @@ const Header = ({
   onGoDashboard,
   onOpenConfig,
   onNovaConversa,
+  onAbrirChamadas,
 }: {
   title: string;
   toggleSidebar: () => void;
@@ -2496,6 +2497,7 @@ const Header = ({
   onGoDashboard?: () => void;
   onOpenConfig?: () => void;
   onNovaConversa?: () => void;
+  onAbrirChamadas?: () => void;
 }) => (
   <header className={`app-header h-20 lg:h-24 bg-surface-card/80 backdrop-blur-md border-b border-border-subtle flex items-center px-6 lg:px-10 fixed top-0 right-0 z-40 ${forceDesktop ? "left-72" : "left-0 lg:left-72"}`}>
     <button
@@ -2523,6 +2525,13 @@ const Header = ({
       // WhatsApp: nova conversa no canto, como no próprio WhatsApp (26/12/2026).
       <button type="button" onClick={onNovaConversa} aria-label="Nova conversa" title="Nova conversa" className="ml-auto mr-2 shrink-0 w-11 h-11 rounded-full text-white flex items-center justify-center active:scale-95 transition-transform" style={{ backgroundColor: "#00a884" }}>
         <Plus size={25} strokeWidth={2.4} />
+      </button>
+    )}
+    {onAbrirChamadas && (
+      // WhatsApp: chamadas ao lado do + (29/12/2026) — abre o
+      // histórico de chamadas recebidas do número conectado.
+      <button type="button" onClick={onAbrirChamadas} aria-label="Histórico de chamadas" title="Chamadas" className="shrink-0 mr-2 w-11 h-11 rounded-full bg-primary-main/10 text-primary-main flex items-center justify-center shadow-sm transition-all duration-150 cursor-pointer hover:bg-primary-main/15 hover:shadow-md active:scale-95 active:bg-primary-main/20 active:shadow-inner focus:outline-none focus:ring-2 focus:ring-primary-main/30">
+        <Phone size={21} className="stroke-[2.2]" />
       </button>
     )}
     {onOpenConfig && (
@@ -36151,6 +36160,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
           forceDesktop={forceDesktop}
           onGoDashboard={() => setSection("dashboard")}
           onNovaConversa={section === "whatsapp" && isAdmin ? () => window.dispatchEvent(new Event("whatsapp-nova")) : undefined}
+          onAbrirChamadas={section === "whatsapp" && isAdmin ? () => window.dispatchEvent(new Event("whatsapp-chamadas")) : undefined}
           onOpenConfig={() => {
             setSection("config");
             try { localStorage.setItem('lastSection', 'config'); } catch {}
