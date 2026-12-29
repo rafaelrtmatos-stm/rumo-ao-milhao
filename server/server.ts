@@ -1,4 +1,5 @@
 import { rotaLerMapa } from "./mapaLimpo.js";
+import { mesclarLotesInfo, mesclarPontos } from "../src/lib/pontosDelta.js";
 import express from "express";
 import { createServer } from "http";
 import path from "path";
@@ -1124,14 +1125,22 @@ app.put("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
 app.put("/api/empreendimentos/:id/pontos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { mapaPontos } = req.body || {};
+    const { mapaPontos, alterados } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
     const esperada = versaoDoPedido(req.body);
     if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
     const r = await gravarEmpreendimentoLocal({
       id: req.params.id,
       esperada,
-      montar: (prev) => ({ ...(prev || {}), id: req.params.id, mapaPontos }),
+      // DELTA (pacote de velocidade, 28/12/2026): com `alterados`,
+      // mescla só os pontos mudados sobre os que o servidor tem.
+      montar: (prev) => ({
+        ...(prev || {}),
+        id: req.params.id,
+        mapaPontos: Array.isArray(alterados)
+          ? mesclarPontos((prev as any)?.mapaPontos || [], alterados)
+          : mapaPontos,
+      }),
     });
     responderGravacaoLocal(res, r);
   } catch (e: any) {
@@ -1142,14 +1151,21 @@ app.put("/api/empreendimentos/:id/pontos", isAuthenticated, async (req: any, res
 app.put("/api/empreendimentos/:id/lotes", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { lotesInfo } = req.body || {};
+    const { lotesInfo, alterados } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
     const esperada = versaoDoPedido(req.body);
     if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
     const r = await gravarEmpreendimentoLocal({
       id: req.params.id,
       esperada,
-      montar: (prev) => ({ ...(prev || {}), lotesInfo }),
+      // DELTA (idem /pontos): com `alterados`, mescla só as chaves.
+      montar: (prev) => ({
+        ...(prev || {}),
+        lotesInfo:
+          alterados && typeof alterados === "object" && !Array.isArray(alterados)
+            ? mesclarLotesInfo((prev as any)?.lotesInfo || {}, alterados)
+            : lotesInfo,
+      }),
     });
     responderGravacaoLocal(res, r);
   } catch (e: any) {

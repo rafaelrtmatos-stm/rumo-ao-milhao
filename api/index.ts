@@ -47,6 +47,7 @@ import { novoPasse, GEO_CORRETOR_URL } from "../server/passeGeoCorretor.js";
 import { aplicarMudanca, normalizarConfigMapa } from "../server/mapaReservas.js";
 import { limparConversaRecebida, TIPOS_CONVERSA, LIMITE_CONVERSAS } from "../server/conversasCadastro.js";
 import { lerLocalizacao, ehLinkGoogleMaps } from "../src/lib/localizacao.js";
+import { mesclarLotesInfo, mesclarPontos } from "../src/lib/pontosDelta.js";
 import {
   corpoConflito,
   corpoSemVersao,
@@ -1594,16 +1595,24 @@ app.put("/api/empreendimentos/:id", isAuthenticated, async (req: any, res) => {
 
 // Rota separada para mapaPontos (bolinhas) — evita 413. Com trava:
 // `_versao` no corpo, CAS no UPDATE, nova versão na resposta.
+// Dois modos: `mapaPontos` (a lista inteira, como sempre) ou
+// `alterados` (DELTA do pacote de velocidade, 28/12/2026: só os
+// pontos mudados — o servidor mescla sobre o que tem, sem tocar nos
+// demais; é o que faz um toque de status custar poucos KB em vez de
+// subir a lista inteira).
 app.put("/api/empreendimentos/:id/pontos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { mapaPontos } = req.body || {};
+    const { mapaPontos, alterados } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
     const esperada = versaoDoPedido(req.body);
     if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
     const existing = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    const updatedData = { ...(existing as any), mapaPontos };
+    const pontosFinais = Array.isArray(alterados)
+      ? mesclarPontos((existing as any).mapaPontos || [], alterados)
+      : mapaPontos;
+    const updatedData = { ...(existing as any), mapaPontos: pontosFinais };
     if (mesmoConteudo(updatedData, existing)) {
       return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });
     }
@@ -1624,16 +1633,22 @@ app.put("/api/empreendimentos/:id/pontos", isAuthenticated, async (req: any, res
 });
 
 // Rota separada para lotesInfo — evita 413. Com trava (idem pontos).
+// Dois modos: `lotesInfo` (o objeto inteiro, como sempre) ou
+// `alterados` (DELTA: só as chaves mudadas — mescla sobre o atual).
 app.put("/api/empreendimentos/:id/lotes", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const { lotesInfo } = req.body || {};
+    const { lotesInfo, alterados } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
     const esperada = versaoDoPedido(req.body);
     if (esperada === null) return res.status(400).json(corpoSemVersao(req.params.id));
     const existing = await executorEmpreendimentos.ler(req.params.id, SHARED_USER);
     if (!existing) return res.status(404).json({ error: "Empreendimento não encontrado." });
-    const updatedData = { ...(existing as any), lotesInfo };
+    const infoFinal =
+      alterados && typeof alterados === "object" && !Array.isArray(alterados)
+        ? mesclarLotesInfo((existing as any).lotesInfo || {}, alterados)
+        : lotesInfo;
+    const updatedData = { ...(existing as any), lotesInfo: infoFinal };
     if (mesmoConteudo(updatedData, existing)) {
       return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });
     }

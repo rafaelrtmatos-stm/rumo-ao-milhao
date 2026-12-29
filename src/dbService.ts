@@ -10,6 +10,17 @@ import { lerLocalizacao } from "./lib/localizacao";
 import { Empreendimento, Cliente, Venda, AppConfig } from './types';
 import { authFetch } from './lib/authFetch';
 import { preservarImagensLocais } from './lib/camposPesados';
+import {
+  ConflitoDeltaError,
+  corpoAlteradosLotes,
+  divergenciasLotes,
+  divergenciasPontos,
+  mesclarLotesInfo,
+  mesclarPontos,
+  salvarComReconciliacao,
+  type AlteracaoLote,
+  type AlteracaoPonto,
+} from './lib/pontosDelta';
 import { db } from './offlineDb';
 import { enqueue, processSyncQueue, pullFromServer } from './syncService';
 
@@ -463,6 +474,139 @@ async function salvarPontosEmpreendimento(id: string, mapaPontos: any[], versaoB
     const versaoFinal = versaoValida(resposta?._versao) ?? esperada;
     await adotarVersaoNoCache(id, esperada, versaoFinal, { mapaPontos });
     return versaoFinal;
+  });
+}
+
+// ── Salvamento DELTA de situação/reserva (pacote essencial de
+// velocidade, 28/12/2026) ─────────────────────────────────────────
+// Trocar a situação de um lote NÃO sobe mais o cadastro inteiro:
+// viajam só os pontos/lotes alterados (poucos KB), o servidor mescla
+// sobre o que tem, e um conflito de `_versao` causado por OUTROS
+// lotes é reconciliado (busca o registro atual, confere se os lotes
+// deste salvamento seguem na base que a tela viu e retenta com a
+// versão atual, pela trava). Divergência nos MESMOS lotes continua
+// conflito de verdade: aviso + ErroConflitoVersao, como sempre.
+
+interface DesfechoPutDelta {
+  ok: boolean;
+  json?: any;
+  conflito?: boolean;
+  versaoAtual?: number | null;
+  erro?: Error;
+}
+
+/** PUT que NÃO dispara o aviso de conflito: quem decide entre
+ *  reconciliar e avisar é a camada delta. Erro comum tem UMA nova
+ *  tentativa curta, igual ao apiPut. */
+async function putDelta(path: string, body: unknown): Promise<DesfechoPutDelta> {
+  let ultimoErro: Error | null = null;
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    try {
+      const res = await authFetch(path, { method: 'PUT', body: JSON.stringify(body) });
+      if (res.ok) return { ok: true, json: await res.json().catch(() => ({})) };
+      // 401 = sessão expirada: o erro próprio e claro do PR #31.
+      if (res.status === 401) return { ok: false, conflito: false, erro: new ErroSessaoExpirada() };
+      const err: any = await res.json().catch(() => ({}));
+      if (res.status === 409 && err?.codigo === 'conflito-versao') {
+        return { ok: false, conflito: true, versaoAtual: versaoValida(err.versaoAtual) };
+      }
+      return { ok: false, conflito: false, erro: new Error(err?.error || `Erro ${res.status}`) };
+    } catch (e) {
+      ultimoErro = e instanceof Error ? e : new Error(String(e));
+      if (tentativa === 0) await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+  return { ok: false, conflito: false, erro: ultimoErro || new Error('Falha de rede.') };
+}
+
+/** Leitura silenciosa do registro atual (pra reconciliação): sem
+ *  mexer no cache nem avisar assinantes — quem grava o desfecho no
+ *  cache é o adotarVersaoNoCache do salvamento vencedor. A lista
+ *  leve traz mapaPontos e lotesInfo (só as imagens ficam de fora). */
+async function buscarRegistroAtualSilencioso(id: string): Promise<Record<string, any> | null> {
+  const items = await apiGet<any[]>(`/api/empreendimentos?ids=${encodeURIComponent(id)}`);
+  const achado = Array.isArray(items) ? items.find((i) => i.id === id) : null;
+  return achado ?? null;
+}
+
+/** Salva SÓ as bolinhas alteradas (delta da rota /pontos), com
+ *  reconciliação de conflito. `pontosCompletos` é a lista inteira
+ *  como a tela a tem — serve só pro cache local no caminho feliz
+ *  (sem reconciliação); com reconciliação, o cache recebe a lista do
+ *  servidor com os alterados aplicados. */
+async function salvarPontosAlteradosEmpreendimento(
+  id: string,
+  alteracoes: AlteracaoPonto[],
+  versaoBase?: number,
+  pontosCompletos?: any[]
+): Promise<number> {
+  assertOnlineParaSalvar();
+  const alterados = (alteracoes || []).map((a) => a.ponto);
+  return enfileirarGravacaoDev(id, versaoBase, async (esperada) => {
+    const encId = encodeURIComponent(id);
+    try {
+      const r = await salvarComReconciliacao({
+        versaoEsperada: esperada,
+        tentar: async (v) => {
+          const resp = await putDelta(`/api/empreendimentos/${encId}/pontos`, { alterados, _versao: v });
+          if (resp.ok) return versaoValida(resp.json?._versao) ?? v;
+          if (resp.conflito) throw new ConflitoDeltaError(resp.versaoAtual);
+          throw resp.erro || new Error('Falha ao salvar os pontos.');
+        },
+        buscarRegistroAtual: () => buscarRegistroAtualSilencioso(id),
+        divergenciasNoAtual: (reg) => divergenciasPontos((reg as any).mapaPontos || [], alteracoes),
+      });
+      const pontosCache = r.registroAtual
+        ? mesclarPontos((r.registroAtual as any).mapaPontos || [], alterados)
+        : pontosCompletos;
+      await adotarVersaoNoCache(id, r.versaoBaseUsada, r.versao, pontosCache ? { mapaPontos: pontosCache } : undefined);
+      return r.versao;
+    } catch (e) {
+      if (e instanceof ConflitoDeltaError) {
+        dispararAvisoConflitoVersao(id, e.versaoAtual);
+        throw new ErroConflitoVersao(id, e.versaoAtual);
+      }
+      throw e;
+    }
+  });
+}
+
+/** Salva SÓ as entradas de lotesInfo alteradas (delta da rota
+ *  /lotes), com a mesma reconciliação. */
+async function salvarLotesAlteradosEmpreendimento(
+  id: string,
+  alteracoes: AlteracaoLote[],
+  versaoBase?: number,
+  lotesCompletos?: Record<string, any>
+): Promise<number> {
+  assertOnlineParaSalvar();
+  const alterados = corpoAlteradosLotes(alteracoes || []);
+  return enfileirarGravacaoDev(id, versaoBase, async (esperada) => {
+    const encId = encodeURIComponent(id);
+    try {
+      const r = await salvarComReconciliacao({
+        versaoEsperada: esperada,
+        tentar: async (v) => {
+          const resp = await putDelta(`/api/empreendimentos/${encId}/lotes`, { alterados, _versao: v });
+          if (resp.ok) return versaoValida(resp.json?._versao) ?? v;
+          if (resp.conflito) throw new ConflitoDeltaError(resp.versaoAtual);
+          throw resp.erro || new Error('Falha ao salvar os lotes.');
+        },
+        buscarRegistroAtual: () => buscarRegistroAtualSilencioso(id),
+        divergenciasNoAtual: (reg) => divergenciasLotes((reg as any).lotesInfo || {}, alteracoes),
+      });
+      const lotesCache = r.registroAtual
+        ? mesclarLotesInfo((r.registroAtual as any).lotesInfo || {}, alterados)
+        : lotesCompletos;
+      await adotarVersaoNoCache(id, r.versaoBaseUsada, r.versao, lotesCache ? { lotesInfo: lotesCache } : undefined);
+      return r.versao;
+    } catch (e) {
+      if (e instanceof ConflitoDeltaError) {
+        dispararAvisoConflitoVersao(id, e.versaoAtual);
+        throw new ErroConflitoVersao(id, e.versaoAtual);
+      }
+      throw e;
+    }
   });
 }
 
@@ -1110,6 +1254,8 @@ export const dbService = {
   saveEmpreendimentos,
   upsertEmpreendimento,
   salvarPontosEmpreendimento,
+  salvarPontosAlteradosEmpreendimento,
+  salvarLotesAlteradosEmpreendimento,
   salvarMapaEmpreendimento,
   recarregarEmpreendimentoDoServidor,
   deleteEmpreendimento,
