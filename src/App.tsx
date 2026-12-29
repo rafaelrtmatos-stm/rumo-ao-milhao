@@ -11223,9 +11223,11 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                       ? "rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-amber-900"
                       : e.destaque === "vermelho"
                         ? "rounded-lg border border-red-300 bg-red-50 px-2 py-1.5 text-red-900"
-                        : e.riscado
-                          ? "text-slate-400 line-through"
-                          : undefined
+                        : e.opaco
+                          ? "opacity-60"
+                          : e.riscado
+                            ? "text-slate-400 line-through"
+                            : undefined
                   }>
                     {e.selo ? (
                       <span className={`inline-block rounded-full px-1.5 py-px mr-1 align-middle text-[9px] font-black uppercase tracking-wide text-white ${e.destaque === "vermelho" ? "bg-red-600" : "bg-amber-500"}`}>{e.selo}</span>
@@ -12698,9 +12700,11 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                           ? "rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-amber-900"
                           : e.destaque === "vermelho"
                             ? "rounded-lg border border-red-300 bg-red-50 px-2 py-1.5 text-red-900"
-                            : e.riscado
-                              ? "text-slate-400 line-through"
-                              : undefined
+                            : e.opaco
+                              ? "opacity-60"
+                              : e.riscado
+                                ? "text-slate-400 line-through"
+                                : undefined
                       }>
                         {e.selo ? (
                           <span className={`inline-block rounded-full px-1.5 py-px mr-1 align-middle text-[9px] font-black uppercase tracking-wide text-white ${e.destaque === "vermelho" ? "bg-red-600" : "bg-amber-500"}`}>{e.selo}</span>
