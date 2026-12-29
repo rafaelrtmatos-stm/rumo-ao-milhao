@@ -18,6 +18,7 @@ import { initSyncListeners } from "./syncService";
 import { guardarCodigoDoLink, temCodigoDoLinkGuardado } from "./components/ReservaNaVenda";
 import { TelaPublicaContinuar } from "./components/TelaPublicaContinuar";
 import { deveMostrarTelaPublica } from "./lib/continuarPublico";
+import { EVENTO_SESSAO_EXPIRADA } from "./lib/authFetch";
 
 // Inicializa listeners de sync offline/online ao carregar o app
 initSyncListeners();
@@ -177,6 +178,10 @@ function lerEmailSalvo(): string {
 
 function Root() {
   const [auth, setAuth] = useState<AuthState>({ status: "loading" });
+  // Aviso "sessão expirada" na tela de login (correção do "Erro 401"
+  // seco ao salvar, 28/12/2026): ligado quando a sessão cai por
+  // expiração — na revalidação da abertura ou no evento do authFetch.
+  const [avisoSessao, setAvisoSessao] = useState<boolean>(false);
   // A visita veio pelo link "Continuar a venda" da mensagem? (o código
   // foi guardado por guardarCodigoDoLink, antes do login)
   const [temCodigoContinuar] = useState<boolean>(() => temCodigoDoLinkGuardado());
@@ -208,6 +213,10 @@ function Root() {
         .then(async (res) => {
           if (res.ok) {
             const user = await res.json();
+            // Renovação deslizante: o servidor devolve um token novo
+            // nesta resposta — adotar empurra o vencimento pra frente
+            // a cada abertura do app.
+            if (user?.token) setAuthToken(user.token);
             if (user?.id) {
               saveOfflineUser({ id: user.id, email: user.email ?? "", isAdmin: user.isAdmin ?? false, permissions: user.permissions ?? {} });
               setAuth({
@@ -220,6 +229,7 @@ function Root() {
             }
           } else if (res.status === 401) {
             clearAuthToken();
+            setAvisoSessao(true);
             setAuth({ status: "login" });
           }
         })
@@ -265,6 +275,7 @@ function Root() {
 
       if (userRes.ok) {
         const user = await userRes.json();
+        if (user?.token) setAuthToken(user.token);
         if (user?.id) {
           // Salvar perfil para uso offline futuro
           saveOfflineUser({ id: user.id, email: user.email ?? "", isAdmin: user.isAdmin ?? false, permissions: user.permissions ?? {} });
@@ -282,6 +293,7 @@ function Root() {
       // 401 explícito = token inválido → limpar e ir para login
       if (userRes.status === 401) {
         clearAuthToken();
+        setAvisoSessao(true);
         setAuth({ status: "login" });
         return;
       }
@@ -321,10 +333,24 @@ function Root() {
     checkAuth();
   }, []);
 
+  // Sessão expirada no meio do uso (evento do authFetch, disparado
+  // no primeiro 401 com token): limpa o token morto e leva pro
+  // login COM o aviso — em vez do "Erro 401" seco nas gravações.
+  useEffect(() => {
+    const aoExpirar = () => {
+      setAvisoSessao(true);
+      clearAuthToken();
+      setAuth({ status: "login" });
+    };
+    window.addEventListener(EVENTO_SESSAO_EXPIRADA, aoExpirar);
+    return () => window.removeEventListener(EVENTO_SESSAO_EXPIRADA, aoExpirar);
+  }, []);
+
   const handleLogin = async (loginData?: any) => {
     // Salva o token JWT retornado pelo servidor
     if (loginData?.token) {
       setAuthToken(loginData.token);
+      setAvisoSessao(false);
     }
     if (loginData?.email) {
       try { localStorage.setItem(EMAIL_LEMBRADO_KEY, loginData.email); } catch {}
@@ -390,7 +416,7 @@ function Root() {
     if (deveMostrarTelaPublica(temCodigoContinuar, false)) {
       return <TelaPublicaContinuar onLogin={handleLogin} emailInicial={lerEmailSalvo()} />;
     }
-    return <LoginScreen onLogin={handleLogin} />;
+    return <LoginScreen onLogin={handleLogin} avisoSessao={avisoSessao} />;
   }
 
   // Permissões efetivas

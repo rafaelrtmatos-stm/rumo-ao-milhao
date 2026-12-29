@@ -2,7 +2,7 @@ import { useState } from "react";
 import { motion } from "motion/react";
 import { Building2, Lock, Mail, ShieldCheck } from "lucide-react";
 
-export function LoginScreen({ onLogin }: { onLogin: (data: any) => void }) {
+export function LoginScreen({ onLogin, avisoSessao }: { onLogin: (data: any) => void; avisoSessao?: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -36,6 +36,11 @@ export function LoginScreen({ onLogin }: { onLogin: (data: any) => void }) {
 
   return (
     <AuthLayout>
+      {avisoSessao && (
+        <div className="mb-6 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm font-semibold text-amber-800">
+          Sua sessão expirou. Faça login novamente para continuar salvando.
+        </div>
+      )}
       <form onSubmit={handleSubmit} className="space-y-8">
         <div className="space-y-2">
           <label className="text-[10px] uppercase font-black text-slate-400 tracking-widest ml-1">
