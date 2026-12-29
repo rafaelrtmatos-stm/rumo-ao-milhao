@@ -274,5 +274,23 @@ ok(central.includes('como "Vendido".`)'),
 ok(app.includes("aguardandoGrupo?: boolean") && app.includes("eraReservaVencidaDe"),
   "13. App: a gravação da reserva carimba o histórico do ponto (fusão) e aposenta a vencida");
 
+// ── 14. Bugs de 29/12/2026 13:26 (relato dele, com print) ─────
+// BUG 1: o Salvar do "Quem vendeu?" nascia desabilitado quando o
+// seletor mostrava o mesmo nome já exibido (c === atual) — mas
+// esse nome é só a sugestão da marcação (no caso, de uma marcação
+// APAGADA, Q37 LT17/Heder), sem decisão gravada: ele não
+// conseguia CONFIRMAR, o botão ficava esmaecido e morto.
+ok(!central.includes("c === atual"),
+  "14. bug 1: o Salvar do 'Quem vendeu?' não desabilita mais por valor igual ao exibido");
+ok(central.includes("disabled={indo}") && central.includes("Salvo — a atribuição ficou gravada."),
+  "14. bug 1: Salvar habilitado com corretor escolhido, grava e confirma visualmente ('Salvo')");
+ok(central.includes('rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor"'),
+  "14. bug 1: confirmar grava a decisão dono: no servidor (central/decidir), inclusive o nome já sugerido");
+// BUG 2 (lado do cliente): a resposta da rota pode trazer
+// jaPostado (o servidor reconheceu a repetição da mesma reserva)
+// e os avisos de sucesso dizem a verdade nesse caso.
+ok(central.includes("jaPostado?: boolean") && central.includes("não postei de novo"),
+  "14. bug 2: o cliente entende o jaPostado da rota e o aviso de sucesso diz que não postou de novo");
+
 console.log(`\n${total - falhas}/${total} PASS`);
 if (falhas) process.exit(1);

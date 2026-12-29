@@ -26,7 +26,7 @@ import { createRequire } from "module";
 import { tmpdir } from "os";
 import path from "path";
 import { clienteServicoSupabase, lerConfigCompartilhada } from "./configCompartilhada.js";
-import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
+import { encontrarEmpreendimento, parteLoteComparavel } from "./cadastroMapaPontos.js";
 import { normalizarConfigMapa } from "./mapaReservas.js";
 import { pixDaConfig, payloadPix, formatarChavePix, formatarValorPix, nomeExibicao, type PixFonte } from "./pixFonte.js";
 import { resolverUsuarioDonoMonitoramento } from "./monitoramentoWebhook.js";
@@ -292,6 +292,91 @@ export async function renderizarCartaoPix(
     const qrBuf: Buffer = await QRCode.toBuffer(d.payload, { width: 520, margin: 2 });
     return { base64: qrBuf.toString("base64"), via: "qr" };
   }
+}
+
+// ── Idempotência da postagem da reserva no grupo ─────────────
+// BUG (29/12/2026 13:26): ele fez uma reserva com a caixinha
+// "Enviar no grupo", o sistema mostrou que tinha FALHADO — mas a
+// mensagem de "Vendido" saiu DUAS VEZES no grupo. Causa: a rota
+// POST /monitoramento/reservar-grupo não tinha idempotência
+// nenhuma. O envio é demorado (leituras + Evolution); quando a
+// RESPOSTA se perde no caminho (rede/4G), o cliente cai no cartão
+// de falha e o "Tentar postar de novo" chama a rota outra vez —
+// que postava tudo de novo no grupo que já tinha recebido.
+// Correção: registro durável (config compartilhada) por RESERVA
+// — empreendimento + lotes + carimbo da reserva (o `data` da
+// entrada `aguardandoGrupo` no histórico do ponto, que identifica
+// ESTE evento de reserva; cancelar e reservar de novo gera um
+// carimbo novo e posta de novo, como deve ser). Por grupo, a
+// rota TRAVA ("enviando") ANTES de enviar e assenta ("postado")
+// depois: repetição dentro da janela devolve o post existente
+// em vez de postar outra vez. Falha de verdade apaga a trava —
+// tentar de novo continua possível. Uma reserva = no máximo
+// UMA mensagem por grupo.
+/** Chave do registro na config compartilhada (app_config). */
+export const CHAVE_POSTAGENS_RESERVA_GRUPO = "monitorPostagensReservaGrupo";
+
+export interface PostagemGrupoEstado {
+  /** enviando: uma chamada está postando agora (trava);
+   *  postado: todas as mensagens desta reserva saíram neste
+   *  grupo; parcial: uma tentativa morreu no meio — `quadras`
+   *  guarda as que JÁ saíram, pra retomada não repostar. */
+  estado: "enviando" | "postado" | "parcial";
+  /** ISO do assentamento (postado) ou do início da tentativa. */
+  em: string;
+  mensagemIds?: string[];
+  /** Quadras cujas mensagens já saíram neste grupo. */
+  quadras?: string[];
+}
+export type RegistroPostagensReserva = Record<string, { grupos: Record<string, PostagemGrupoEstado> }>;
+
+/** Janela em que "já postado" vale: a maior duração de reserva
+ *  que o sistema usa (24h). Depois disso, o mesmo conjunto de
+ *  lotes é outro evento. */
+export const JANELA_POSTAGEM_RESERVA_MS = 24 * 60 * 60 * 1000;
+/** Trava de envio em andamento: passou disso sem assentar, a
+ *  tentativa morreu no meio (servidor caiu) e pode tentar de novo. */
+export const TRAVA_ENVIO_RESERVA_MS = 3 * 60 * 1000;
+const PODA_POSTAGEM_RESERVA_MS = 48 * 60 * 60 * 1000;
+const MAX_POSTAGENS_RESERVA = 200;
+
+export function chavePostagemReserva(empreendimentoId: string, lotes: LoteQl[], carimboReserva = ""): string {
+  const chaves = (lotes || [])
+    .map((l) => `${parteLoteComparavel(l.quadra)}-${parteLoteComparavel(l.lote)}`)
+    .sort();
+  return `${empreendimentoId}|${chaves.join(",")}${carimboReserva ? `|${carimboReserva}` : ""}`;
+}
+
+export type DecisaoPostagemReserva = "postar" | "ja_postado" | "em_andamento";
+
+/** O que fazer com um grupo nesta chamada: postar, reconhecer
+ *  que já postou (repetição da mesma reserva) ou reconhecer que
+ *  outra chamada da MESMA reserva está postando agora. */
+export function decisaoPostagemReserva(estado: PostagemGrupoEstado | undefined, agoraMs: number): DecisaoPostagemReserva {
+  if (!estado) return "postar";
+  const em = +new Date(estado.em);
+  if (!Number.isFinite(em)) return "postar";
+  if (estado.estado === "postado" && agoraMs - em < JANELA_POSTAGEM_RESERVA_MS) return "ja_postado";
+  if (estado.estado === "enviando" && agoraMs - em < TRAVA_ENVIO_RESERVA_MS) return "em_andamento";
+  // "parcial" (morreu no meio) e trava velha: pode (re)postar —
+  // o laço pula as quadras que o estado guardou como já postas.
+  return "postar";
+}
+
+/** Tira do registro as reservas velhas (a janela já passou) e
+ *  limita o tamanho — o registro mora na config compartilhada e
+ *  não pode crescer pra sempre. */
+export function podarPostagensReserva(registro: RegistroPostagensReserva, agoraMs: number): RegistroPostagensReserva {
+  const vivos = Object.entries(registro || {}).filter(([, v]) => {
+    const tempos = Object.values(v?.grupos || {}).map((g) => +new Date(g?.em || "")).filter((x) => Number.isFinite(x));
+    return tempos.length > 0 && agoraMs - Math.max(...tempos) < PODA_POSTAGEM_RESERVA_MS;
+  });
+  const maisNovo = (v: { grupos: Record<string, PostagemGrupoEstado> }) =>
+    Math.max(...Object.values(v?.grupos || {}).map((g) => +new Date(g?.em || "") || 0));
+  vivos.sort((a, b) => maisNovo(b[1]) - maisNovo(a[1]));
+  const saida: RegistroPostagensReserva = {};
+  for (const [k, v] of vivos.slice(0, MAX_POSTAGENS_RESERVA)) saida[k] = v;
+  return saida;
 }
 
 // ── Grupos onde o mapa do empreendimento roda ─────────────────

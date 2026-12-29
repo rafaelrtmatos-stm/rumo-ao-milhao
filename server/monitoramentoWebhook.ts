@@ -190,7 +190,7 @@ import { avisosDeMapa } from "./avisoMapa.js";
 import { limparPdfsVelhos } from "./limpezaPdfs.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
-import { gruposDoEmpreendimento, planoPostagemReserva, type LoteQl } from "./reservaAutomatica.js";
+import { CHAVE_POSTAGENS_RESERVA_GRUPO, chavePostagemReserva, decisaoPostagemReserva, gruposDoEmpreendimento, planoPostagemReserva, podarPostagensReserva, type LoteQl, type RegistroPostagensReserva } from "./reservaAutomatica.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -2328,6 +2328,12 @@ async function sincronizarMensagemMon(linhaId: string): Promise<void> {
 // ── Router ──────────────────────────────────────────────────
 export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   const router = Router();
+  // Postagens da reserva no grupo EM ANDAMENTO neste processo
+  // (chave da postagem + grupo): a segunda camada da idempotência
+  // da rota reservar-grupo — duas chamadas simultâneas da mesma
+  // reserva leem o mesmo registro na config, mas aqui dentro só
+  // uma delas envia (bug da mensagem duplicada, 29/12/2026).
+  const postagensReservaEmAndamento = new Set<string>();
 
   function exigirAdmin(req: any, res: any): UsuarioResolvidoMon | null {
     if (!getUser) {
@@ -6644,6 +6650,31 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     if (!nomeCadastro) {
       return res.status(404).json({ error: "Não achei esse empreendimento — a reserva ficou gravada, mas nada foi postado." });
     }
+    // IDEMPOTÊNCIA (bug dele, 29/12/2026 13:26: a reserva mostrou
+    // "falhou" mas a mensagem saiu DUAS VEZES no grupo): a chave
+    // da postagem amarra neste EVENTO de reserva — empreendimento
+    // + lotes + o carimbo `aguardandoGrupo` mais novo do histórico
+    // dos pontos (o `data` da gravação da reserva pelo botão
+    // Reservar). Repetição da mesma reserva cai na mesma chave e
+    // devolve o post existente; cancelar e reservar de novo gera
+    // carimbo novo, chave nova, e posta de novo.
+    const pontosCad: any[] = Array.isArray((empRow as any)?.data?.mapaPontos) ? (empRow as any).data.mapaPontos : [];
+    const chavesPedidas = new Set(lotesBrutos.map((l) => chaveDoLote(l.quadra, l.lote)));
+    let carimboReserva = "";
+    for (const p of pontosCad) {
+      if (!chavesPedidas.has(chaveDoLote(p?.quadra, p?.lote))) continue;
+      for (const h of Array.isArray(p?.historico) ? p.historico : []) {
+        if (h?.aguardandoGrupo === true && typeof h?.data === "string" && h.data > carimboReserva) carimboReserva = h.data;
+      }
+    }
+    const chavePost = chavePostagemReserva(empreendimentoId, lotesBrutos, carimboReserva);
+    const postagens: RegistroPostagensReserva = podarPostagensReserva(
+      ((cfg[CHAVE_POSTAGENS_RESERVA_GRUPO] || {}) as RegistroPostagensReserva),
+      Date.now()
+    );
+    const gravarPostagens = async () => {
+      await gravarChaveConfigCompartilhada(CHAVE_POSTAGENS_RESERVA_GRUPO, postagens).catch(() => false);
+    };
     const g = await gruposDoEmpreendimento(supabase, dono, empreendimentoId, cfg);
     const plano = planoPostagemReserva(lotesBrutos, g.nomeGrupo, "Vendido");
     const soJids: string[] = Array.isArray(req.body?.soJids) ? req.body.soJids.map(String) : [];
@@ -6656,7 +6687,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       lerResponder().catch(() => ({}) as Record<string, string[]>),
       lerSelecaoGrupos().catch(() => null),
     ]);
-    const envios: { grupo: string; jid: string; ok: boolean; erro?: string }[] = [];
+    const envios: { grupo: string; jid: string; ok: boolean; erro?: string; jaPostado?: boolean }[] = [];
     for (const jid of jids) {
       const nomeG = g.nomes[jid] || jid;
       const liberado = aceites.grupos.includes(jid) && podeVerConversaAba(u, aceites, jid) && podeResponderEm(u, responder, jid);
@@ -6664,24 +6695,69 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         envios.push({ grupo: nomeG, jid, ok: false, erro: "grupo não liberado pra responder por aqui" });
         continue;
       }
-      let okGrupo = true;
-      let erroGrupo = "";
-      for (const p of plano) {
-        const r = await executarEnvioGrupo(u, {
-          jid,
-          texto: p.texto,
-          lotes: p.lotes,
-          empreendimento: nomeCadastro,
-          vinculo: selecao?.vinculos?.[jid] || "",
-          marcar: { tipo: "marcacao", forcar: false },
-        });
-        if (r.status !== 200) {
-          okGrupo = false;
-          erroGrupo = String((r.body as any)?.mensagem || (r.body as any)?.error || `HTTP ${r.status}`);
-          break;
-        }
+      // Esta reserva já postou neste grupo (ou outra chamada da
+      // MESMA reserva está postando agora): devolve o post
+      // existente como sucesso — NUNCA posta a segunda vez. A
+      // trava em andamento neste processo cobre as chamadas
+      // simultâneas, que leram o mesmo registro na config.
+      const chaveGrupoPost = `${chavePost}|${jid}`;
+      const estadoAnt = postagens[chavePost]?.grupos?.[jid];
+      if (postagensReservaEmAndamento.has(chaveGrupoPost) || decisaoPostagemReserva(estadoAnt, Date.now()) !== "postar") {
+        envios.push({ grupo: nomeG, jid, ok: true, jaPostado: true });
+        continue;
       }
-      envios.push({ grupo: nomeG, jid, ok: okGrupo, ...(okGrupo ? {} : { erro: erroGrupo }) });
+      postagensReservaEmAndamento.add(chaveGrupoPost);
+      try {
+        // Trava ANTES de enviar, guardando o progresso por quadra:
+        // se a resposta desta chamada se perder no caminho (foi o
+        // que duplicou a mensagem dele), a nova tentativa lê a
+        // trava/assento e não duplica; se a tentativa morreu no
+        // meio do plano, a retomada pula as quadras já postas.
+        if (!postagens[chavePost]) postagens[chavePost] = { grupos: {} };
+        const quadrasFeitas: string[] = [...(estadoAnt?.quadras || [])];
+        const idsPostados: string[] = [...(estadoAnt?.mensagemIds || [])];
+        postagens[chavePost].grupos[jid] = { estado: "enviando", em: new Date().toISOString(), quadras: [...quadrasFeitas], mensagemIds: [...idsPostados] };
+        await gravarPostagens();
+        let okGrupo = true;
+        let erroGrupo = "";
+        for (const p of plano) {
+          if (quadrasFeitas.includes(p.quadra)) continue;
+          const r = await executarEnvioGrupo(u, {
+            jid,
+            texto: p.texto,
+            lotes: p.lotes,
+            empreendimento: nomeCadastro,
+            vinculo: selecao?.vinculos?.[jid] || "",
+            marcar: { tipo: "marcacao", forcar: false },
+          });
+          if (r.status !== 200) {
+            okGrupo = false;
+            erroGrupo = String((r.body as any)?.mensagem || (r.body as any)?.error || `HTTP ${r.status}`);
+            break;
+          }
+          quadrasFeitas.push(p.quadra);
+          const mid = (r.body as any)?.mensagemId;
+          if (mid) idsPostados.push(String(mid));
+          postagens[chavePost].grupos[jid] = { estado: "enviando", em: new Date().toISOString(), quadras: [...quadrasFeitas], mensagemIds: [...idsPostados] };
+          await gravarPostagens();
+        }
+        if (okGrupo) {
+          postagens[chavePost].grupos[jid] = { estado: "postado", em: new Date().toISOString(), quadras: quadrasFeitas, mensagemIds: idsPostados };
+        } else if (quadrasFeitas.length) {
+          // Parcial: guarda o progresso — a nova tentativa retoma
+          // de onde parou, sem repostar o que já saiu.
+          postagens[chavePost].grupos[jid] = { estado: "parcial", em: new Date().toISOString(), quadras: quadrasFeitas, mensagemIds: idsPostados };
+        } else {
+          // Falha de verdade, nada saiu: solta a trava — a nova
+          // tentativa desta reserva pode (e deve) tentar de novo.
+          delete postagens[chavePost].grupos[jid];
+          if (!Object.keys(postagens[chavePost].grupos).length) delete postagens[chavePost];
+        }
+        await gravarPostagens();
+        envios.push({ grupo: nomeG, jid, ok: okGrupo, ...(okGrupo ? {} : { erro: erroGrupo }) });
+      } finally {
+        postagensReservaEmAndamento.delete(chaveGrupoPost);
+      }
     }
     const postado = envios.length > 0 && envios.every((e) => e.ok);
     return res.json({

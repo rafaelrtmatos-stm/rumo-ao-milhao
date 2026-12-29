@@ -10,7 +10,14 @@ import {
   prepararFontesDoCartao,
   dadosDoCartao,
   montarSvgCartaoPix,
+  chavePostagemReserva,
+  decisaoPostagemReserva,
+  podarPostagensReserva,
+  CHAVE_POSTAGENS_RESERVA_GRUPO,
+  JANELA_POSTAGEM_RESERVA_MS,
+  TRAVA_ENVIO_RESERVA_MS,
   type DepsAutomatico,
+  type RegistroPostagensReserva,
 } from "./reservaAutomatica";
 import { pixDaConfig, payloadPix } from "./pixFonte";
 import { readFileSync } from "fs";
@@ -250,6 +257,158 @@ const entradaBase = { codigo: "abc123abc123abc123abc123", empreendimentoId: EMP,
     const r: any = await processarReservaAutomatica(depsDe(db, envios), entradaBase);
     t("fluxo reporta via cartao", r.pix?.via === "cartao", r.pix);
   }
+  // ── Idempotência da postagem da reserva (BUG 29/12/2026
+  // 13:26: mostrou "falhou" mas a mensagem saiu DUAS VEZES no
+  // grupo — a rota reservar-grupo não tinha idempotência e a
+  // nova tentativa repostava tudo). A chave amarra no EVENTO de
+  // reserva (empreendimento + lotes + carimbo aguardandoGrupo).
+  {
+    const lotes = [{ quadra: "37", lote: "9" }, { quadra: "37", lote: "11" }];
+    t("idem: a chave não depende da ordem dos lotes", chavePostagemReserva("179", lotes, "2026-12-29T10:00:00.000Z") === chavePostagemReserva("179", [...lotes].reverse(), "2026-12-29T10:00:00.000Z"));
+    t("idem: a chave normaliza o lote ('09' = '9')", chavePostagemReserva("179", [{ quadra: "37", lote: "09" }], "X") === chavePostagemReserva("179", [{ quadra: "37", lote: "9" }], "X"));
+    t("idem: reserva nova (carimbo novo) = chave nova", chavePostagemReserva("179", lotes, "2026-12-29T10:00:00.000Z") !== chavePostagemReserva("179", lotes, "2026-12-29T15:00:00.000Z"));
+    t("idem: sem carimbo, a chave cai pra empreendimento + lotes", chavePostagemReserva("179", lotes) === "179|37-11,37-9", chavePostagemReserva("179", lotes));
+
+    const agora = Date.parse("2026-12-29T13:30:00.000Z");
+    const iso = (ms: number) => new Date(ms).toISOString();
+    t("idem: sem registro = postar", decisaoPostagemReserva(undefined, agora) === "postar");
+    t("idem: postado há 1h = ja_postado", decisaoPostagemReserva({ estado: "postado", em: iso(agora - 3600_000) }, agora) === "ja_postado");
+    t("idem: postado no limite da janela = ja_postado", decisaoPostagemReserva({ estado: "postado", em: iso(agora - JANELA_POSTAGEM_RESERVA_MS + 1000) }, agora) === "ja_postado");
+    t("idem: postado há 25h (outra janela) = postar", decisaoPostagemReserva({ estado: "postado", em: iso(agora - 25 * 3600_000) }, agora) === "postar");
+    t("idem: enviando há 1 min = em_andamento (não duplica)", decisaoPostagemReserva({ estado: "enviando", em: iso(agora - 60_000) }, agora) === "em_andamento");
+    t("idem: enviando travado além da trava = postar", decisaoPostagemReserva({ estado: "enviando", em: iso(agora - TRAVA_ENVIO_RESERVA_MS - 1000) }, agora) === "postar");
+    t("idem: parcial (morreu no meio) = postar retomando", decisaoPostagemReserva({ estado: "parcial", em: iso(agora - 60_000), quadras: ["37"] }, agora) === "postar");
+    t("idem: registro podado tira o velho e mantém o novo",
+      (() => {
+        const reg: RegistroPostagensReserva = {
+          velha: { grupos: { "g@g.us": { estado: "postado", em: iso(agora - 72 * 3600_000) } } },
+          nova: { grupos: { "g@g.us": { estado: "postado", em: iso(agora - 3600_000) } } },
+        };
+        const p = podarPostagensReserva(reg, agora);
+        return !p.velha && !!p.nova;
+      })());
+    t("idem: a chave do registro na config é a combinada", CHAVE_POSTAGENS_RESERVA_GRUPO === "monitorPostagensReservaGrupo");
+  }
+  {
+    // Simulação do laço por grupo da rota (a MESMA sequência de
+    // decisão/trava/assento das funções puras que a rota usa):
+    // prova que chamada repetida — inclusive a do "timeout" em
+    // que a postagem aconteceu mas a resposta se perdeu — NÃO
+    // posta a segunda vez, e que falha de verdade libera a nova
+    // tentativa.
+    type EnvioFake = (jid: string, quadra: string) => Promise<{ ok: boolean; mensagemId?: string }>;
+    const rodarRota = async (registro: RegistroPostagensReserva, chave: string, jids: string[], planoQuadras: string[], enviar: EnvioFake, agoraMs: () => number) => {
+      const envios: { jid: string; ok: boolean; jaPostado?: boolean }[] = [];
+      for (const jid of jids) {
+        const estadoAnt = registro[chave]?.grupos?.[jid];
+        if (decisaoPostagemReserva(estadoAnt, agoraMs()) !== "postar") { envios.push({ jid, ok: true, jaPostado: true }); continue; }
+        if (!registro[chave]) registro[chave] = { grupos: {} };
+        const quadrasFeitas: string[] = [...(estadoAnt?.quadras || [])];
+        const idsPostados: string[] = [...(estadoAnt?.mensagemIds || [])];
+        registro[chave].grupos[jid] = { estado: "enviando", em: new Date(agoraMs()).toISOString(), quadras: [...quadrasFeitas], mensagemIds: [...idsPostados] };
+        let okGrupo = true;
+        for (const q of planoQuadras) {
+          if (quadrasFeitas.includes(q)) continue;
+          const r = await enviar(jid, q);
+          if (!r.ok) { okGrupo = false; break; }
+          quadrasFeitas.push(q);
+          if (r.mensagemId) idsPostados.push(r.mensagemId);
+          registro[chave].grupos[jid] = { estado: "enviando", em: new Date(agoraMs()).toISOString(), quadras: [...quadrasFeitas], mensagemIds: [...idsPostados] };
+        }
+        if (okGrupo) registro[chave].grupos[jid] = { estado: "postado", em: new Date(agoraMs()).toISOString(), quadras: quadrasFeitas, mensagemIds: idsPostados };
+        else if (quadrasFeitas.length) registro[chave].grupos[jid] = { estado: "parcial", em: new Date(agoraMs()).toISOString(), quadras: quadrasFeitas, mensagemIds: idsPostados };
+        else { delete registro[chave].grupos[jid]; if (!Object.keys(registro[chave].grupos).length) delete registro[chave]; }
+        envios.push({ jid, ok: okGrupo });
+      }
+      return { postado: envios.length > 0 && envios.every((e) => e.ok), envios };
+    };
+    const G1 = "120363410645069872@g.us", G2 = "120363425046306531@g.us";
+    let relogio = Date.parse("2026-12-29T13:00:00.000Z");
+    const agoraMs = () => relogio;
+
+    // Caso do bug: 1ª chamada posta; a resposta se perde
+    // (timeout no cliente) e ele toca "Tentar postar de novo" —
+    // a 2ª chamada NÃO envia nada e devolve sucesso jaPostado.
+    {
+      const registro: RegistroPostagensReserva = {};
+      const chave = chavePostagemReserva("179", [{ quadra: "37", lote: "9" }], "2026-12-29T12:59:00.000Z");
+      let envios = 0;
+      const enviar: EnvioFake = async () => { envios++; return { ok: true, mensagemId: `m${envios}` }; };
+      const r1 = await rodarRota(registro, chave, [G1], ["37"], enviar, agoraMs);
+      t("idem sim: a 1ª chamada posta uma vez", r1.postado && envios === 1, { r1, envios });
+      const r2 = await rodarRota(registro, chave, [G1], ["37"], enviar, agoraMs);
+      t("idem sim: a repetição (resposta perdida) NÃO posta de novo", r2.postado && envios === 1 && r2.envios[0].jaPostado === true, { r2, envios });
+      // E a reserva NOVA dos mesmos lotes (carimbo novo) posta.
+      const chaveNova = chavePostagemReserva("179", [{ quadra: "37", lote: "9" }], "2026-12-29T16:00:00.000Z");
+      const r3 = await rodarRota(registro, chaveNova, [G1], ["37"], enviar, agoraMs);
+      t("idem sim: reservar de novo (carimbo novo) posta de novo", r3.postado && envios === 2, { r3, envios });
+    }
+    // Chamada simultânea: a trava "enviando" fresca segura a outra.
+    {
+      const chave = chavePostagemReserva("179", [{ quadra: "10", lote: "4" }], "2026-12-29T12:00:00.000Z");
+      const registro: RegistroPostagensReserva = { [chave]: { grupos: { [G1]: { estado: "enviando", em: new Date(relogio - 30_000).toISOString() } } } };
+      let envios = 0;
+      const r = await rodarRota(registro, chave, [G1], ["10"], async () => { envios++; return { ok: true }; }, agoraMs);
+      t("idem sim: trava em andamento segura a chamada simultânea", r.postado && envios === 0 && r.envios[0].jaPostado === true, { r, envios });
+    }
+    // Falha de verdade: a trava cai e a nova tentativa posta.
+    {
+      const registro: RegistroPostagensReserva = {};
+      const chave = chavePostagemReserva("179", [{ quadra: "11", lote: "2" }], "2026-12-29T12:30:00.000Z");
+      let tentativas = 0;
+      const enviar: EnvioFake = async () => { tentativas++; return tentativas === 1 ? { ok: false } : { ok: true, mensagemId: "m9" }; };
+      const r1 = await rodarRota(registro, chave, [G1], ["11"], enviar, agoraMs);
+      t("idem sim: falha de verdade volta postado=false e solta a trava", !r1.postado && !registro[chave], { r1, registro });
+      const r2 = await rodarRota(registro, chave, [G1], ["11"], enviar, agoraMs);
+      t("idem sim: depois da falha, a nova tentativa posta (uma vez)", r2.postado && tentativas === 2, { r2, tentativas });
+    }
+    // Dois grupos, um falha: a repetição não reposta o que já foi.
+    {
+      const registro: RegistroPostagensReserva = {};
+      const chave = chavePostagemReserva("179", [{ quadra: "12", lote: "7" }], "2026-12-29T12:45:00.000Z");
+      const contagem: Record<string, number> = { [G1]: 0, [G2]: 0 };
+      let g2Falha = true;
+      const enviar: EnvioFake = async (jid) => { contagem[jid]++; if (jid === G2 && g2Falha) return { ok: false }; return { ok: true, mensagemId: `m-${jid}` }; };
+      const r1 = await rodarRota(registro, chave, [G1, G2], ["12"], enviar, agoraMs);
+      g2Falha = false;
+      const r2 = await rodarRota(registro, chave, [G1, G2], ["12"], enviar, agoraMs);
+      t("idem sim: parcial — repete só o grupo que falhou, o outro fica jaPostado",
+        !r1.postado && r2.postado && contagem[G1] === 1 && contagem[G2] === 2 && r2.envios[0].jaPostado === true,
+        { r1, r2, contagem });
+    }
+    // Plano de DUAS quadras no mesmo grupo, a 2ª falha no meio:
+    // a retomada posta SÓ a quadra que faltou — a 1ª não duplica.
+    {
+      const registro: RegistroPostagensReserva = {};
+      const chave = chavePostagemReserva("179", [{ quadra: "37", lote: "9" }, { quadra: "36", lote: "2" }], "2026-12-29T12:50:00.000Z");
+      const sucessos: Record<string, number> = { "37": 0, "36": 0 };
+      let q36Falha = true;
+      const enviar: EnvioFake = async (_jid, q) => { if (q === "36" && q36Falha) return { ok: false }; sucessos[q]++; return { ok: true, mensagemId: `m-${q}` }; };
+      const r1 = await rodarRota(registro, chave, [G1], ["37", "36"], enviar, agoraMs);
+      t("idem sim: plano de 2 quadras morre no meio = parcial com progresso", !r1.postado && registro[chave]?.grupos?.[G1]?.estado === "parcial" && registro[chave]?.grupos?.[G1]?.quadras?.join() === "37", { r1, registro });
+      q36Falha = false;
+      const r2 = await rodarRota(registro, chave, [G1], ["37", "36"], enviar, agoraMs);
+      t("idem sim: a retomada posta só a quadra que faltou (sem duplicar a outra)", r2.postado && sucessos["36"] === 1 && sucessos["37"] === 1, { r2, sucessos });
+    }
+    relogio += 0; // (o relógio é fixo de propósito: as janelas usam os carimbos gravados)
+  }
+  {
+    // A rota de verdade usa as peças acima, nesta ordem: decide
+    // ANTES de enviar, trava "enviando" antes do envio, assenta
+    // "postado" depois e solta a trava na falha.
+    const webhook = readFileSync(new URL("./monitoramentoWebhook.ts", import.meta.url), "utf8");
+    const ini = webhook.indexOf('router.post("/monitoramento/reservar-grupo"');
+    const rota = webhook.slice(ini, webhook.indexOf("router.post(", ini + 10));
+    t("idem rota: a rota existe e usa a decisão de idempotência", ini >= 0 && rota.includes("decisaoPostagemReserva(") && rota.includes("chavePostagemReserva("), rota.slice(0, 80));
+    t("idem rota: a chave amarra no carimbo aguardandoGrupo da reserva", rota.includes("aguardandoGrupo") && rota.includes("carimboReserva"), rota.slice(0, 80));
+    t("idem rota: trava 'enviando' gravada ANTES do envio", rota.indexOf('estado: "enviando"') >= 0 && rota.indexOf('estado: "enviando"') < rota.indexOf("executarEnvioGrupo"), rota.slice(0, 80));
+    t("idem rota: assenta 'postado' e solta a trava na falha", rota.includes('estado: "postado"') && rota.includes("delete postagens[chavePost].grupos[jid]"), rota.slice(0, 80));
+    t("idem rota: parcial guarda as quadras já postas e a retomada as pula", rota.includes('estado: "parcial"') && rota.includes("quadrasFeitas.includes(p.quadra)"), rota.slice(0, 80));
+    t("idem rota: trava em andamento no processo contra chamadas simultâneas", rota.includes("postagensReservaEmAndamento"), rota.slice(0, 80));
+    t("idem rota: o registro mora na config compartilhada", rota.includes("CHAVE_POSTAGENS_RESERVA_GRUPO") && rota.includes("gravarChaveConfigCompartilhada"), rota.slice(0, 80));
+    t("idem rota: o envio devolve jaPostado pro cliente", rota.includes("jaPostado: true"), rota.slice(0, 80));
+  }
+
   console.log(`\n${n - f}/${n}`);
   if (f) process.exit(1);
 })();

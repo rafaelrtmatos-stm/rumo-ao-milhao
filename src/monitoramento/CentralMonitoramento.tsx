@@ -36,7 +36,10 @@ type ResultadoPostagemReserva = {
   postado: boolean;
   motivo?: string;
   grupos: string[];
-  envios: { grupo: string; jid: string; ok: boolean; erro?: string }[];
+  /** jaPostado: o servidor reconheceu a repetição da MESMA reserva
+   *  e devolveu o post que já estava no grupo, sem postar de novo
+   *  (idempotência da rota, bug da mensagem duplicada de 29/12). */
+  envios: { grupo: string; jid: string; ok: boolean; erro?: string; jaPostado?: boolean }[];
 };
 
 export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastrarVenda, onMarcarStatusLotes }: {
@@ -827,7 +830,9 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       const r = await onPostarReserva(devId, entra);
       if (r.postado) {
         setPostPendente(null);
-        setAvisoReserva(`Reserva feita e marcação postada no grupo ${r.grupos.join(", ")} como "Vendido".`);
+        setAvisoReserva(r.envios?.length && r.envios.every((e) => e.jaPostado)
+          ? `Reserva feita — a marcação desta reserva já estava no grupo ${r.grupos.join(", ")} como "Vendido"; não postei de novo.`
+          : `Reserva feita e marcação postada no grupo ${r.grupos.join(", ")} como "Vendido".`);
       } else {
         const falhas = (r.envios || []).filter((e) => !e.ok);
         setPostPendente({
@@ -849,7 +854,9 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       const r = await onPostarReserva(postPendente.devId, postPendente.lotes, postPendente.soJids.length ? postPendente.soJids : undefined);
       if (r.postado) {
         setPostPendente(null);
-        setAvisoReserva(`Marcação postada no grupo ${r.grupos.join(", ")}.`);
+        setAvisoReserva(r.envios?.length && r.envios.every((e) => e.jaPostado)
+          ? `A marcação já estava no grupo ${r.grupos.join(", ")} — tinha postado da primeira vez; não postei de novo.`
+          : `Marcação postada no grupo ${r.grupos.join(", ")}.`);
       } else {
         const falhas = (r.envios || []).filter((e) => !e.ok);
         setPostPendente({
@@ -1073,22 +1080,34 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     </Cartao>
   );
 }
-/** Diz quem vendeu o lote da bolinha tocada. */
+/** Diz quem vendeu o lote da bolinha tocada. O Salvar fica
+ *  SEMPRE habilitado (bug dele, 29/12/2026 13:26): antes ele
+ *  nascia desabilitado enquanto o seletor mostrasse o mesmo
+ *  nome já exibido na linha — mas esse nome é só a SUGESTÃO
+ *  vinda da marcação (no caso dele, de uma marcação APAGADA no
+ *  grupo, Q37 LT17/Heder Andrade), sem nenhuma decisão gravada.
+ *  Ele abria o "Quem vendeu?", via o nome certo e não conseguia
+ *  CONFIRMAR: botão esmaecido e morto, sem explicação. Agora o
+ *  Salvar grava a decisão no servidor (inclusive confirmar o
+ *  nome já sugerido, ou "Sem corretor") e mostra o "Salvo";
+ *  erro de verdade aparece como erro, nunca como botão morto. */
 function DeQuem({ d, atual, onSalvar }: { d: CentralTela; atual: string; onSalvar: (c: string) => Promise<void> }) {
   const [c, setC] = useState(atual);
   const [indo, setIndo] = useState(false);
   const [erro, setErro] = useState("");
+  const [salvo, setSalvo] = useState(false);
   const salvar = async () => {
-    setIndo(true); setErro("");
-    try { await onSalvar(c); } catch (e: any) { setErro(e?.message || "Não consegui salvar."); }
+    setIndo(true); setErro(""); setSalvo(false);
+    try { await onSalvar(c); setSalvo(true); } catch (e: any) { setErro(e?.message || "Não consegui salvar."); }
     setIndo(false);
   };
   return (
     <div className="mt-1">
       <div className="flex items-end gap-2">
-        <div className="flex-1 min-w-0"><Selecao nome="Quem vendeu?" valor={c} onMudar={setC} opcoes={[{ v: "", t: "Sem corretor" }, ...d.corretores.map((x) => ({ v: x.id, t: x.nome }))]} /></div>
-        <Pilula on disabled={indo || c === atual} onClick={() => void salvar()}>Salvar</Pilula>
+        <div className="flex-1 min-w-0"><Selecao nome="Quem vendeu?" valor={c} onMudar={(v) => { setC(v); setSalvo(false); }} opcoes={[{ v: "", t: "Sem corretor" }, ...d.corretores.map((x) => ({ v: x.id, t: x.nome }))]} /></div>
+        <Pilula on disabled={indo} onClick={() => void salvar()}>{indo ? "Salvando…" : "Salvar"}</Pilula>
       </div>
+      {salvo && !erro && <p role="status" className="text-sm font-semibold text-emerald-700">Salvo — a atribuição ficou gravada.</p>}
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
     </div>
   );
