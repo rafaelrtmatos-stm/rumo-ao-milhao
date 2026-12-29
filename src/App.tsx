@@ -35524,7 +35524,11 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
         // do Monitoramento por decisão do Rafael.
         return (
           <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm font-bold text-slate-400">Carregando WhatsApp…</div>}>
-            <WhatsappApp developments={developments} onCadastrarVenda={cadastrarVendaDoMapa} />
+            <WhatsappApp developments={developments} onCadastrarVenda={cadastrarVendaDoMapa}
+              onVoltarMonitoramento={() => {
+                setSection("monitoramento");
+                try { localStorage.setItem('lastSection', 'monitoramento'); } catch {}
+              }} />
           </React.Suspense>
         );
       case "clientes":

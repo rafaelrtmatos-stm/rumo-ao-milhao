@@ -113,6 +113,11 @@ import {
   alvoDaAbertura,
   contarAposPosicao,
 } from "./posicaoLeitura";
+import {
+  espiarOrigemVolta,
+  voltarVaiParaOrigem,
+  type OrigemVolta,
+} from "../monitoramento/origemVolta";
 // Só o administrador abre, e só então o navegador baixa.
 const Transmissao = React.lazy(() => import("./Transmissao"));
 
@@ -1804,9 +1809,15 @@ function FigurinhaThumb({
 export default function WhatsappApp({
   developments = [],
   onCadastrarVenda,
+  onVoltarMonitoramento,
 }: {
   developments?: any[];
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[]) => void;
+  /** MEMÓRIA DE ORIGEM (28/12/2026): voltar pra seção
+   *  Monitoramento — chamado pelo Voltar da conversa quando ela
+   *  foi aberta a partir de lá (origemVolta.ts). Sem a prop, o
+   *  Voltar segue o comportamento de sempre (a lista). */
+  onVoltarMonitoramento?: () => void;
 } = {}) {
   const [marcando, setMarcando] = useState(false);
   // Vistas do topo (revisão 24/12/2026 — print riscado do Rafael):
@@ -1838,6 +1849,10 @@ export default function WhatsappApp({
   const [erroLista, setErroLista] = useState("");
   const [busca, setBusca] = useState("");
   const [selJid, setSelJid] = useState<string | null>(null);
+  // MEMÓRIA DE ORIGEM (28/12/2026): a origem gravada pelo painel
+  // do Monitoramento quando o deep link abriu ESTA conversa —
+  // enquanto é ela que está aberta, o Voltar retorna pra lá.
+  const voltaOrigemRef = useRef<OrigemVolta | null>(null);
   const [conversa, setConversa] = useState<ConversaResp | null>(null);
   const [carregandoConversa, setCarregandoConversa] = useState(false);
   const [texto, setTexto] = useState("");
@@ -2397,6 +2412,13 @@ export default function WhatsappApp({
   };
 
   const abrirConversa = (jid: string) => {
+    // MEMÓRIA DE ORIGEM: abrir OUTRA conversa (pela lista, pelo
+    // aviso de ligação etc.) desfaz a origem — o voltar dela é o
+    // de sempre. Quem abre pelo deep link do Monitoramento
+    // (re)grava a origem logo depois desta chamada.
+    if (voltaOrigemRef.current && voltaOrigemRef.current.jid !== jid) {
+      voltaOrigemRef.current = null;
+    }
     selJidRef.current = jid; // a resposta pode chegar antes da tela redesenhar
     setSelJid(jid);
     setTexto("");
@@ -2517,6 +2539,13 @@ export default function WhatsappApp({
     if (!existe) return;
     abrirPendenteRef.current = null;
     abrirConversa(pendente.jid);
+    // MEMÓRIA DE ORIGEM (28/12/2026): se o painel gravou origem
+    // pra ESTA conversa, o Voltar dela retorna ao Monitoramento
+    // (a origem em si quem consome é o painel, ao remontar).
+    const origem = espiarOrigemVolta();
+    if (voltarVaiParaOrigem(origem, pendente.jid)) {
+      voltaOrigemRef.current = origem;
+    }
     if (pendente.mensagemId) {
       // abrirConversa limpa o destaque; o alvo entra logo depois.
       setTimeout(() => setDestaqueMsgId(pendente.mensagemId!), 60);
@@ -3456,6 +3485,18 @@ export default function WhatsappApp({
                     className="md:hidden rounded-full p-1.5 -ml-1"
                     style={{ color: "#54656f" }}
                     onClick={() => {
+                      // MEMÓRIA DE ORIGEM (28/12/2026): conversa
+                      // aberta a partir do Monitoramento → o
+                      // Voltar retorna pra lá (mesma área, aba e
+                      // rolagem), não pra lista de conversas.
+                      if (
+                        onVoltarMonitoramento &&
+                        voltarVaiParaOrigem(voltaOrigemRef.current, selJid)
+                      ) {
+                        voltaOrigemRef.current = null;
+                        onVoltarMonitoramento();
+                        return;
+                      }
                       setSelJid(null);
                       setConversa(null);
                     }}
