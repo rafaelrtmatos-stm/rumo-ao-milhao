@@ -8,6 +8,7 @@ import { ArrowDown, ArrowUp, Download, Filter, History, Loader2, Maximize2, Mini
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
+import { emOrdem } from "../lib/mapaLimpo";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
   FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
@@ -1161,7 +1162,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           cartãozinho branco sobre o mapa (mais abaixo). */}
       <div className="mb-2 flex items-stretch gap-1.5">
         <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setConfirmandoReserva(false); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
-          {devs.map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
+          {[...devs].sort((a, b) => emOrdem(a.nome, b.nome)).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
         </select>
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setMarcados(null); setStatusMarcados(null); setPer(p); }} />
         <button type="button" aria-expanded={listaC} onClick={() => setListaC((v) => !v)}
