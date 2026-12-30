@@ -23,6 +23,7 @@ import type { Empreendimento } from "../types";
 const SITE = "https://www.rafaeltavarescorretor.com.br";
 export const PAGINA_DO_MAPA: Record<string, string> = {
   "1798049392345": "/mapa-paes-2-etapa/",
+  "dev-1798582151105": "/paes-3-etapa/reserva/",
 };
 export const linkDoMapa = (devId: string): string | null =>
   PAGINA_DO_MAPA[devId] ? SITE + PAGINA_DO_MAPA[devId] : null;
@@ -31,6 +32,7 @@ export const linkDoMapa = (devId: string): string | null =>
 // Só os empreendimentos que têm essa página ganham a linha no cartão.
 export const PAGINA_FINAL: Record<string, string> = {
   "1798049392345": "/paes-final/",
+  "dev-1798582151105": "/paes-3-etapa/reserva/",
 };
 export const linkMapaFinal = (devId: string): string | null =>
   PAGINA_FINAL[devId] ? SITE + PAGINA_FINAL[devId] : null;

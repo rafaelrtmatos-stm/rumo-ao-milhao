@@ -14,6 +14,7 @@ t("oficial intacto", JSON.stringify(dev) === copia);
 t("contagem tira o vendido no oficial", JSON.stringify(contarMapa(dev, { "36-9": "livre", "37-2": "livre", "13-17": "reservado" })) === '{"livres":1,"reservados":1,"vendidos":1}');
 t("chave", chaveReserva("07", "09") === "7-9");
 t("link no domínio", linkDoMapa("1798049392345") === "https://www.rafaeltavarescorretor.com.br/mapa-paes-2-etapa/" && linkDoMapa("x") === null);
+t("link da 3ª etapa do Paes", linkDoMapa("dev-1798582151105") === "https://www.rafaeltavarescorretor.com.br/paes-3-etapa/reserva/");
 console.log(`\n${n - f}/${n}`); if (f) process.exit(1);
 
 // ── Pacote automático (27/12/2026): config + classificação ────
