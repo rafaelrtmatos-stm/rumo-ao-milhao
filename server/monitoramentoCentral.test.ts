@@ -58,6 +58,15 @@ ok(pts["1-3"].tipo === "semCorretor" && pts["1-4"].tipo === "vencida" && pontosP
   ok(so("2026-12-25", "2026-12-25") === "a" && so("2026-12-26", "2026-12-26") === "b" && so("2026-12-25", "2026-12-26") === "a,b" && Object.keys(pontosNoPeriodo(p, null)).length === 4, "mapa por período");
 }
 ok(normalizarCorretores([{ id: "a", nome: "A", cor: "red" }, { id: "a", nome: "B" }, { nome: "x" }]).length === 1, "corretores sem repetir");
+{ // Chaves do cartão "Mapa e bolinhas" (29/12/2026): nascem LIGADAS
+  // (= o comportamento de sempre) e desligam uma a uma.
+  const padrao = normalizarAjustes(null);
+  ok(padrao.ignorarTabelaPreco === true && padrao.vendidoNuncaVolta === true, "mapa e bolinhas: as duas chaves novas nascem ligadas");
+  const so1 = normalizarAjustes({ ignorarTabelaPreco: false });
+  ok(so1.ignorarTabelaPreco === false && so1.vendidoNuncaVolta === true, "desligar a tabela não mexe na do vendido");
+  const so2 = normalizarAjustes({ vendidoNuncaVolta: false });
+  ok(so2.vendidoNuncaVolta === false && so2.ignorarTabelaPreco === true, "desligar a do vendido não mexe na da tabela");
+}
 // Cores no mapa principal
 {
   const jid = "Ana Silva@lid";

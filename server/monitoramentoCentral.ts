@@ -640,6 +640,11 @@ export interface AjustesMonitor {
   contarDuvida: boolean;
   /** Mapa em PDF que chega no grupo atualiza as bolinhas. */
   bolinhasPdf: boolean;
+  /** Tabela de preço em PDF NÃO conta como mapa (era "Fixo"). */
+  ignorarTabelaPreco: boolean;
+  /** Vendido com venda confirmada não volta a livre pelo mapa:
+   *  só ele libera (era "Fixo" — é o selo de divergência). */
+  vendidoNuncaVolta: boolean;
   grupos: Record<string, AjusteGrupo>;
 }
 /** Blocos do Painel do Monitoramento que ele ordena pela
@@ -672,7 +677,7 @@ export function normalizarAjustes(b: any): AjustesMonitor {
     if (!jid.endsWith("@g.us") || !g) continue;
     grupos[jid] = { ler: sim(g.ler, true), pdf: sim(g.pdf, true), emps: Array.isArray(g.emps) ? g.emps.filter((x: unknown) => typeof x === "string" && x) : [] };
   }
-  return { rankingPerde: sim(b?.rankingPerde, true), mostrarDuvida: sim(b?.mostrarDuvida, true), contarDuvida: sim(b?.contarDuvida, false), bolinhasPdf: sim(b?.bolinhasPdf, true), grupos };
+  return { rankingPerde: sim(b?.rankingPerde, true), mostrarDuvida: sim(b?.mostrarDuvida, true), contarDuvida: sim(b?.contarDuvida, false), bolinhasPdf: sim(b?.bolinhasPdf, true), ignorarTabelaPreco: sim(b?.ignorarTabelaPreco, true), vendidoNuncaVolta: sim(b?.vendidoNuncaVolta, true), grupos };
 }
 export function normalizarCorretores(b: any): CorretorConfig[] {
   const lista = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string" && !!x.trim()).map((x) => x.trim().slice(0, 80)))] : []);

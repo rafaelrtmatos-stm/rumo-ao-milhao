@@ -49,7 +49,6 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
     } : c));
     setJuntar(null);
   };
-  const fixo = <span className="shrink-0 text-xs font-bold text-slate-500">Fixo</span>;
   return (
     <>
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
@@ -68,8 +67,8 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
       </Cartao>
       <Cartao chave="config-bolinhas" titulo="Mapa e bolinhas">
         <Opcao titulo="Atualizar bolinhas pelo PDF" texto="Quando chega mapa novo no grupo"><Chave on={d.ajustes.bolinhasPdf} disabled={ocupado} nome="Atualizar bolinhas pelo PDF" onMudar={(v) => aj({ bolinhasPdf: v })} /></Opcao>
-        <Opcao titulo="Ignorar tabela de preço" texto="Não conta como mapa">{fixo}</Opcao>
-        <Opcao titulo="Vendido nunca volta a livre sozinho" texto="Só você libera">{fixo}</Opcao>
+        <Opcao titulo="Ignorar tabela de preço" texto="Não conta como mapa"><Chave on={d.ajustes.ignorarTabelaPreco} disabled={ocupado} nome="Ignorar tabela de preço" onMudar={(v) => aj({ ignorarTabelaPreco: v })} /></Opcao>
+        <Opcao titulo="Vendido nunca volta a livre sozinho" texto="Só você libera"><Chave on={d.ajustes.vendidoNuncaVolta} disabled={ocupado} nome="Vendido nunca volta a livre sozinho" onMudar={(v) => aj({ vendidoNuncaVolta: v })} /></Opcao>
       </Cartao>
       <Cartao chave="config-corretores" titulo="Corretores">
         {d.corretores.map((c) => (

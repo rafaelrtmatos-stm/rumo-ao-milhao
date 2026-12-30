@@ -180,7 +180,7 @@ import {
   comNovaTentativa,
 } from "./monitoramentoDescida.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
-import { nomeDeArquivoNaoEMapa } from "./mapaBolinhas.js";
+import { nomeDeArquivoNaoEMapa, nomeDescartadoComoMapa } from "./mapaBolinhas.js";
 import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, normalizarOrdemBlocos, partesDaMensagem, sugestoesDaMensagem, type AjustesMonitor, type Decisao, type PendenciaCentral } from "./monitoramentoCentral.js";
 import { nomeDoCorretor, tituloMapa } from "../src/monitoramento/marcarTexto.js";
 import { rankingDeCorretores, reservasDeAgora, type MarcacaoResumo } from "../src/monitoramento/resumoSimples.js";
@@ -1780,14 +1780,18 @@ async function aplicarRegraMapaMaisNovo(opts: {
   const emAtual = opts.recebidaEm.toISOString();
   let superado = false;
   const atualizados: string[] = [];
-  // Tabela de preço, licença etc. nunca tira o mapa de verdade da fila.
-  if (nomeDeArquivoNaoEMapa(opts.nomeArquivo)) return { superado, atualizados };
+  // Tabela de preço, licença etc. nunca tira o mapa de verdade da fila
+  // — salvo com a chave "Ignorar tabela de preço" DESLIGADA, quando a
+  // tabela conta como mapa também nesta regra (29/12/2026).
+  const ajRegra = await lerAjustesMonitor().catch(() => null);
+  const ignorarTabela = ajRegra?.ignorarTabelaPreco !== false;
+  if (nomeDescartadoComoMapa(opts.nomeArquivo, ignorarTabela)) return { superado, atualizados };
   let nomeMaisNovo = opts.nomeArquivo;
   for (const row of data as any[]) {
     const doc: any = row?.documento;
     if (!doc || typeof doc !== "object") continue;
     if (normalizarTexto(doc.empreendimento || "") !== alvo) continue;
-    if (nomeDeArquivoNaoEMapa(doc.nomeArquivo)) continue;
+    if (nomeDescartadoComoMapa(doc.nomeArquivo, ignorarTabela)) continue;
     const ehAtual =
       row.grupo_jid === opts.grupoJid && row.mensagem_id === opts.mensagemId;
     if (ehAtual) continue;
@@ -2246,6 +2250,8 @@ async function processarMapaMon(
     if (!aj.bolinhasPdf || aj.grupos[linhaId.split(":")[0]]?.pdf === false) return;
     const r = await processarMapaVersaoServidor(supabase, userId, linhaId, {
       prazoReservaHoras,
+      ignorarTabelaPreco: aj.ignorarTabelaPreco,
+      vendidoNuncaVolta: aj.vendidoNuncaVolta,
     });
     if (!r.ok && r.motivo) {
       registrarFalhaPersistencia("leitura_mapa", r.motivo);
@@ -2268,7 +2274,7 @@ async function tarefasDoMonitoramento(prazoReservaHoras?: number): Promise<void>
     if (!supabase || !userId) return;
     const aj = await lerAjustesMonitor();
     const mapa = aj.bolinhasPdf
-      ? await lerMapaPendente(supabase, userId, { prazoReservaHoras }, Object.keys(aj.grupos).filter((g) => !aj.grupos[g].pdf))
+      ? await lerMapaPendente(supabase, userId, { prazoReservaHoras, ignorarTabelaPreco: aj.ignorarTabelaPreco, vendidoNuncaVolta: aj.vendidoNuncaVolta }, Object.keys(aj.grupos).filter((g) => !aj.grupos[g].pdf))
       : null;
     if (mapa && !mapa.ok && mapa.motivo) {
       registrarFalhaPersistencia("leitura_mapa", mapa.motivo);
