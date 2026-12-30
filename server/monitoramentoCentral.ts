@@ -12,6 +12,7 @@
 // ============================================================
 import { encontrarEmpreendimento, statusNormalizado, type LinhaEmpreendimento } from "./cadastroMapaPontos.js";
 import { chaveDoLote, type MarcacaoBanco } from "./marcarLote.js";
+import { ultimaReservaDoPonto } from "./mapaReservas.js";
 import { COR_DO_DONO, coresDosCorretores } from "../src/monitoramento/coresCorretor.js";
 import { nomeCurto, nomeDoCorretor } from "../src/monitoramento/marcarTexto.js";
 import { extrairLotes, extrairLotesSemQuadra, normalizarTexto } from "../src/monitoramento/motor.js";
@@ -345,6 +346,24 @@ export function montarCentral(e: EntradaCentral) {
     }
   }
 
+  // ── Reserva atual do CADASTRO (a da bolinha) ────────────────
+  // A reserva gravada direto no cadastro (botão Reservar do
+  // Monitoramento) não tem marcação do grupo por trás: a história
+  // dela é o histórico da bolinha — ultimaReservaDoPonto devolve
+  // a data em que a reserva atual nasceu. É com ela que a
+  // decisão dono: atribui a reserva do painel (ramo próprio no
+  // laço abaixo): sem essa data, nada é inventado.
+  const reservaCadastro = new Map<string, string>();
+  for (const l of e.linhas) {
+    for (const p of l.data?.mapaPontos || []) {
+      if (statusNormalizado(p?.status) !== "reservado") continue;
+      const ult = ultimaReservaDoPonto(p);
+      if (!ult?.data) continue;
+      const k = chaveDoLote(p?.quadra, p?.lote);
+      reservaCadastro.set(`${canon(l.id, k)}|${k}`, ult.data);
+    }
+  }
+
   const lotes: LoteCentral[] = [];
   const dups: { emp: string; q: string; l: string; k: string; a: Marca; b: Marca }[] = [];
   const poss: { emp: string; q: string; l: string; k: string; a: Marca }[] = [];
@@ -373,9 +392,25 @@ export function montarCentral(e: EntradaCentral) {
     const decDup = decidido(`dup:${chave}`);
     let r: LoteCentral | null = null;
     const decDono = decidido(`dono:${chave}`);
+    // Marcação do grupo com reivindicação válida AGORA (aberta,
+    // descida e no prazo, ou confirmada): a autoria da reserva é
+    // dela — com a decisão dono: por cima, no ramo da marcação
+    // logo abaixo — e a reserva do cadastro não a atropela.
+    const reivindicacaoDoGrupo = x.marcas.some((m) => (ABERTA.has(m.m.estado) && m.desceu && m.fim > agora) || m.m.estado === "confirmada");
     if (decDono && vermelho) {
       const minha = x.marcas.find((m) => m.c === decDono.r);
       r = decDono.r ? por(decDono.r, "vendido", venda?.data || minha?.m.ocorrida_em || "", "voce", grupoDe(minha)) : null;
+    } else if (decDono && !venda && st === "reservado" && !reivindicacaoDoGrupo && reservaCadastro.has(chave)) {
+      // Reserva do CADASTRO com o corretor escolhido na folha
+      // (30/12/2026): o botão Reservar do Monitoramento pergunta
+      // "Quem reservou?" e grava a decisão dono: — sem marcação
+      // válida do grupo por trás, é ela que atribui a reserva do
+      // painel: contando dentro do prazo (data do histórico da
+      // bolinha + prazo), vencida depois; r vazio = a reserva
+      // vale, sem corretor. Status e prazo não mudam — só a
+      // autoria, como nas vendidas e nas reservas de marcação.
+      const iniReserva = reservaCadastro.get(chave)!;
+      r = por(decDono.r, +new Date(iniReserva) + prazoMs > agora ? "contando" : "vencida", iniReserva, "voce", "");
     } else if (decDono && dona && !venda) {
       // "Editar quem vendeu" nas RESERVAS (30/12/2026, pedido dele
       // com seleção mista): a decisão dono: também governa a
