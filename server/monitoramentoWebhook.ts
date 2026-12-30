@@ -1870,7 +1870,7 @@ export function avaliarLoteNoCadastro(
   if (!alvo) return { encontrado: false };
   const chaveAlvo = chaveLoteComparavel(quadra, lote);
   // Mesmo cadastro que a descida usa (etapa certa do empreendimento).
-  const escolhido = encontrarEmpreendimento(linhas as any, empreendimento);
+  const escolhido = encontrarEmpreendimento(linhas as any, empreendimento, "", [{ quadra, lote }]);
   for (const linha of escolhido ? [escolhido] : []) {
     const d = linha?.data;
     // 1) lotesInfo: chave crua "QUADRA-LOTE" — varre comparando
@@ -5044,7 +5044,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
               confianca: "alta",
               chave: chavesMarca[0],
               lotes: chavesMarca,
-              empreendimento: nomeDaMarcacao(alvoMarca, marcaMapa.linhas),
+              empreendimento: nomeDaMarcacao(alvoMarca, marcaMapa.linhas, itensEtiqueta),
               origem: "mapa",
             }
           : { tipo: individual ? "conversa_cliente" : "resposta_manual" }),
@@ -9319,7 +9319,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         if (fora.length) return res.status(400).json({ error: `Não existe nesse mapa: ${fora.map((k) => `quadra ${k.split("-")[0]} lote ${k.split("-")[1]}`).join(", ")}.` });
         antes ??= msg.resultado;
         const { error } = await supabase.from("mon_mensagens")
-          .update({ resultado: { ...(msg.resultado as any), tipo: "venda", confianca: "alta", chave: chaves[0], lotes: chaves, empreendimento: nomeDaMarcacao(alvo, linhas), origem: "manual" } })
+          .update({ resultado: { ...(msg.resultado as any), tipo: "venda", confianca: "alta", chave: chaves[0], lotes: chaves, empreendimento: nomeDaMarcacao(alvo, linhas, chaves.map((k) => ({ quadra: k.split("-")[0], lote: k.split("-")[1] }))), origem: "manual" } })
           .eq("user_id", dono).eq("id", linhaMsg);
         if (error) return res.status(502).json({ error: "Não consegui salvar." });
         await sincronizarMensagemMon(linhaMsg);

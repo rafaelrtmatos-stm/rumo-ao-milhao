@@ -52,7 +52,10 @@ export function encontrarEmpreendimento(
   linhas: LinhaEmpreendimento[] | null | undefined,
   nome: string,
   /** Texto da mensagem: "1ª etapa" escrito nela manda. */
-  texto = ""
+  texto = "",
+  /** Lotes da mensagem: com duas etapas à venda, a quadra e o lote dizem
+   *  qual é (30/12/2026: a 3ª do Paes entrou com a 2ª ainda aberta). */
+  lotes: ReadonlyArray<{ quadra: unknown; lote: unknown }> = []
 ): LinhaEmpreendimento | null {
   const alvo = normalizarTexto(nome || "");
   if (!alvo || !Array.isArray(linhas)) return null;
@@ -68,6 +71,12 @@ export function encontrarEmpreendimento(
     if (/\b(1|I|PRIMEIRA)\s*[\u00AA\u00BA\u00B0A]?\s*ETAPA/.test(normalizarTexto(texto))) {
       return etapas.find((l) => normalizarTexto(l.data.nome) === alvo) || null;
     }
+    const numero = (l: LinhaEmpreendimento) =>
+      Number(normalizarTexto(l.data.nome).slice(alvo.length).match(/\d+/)?.[0] || 1);
+    // "3ª etapa" escrito na mensagem: é ela, se existir no cadastro.
+    const dita = normalizarTexto(texto).match(/\b([2-9])\s*[\u00AA\u00BA\u00B0A]?\s*ETAPA/);
+    const escrita = dita && etapas.filter((l) => numero(l) === Number(dita[1]));
+    if (escrita && escrita.length === 1) return escrita[0];
     // Etapa cujos lotes estão TODOS dentro de outra também sai: a 1ª do
     // Paes está inteira na 2ª. Só "toda vendida" não bastava: em
     // 26/12/2026 dois lotes da 1ª viraram reservado, a dúvida voltou e o
@@ -87,6 +96,18 @@ export function encontrarEmpreendimento(
       )
       .map(({ l }) => l);
     if (completas.length === 1 && completas[0].data.mapaPontos?.length) return completas[0];
+    // Mais de uma etapa: a que tem os lotes da mensagem.
+    if (lotes.length) {
+      const chaves = [...new Set(lotes.map((x) => chaveLoteComparavel(x.quadra, x.lote)))];
+      const tem = (l: LinhaEmpreendimento, k: string) =>
+        (Array.isArray(l.data.mapaPontos) ? l.data.mapaPontos : []).some(
+          (p: any) => chaveLoteComparavel(p?.quadra, p?.lote) === k
+        );
+      for (const ks of [chaves, chaves.slice(0, 1)]) {
+        const donas = completas.filter((l) => ks.every((k) => tem(l, k)));
+        if (donas.length === 1) return donas[0];
+      }
+    }
     const abertas = completas.filter((l) =>
       (Array.isArray(l.data.mapaPontos) ? l.data.mapaPontos : []).some(
         (p: any) => {
@@ -96,7 +117,14 @@ export function encontrarEmpreendimento(
       )
     );
     if (abertas.length === 1) return abertas[0];
-    if (abertas.length > 1) return null;
+    // Só etapas numeradas abertas (2ª e 3ª) e nada que diga qual: o nome
+    // sem etapa continua sendo o da mais antiga, como o escritório usa no
+    // PDF ("paes_de_carvalho_mapa_lotes" é a 2ª; a 3ª vem com o número).
+    if (abertas.length > 1) {
+      if (abertas.some((l) => normalizarTexto(l.data.nome) === alvo)) return null;
+      const ordem = [...abertas].sort((a, b) => numero(a) - numero(b));
+      return numero(ordem[0]) < numero(ordem[1]) ? ordem[0] : null;
+    }
   }
   for (const l of linhas) {
     if (l?.data && normalizarTexto(l.data.nome || "") === alvo) return l;

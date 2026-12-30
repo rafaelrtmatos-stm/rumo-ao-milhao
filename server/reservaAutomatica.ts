@@ -28,6 +28,7 @@ import path from "path";
 import { clienteServicoSupabase, lerConfigCompartilhada } from "./configCompartilhada.js";
 import { encontrarEmpreendimento, parteLoteComparavel } from "./cadastroMapaPontos.js";
 import { normalizarConfigMapa } from "./mapaReservas.js";
+import { normalizarTexto } from "../src/monitoramento/motor.js";
 import { pixDaConfig, payloadPix, formatarChavePix, formatarValorPix, nomeExibicao, type PixFonte } from "./pixFonte.js";
 import { resolverUsuarioDonoMonitoramento } from "./monitoramentoWebhook.js";
 
@@ -400,8 +401,11 @@ export async function gruposDoEmpreendimento(
     .eq("user_id", donoUserId)
     .limit(2000);
   const nomesMon = [...new Set((nomesRows || []).map((r: any) => String(r.empreendimento_id || "")).filter(Boolean))];
+  // As marcações do grupo levam o nome sem a etapa: vale para todas elas.
+  const semEtapa = (n: string) => normalizarTexto(n).replace(/\s*\d+\s*[ªºA]?\s*ETAPA.*$/, "").trim();
   const canonicos = nomesMon.filter((n) => {
     try {
+      if (/etapa/i.test(nomeCadastro) && normalizarTexto(String(n)) === semEtapa(nomeCadastro)) return true;
       return String(encontrarEmpreendimento(linhas as any, n, "")?.id || "") === String(empreendimentoId);
     } catch {
       return false;

@@ -66,11 +66,15 @@ export function empreendimentoDoArquivo(
 /** Nome que a marcação leva: "PAES DE CARVALHO" (sem a etapa), igual ao
  *  das marcações que chegam do grupo — senão o mesmo lote contaria como
  *  dois. A etapa só fica quando o nome sem ela acharia outro registro. */
-export function nomeDaMarcacao(alvo: LinhaEmpreendimento, linhas: LinhaEmpreendimento[]): string {
+export function nomeDaMarcacao(
+  alvo: LinhaEmpreendimento,
+  linhas: LinhaEmpreendimento[],
+  lotes: ReadonlyArray<{ quadra: unknown; lote: unknown }> = []
+): string {
   const nome = String(alvo?.data?.nome || "");
   const base = nome.replace(/\s*[-–(]?\s*\d+\s*[ªºaA]?\s*etapa\)?\s*$/i, "").trim();
   if (!base || base === nome) return nome;
-  return encontrarEmpreendimento(linhas, base)?.id === alvo.id ? base : nome;
+  return encontrarEmpreendimento(linhas, base, "", lotes)?.id === alvo.id ? base : nome;
 }
 
 export const chaveDoLote = (quadra: unknown, lote: unknown) =>
@@ -111,8 +115,8 @@ export function situacaoDosLotes(
   const donos = new Map<string, LinhaEmpreendimento | null>();
   const dono = (m: MarcacaoBanco) => {
     const texto = /etapa/i.test(m.texto_original || "") ? m.texto_original || "" : "";
-    const k = `${m.empreendimento_id}|${texto}`;
-    if (!donos.has(k)) donos.set(k, encontrarEmpreendimento(linhas, m.empreendimento_id || "", texto));
+    const k = `${m.empreendimento_id}|${texto}|${chaveDoLote(m.quadra, m.lote)}`;
+    if (!donos.has(k)) donos.set(k, encontrarEmpreendimento(linhas, m.empreendimento_id || "", texto, [m]));
     return donos.get(k);
   };
   for (const m of [...marcacoes].sort((a, b) => +new Date(a.ocorrida_em) - +new Date(b.ocorrida_em))) {

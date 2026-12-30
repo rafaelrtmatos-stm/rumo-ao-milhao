@@ -25,7 +25,7 @@ export async function tirarReservaDoOutro(supabase: any, userId: string, linhaId
   const { data: mapas } = await supabase.from("mapas_reserva").select("empreendimento_id, lotes, versao");
   if (!mapas?.length) return [];
   const { data: emps } = await supabase.from("empreendimentos").select("id, data");
-  const emp = encontrarEmpreendimento(emps || [], marcas[0].empreendimento_id || "", marcas[0].texto_original || "");
+  const emp = encontrarEmpreendimento(emps || [], marcas[0].empreendimento_id || "", marcas[0].texto_original || "", marcas);
   if (!emp || !mapas.some((m: any) => m.empreendimento_id === emp.id)) return [];
 
   // Ele marcou antes e ainda está no prazo: é duplicidade, a dele fica.

@@ -222,6 +222,8 @@ export function montarCentral(e: EntradaCentral) {
     if (!l) return id;
     const irmas = e.linhas.filter((x) => x.id !== id && base(x) === base(l) && status.get(x.id)?.has(k));
     const maior = irmas.sort((a, b) => status.get(b.id)!.size - status.get(a.id)!.size)[0];
+    // Lote que só existe na outra etapa (Q42 é da 3ª do Paes): é dela.
+    if (maior && status.has(id) && !status.get(id)!.has(k)) return maior.id;
     return maior && status.get(maior.id)!.size > (status.get(id)?.size || 0) ? maior.id : id;
   };
   const nomeMapa = (id: string) => {

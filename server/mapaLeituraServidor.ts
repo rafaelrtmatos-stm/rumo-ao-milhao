@@ -1444,14 +1444,22 @@ export async function processarMapaVersaoServidor(
     const leituraPorChave = new Map<string, (typeof leitura)[number]>();
     for (const l of leitura) leituraPorChave.set(l.chave, l);
 
+    const semEtapa = nomeEmpreendimento.replace(/\s*[-–(]?\s*\d+\s*[ªºaA]?\s*etapa\)?\s*$/i, "").trim();
+    const nomesDaMarca = [...new Set([nomeEmpreendimento, semEtapa].filter(Boolean))];
     const { data: marcacoes, error: erroMarc } = await supabase
       .from("mon_marcacoes")
       .select("*")
       .eq("user_id", userId)
-      .eq("empreendimento_id", nomeEmpreendimento)
+      .in("empreendimento_id", nomesDaMarca)
       .in("estado", ["aguardando_confirmacao", "em_negociacao"]);
     if (erroMarc) throw new Error(erroMarc.message || String(erroMarc));
-    const abertas: any[] = Array.isArray(marcacoes) ? marcacoes : [];
+    // O grupo escreve o nome sem a etapa: marcação de lote que só existe
+    // na outra etapa não é deste mapa (30/12/2026).
+    const abertas: any[] = (Array.isArray(marcacoes) ? marcacoes : []).filter((m: any) => {
+      if (acharPonto(emp!.data, m.quadra, m.lote)) return true;
+      const dona = encontrarEmpreendimento(linhasEmp || [], m.empreendimento_id || "", m.texto_original || "", [m]);
+      return m.empreendimento_id === nomeEmpreendimento && (!dona || dona.id === emp!.id || !acharPonto(dona.data, m.quadra, m.lote));
+    });
     const idsDoRafael = await idsEnviadosPelaConta(supabase, abertas);
 
     // SELO DE DIVERGÊNCIA (27/12/2026): a prova de venda

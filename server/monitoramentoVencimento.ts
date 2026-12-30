@@ -97,7 +97,7 @@ export async function vencerReservas(
         const mexidos = new Map<string, LinhaEmpreendimento>();
         for (const m of marcas) {
           const chave = chaveLote(m.quadra, m.lote);
-          const cad = encontrarEmpreendimento(emps, nome, m.texto_original || "");
+          const cad = encontrarEmpreendimento(emps, nome, m.texto_original || "", [m]);
           const ponto = cad ? acharPonto(cad.data, m.quadra, m.lote) : null;
           const status = ponto ? statusNormalizado(ponto.status) || "disponivel" : "";
           if (status === "vendido" || status === "indisponivel" || status === "bloqueado") {

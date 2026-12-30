@@ -496,7 +496,8 @@ export async function aplicarDescidaDaMensagem(
     const cadastro = encontrarEmpreendimento(
       await lerEmpreendimentos(supabase),
       empreendimento,
-      linha.texto_original || ""
+      linha.texto_original || "",
+      [...itensTexto, ...itensEtiqueta]
     );
     if (!cadastro) {
       resumo.semCadastro = true;
@@ -1050,7 +1051,8 @@ export async function desfazerDescidaDaMensagem(
         const cadastro = encontrarEmpreendimento(
           cadastros,
           marcacao.empreendimento_id || "",
-          marcacao.texto_original || ""
+          marcacao.texto_original || "",
+          [marcacao]
         );
         if (!cadastro) continue;
         const [quadra, lote] = String(marcacao.chave || "").split("-");
