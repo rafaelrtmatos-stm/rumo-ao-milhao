@@ -32,6 +32,7 @@ export function BarraSelecaoLotes({
   onIniciarVenda,
   onMarcar,
   onReservar,
+  onEditarQuemVendeu,
   salvando,
   erro,
 }: {
@@ -46,6 +47,10 @@ export function BarraSelecaoLotes({
   /** Sem onReservar, o botão Reservar não aparece: ele é do mapa do
    *  Monitoramento (reserva no nome dele + marcação no grupo). */
   onReservar?: () => void;
+  /** Sem onEditarQuemVendeu, o botão "Editar quem vendeu" não
+   *  aparece: ele é só do Mapa por corretor (atribuir o corretor
+   *  das bolinhas selecionadas, em lote). */
+  onEditarQuemVendeu?: () => void;
   salvando?: boolean;
   erro?: string;
 }) {
@@ -78,7 +83,7 @@ export function BarraSelecaoLotes({
         ))}
       </div>
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
-      <div className="flex items-stretch gap-2">
+      <div className={`flex items-stretch gap-2 ${onEditarQuemVendeu ? "flex-wrap" : ""}`}>
         {onMarcar && (
           <div className="relative flex-1">
             <button type="button" aria-expanded={menu} disabled={salvando} onClick={() => setMenu((v) => !v)}
@@ -105,8 +110,14 @@ export function BarraSelecaoLotes({
             Reservar
           </button>
         )}
+        {onEditarQuemVendeu && (
+          <button type="button" onClick={onEditarQuemVendeu} disabled={salvando}
+            className="flex-1 min-w-[140px] min-h-[44px] rounded-xl border-2 border-slate-800 bg-white text-slate-900 text-[15px] font-bold active:bg-slate-50 disabled:opacity-50">
+            Editar quem vendeu
+          </button>
+        )}
         <button type="button" onClick={onIniciarVenda} disabled={salvando}
-          className={`${onMarcar || onReservar ? "flex-1" : "w-full"} min-h-[44px] rounded-xl bg-[#4d7c2a] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50`}>
+          className={`${onMarcar || onReservar ? "flex-1" : "w-full"} ${onEditarQuemVendeu ? "min-w-[140px]" : ""} min-h-[44px] rounded-xl bg-[#4d7c2a] text-white text-[15px] font-bold shadow active:opacity-90 disabled:opacity-50`}>
           {salvando ? "Salvando…" : "Iniciar venda"}
         </button>
       </div>

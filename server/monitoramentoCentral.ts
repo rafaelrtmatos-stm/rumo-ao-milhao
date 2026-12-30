@@ -374,6 +374,17 @@ export function montarCentral(e: EntradaCentral) {
     if (decDono && vermelho) {
       const minha = x.marcas.find((m) => m.c === decDono.r);
       r = decDono.r ? por(decDono.r, "vendido", venda?.data || minha?.m.ocorrida_em || "", "voce", grupoDe(minha)) : null;
+    } else if (decDono && dona && !venda) {
+      // "Editar quem vendeu" nas RESERVAS (30/12/2026, pedido dele
+      // com seleção mista): a decisão dono: também governa a
+      // autoria da bolinha reservada — contando (marcação aberta,
+      // descida e no prazo) ou vencida — sem mexer no status, no
+      // prazo nem no dono da marcação original (o histórico segue
+      // com quem marcou; a decisão é a camada que prevalece, igual
+      // à das vendidas). r vazio = "sem corretor": a reserva
+      // continua valendo, só fica sem atribuição.
+      if (ABERTA.has(dona.m.estado) && dona.desceu && dona.fim > agora) r = por(decDono.r, "contando", dona.m.ocorrida_em, "voce", grupoDe(dona));
+      else r = por(decDono.r, "vencida", dona.m.ocorrida_em, "voce", grupoDe(dona));
     } else if (decDup && x.marcas.some((m) => m.c === decDup.r)) {
       const m = x.marcas.find((y) => y.c === decDup.r)!;
       r = por(decDup.r, vermelho ? "vendido" : m.fim > agora ? "contando" : "vencida", m.m.ocorrida_em, "voce", grupoDe(m));
