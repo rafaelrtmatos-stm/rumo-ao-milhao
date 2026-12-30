@@ -1,6 +1,6 @@
 import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type EntradaCentral } from "./monitoramentoCentral.js";
 import { extrairLotes, leituraIncerta, classificarMensagem } from "../src/monitoramento/motor.js";
-import { bolaDoMapaPrincipal, FILTRO_INICIAL, faixaDoPeriodo, juntarLotes, ordenarHorarios, pontosNoPeriodo, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
+import { bolaDoMapaPrincipal, FILTRO_INICIAL, contarPontos, dividirSelecaoQuemVendeu, faixaDoPeriodo, juntarLotes, ordenarHorarios, pontosNoPeriodo, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
 
 let falhas = 0;
 const ok = (c: unknown, nome: string) => { if (c) console.log("ok", nome); else { falhas++; console.error("FALHOU", nome); } };
@@ -192,4 +192,31 @@ ok(loteQ("16")?.s !== "contando" && hor(cQ, "i16")?.s !== "contando", "Q11 L16: 
 ok(loteQ("17")?.s !== "contando" && hor(cQ, "r17")?.s !== "contando", "Q11 L17: recado que não desceu = sem timer fantasma");
 ok(loteQ("18")?.s === "contando" && hor(cQ, "d18")?.s === "contando", "Q11 L18: sem o carimbo na linha, a prova no histórico da bolinha faz contar");
 ok(cQ.horarios.filter((h) => h.s === "contando").length === 2, "Q11: no Contando só entram os dois que desceram");
+// ── "Editar quem vendeu" nas RESERVAS (30/12/2026) ─────────────
+// A decisão dono: passa a governar também a autoria da bolinha
+// reservada (contando/vencida), sem mexer em status, prazo nem no
+// dono da marcação original (o histórico segue com quem marcou).
+const donoCont = montarCentral({ ...base, decisoes: { "dono:A2|1-5": { r: "ana", em: "" } } });
+ok(lote(donoCont, "5")?.s === "contando" && lote(donoCont, "5")?.c === "ana" && lote(donoCont, "5")?.fonte === "voce", "dono: na contando troca o corretor e segue contando");
+ok(hor(donoCont, "m5")?.c === beto, "dono: na contando NÃO muda quem marcou (histórico intacto)");
+const donoVenc = montarCentral({ ...base, decisoes: { "dono:A2|1-4": { r: "ana", em: "" } } });
+ok(lote(donoVenc, "4")?.s === "vencida" && lote(donoVenc, "4")?.c === "ana", "dono: na vencida troca o corretor e segue vencida");
+const donoSem = montarCentral({ ...base, decisoes: { "dono:A2|1-5": { r: "", em: "" } } });
+ok(lote(donoSem, "5")?.s === "contando" && lote(donoSem, "5")?.c === "", "dono: vazio na contando = reserva segue, sem corretor");
+const donoPoss = montarCentral({ ...base, decisoes: { "dono:A2|1-2": { r: "ana", em: "" } } });
+ok(lote(donoPoss, "2")?.s === "vendido" && lote(donoPoss, "2")?.c === "ana", "dono: na possível venda segue a regra das vendidas");
+const donoMisto = montarCentral({ ...base, decisoes: { "dono:A2|1-5": { r: "ana", em: "" }, "dono:A2|1-4": { r: "ana", em: "" } } });
+const ptsMisto = pontosPorCorretor({ id: "A2", ...linhas[0].data }, donoMisto.lotes, true, true);
+ok(ptsMisto["1-5"].tipo === "contando" && ptsMisto["1-5"].c === "ana" && ptsMisto["1-4"].tipo === "vencida" && ptsMisto["1-4"].c === "ana", "mapa por corretor: metade das reservadas muda com a decisão");
+const contMisto = contarPontos(ptsMisto);
+ok(contMisto.porC.get("ana")?.contando === 1 && contMisto.porC.get("ana")?.vencida === 1 && !contMisto.porC.get(beto)?.contando, "contando/contagens por corretor refletem a troca");
+// Seleção mista do "Editar quem vendeu": entram vendida, possível,
+// sem corretor, contando e vencida; livre e reservada sem marcação
+// ficam de fora.
+const divQuem = dividirSelecaoQuemVendeu([
+  { k: "1-1", tipo: "vendido" as const }, { k: "1-2", tipo: "possivel" as const }, { k: "1-3", tipo: "semCorretor" as const },
+  { k: "1-5", tipo: "contando" as const }, { k: "1-4", tipo: "vencida" as const },
+  { k: "1-6", tipo: "livre" as const }, { k: "1-7", tipo: "reservado" as const },
+]);
+ok(divQuem.entram.map((x) => x.k).join() === "1-1,1-2,1-3,1-5,1-4" && divQuem.fora.map((x) => x.k).join() === "1-6,1-7", "seleção mista: quem entra e quem fica de fora no Editar quem vendeu");
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }

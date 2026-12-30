@@ -10,7 +10,7 @@ import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
+  FILTRO_INICIAL, PERIODOS, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor, type StatusBolinha,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
@@ -555,6 +555,12 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   const [confirmandoReserva, setConfirmandoReserva] = useState(false);
   const [reservando, setReservando] = useState(false);
   const [avisoReserva, setAvisoReserva] = useState("");
+  // "Editar quem vendeu" em lote (30/12/2026): folha de corretores
+  // da barra da seleção, salvamento e o aviso de sucesso.
+  const [quemAberto, setQuemAberto] = useState(false);
+  const [salvandoQuem, setSalvandoQuem] = useState(false);
+  const [erroQuem, setErroQuem] = useState("");
+  const [avisoQuem, setAvisoQuem] = useState("");
   const [postPendente, setPostPendente] = useState<{ devId: string; lotes: { quadra: string; lote: string }[]; gruposFalha: string[]; soJids: string[]; motivo: string } | null>(null);
   const [repostando, setRepostando] = useState(false);
   // Caixinha "Enviar no grupo" (28/12/2026; de volta por ordem
@@ -804,6 +810,30 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     } catch (e: any) { setErroSel(e?.message || "Não consegui salvar."); }
     setSalvandoSel(false);
   };
+  // "Editar quem vendeu" em lote (30/12/2026, prévia aprovada):
+  // a seleção pode ser MISTA (vendida, reservada contando/vencida,
+  // possível venda, de qualquer autor) — entram as que têm venda ou
+  // reserva marcada por trás; lote livre (e a reservada sem
+  // marcação na Central) fica de fora e a folha avisa a conta.
+  // Aplica a decisão dono: em todas de uma vez (a rota já aceita
+  // até 200 ids), igual ao "Quem vendeu?" de uma bolinha só.
+  const selQuem = dividirSelecaoQuemVendeu(itensSel.map((p) => ({ ...p, tipo: todos[p.k]?.tipo ?? "livre" as const })));
+  const aplicarQuemVendeu = async (c: string) => {
+    if (!selQuem.entram.length) return;
+    setSalvandoQuem(true); setErroQuem("");
+    const n = selQuem.entram.length;
+    try {
+      await mandar("central/decidir", {
+        ids: selQuem.entram.map((p) => `dono:${atual.id}|${p.k}`), r: c,
+        titulo: `${n} ${n === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
+        rotulo: c ? `Quem vendeu: ${nomeC(d, c)}` : "Sem corretor",
+      });
+      setQuemAberto(false);
+      setSel([]);
+      setAvisoQuem(`Quem vendeu atualizado em ${n} ${n === 1 ? "lote" : "lotes"}: ${c ? nomeC(d, c) : "sem corretor"}.`);
+    } catch (e: any) { setErroQuem(e?.message || "Não consegui salvar."); }
+    setSalvandoQuem(false);
+  };
   // Bloqueio pro botão Reservar da seleção (regra do Rafael,
   // 28/12/2026 — conta pura em lib/selecaoLotes): só lote LIVRE
   // entra; vendido (incl. provável venda) e reservado por outro
@@ -932,6 +962,9 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       {avisoReserva && (
         <p role="status" className="pointer-events-auto rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900 shadow">{avisoReserva}</p>
       )}
+      {avisoQuem && (
+        <p role="status" className="pointer-events-auto rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900 shadow flex items-center gap-2"><span className="flex-1">{avisoQuem}</span><button type="button" onClick={() => setAvisoQuem("")} className="shrink-0 min-h-[36px] px-2 font-bold">OK</button></p>
+      )}
       {postPendente && (
         <div role="alert" className="pointer-events-auto rounded-xl border border-amber-400 bg-amber-50 px-3 py-2.5 shadow">
           <p className="text-sm font-bold text-amber-900">Reserva feita, mas a mensagem do grupo falhou</p>
@@ -981,6 +1014,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
               onIniciarVenda={iniciarVendaSel}
               onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
               onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}
+              onEditarQuemVendeu={d.admin ? () => { setErroQuem(""); setAvisoQuem(""); setQuemAberto(true); } : undefined}
               salvando={salvandoSel}
               erro={erroSel}
             />
@@ -994,7 +1028,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // junto e cobria o mapa deitado inteiro. Em tela cheia é SÓ o mapa
   // (Sair, zoom e a faixa de informação) — a seleção fica preservada
   // nos estados e ele sai da tela cheia pra confirmar.
-  const temBlocosReserva = !telaCheia && !!(avisoReserva || postPendente || itensSel.length > 0);
+  const temBlocosReserva = !telaCheia && !!(avisoReserva || avisoQuem || postPendente || itensSel.length > 0);
   // Conteúdo da linha de informação do lote tocado — o mesmo texto
   // embaixo do mapa (tela normal) e na faixa sobre o mapa (tela cheia).
   const conteudoInfo = () => toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}{(() => { const selo = seloInfo(toque); return selo ? <> <span className={`inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-black uppercase tracking-wide ${selo.classe}`}>{selo.rotulo}</span></> : null; })()}</> : "Toque em uma bolinha.";
@@ -1200,6 +1234,10 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           {!n.porC.size && <p className="text-sm text-slate-500 py-2">Nenhum lote nesse período.</p>}
         </details>
       )}
+      {quemAberto && (
+        <FolhaQuemVendeu d={d} rotulos={selQuem.entram.map((p) => `Q${p.quadra} L${p.lote}`)} fora={selQuem.fora.length} salvando={salvandoQuem} erro={erroQuem}
+          onEscolher={(c) => void aplicarQuemVendeu(c)} onCancelar={() => setQuemAberto(false)} />
+      )}
       <button type="button" aria-expanded={baixar} onClick={() => setBaixar((v) => !v)} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900 flex items-center justify-center gap-2"><Download size={16} />Baixar mapa</button>
       {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={marcados && marcados.length === 1 && d.corretores.some((c) => c.id === marcados[0]) ? marcados[0] : ""} vencidasInicial={vencidas} per={per} />}
      </section>
@@ -1236,6 +1274,48 @@ function DeQuem({ d, atual, onSalvar }: { d: CentralTela; atual: string; onSalva
       </div>
       {salvo && !erro && <p role="status" className="text-sm font-semibold text-emerald-700">Salvo — a atribuição ficou gravada.</p>}
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
+    </div>
+  );
+}
+/** Folha do "Editar quem vendeu" em lote (30/12/2026, prévia
+ *  aprovada): a lista de corretores do cadastro (bolinha na cor de
+ *  cada um) + "Sem corretor". Tocar num corretor APLICA na hora a
+ *  decisão dono: em todos os lotes que entram (a folha já avisa
+ *  quantos são e quantos livres ficam de fora — lote livre não
+ *  recebe atribuição e nada nele muda). */
+function FolhaQuemVendeu({ d, rotulos, fora, salvando, erro, onEscolher, onCancelar }: {
+  d: CentralTela; rotulos: string[]; fora: number; salvando: boolean; erro: string;
+  onEscolher: (c: string) => void; onCancelar: () => void;
+}) {
+  const n = rotulos.length;
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true" aria-label="Editar quem vendeu">
+      <button type="button" aria-label="Fechar" onClick={onCancelar} className="absolute inset-0 bg-slate-900/50" />
+      <div className="relative w-full max-w-lg max-h-[86vh] overflow-y-auto rounded-t-3xl bg-white px-4 pt-3 pb-4 shadow-2xl">
+        <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-slate-300" aria-hidden="true" />
+        <p className="text-lg font-black text-slate-900">Quem vendeu {n === 1 ? "este lote" : `estes ${n} lotes`}?</p>
+        {n > 0
+          ? <p className="mt-0.5 text-sm text-slate-500">Vale {n === 1 ? "pra bolinha selecionada" : `pras ${n} bolinhas selecionadas`}: {rotulos.join(" · ")}</p>
+          : <p className="mt-0.5 text-sm font-semibold text-amber-700">Nenhum lote da seleção tem venda ou reserva marcada — nada pra atribuir aqui.</p>}
+        {fora > 0 && <p className="mt-0.5 text-sm font-semibold text-amber-700">{fora} {fora === 1 ? "lote fica" : "lotes ficam"} de fora (livre, sem venda nem reserva marcada): nada muda {fora === 1 ? "nele" : "neles"}.</p>}
+        <div className="mt-2 divide-y divide-slate-100">
+          <button type="button" disabled={salvando || !n} onClick={() => onEscolher("")}
+            className="flex w-full min-h-[52px] items-center gap-3 text-left text-[15px] font-bold text-slate-900 active:bg-slate-50 disabled:opacity-50">
+            <span className="w-6 h-6 shrink-0 rounded-full border border-slate-300 bg-slate-200" aria-hidden="true" />
+            Sem corretor
+          </button>
+          {d.corretores.map((c) => (
+            <button key={c.id} type="button" disabled={salvando || !n} onClick={() => onEscolher(c.id)}
+              className="flex w-full min-h-[52px] items-center gap-3 text-left text-[15px] font-bold text-slate-900 active:bg-slate-50 disabled:opacity-50">
+              <span className="w-6 h-6 shrink-0 rounded-full border border-white shadow" style={{ background: c.cor }} aria-hidden="true" />
+              {c.nome}
+            </button>
+          ))}
+        </div>
+        {salvando && <p role="status" className="mt-1 text-sm font-semibold text-slate-500">Salvando…</p>}
+        {erro && <p role="alert" className="mt-1 text-sm font-semibold text-red-700">{erro}</p>}
+        <button type="button" onClick={onCancelar} disabled={salvando} className="mt-3 w-full min-h-[48px] rounded-xl border border-slate-300 bg-white text-[15px] font-bold text-slate-900 disabled:opacity-50">Cancelar</button>
+      </div>
     </div>
   );
 }

@@ -162,6 +162,18 @@ export function bolaDoPonto(p: PontoCorretor, cor: (id: string) => string): Bola
     default: return { cor: AZUL };
   }
 }
+/** Tipos de bolinha que recebem atribuição no "Editar quem vendeu"
+ *  em lote (30/12/2026): vendida, possível venda, vendida sem
+ *  corretor e reservada (contando ou vencida). Livre — e a reservada
+ *  sem marcação por trás (tipo "reservado", que não tem lote na
+ *  Central) — ficam de fora: não há venda nem reserva marcada pra
+ *  atribuir, e nada nelas muda. */
+export const TIPOS_QUEM_VENDEU: TipoPonto[] = ["vendido", "possivel", "semCorretor", "contando", "vencida"];
+export function dividirSelecaoQuemVendeu<T extends { tipo: TipoPonto }>(itens: T[]): { entram: T[]; fora: T[] } {
+  const entram: T[] = [], fora: T[] = [];
+  for (const i of itens) (TIPOS_QUEM_VENDEU.includes(i.tipo) ? entram : fora).push(i);
+  return { entram, fora };
+}
 export function contarPontos(ps: Record<string, PontoCorretor>) {
   const porC = new Map<string, Record<"vendido" | "possivel" | "contando" | "vencida", number>>();
   let sem = 0, livre = 0, reservado = 0;
