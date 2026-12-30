@@ -19,12 +19,12 @@
 //     original, nítida); o "Baixar mapa" segue com a original;
 //   · largura: classe mapa-borda-a-borda — SÓ o mapa no limite da
 //     tela (ordem dele, 29/12/2026 19:57: botões e legenda ficam na
-//     sangria normal), por margens negativas da soma exata dos
-//     respiros dos ancestrais (45px no celular). Antes: -mx-7 (28px,
-//     mapa encaixotado) e width:100vw ancorado no centro — este, no
-//     iPhone dele, renderizou o mapa preso na largura do cartão,
-//     cortando o cartãozinho do Último PDF e os botões de expandir
-//     e zoom (print das 18:44);
+//     sangria normal). O mapa é bloco FORA do cartão (correção
+//     29/12/2026, print das 21:22: dentro do cartão, o WebKit do
+//     iPhone cortava a PINTURA do que passava da caixa de
+//     preenchimento do cartão, com o layout já em largura total —
+//     ver mapaForaDoCartao.test.ts), e o sangramento é só main +
+//     página (28px no celular);
 //   · tela cheia: SÓ o mapa (Sair, zoom, faixa de informação) — os
 //     blocos flutuantes do Reservar ficam fora — e ENQUADRA o mapa
 //     inteiro ao entrar (enquadrar via ref).
@@ -65,10 +65,15 @@ ok(mapa.includes("enquadrar: () => void"), "3. a ref do mapa expõe o enquadrar(
 ok(mapa.includes("enquadrar() { focar(null); }") || mapa.includes("enquadrar()"), "3. o handle liga o enquadrar ao fit do mapa inteiro");
 
 // ── 4) Largura de borda a borda ─────────────────────────────────
-ok(css.includes(".mapa-borda-a-borda{margin-left:-45px;margin-right:-45px}"), "4. a classe sangra a soma exata dos respiros dos ancestrais no celular (45px = main 16 + página 12 + borda 1 + cartão 16)");
-ok(css.includes("@media(min-width:640px){.mapa-borda-a-borda{margin-left:-73px;margin-right:-73px}}"), "4. no sm o sangramento acompanha os respiros maiores (73px = main 32 + página 24 + borda 1 + cartão 16)");
+// Desde a correção do mapa FORA do cartão (29/12/2026, print das
+// 21:22 — ver mapaForaDoCartao.test.ts): dentro do cartão, o
+// WebKit do iPhone cortava a PINTURA do mapa na caixa de
+// preenchimento do cartão, com o layout já em largura total.
+// Fora do cartão, o sangramento é só main + página.
+ok(css.includes(".mapa-borda-a-borda{margin-left:-28px;margin-right:-28px}"), "4. a classe sangra só main + página no celular (28px = main 16 + página 12) — o mapa fora do cartão não atravessa respiro de cartão");
+ok(css.includes("@media(min-width:640px){.mapa-borda-a-borda{margin-left:-56px;margin-right:-56px}}"), "4. no sm o sangramento acompanha os respiros maiores (56px = main 32 + página 24)");
 ok(!css.includes("50% - 50vw"), "4. nada de width:100vw ancorado no centro (foi o que cortou os controles no iPhone dele)");
-ok(css.includes("@media(min-width:1024px){.mapa-borda-a-borda{"), "4. em lg volta o sangramento de antes (menu lateral fixo)");
+ok(css.includes("@media(min-width:1024px){.mapa-borda-a-borda{margin-left:-64px;margin-right:-64px}}"), "4. em lg o mapa ocupa a largura do main (64px = main 40 + página 24), sem atravessar cartão");
 ok(tela.includes("mapa-borda-a-borda max-lg:rounded-none"), "4. o contêiner do mapa do Monitoramento usa a classe e perde o arredondamento no celular");
 
 // ── 5) Tela cheia: só o mapa + fit na entrada ───────────────────

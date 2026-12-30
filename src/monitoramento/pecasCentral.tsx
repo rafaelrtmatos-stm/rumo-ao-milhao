@@ -3,11 +3,22 @@ import React, { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { DesenhoBola, type Bola } from "./MapaToque";
 
-/** Quadro que encolhe para uma linha; `chave` lembra neste aparelho. */
-export function Cartao({ chave, titulo, tituloFechado, resumo, extra, children }: { chave: string; titulo: React.ReactNode; tituloFechado?: React.ReactNode; resumo?: React.ReactNode; extra?: React.ReactNode; children: React.ReactNode }) {
+/** Quadro que encolhe para uma linha; `chave` lembra neste aparelho.
+ *  Estado CONTROLADO opcional (29/12/2026, correção do mapa fora do
+ *  cartão): quem precisa esconder/mostrar OUTRAS peças junto com o
+ *  corpo do cartão (o Mapa por corretor: o mapa e a continuação
+ *  vivem FORA do cartão) passa `fechado`/`onVirar` e guarda o estado
+ *  — com a mesma chave de localStorage de sempre. Sem as props, o
+ *  cartão cuida do próprio estado, como todos os outros. */
+export function Cartao({ chave, titulo, tituloFechado, resumo, extra, children, fechado: fechadoFora, onVirar: onVirarFora }: { chave: string; titulo: React.ReactNode; tituloFechado?: React.ReactNode; resumo?: React.ReactNode; extra?: React.ReactNode; children: React.ReactNode; fechado?: boolean; onVirar?: () => void }) {
   const guarda = `monitoramento-${chave}-fechado`;
-  const [fechado, setFechado] = useState(() => { try { return localStorage.getItem(guarda) === "1"; } catch { return false; } });
-  const virar = () => { const v = !fechado; setFechado(v); try { localStorage.setItem(guarda, v ? "1" : "0"); } catch { /* sem espaço */ } };
+  const [fechadoInt, setFechadoInt] = useState(() => { try { return localStorage.getItem(guarda) === "1"; } catch { return false; } });
+  const controlado = fechadoFora !== undefined;
+  const fechado = controlado ? fechadoFora : fechadoInt;
+  const virar = () => {
+    if (controlado) { onVirarFora?.(); return; }
+    const v = !fechadoInt; setFechadoInt(v); try { localStorage.setItem(guarda, v ? "1" : "0"); } catch { /* sem espaço */ }
+  };
   return (
     <section className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2">
       <div className="flex items-center gap-2">
