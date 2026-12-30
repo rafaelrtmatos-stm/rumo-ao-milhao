@@ -24,9 +24,11 @@
 //     layout) não pegou.
 // A CORREÇÃO é de estrutura, não de conta: o mapa virou bloco
 // próprio na coluna do Monitoramento, FORA do cartão (as opções
-// e a legenda ficam no cartão; a linha de informação, o "Quem
+// ficam no cartão; a linha de informação, o "Quem
 // vendeu?", os lotes por data e o Baixar mapa vão pra uma
-// continuação com a mesma cara de cartão). O sangramento vira
+// continuação com a mesma cara de cartão — e a legenda, que
+// aqui ainda ficava no cartão, mudou pra continuação no dia
+// seguinte, 30/12/2026: ver legendaAbaixoDoMapa.test.ts). O sangramento vira
 // só main + página (28px no celular) e o mapa não atravessa
 // cartão nenhum. O aberto/fechado do cartão passou a ser
 // controlado pelo MapaCorretor (mesma chave de localStorage),
@@ -54,7 +56,7 @@ const mc = entre(tela, "function MapaCorretor(", "\n}\n/** Diz quem vendeu");
 const fechaCartao = mc.indexOf("</Cartao>");
 const abreMapa = mc.indexOf("mapa-borda-a-borda");
 ok(fechaCartao > 0 && abreMapa > fechaCartao, "1. o contêiner do mapa vem DEPOIS do </Cartao> das opções (mapa fora do cartão)");
-ok(!entre(mc, '<Cartao chave="mapa"', "</Cartao>").includes("mapa-borda-a-borda"), "1. dentro do cartão das opções NÃO há mapa (só controles e legenda)");
+ok(!entre(mc, '<Cartao chave="mapa"', "</Cartao>").includes("mapa-borda-a-borda"), "1. dentro do cartão das opções NÃO há mapa (só controles)");
 ok(mc.includes('<div className="space-y-3">'), "1. o MapaCorretor virou uma coluna (cartão / mapa / continuação)");
 
 // ── 2) Fechar o cartão esconde tudo junto ───────────────────────

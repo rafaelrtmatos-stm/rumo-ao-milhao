@@ -1058,9 +1058,12 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           </div>
         </div>
       )}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
-        {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
-      </div>
+      {/* A LEGENDA SAIU DAQUI (ordem dele, 30/12/2026, print
+          anotado das 08:31): ela ficava neste cartão e quebrava
+          em duas linhas — o "Possível venda" caía pra segunda.
+          Agora ela mora na continuação, logo abaixo do mapa,
+          junto/antes da linha de informação, com os 4 itens numa
+          linha só (ver a continuação, mais abaixo). */}
     </Cartao>
     {/* O MAPA SAIU DO CARTÃO (correção 29/12/2026, print das
         21:22): no iPhone dele o mapa renderizava no lugar certo
@@ -1129,6 +1132,23 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     {!fechadoMapa && !telaCheia && (
      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2">
       {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
+      {/* LEGENDA EM UMA LINHA SÓ, DEPOIS DO MAPA (ordem dele,
+          30/12/2026, print anotado das 08:31): os 4 itens —
+          Vendido · Reserva vencida · Contando · Possível venda —
+          numa linha só, sem quebrar (flex-nowrap + whitespace-
+          nowrap), com fonte (10px) e bolinha (15px) um pouco
+          menores, o espaço distribuído (justify-between) e a
+          linha sangrando o respiro lateral da continuação
+          (-mx-4, com px-1 de volta) e o tracking-tight —
+          medido em navegador a 390px e 360px: sem o
+          sangramento os 4 itens somam ~344px e o último
+          vazava do cartão (a caixa útil da continuação é
+          ~300px); com ele, cabem com folga nas duas larguras.
+          Antes ela ficava no cartão das opções e o "Possível
+          venda" caía pra segunda linha. */}
+      <div className="mt-2 -mx-4 flex flex-nowrap items-center justify-between gap-1 px-1 text-[10px] leading-tight tracking-tight text-slate-600" aria-label="Legenda das bolinhas">
+        {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-0.5 whitespace-nowrap"><span className="flex shrink-0 [&_svg]:h-[15px] [&_svg]:w-[15px]"><MiniBola bola={b} /></span>{t}</span>)}
+      </div>
       {!telaCheia && <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{conteudoInfo()}</p>}
       {d.admin && !telaCheia && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
         <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
