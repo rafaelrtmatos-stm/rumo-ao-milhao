@@ -149,6 +149,7 @@ import ConsumoPainel from "./components/ConsumoPainel";
 import PickLocationMap from "./components/PickLocationMap";
 import { lerLocalizacao, ehLinkGoogleMaps, linkDoPonto, aplicarLocalizacao } from "./lib/localizacao";
 import { chave as chaveMapaLido } from "./lib/mapaLimpo";
+import { porNome } from "./lib/porNome";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "./lib/mapaPaesTiles";
@@ -15972,7 +15973,7 @@ const EmpreendimentosSection = ({
                 }}>
                   {/* Filtro de empreendimentos */}
                   <p style={{ fontSize:9, fontWeight:900, color:'#94a3b8', textTransform:'uppercase', letterSpacing:1.5, padding:'4px 8px 6px' }}>Empreendimentos</p>
-                  {developments.map(dev => {
+                  {porNome(developments).map(dev => {
                     const ativo = mapaFiltroDevs.size === 0 || mapaFiltroDevs.has(dev.id);
                     return (
                       <button key={dev.id}
@@ -22828,7 +22829,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
               {/* Atalhos de empreendimento (só na conversa atual) */}
               {!chatVerHistorico && !chatHistoricoAberto && chatCampoAtual === "empreendimento" && developments.length > 0 && (
                 <div className="px-4 pt-3 flex flex-wrap gap-1.5 shrink-0 max-h-28 overflow-y-auto">
-                  {developments.map((d) => (
+                  {porNome(developments).map((d) => (
                     <button
                       key={d.id}
                       type="button"
@@ -23734,7 +23735,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                       <label className="label">Vincular a um lote (opcional)</label>
                       <select className="input-field" value={saleData.empreendimentoId || ""} onChange={(e) => setSaleData({ ...saleData, empreendimentoId: e.target.value })}>
                         <option value="">Sem vínculo — imóvel avulso</option>
-                        {developments.map((d) => (
+                        {porNome(developments).map((d) => (
                           <option key={d.id} value={d.id}>{d.nome}</option>
                         ))}
                       </select>
@@ -23851,7 +23852,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                       <label className="label">Vincular a um lote (opcional)</label>
                       <select className="input-field" value={saleData.empreendimentoId || ""} onChange={(e) => setSaleData({ ...saleData, empreendimentoId: e.target.value })}>
                         <option value="">Sem vínculo — imóvel avulso</option>
-                        {developments.map((d) => (
+                        {porNome(developments).map((d) => (
                           <option key={d.id} value={d.id}>{d.nome}</option>
                         ))}
                       </select>
@@ -23958,7 +23959,7 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                 }}
               >
                 <option value="">Escolha um loteamento...</option>
-                {developments.map((d) => (
+                {porNome(developments).map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.nome} — {d.totalLotes - d.lotesVendidos} livres
                   </option>
@@ -27771,7 +27772,7 @@ VENDEDOR: ${vendedorLabel}`;
               className={`h-9 px-3 rounded-xl text-xs font-bold border transition-all ${empFilter ? "bg-primary-main text-white border-primary-main" : "bg-slate-50 text-slate-600 border-slate-200"}`}
             >
               <option value="">Todos os empreendimentos</option>
-              {developments.map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
+              {porNome(developments).map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
             </select>
           )}
 
@@ -28150,7 +28151,7 @@ VENDEDOR: ${vendedorLabel}`;
                       <label className="label">Empreendimento</label>
                       <select className="input-field" value={contratoData.empreendimentoId} onChange={(e) => setContratoData({ ...contratoData, empreendimentoId: e.target.value, quadra: "", numeroLote: "", rua: "" })}>
                         <option value="">Selecione...</option>
-                        {developments.map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
+                        {porNome(developments).map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
                       </select>
                     </div>
                     <div>
@@ -28346,7 +28347,7 @@ VENDEDOR: ${vendedorLabel}`;
                       }}
                     >
                       <option value="">Selecionar...</option>
-                      {developments.map(d => <option key={d.id} value={d.id}>{d.nome}</option>)}
+                      {porNome(developments).map(d => <option key={d.id} value={d.id}>{d.nome}</option>)}
                     </select>
                   </div>
                   <div className="space-y-3">
@@ -35894,7 +35895,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
                     value={reciboAvulsoData.empreendimento}
                     onChange={e => setReciboAvulsoData(p => ({...p, empreendimento: e.target.value}))}>
                     <option value="">Selecionar</option>
-                    {developments.map(d => <option key={d.id} value={d.nome}>{d.nome}</option>)}
+                    {porNome(developments).map(d => <option key={d.id} value={d.nome}>{d.nome}</option>)}
                   </select>
                 </div>
                 <div>

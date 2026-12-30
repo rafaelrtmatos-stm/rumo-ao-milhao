@@ -25,6 +25,7 @@
 // A instância é a `monitoramento` da Evolution (8081) — a mesma
 // que o Monitor usa; a seção Conexão do Monitor NÃO é tocada.
 // ════════════════════════════════════════════════════════════════
+import { emOrdem } from "../lib/mapaLimpo";
 import { MarcarLote } from "../monitoramento/MarcarLote";
 import {
   RESPIRO_TOPO_IOS,
@@ -3862,7 +3863,7 @@ export default function WhatsappApp({
                         className="mt-1.5 w-full rounded-md border border-[#d1d7db] px-2 py-1.5 text-[13px] outline-none bg-white"
                       >
                         <option value="">Escolha o empreendimento…</option>
-                        {etqNomes.map((n) => (
+                        {[...etqNomes].sort(emOrdem).map((n) => (
                           <option key={n} value={n}>
                             {n}
                           </option>

@@ -33,6 +33,7 @@
 // bolinhas do PDF nem cria marcação.
 // ============================================================
 
+import { emOrdem } from "../lib/mapaLimpo";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -413,7 +414,7 @@ export function FilaPdfs() {
                   className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-700 bg-white outline-none"
                 >
                   <option value="">Escolha o empreendimento…</option>
-                  {nomesEmpreendimentos.map((n) => (
+                  {[...nomesEmpreendimentos].sort(emOrdem).map((n) => (
                     <option key={n} value={n}>
                       {n}
                     </option>

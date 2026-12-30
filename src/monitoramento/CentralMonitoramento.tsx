@@ -8,7 +8,7 @@ import { ArrowDown, ArrowUp, Download, Filter, History, Loader2, Maximize2, Mini
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
-import { emOrdem } from "../lib/mapaLimpo";
+import { porNome } from "../lib/porNome";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
   FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
@@ -400,7 +400,7 @@ function Horarios({ d, abrir, aoZerar, abaInicial }: { d: CentralTela; abrir: Ab
       <Abas valor={qual} onMudar={setQual} itens={[{ v: "contando", t: `Contando ${contando.length}` }, { v: "historico", t: `Histórico ${historico.length}` }, { v: "vencidas", t: `Reservas vencidas ${vencidas.length}` }]} />
       <div className="grid grid-cols-2 gap-2 mt-3 mb-1">
         <Selecao nome="Grupo" valor={grupo} onMudar={setGrupo} opcoes={[{ v: "", t: "Todos" }, ...d.grupos.map((g) => ({ v: g.jid, t: g.nome }))]} />
-        <Selecao nome="Empreendimento" valor={emp} onMudar={setEmp} opcoes={[{ v: "", t: "Todos" }, ...d.empreendimentos.filter((e) => d.horarios.some((h) => h.emp === e.id)).map((e) => ({ v: e.id, t: e.nome }))]} />
+        <Selecao nome="Empreendimento" valor={emp} onMudar={setEmp} opcoes={[{ v: "", t: "Todos" }, ...porNome(d.empreendimentos.filter((e) => d.horarios.some((h) => h.emp === e.id))).map((e) => ({ v: e.id, t: e.nome }))]} />
       </div>
       {qual !== "contando" && (
         <div className="mb-1">
@@ -501,7 +501,7 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
       </div>
       {outro && (
         <div className="mt-2 rounded-2xl bg-slate-50 p-3 space-y-2">
-          <Selecao nome="Mapa" valor={emp} onMudar={setEmp} opcoes={d.empreendimentos.map((e) => ({ v: e.id, t: e.nome }))} />
+          <Selecao nome="Mapa" valor={emp} onMudar={setEmp} opcoes={porNome(d.empreendimentos).map((e) => ({ v: e.id, t: e.nome }))} />
           {!ehPdf && (
             <div className="grid grid-cols-2 gap-2">
               <label className="text-xs text-slate-500">Quadra<input value={q} onChange={(e) => setQ(e.target.value)} className={campo} /></label>
@@ -1162,7 +1162,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           cartãozinho branco sobre o mapa (mais abaixo). */}
       <div className="mb-2 flex items-stretch gap-1.5">
         <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setConfirmandoReserva(false); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
-          {[...devs].sort((a, b) => emOrdem(a.nome, b.nome)).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
+          {porNome(devs).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
         </select>
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setMarcados(null); setStatusMarcados(null); setPer(p); }} />
         <button type="button" aria-expanded={listaC} onClick={() => setListaC((v) => !v)}
@@ -1548,7 +1548,7 @@ function Grupos({ d, mandar, abrir }: { d: CentralTela; mandar: Mandar; abrir: A
               <Opcao titulo="Ler mapas em PDF" texto="Atualiza as bolinhas"><Chave on={g.pdf} disabled={ocupado} nome="Ler mapas em PDF" onMudar={(v) => void ajustar(g, { pdf: v })} /></Opcao>
               <p className="text-sm font-semibold text-slate-900 pt-2.5 border-t border-slate-100 mb-2">Empreendimentos deste grupo</p>
               <div className="flex flex-wrap gap-2">
-                {d.empreendimentos.map((e) => <Pilula key={e.id} on={g.emps.includes(e.id)} disabled={ocupado} onClick={() => {
+                {porNome(d.empreendimentos).map((e) => <Pilula key={e.id} on={g.emps.includes(e.id)} disabled={ocupado} onClick={() => {
                   const ids = g.emps.includes(e.id) ? g.emps.filter((x) => x !== e.id) : [...g.emps, e.id];
                   void ajustar(g, { emps: ids });
                 }}>{semEtapa(e.nome)}</Pilula>)}
