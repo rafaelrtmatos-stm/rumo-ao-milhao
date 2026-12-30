@@ -987,8 +987,17 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // Conteúdo da linha de informação do lote tocado — o mesmo texto
   // embaixo do mapa (tela normal) e na faixa sobre o mapa (tela cheia).
   const conteudoInfo = () => toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}{(() => { const selo = seloInfo(toque); return selo ? <> <span className={`inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-black uppercase tracking-wide ${selo.classe}`}>{selo.rotulo}</span></> : null; })()}</> : "Toque em uma bolinha.";
+  // Aberto/fechado DESTE cartão controlado aqui (29/12/2026,
+  // correção do mapa fora do cartão): o mapa e a continuação vivem
+  // FORA do Cartao (ver o retorno), então o estado de encolher —
+  // com a mesma chave de localStorage que o Cartao sempre usou —
+  // mora no MapaCorretor e o Cartao só obedece (props fechado/
+  // onVirar). Fechou o cartão, some tudo junto, como sempre foi.
+  const [fechadoMapa, setFechadoMapa] = useState(() => { try { return localStorage.getItem("monitoramento-mapa-fechado") === "1"; } catch { return false; } });
+  const virarMapa = () => { const v = !fechadoMapa; setFechadoMapa(v); try { localStorage.setItem("monitoramento-mapa-fechado", v ? "1" : "0"); } catch { /* sem espaço */ } };
   return (
-    <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`}>
+   <div className="space-y-3">
+    <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`} fechado={fechadoMapa} onVirar={virarMapa}>
       {/* Linha ÚNICA de controles (prévia aprovada pelo Rafael,
           29/12/2026): seletor do mapa, botão de data do período,
           botão Filtros e o chaveamento das reservas vencidas — os 4
@@ -1052,18 +1061,33 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
         {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-1"><MiniBola bola={b} />{t}</span>)}
       </div>
+    </Cartao>
+    {/* O MAPA SAIU DO CARTÃO (correção 29/12/2026, print das
+        21:22): no iPhone dele o mapa renderizava no lugar certo
+        (largura da tela, layout conferido pelas posições dos
+        botões de zoom), mas a PINTURA de tudo que passava da caixa
+        do cartão era cortada exatamente na caixa de preenchimento
+        do cartão (29→361px dos 390 da tela): o cartãozinho virava
+        "ltimo PDF" e os botões de expandir e zoom + ficavam meio
+        fora. O cartão (borda + raio + sombra) é quem recorta a
+        pintura no WebKit do iPhone — nem a versão 100vw nem a das
+        margens de 45px escapavam, porque o mapa continuava DENTRO
+        do cartão. Agora o mapa é bloco próprio na coluna: sangra
+        só os respiros do main e da página (28px no celular) e não
+        atravessa cartão nenhum. Fechado o cartão (fechadoMapa),
+        some o mapa junto. */}
+    {!fechadoMapa && (
       <div className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
         style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))", ...(girar ? { top: "50%", left: "50%", right: "auto", bottom: "auto", width: "100dvh", height: "100dvw", transform: "translate(-50%, -50%) rotate(90deg)" } : {}) } : undefined}>
       {/* Largura total: fora da tela cheia, SÓ O MAPA vai de BORDA
-          A BORDA da tela (classe mapa-borda-a-borda no index.css,
-          29/12/2026) — a linha de opções e a legenda acima ficam na
-          sangria normal do cartão. O sangramento é por margens
-          negativas iguais à soma exata dos respiros dos ancestrais
-          (45px no celular: main p-4 + página px-3 + borda + cartão
-          px-4): a versão anterior, width:100vw ancorada no centro,
-          renderizou no iPhone dele presa na largura do cartão, com
-          o cartãozinho do Último PDF e os botões cortados (print
-          das 18:44). Dentro da tela cheia a camada já é a tela
+          A BORDA da tela (classe mapa-borda-a-borda no index.css) —
+          e ele é bloco PRÓPRIO na coluna, FORA do cartão das opções
+          (correção 29/12/2026, print das 21:22: dentro do cartão, o
+          WebKit do iPhone cortava a PINTURA de tudo que passava da
+          caixa de preenchimento do cartão, com o layout já em
+          largura total — "ltimo PDF", expandir e zoom cortados).
+          Fora do cartão, o sangramento é só main + página (28px no
+          celular). Dentro da tela cheia a camada já é a tela
           inteira e o mapa segue o flex. */}
       <div className={`relative rounded-2xl overflow-hidden ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] mapa-borda-a-borda max-lg:rounded-none"}`}>
         <MapaToque key={atual.id} ref={mapaRef} dev={atual.dev} bolas={bolas} escolhidos={sel} girado={girar} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
@@ -1100,12 +1124,15 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           <p role="status" className="absolute inset-x-0 bottom-0 z-10 bg-slate-900/70 px-3 py-1.5 text-[13px] text-white">{conteudoInfo()}</p>
         )}
       </div>
-      {fx && !telaCheia && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
+      </div>
+    )}
+    {!fechadoMapa && !telaCheia && (
+     <section className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2">
+      {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
       {!telaCheia && <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{conteudoInfo()}</p>}
       {d.admin && !telaCheia && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
         <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
       )}
-      </div>
       {fx && (
         <details key={chaveFx} className="mon-lista mt-1 border-t border-slate-200">
           <summary className="min-h-[44px] flex items-center justify-between cursor-pointer text-sm font-bold text-slate-900"><span>Ver lotes por data ({Object.entries(pontos).filter(([k, p]) => pontoVisivelNoFiltro(p, marcadosSet, statusSet, statusDaBolinha(k, p, cancSet))).length})</span><span className="mon-seta" aria-hidden="true">▾</span></summary>
@@ -1138,7 +1165,9 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       )}
       <button type="button" aria-expanded={baixar} onClick={() => setBaixar((v) => !v)} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900 flex items-center justify-center gap-2"><Download size={16} />Baixar mapa</button>
       {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={marcados && marcados.length === 1 && d.corretores.some((c) => c.id === marcados[0]) ? marcados[0] : ""} vencidasInicial={vencidas} per={per} />}
-    </Cartao>
+     </section>
+    )}
+   </div>
   );
 }
 /** Diz quem vendeu o lote da bolinha tocada. O Salvar fica
