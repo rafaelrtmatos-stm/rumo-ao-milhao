@@ -27,11 +27,17 @@
 //   · o mapa ocupa a LARGURA TODA da tela nesta tela: de borda a
 //     borda da JANELA (classe mapa-borda-a-borda, 29/12/2026 — o
 //     sangramento antigo, -mx-7, compensava 28px mas a soma real
-//     das margens é 44px no celular e o mapa ficava encaixotado).
+//     das margens é 44px no celular e o mapa ficava encaixotado);
+//   · cada seção do funil tem a sua opção "Selecionar todos /
+//     Desmarcar todos" no cabeçalho, ao lado do contador
+//     (30/12/2026): o rótulo olha as MARCAS da seção — limpa ou
+//     parcial → Selecionar todos (marca a lista cheia); toda
+//     marcada → Desmarcar todos (limpa pro null, o nada marcado
+//     que mostra tudo). Uma seção não mexe na outra.
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { canceladasDoMapa, classificacaoDoMapa, pontoVisivelNoFiltro, statusDaBolinha, type CentralTela, type PontoCorretor, type StatusBolinha } from "./centralTela";
+import { alternarTodosDaSecao, canceladasDoMapa, classificacaoDoMapa, pontoVisivelNoFiltro, secaoTodaMarcada, statusDaBolinha, type CentralTela, type PontoCorretor, type StatusBolinha } from "./centralTela";
 
 let falhas = 0;
 function ok(cond: boolean, nome: string) {
@@ -79,6 +85,33 @@ ok(!vis("1-6", ponto("vencida", "b"), new Set(["a"]), new Set(["vencidas"])), "c
 ok(!vis("1-1", ponto("vendido", "a"), new Set(["a"]), new Set(["vencidas"])), "combinado: vendido do marcado apaga (status não marcado)");
 ok(vis("1-1", ponto("vendido", "a"), new Set(["a"]), new Set(["vendidos", "vencidas"])), "combinado: dois status marcados valem os dois");
 
+// ── Selecionar/Desmarcar todos por seção (30/12/2026) ────────────
+// Pedido do Rafael: faltava a opção nas DUAS seções do funil. O
+// rótulo olha as MARCAS da seção (as que o contador "N marcados"
+// conta): algum item fora das marcas (seção limpa ou parcial) →
+// "Selecionar todos"; todos os itens nas marcas → "Desmarcar
+// todos". A ação é independente por seção.
+const IDS5: StatusBolinha[] = ["vendidos", "contando", "vencidas", "canceladas", "livres"];
+ok(!secaoTodaMarcada(null, IDS5), "marcar todos: seção limpa (null) tem item fora das marcas → Selecionar todos");
+ok(!secaoTodaMarcada(["contando", "vencidas", "canceladas", "livres"], IDS5), "marcar todos: parcial 4 de 5 (o caso do print dele) → Selecionar todos");
+ok(!secaoTodaMarcada(["vendidos"], IDS5), "marcar todos: parcial 1 de 5 → Selecionar todos");
+ok(secaoTodaMarcada(IDS5, IDS5), "marcar todos: os 5 nas marcas → Desmarcar todos");
+ok(secaoTodaMarcada([...IDS5].reverse(), IDS5), "marcar todos: a ordem das marcas não importa");
+ok(JSON.stringify(alternarTodosDaSecao(null, IDS5)) === JSON.stringify(IDS5), "selecionar todos: da seção limpa marca a lista cheia");
+ok(JSON.stringify(alternarTodosDaSecao(["contando", "vencidas", "canceladas", "livres"], IDS5)) === JSON.stringify(IDS5), "selecionar todos: do parcial marca todos que faltavam");
+ok(alternarTodosDaSecao(IDS5, IDS5) === null, "desmarcar todos: de toda marcada limpa a seção (null = nada marcado)");
+const parcialStatus: StatusBolinha[] = ["contando"];
+const cheia = alternarTodosDaSecao(parcialStatus, IDS5)!;
+ok(vis("1-1", ponto("vendido", "a"), null, new Set(cheia)) && vis("1-8", ponto("livre"), null, new Set(cheia)) && vis("1-6", ponto("vencida", "b"), null, new Set(cheia)), "selecionar todos (status): vendido, livre e vencida acendem com a lista cheia no filtro");
+ok(alternarTodosDaSecao(IDS5, IDS5) === null && vis("1-1", ponto("vendido", "a"), null, null), "desmarcar todos (status): limpa pra null e o mapa volta a mostrar tudo");
+// Independência entre as seções: a conta e a ação de uma não leem
+// nem escrevem o estado da outra.
+const CORR = ["a", "b", "c"];
+ok(JSON.stringify(alternarTodosDaSecao(["a"], CORR)) === JSON.stringify(CORR) && !secaoTodaMarcada(["contando"], IDS5) && secaoTodaMarcada(IDS5, IDS5), "independência: a conta dos corretores não muda a dos status (e vice-versa)");
+ok(alternarTodosDaSecao(["a", "b"], CORR)?.length === 3 && alternarTodosDaSecao(CORR, CORR) === null, "independência: corretores parcial → cheia; cheia → limpa, sem tocar nos status");
+// Seção sem itens: nunca nasce lista vazia de marcas (apagaria o mapa).
+ok(alternarTodosDaSecao(null, [] as string[]) === null && !secaoTodaMarcada([], [] as string[]), "seção vazia: alternar todos devolve null, nunca a lista vazia");
+
 // ── canceladasDoMapa ─────────────────────────────────────────────
 const tela = { canceladas: ["A|1-1", "A|1-2", "B|1-1", "A|10-3"] } as unknown as CentralTela;
 const cancA = canceladasDoMapa(tela, "A");
@@ -116,6 +149,8 @@ ok(telaTsx.includes("marcasAtivas > 0 ? marcasAtivas : listaCorretores.length"),
 ok(telaTsx.includes("Sem nada marcado, o mapa mostra tudo") && telaTsx.includes("Status das bolinhas") && telaTsx.includes("alternarStatus"), "tela: funil aberto com a regra escrita e a seção de status");
 ok(telaTsx.includes("classificacaoDoMapa(todos, cancSet)") && telaTsx.includes("linhasStatus"), "tela: os números ao lado dos status vêm da classificação do mapa inteiro");
 ok(telaTsx.includes('type="checkbox"') && telaTsx.includes("alternarCorretor"), "tela: seção de corretores com caixinha de múltipla escolha");
+ok(telaTsx.includes("Selecionar todos") && telaTsx.includes("Desmarcar todos") && telaTsx.includes("secaoTodaMarcada(statusMarcados, idsStatus)") && telaTsx.includes("secaoTodaMarcada(marcados, idsCorretores)"), "tela: cada seção do funil tem a sua opção Selecionar/Desmarcar todos, com o rótulo pelas marcas dela");
+ok(telaTsx.includes("onClick={marcarTodosStatus}") && telaTsx.includes("onClick={marcarTodosCorretores}") && telaTsx.includes("alternarTodosDaSecao(s, idsStatus)") && telaTsx.includes("alternarTodosDaSecao(m, idsCorretores)"), "tela: o toque de cada opção mexe SÓ no estado da própria seção");
 ok(telaTsx.includes(">Limpar</button>") && telaTsx.includes(">Pronto</button>") && telaTsx.includes("setMarcados(null); setStatusMarcados(null);"), "tela: rodapé com Limpar (as duas seções) e Pronto");
 ok(!telaTsx.includes("Só reservas vencidas"), "tela: o cartão 'Só reservas vencidas' saiu (virou a caixinha de status no funil)");
 ok(!telaTsx.includes("Classificação do mapa"), "tela: o bloco 'Classificação do mapa' saiu (os números moram no funil)");

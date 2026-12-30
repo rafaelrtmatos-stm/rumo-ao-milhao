@@ -9,7 +9,7 @@ import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, statusDaBolinha,
+  FILTRO_INICIAL, PERIODOS, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor, type StatusBolinha,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
@@ -709,6 +709,18 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       return !novo.length || novo.length === todosV.length ? null : novo;
     });
   };
+  // "Selecionar todos / Desmarcar todos" em CADA seção do funil
+  // (pedido do Rafael, 30/12/2026): a opção mora no cabeçalho da
+  // seção, ao lado do contador de marcados; o rótulo e a ação são
+  // da PRÓPRIA seção (conta pura em centralTela, sobre as marcas
+  // dela) — mexer numa não toca na outra. Algum item fora das
+  // marcas (seção limpa ou parcial) → "Selecionar todos" marca a
+  // lista cheia da seção; toda marcada → "Desmarcar todos" limpa
+  // a seção pro null (nada marcado = o mapa mostra tudo).
+  const idsStatus = linhasStatus.map((l) => l.v);
+  const idsCorretores = listaCorretores.map((c) => c.id);
+  const marcarTodosStatus = () => setStatusMarcados((s) => alternarTodosDaSecao(s, idsStatus));
+  const marcarTodosCorretores = () => setMarcados((m) => alternarTodosDaSecao(m, idsCorretores));
   // Selo do botão Filtros: nº de marcas ativas nas duas seções;
   // sem filtro, o total de corretores do mapa, como era no desenho C.
   const marcasAtivas = (marcados?.length ?? 0) + (statusMarcados?.length ?? 0);
@@ -1026,7 +1038,10 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
             <p className="rounded-xl bg-[#eef7e8] px-3 py-2 text-[13px] font-semibold text-[#234d17]">Sem nada marcado, o mapa mostra tudo. Marque um ou mais itens pra filtrar — dá pra combinar status e corretores.</p>
             <div className="mt-2.5 flex items-baseline justify-between px-0.5">
               <p className="text-[11px] font-black uppercase tracking-wide text-slate-400">Status das bolinhas</p>
-              {statusMarcados && <span className="text-xs font-bold text-[#2f5d1f]">{statusMarcados.length} marcado{statusMarcados.length > 1 ? "s" : ""}</span>}
+              <span className="flex items-baseline gap-2.5">
+                {statusMarcados && <span className="text-xs font-bold text-[#2f5d1f]">{statusMarcados.length} marcado{statusMarcados.length > 1 ? "s" : ""}</span>}
+                <button type="button" onClick={marcarTodosStatus} className="text-xs font-bold text-[#2f5d1f] underline underline-offset-2 py-0.5">{secaoTodaMarcada(statusMarcados, idsStatus) ? "Desmarcar todos" : "Selecionar todos"}</button>
+              </span>
             </div>
             {linhasStatus.map((l) => (
               <label key={l.v} className="flex items-center gap-2.5 min-h-[48px] border-b border-slate-200/70 cursor-pointer">
@@ -1040,7 +1055,10 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
             ))}
             <div className="mt-2.5 flex items-baseline justify-between px-0.5">
               <p className="text-[11px] font-black uppercase tracking-wide text-slate-400">Corretores</p>
-              {marcados && <span className="text-xs font-bold text-[#2f5d1f]">{marcados.length} marcado{marcados.length > 1 ? "s" : ""}</span>}
+              <span className="flex items-baseline gap-2.5">
+                {marcados && <span className="text-xs font-bold text-[#2f5d1f]">{marcados.length} marcado{marcados.length > 1 ? "s" : ""}</span>}
+                {listaCorretores.length > 0 && <button type="button" onClick={marcarTodosCorretores} className="text-xs font-bold text-[#2f5d1f] underline underline-offset-2 py-0.5">{secaoTodaMarcada(marcados, idsCorretores) ? "Desmarcar todos" : "Selecionar todos"}</button>}
+              </span>
             </div>
             {listaCorretores.map((c) => (
               <label key={c.id} className="flex items-center gap-2.5 min-h-[48px] border-b border-slate-200/70 cursor-pointer">
