@@ -72,8 +72,8 @@ for (const id of ORDEM_PADRAO_BLOCOS) {
   ok(new RegExp(`\\b${id}: .*<(Vencendo|Ranking|Horarios|Precisa|MapaCorretor|Mapas|Grupos)\\b`).test(central),
     `12. o bloco "${id}" está no mapa de blocos da Central`);
 }
-ok(central.includes('window.addEventListener("monitoramento-config"') && central.includes('setAba("config")'),
-  "13. a Central ouve o evento da engrenagem e abre a Configuração da aba");
+ok(central.includes('window.addEventListener("monitoramento-config"') && central.includes('setConfigAberta(true)'),
+  "13. a Central ouve o evento da engrenagem e abre a Configuração da seção (sem abas desde 30/12/2026)");
 ok(app.includes('section === "monitoramento" && isAdmin ? () => window.dispatchEvent(new Event("monitoramento-config"))'),
   "14. no Monitoramento (admin), a engrenagem do topo dispara o evento da aba");
 ok(app.includes('setSection("config")'),
