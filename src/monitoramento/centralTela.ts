@@ -217,6 +217,29 @@ export function pontoVisivelNoFiltro(p: PontoCorretor, marcados: ReadonlySet<str
   if (!marcados) return true;
   return !!p.c && marcados.has(p.c);
 }
+/** A seção do funil está TODA marcada? (opção "Selecionar todos /
+ *  Desmarcar todos" de cada seção, pedido do Rafael, 30/12/2026).
+ *  A conta olha as MARCAS da seção — as mesmas que o contador
+ *  "N marcados" do cabeçalho conta: seção limpa (null) ou parcial
+ *  NÃO está toda marcada (tem item fora da seleção); só está toda
+ *  marcada quando a lista de marcas cobre TODOS os itens da seção.
+ *  Cada seção decide a sua, sem olhar a outra. */
+export function secaoTodaMarcada<T>(marcados: readonly T[] | null, todos: readonly T[]): boolean {
+  return !!marcados && todos.length > 0 && todos.every((t) => marcados.includes(t));
+}
+/** O estado da seção depois do toque na opção de marcar/desmarcar
+ *  todos (30/12/2026): toda marcada → "Desmarcar todos" LIMPA a
+ *  seção, de volta ao null (o estado de nada marcado, que não
+ *  restringe — o mapa mostra tudo); qualquer outro estado →
+ *  "Selecionar todos" marca a LISTA CHEIA de itens da seção (no
+ *  mapa acende tudo da seção, igual ao null, mas as marcas ficam
+ *  explícitas: o contador mostra o total e a opção vira "Desmarcar
+ *  todos"). Seção sem itens nunca gera lista vazia de marcas (lista
+ *  vazia apagaria o mapa — o null é quem diz "nada marcado"). */
+export function alternarTodosDaSecao<T>(marcados: readonly T[] | null, todos: readonly T[]): T[] | null {
+  if (!todos.length) return null;
+  return secaoTodaMarcada(marcados, todos) ? null : [...todos];
+}
 export interface ClassificacaoMapa { vendidos: number; contando: number; vencidas: number; canceladas: number; livres: number; totalLivres: number; total: number }
 /** Classificação do mapa (prévia aprovada em 28/12/2026): cada bolinha
  *  cai em UMA linha e as linhas fecham no total de lotes do mapa.
