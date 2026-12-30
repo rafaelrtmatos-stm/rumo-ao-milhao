@@ -1,8 +1,9 @@
-// Tela do Monitoramento (aprovada pelo Rafael em 25/12/2026): marcar lote,
-// ranking, horários das reservas, precisa de você, mapa por corretor,
-// mapas recebidos e grupos. A Configuração é a segunda aba.
+// Tela do Monitoramento (aprovada pelo Rafael em 25/12/2026): ranking,
+// horários das reservas, precisa de você, mapa por corretor, mapas
+// recebidos e grupos. Sem abas e sem botão "Marcar lote" (ordem dele,
+// 30/12/2026): a seção abre direto no Painel e as Configurações do
+// Monitoramento abrem pela engrenagem do topo da seção.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, Download, Filter, History, Loader2, Maximize2, Minimize2, X } from "lucide-react";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch, getAuthToken } from "../lib/authFetch";
@@ -19,7 +20,6 @@ import { MapaToque, pontosDoMapa, type Bola, type MapaToqueRef, type PontoMapa }
 import { BarraSelecaoLotes, type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
 import { agruparPorQuadra, alternarSelecao, bloqueioParaReserva, bloqueioParaVenda, dividirSelecaoParaReserva, dividirSelecaoParaVenda, grupoPrincipal, motivoBloqueioReserva, type BloqueioReserva, type BloqueioVenda } from "../lib/selecaoLotes";
 import { COR_DO_DONO, corDeExibicaoDoCorretor } from "./coresCorretor";
-import { MarcarLote } from "./MarcarLote";
 import { quandoCurto } from "./marcarTexto";
 import { Abas, BotaoFiltro, Cartao, Chave, EscolhaPeriodo, ListaEscolhas, MiniBola, Opcao, Pilula, Selecao, VerTodos } from "./pecasCentral";
 import { relogioRegressivo } from "./resumoSimples";
@@ -60,8 +60,10 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   const [antiga, setAntiga] = useState(!!d);
   useEffect(() => { if (d) guardarCopia(usuario, d); }, [d, usuario]);
   const [erro, setErro] = useState("");
-  const [aba, setAba] = useState("painel");
-  const [marcando, setMarcando] = useState(false);
+  // Sem abas (30/12/2026): a seção abre no Painel; a Configuração
+  // do Monitoramento é uma vista que a engrenagem abre e o botão
+  // "Voltar ao painel" dela fecha.
+  const [configAberta, setConfigAberta] = useState(false);
   const ocupado = useRef(0), mostrado = useRef(0);
 
   const carregar = useCallback(async () => {
@@ -138,11 +140,12 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
 
   // Engrenagem da página (ordem dele, 29/12/2026): estando no
   // Monitoramento, a engrenagem do topo abre as configurações
-  // DESTA aba — o App dispara "monitoramento-config" em vez de ir
-  // pras Configurações gerais do Rumo. É a mesma vista da aba
-  // "Configuração" acima; nas outras seções, nada muda.
+  // DESTA seção — o App dispara "monitoramento-config" em vez de ir
+  // pras Configurações gerais do Rumo. Desde 30/12/2026 é o ÚNICO
+  // caminho pra Configuração daqui (as abas saíram); nas outras
+  // seções, nada muda.
   useEffect(() => {
-    const abrir = () => setAba("config");
+    const abrir = () => setConfigAberta(true);
     window.addEventListener("monitoramento-config", abrir);
     return () => window.removeEventListener("monitoramento-config", abrir);
   }, []);
@@ -167,22 +170,18 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   };
   return (
     <div className="space-y-3">
-      {d.admin && <Abas valor={aba} onMudar={setAba} itens={[{ v: "painel", t: "Painel" }, { v: "config", t: "Configuração" }]} />}
       {antiga && <p role="status" className="text-center text-xs text-slate-600">{erro ? "Não consegui atualizar." : "Atualizando…"} Dados de {quandoCurto(d.agora)}.</p>}
       {erro && !antiga && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
-      {aba === "config" && d.admin ? <ConfigMonitoramento d={d} mandar={mandar} /> : (
+      {configAberta && d.admin ? (
         <>
-          <button type="button" onClick={() => setMarcando(true)} className="w-full min-h-[52px] rounded-2xl bg-[#4d7c2a] text-white text-base font-bold active:opacity-90">+ Marcar lote</button>
-          {ordenarBlocos(d.ordemBlocos).map((id) => (
-            <React.Fragment key={id}>{blocos[id]}</React.Fragment>
-          ))}
+          <button type="button" onClick={() => setConfigAberta(false)} className="min-h-[44px] px-2 -ml-2 text-left text-sm font-bold text-slate-600 active:opacity-70">← Voltar ao painel</button>
+          <ConfigMonitoramento d={d} mandar={mandar} />
         </>
+      ) : (
+        ordenarBlocos(d.ordemBlocos).map((id) => (
+          <React.Fragment key={id}>{blocos[id]}</React.Fragment>
+        ))
       )}
-      {marcando && createPortal(
-        <MarcarLote developments={developments} onFechar={() => setMarcando(false)}
-          onCadastrarVenda={(a, q, l) => { setMarcando(false); onCadastrarVenda?.(a, q, l); }}
-          onEnviado={({ jid, ids }) => { void carregar(); abrirConversa({ jid, mensagemId: ids[ids.length - 1] || "" }); }} />,
-        document.body)}
     </div>
   );
 }
