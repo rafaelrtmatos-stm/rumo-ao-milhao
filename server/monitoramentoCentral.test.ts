@@ -219,4 +219,55 @@ const divQuem = dividirSelecaoQuemVendeu([
   { k: "1-6", tipo: "livre" as const }, { k: "1-7", tipo: "reservado" as const },
 ]);
 ok(divQuem.entram.map((x) => x.k).join() === "1-1,1-2,1-3,1-5,1-4" && divQuem.fora.map((x) => x.k).join() === "1-6,1-7", "seleção mista: quem entra e quem fica de fora no Editar quem vendeu");
+// ── Quem vendeu/reservou AO MARCAR (30/12/2026) ────────────────
+// A folha de corretores entrou nas ações de marcar da barra:
+// "Marcar como vendido" e o botão Reservar gravam a decisão
+// dono: na hora da marcação. Pras VENDIDAS, o ramo dono: de
+// sempre resolve (a bolinha vermelha — testes acima). Pras
+// RESERVAS DO PAINEL — gravadas direto no cadastro pelo botão
+// Reservar, sem marcação do grupo por trás — o motor ganha o
+// ramo da reserva do cadastro: a autoria é a decisão, a data é
+// a do histórico da bolinha e o prazo é o de sempre.
+const histPainel = (data: string) => [{ tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "Rafael Tavares", data, aguardandoGrupo: true }];
+const linhasPainel = [
+  { id: "A2", data: { nome: "VILA TESTE 2ª ETAPA", mapaPontos: [
+    { quadra: "1", lote: "7", status: "reservado", xPercent: 1, yPercent: 1, historico: histPainel("2026-01-10T10:00:00Z") },
+    { quadra: "1", lote: "8", status: "reservado", xPercent: 1, yPercent: 1, historico: histPainel("2026-01-05T10:00:00Z") },
+    { quadra: "1", lote: "9", status: "reservado", xPercent: 1, yPercent: 1 },
+  ] } },
+];
+const basePainel: EntradaCentral = { ...base, linhas: linhasPainel, vendas: [], marcacoes: [] as any, decisoes: {} };
+const loteP = (x: ReturnType<typeof montarCentral>, l: string) => x.lotes.find((y) => y.k === `1-${l}`);
+const semDecisao = montarCentral(basePainel);
+ok(!loteP(semDecisao, "7") && !loteP(semDecisao, "8") && !loteP(semDecisao, "9"), "reserva do painel SEM decisão: nenhum lote (como hoje)");
+const painelAna = montarCentral({ ...basePainel, decisoes: { "dono:A2|1-7": { r: "ana", em: "" } } });
+ok(loteP(painelAna, "7")?.s === "contando" && loteP(painelAna, "7")?.c === "ana" && loteP(painelAna, "7")?.fonte === "voce" && loteP(painelAna, "7")?.em === "2026-01-10T10:00:00Z", "reserva do painel com corretor escolhido ao reservar: contando dele, da data do histórico");
+const painelSem = montarCentral({ ...basePainel, decisoes: { "dono:A2|1-7": { r: "", em: "" } } });
+ok(loteP(painelSem, "7")?.s === "contando" && loteP(painelSem, "7")?.c === "", "reserva do painel 'sem corretor': contando, sem atribuição");
+const painelVenc = montarCentral({ ...basePainel, decisoes: { "dono:A2|1-8": { r: "ana", em: "" } } });
+ok(loteP(painelVenc, "8")?.s === "vencida" && loteP(painelVenc, "8")?.c === "ana", "reserva do painel fora do prazo com decisão: vencida do escolhido");
+ok(!loteP(montarCentral({ ...basePainel, decisoes: { "dono:A2|1-9": { r: "ana", em: "" } } }), "9"), "bolinha reservada sem histórico: a decisão não inventa reserva");
+const ptsPainel = pontosPorCorretor({ id: "A2", ...linhasPainel[0].data }, painelAna.lotes, true, true);
+ok(ptsPainel["1-7"].tipo === "contando" && ptsPainel["1-7"].c === "ana" && ptsPainel["1-8"].tipo === "reservado", "mapa por corretor: reserva do painel atribuída pinta contando na cor dele; sem decisão, segue reservada");
+ok(contarPontos(ptsPainel).porC.get("ana")?.contando === 1, "contagens: a reserva atribuída ao marcar conta pro corretor escolhido");
+// Marcação válida do grupo continua mandando (a decisão governa
+// ELA, pelo ramo do PR #59): a data é a da marcação, não a do
+// histórico da bolinha — mesmo com o histórico mais novo.
+const linhasGrupo = [
+  { id: "A2", data: { nome: "VILA TESTE 2ª ETAPA", mapaPontos: [
+    { quadra: "1", lote: "5", status: "reservado", xPercent: 1, yPercent: 1, historico: [{ tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "Beto", data: "2026-01-10T11:30:00Z", origem: "monitoramento", mensagemId: "9@g.us:m5" }] },
+  ] } },
+];
+const donoGrupo = montarCentral({ ...base, linhas: linhasGrupo, decisoes: { "dono:A2|1-5": { r: "ana", em: "" } } });
+ok(lote(donoGrupo, "5")?.s === "contando" && lote(donoGrupo, "5")?.c === "ana" && lote(donoGrupo, "5")?.em === "2026-01-10T10:00:00Z", "marcação válida do grupo + decisão: governa a marcação (data dela), com o corretor da decisão");
+// Renovação no painel de uma reserva vencida de outro: a reserva
+// NOVA (histórico fresco do cadastro) manda — contando do
+// escolhido, não a vencida da marcação antiga.
+const linhasRenova = [
+  { id: "A2", data: { nome: "VILA TESTE 2ª ETAPA", mapaPontos: [
+    { quadra: "1", lote: "4", status: "reservado", xPercent: 1, yPercent: 1, historico: histPainel("2026-01-10T10:00:00Z") },
+  ] } },
+];
+const renova = montarCentral({ ...base, linhas: linhasRenova, decisoes: { "dono:A2|1-4": { r: "ana", em: "" } } });
+ok(lote(renova, "4")?.s === "contando" && lote(renova, "4")?.c === "ana", "renovou no painel a reserva vencida de outro: contando do escolhido (a reserva nova manda)");
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }

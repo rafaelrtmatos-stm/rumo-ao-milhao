@@ -561,7 +561,34 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   const [salvandoQuem, setSalvandoQuem] = useState(false);
   const [erroQuem, setErroQuem] = useState("");
   const [avisoQuem, setAvisoQuem] = useState("");
-  const [postPendente, setPostPendente] = useState<{ devId: string; lotes: { quadra: string; lote: string }[]; gruposFalha: string[]; soJids: string[]; motivo: string } | null>(null);
+  // Escolher o corretor AO MARCAR (30/12/2026, extensão pedida
+  // pelo Rafael horas depois do "Editar quem vendeu"): a MESMA
+  // folha entra nas ações de marcar da barra — Opções → "Marcar
+  // como vendido" pergunta "Quem vendeu?" antes de gravar, e o
+  // botão Reservar pergunta "Quem reservou?" antes do cartão de
+  // confirmação. O escolhido vira o autor pela decisão dono:
+  // ("Sem corretor" = r vazio, sem atribuição).
+  const [quemMarcarAberto, setQuemMarcarAberto] = useState(false);
+  const [salvandoMarcar, setSalvandoMarcar] = useState(false);
+  const [erroMarcar, setErroMarcar] = useState("");
+  // A venda é marcada UMA vez: se a atribuição falhar, tocar no
+  // corretor de novo só grava a atribuição — nunca remarca.
+  const vendaMarcadaRef = useRef(false);
+  const [quemReservaAberto, setQuemReservaAberto] = useState(false);
+  // Quem reservou, na escolha da folha: null = ainda não escolheu;
+  // "" = "Sem corretor"; id = o corretor escolhido.
+  const [quemReserva, setQuemReserva] = useState<string | null>(null);
+  // Retrato da seleção no momento do Reservar: depois que a
+  // reserva grava e a tela recarrega, a conta da seleção muda
+  // (os lotes já aparecem reservados) — o cartão de confirmação
+  // e as tentativas de novo trabalham com o RETRATO, nunca com
+  // a conta nova (senão a lista do cartão esvazia e a nova
+  // tentativa não acha mais lote pra atribuir).
+  const [reservaSel, setReservaSel] = useState<{ lotes: { quadra: string; lote: string; k: string }[]; barrados: { rotulo: string; motivo: string }[] }>({ lotes: [], barrados: [] });
+  // O que o Confirmar reserva já fez: tentar de novo depois de
+  // uma falha posterior NÃO duplica a reserva nem a atribuição.
+  const fluxoReservaRef = useRef({ marcado: false, atribuido: false });
+  const [postPendente, setPostPendente] = useState<{ devId: string; lotes: { quadra: string; lote: string }[]; gruposFalha: string[]; soJids: string[]; motivo: string; nomeReserva: string } | null>(null);
   const [repostando, setRepostando] = useState(false);
   // Caixinha "Enviar no grupo" (28/12/2026; de volta por ordem
   // dele de 29/12/2026 10:36, refinando a ordem da madrugada que
@@ -802,6 +829,16 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     setErroSel("");
   };
   const marcarSel = async (status: StatusBarraSelecao) => {
+    // "Marcar como vendido" passa pela folha de corretores
+    // (escolher quem vendeu, ou deixar sem corretor) ANTES de
+    // gravar — pedido dele, 30/12/2026. As outras Opções marcam
+    // direto, como sempre.
+    if (status === "indisponivel") {
+      vendaMarcadaRef.current = false;
+      setErroMarcar("");
+      setQuemMarcarAberto(true);
+      return;
+    }
     if (!onMarcarStatusLotes) return;
     setSalvandoSel(true); setErroSel("");
     try {
@@ -809,6 +846,46 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       setSel([]);
     } catch (e: any) { setErroSel(e?.message || "Não consegui salvar."); }
     setSalvandoSel(false);
+  };
+  // Confirmou quem vendeu na folha: (1) marca vendido pela
+  // gravação de sempre; (2) grava a atribuição pela decisão
+  // dono:, a mesma do "Editar quem vendeu" — o escolhido vira o
+  // autor das vendas, "Sem corretor" (r vazio) deixa sem
+  // atribuição. Falha no (1) = nada atribuído e a folha fica
+  // aberta pra tentar de novo; falha no (2) = a venda JÁ foi
+  // marcada e a nova tentativa só atribui (vendaMarcadaRef).
+  const aplicarMarcarVendido = async (c: string) => {
+    if (!onMarcarStatusLotes) return;
+    const lotes = itensSel.map((p) => ({ quadra: p.quadra, lote: p.lote }));
+    const ids = itensSel.map((p) => `dono:${atual.id}|${p.k}`);
+    const n = lotes.length;
+    if (!n) return;
+    setSalvandoMarcar(true); setErroMarcar("");
+    if (!vendaMarcadaRef.current) {
+      try {
+        await onMarcarStatusLotes(atual.id, lotes, "indisponivel");
+        vendaMarcadaRef.current = true;
+      } catch (e: any) {
+        setErroMarcar(e?.message || "Não consegui marcar como vendido.");
+        setSalvandoMarcar(false);
+        return;
+      }
+    }
+    try {
+      await mandar("central/decidir", {
+        ids, r: c,
+        titulo: `${n} ${n === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
+        rotulo: c ? `Quem vendeu: ${nomeC(d, c)}` : "Sem corretor",
+      });
+    } catch (e: any) {
+      setErroMarcar("A venda foi marcada, mas não consegui gravar quem vendeu — toca no corretor de novo que eu gravo só a atribuição (a venda não é marcada outra vez).");
+      setSalvandoMarcar(false);
+      return;
+    }
+    setQuemMarcarAberto(false);
+    setSel([]);
+    setAvisoQuem(`${n} ${n === 1 ? "lote marcado" : "lotes marcados"} como vendido — quem vendeu: ${c ? nomeC(d, c) : "sem corretor"}.`);
+    setSalvandoMarcar(false);
   };
   // "Editar quem vendeu" em lote (30/12/2026, prévia aprovada):
   // a seleção pode ser MISTA (vendida, reservada contando/vencida,
@@ -853,6 +930,11 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     return null;
   };
   const divReserva = dividirSelecaoParaReserva(itensSel.map((p) => ({ p, bloqueio: bloqueioReservaDoPonto(p.k) })));
+  // "A reserva entra …": o nome de quem fica com a reserva,
+  // conforme a escolha na folha — ele mesmo (o nome dele ou a
+  // escolha vazia de antes da folha), um corretor, ou ninguém.
+  const eleId = d.corretores.find((x) => x.dono === true || (x.cor || "").toLowerCase() === COR_DO_DONO)?.id || "";
+  const nomeDaReserva = quemReserva === null || quemReserva === eleId ? "no seu nome" : quemReserva === "" ? "sem corretor atribuído" : `no nome de ${nomeC(d, quemReserva)}`;
   const pedirReservaSel = () => {
     setErroSel("");
     // A caixinha nasce desmarcada em toda confirmação: postar no
@@ -865,38 +947,82 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       );
       return;
     }
+    // Retrato da seleção e fluxo zerado ANTES de abrir a folha
+    // "Quem reservou?" (30/12/2026): a escolha do corretor vem
+    // primeiro; o cartão de confirmação abre depois dela, já
+    // com o nome de quem fica com a reserva.
+    setReservaSel({
+      lotes: divReserva.permitidos.map(({ p }) => ({ quadra: p.quadra, lote: p.lote, k: p.k })),
+      barrados: divReserva.barrados.map(({ p, bloqueio }) => ({ rotulo: `Q${p.quadra} L${p.lote}`, motivo: motivoBloqueioReserva(bloqueio) })),
+    });
+    fluxoReservaRef.current = { marcado: false, atribuido: false };
+    setQuemReserva(null);
+    setQuemReservaAberto(true);
+  };
+  // Escolheu quem reservou na folha: guarda a escolha e abre o
+  // cartão de confirmação (com a caixinha do grupo, como sempre).
+  const escolherQuemReserva = (c: string) => {
+    setQuemReserva(c);
+    setQuemReservaAberto(false);
     setConfirmandoReserva(true);
   };
-  // Confirmar = (a) grava a reserva no nome dele pela gravação de
-  // sempre, com o carimbo aguardandoGrupo (a marcação que voltar pelo
-  // feed funde com esta reserva, sem duplicidade); depois (b) SÓ com
-  // a caixinha "Enviar no grupo" marcada, posta a marcação
+  // Confirmar = (a) grava a reserva pela gravação de sempre, com
+  // o carimbo aguardandoGrupo (a marcação que voltar pelo feed
+  // funde com esta reserva, sem duplicidade); (b) grava a
+  // atribuição de quem reservou pela decisão dono: — a mesma do
+  // "Editar quem vendeu", inclusive "sem corretor" (r vazio), pra
+  // escolha valer na reserva do painel e continuar valendo
+  // quando a marcação do grupo voltar e fundir; depois (c) SÓ
+  // com a caixinha "Enviar no grupo" marcada, posta a marcação
   // no(s) grupo(s) — com a palavra "Vendido" (regra dele: por
   // padrão, o Reservar desta tela não posta nada no grupo; a
   // caixinha é a escolha manual dele a cada reserva, 29/12/2026).
-  // Falha no (a) = nada postado; falha no (b) = cartão honesto com
-  // nova tentativa só do post.
+  // Os lotes são os do RETRATO (reservaSel): depois que (a)
+  // grava e a tela recarrega, a conta da seleção muda e não
+  // acharia mais os lotes. Falha no (a) = nada atribuído nem
+  // postado; falha no (b) = a reserva JÁ está gravada e a nova
+  // tentativa tenta só a atribuição (fluxoReservaRef — sem
+  // duplicar a reserva); falha no (c) = cartão honesto com nova
+  // tentativa só do post.
   const confirmarReservaSel = async () => {
-    const entra = divReserva.permitidos.map(({ p }) => ({ quadra: p.quadra, lote: p.lote }));
+    const entra = reservaSel.lotes.map(({ quadra, lote }) => ({ quadra, lote }));
     if (!entra.length || !onMarcarStatusLotes || !onPostarReserva) return;
     setReservando(true); setErroSel("");
-    try {
-      await onMarcarStatusLotes(atual.id, entra, "reservado", { aguardandoGrupo: true });
-    } catch (e: any) {
-      setErroSel(e?.message || "Não consegui gravar a reserva — nada foi postado no grupo.");
-      setReservando(false);
-      return;
+    if (!fluxoReservaRef.current.marcado) {
+      try {
+        await onMarcarStatusLotes(atual.id, entra, "reservado", { aguardandoGrupo: true });
+        fluxoReservaRef.current.marcado = true;
+      } catch (e: any) {
+        setErroSel(e?.message || "Não consegui gravar a reserva — nada foi postado no grupo.");
+        setReservando(false);
+        return;
+      }
+    }
+    if (!fluxoReservaRef.current.atribuido) {
+      try {
+        await mandar("central/decidir", {
+          ids: reservaSel.lotes.map((l) => `dono:${atual.id}|${l.k}`), r: quemReserva ?? "",
+          titulo: `${entra.length} ${entra.length === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
+          rotulo: quemReserva ? `Quem reservou: ${nomeC(d, quemReserva)}` : "Reserva sem corretor",
+        });
+        fluxoReservaRef.current.atribuido = true;
+      } catch (e: any) {
+        setErroSel("A reserva foi gravada, mas não consegui atribuir quem reservou — toca em Confirmar reserva de novo: ele tenta só a atribuição, sem duplicar a reserva.");
+        setReservando(false);
+        return;
+      }
     }
     const devId = atual.id;
     const enviarGrupo = enviarReservaGrupo;
+    const nomeRes = nomeDaReserva;
     setConfirmandoReserva(false);
     setSel([]);
     setEnviarReservaGrupo(false);
-    // Sem a caixinha: a reserva fica só no sistema — o passo (b)
+    // Sem a caixinha: a reserva fica só no sistema — o passo (c)
     // nem é chamado e nada vai ao grupo.
     if (!enviarGrupo) {
       setPostPendente(null);
-      setAvisoReserva("Reserva feita no seu nome — só no sistema, nada foi postado no grupo.");
+      setAvisoReserva(`Reserva feita ${nomeRes} — só no sistema, nada foi postado no grupo.`);
       setReservando(false);
       return;
     }
@@ -906,19 +1032,19 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       if (r.postado) {
         setPostPendente(null);
         setAvisoReserva(r.envios?.length && r.envios.every((e) => e.jaPostado)
-          ? `Reserva feita — a marcação desta reserva já estava no grupo ${r.grupos.join(", ")} como "Vendido"; não postei de novo.`
-          : `Reserva feita e marcação postada no grupo ${r.grupos.join(", ")} como "Vendido".`);
+          ? `Reserva feita ${nomeRes} — a marcação desta reserva já estava no grupo ${r.grupos.join(", ")} como "Vendido"; não postei de novo.`
+          : `Reserva feita ${nomeRes} e marcação postada no grupo ${r.grupos.join(", ")} como "Vendido".`);
       } else {
         const falhas = (r.envios || []).filter((e) => !e.ok);
         setPostPendente({
-          devId, lotes: entra,
+          devId, lotes: entra, nomeReserva: nomeRes,
           gruposFalha: falhas.map((e) => e.grupo),
           soJids: falhas.map((e) => e.jid),
           motivo: r.motivo === "sem_grupo" ? "não achei o grupo deste empreendimento pra postar" : (falhas[0]?.erro || "o envio falhou"),
         });
       }
     } catch (e: any) {
-      setPostPendente({ devId, lotes: entra, gruposFalha: [], soJids: [], motivo: e?.message || "o envio falhou" });
+      setPostPendente({ devId, lotes: entra, nomeReserva: nomeRes, gruposFalha: [], soJids: [], motivo: e?.message || "o envio falhou" });
     }
     setReservando(false);
   };
@@ -969,7 +1095,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
         <div role="alert" className="pointer-events-auto rounded-xl border border-amber-400 bg-amber-50 px-3 py-2.5 shadow">
           <p className="text-sm font-bold text-amber-900">Reserva feita, mas a mensagem do grupo falhou</p>
           <p className="mt-0.5 text-[13px] text-amber-900">
-            {agruparPorQuadra(postPendente.lotes).map((g) => `Q${g.quadra}: Lotes ${g.lotes.map((l) => l.lote).join(" e ")}`).join(" · ")} — {nomeMapaDe(d, postPendente.devId)} já está reservado no seu nome; só o post no grupo{postPendente.gruposFalha.length ? ` (${postPendente.gruposFalha.join(", ")})` : ""} não saiu: {postPendente.motivo}.
+            {agruparPorQuadra(postPendente.lotes).map((g) => `Q${g.quadra}: Lotes ${g.lotes.map((l) => l.lote).join(" e ")}`).join(" · ")} — {nomeMapaDe(d, postPendente.devId)} já está reservado {postPendente.nomeReserva}; só o post no grupo{postPendente.gruposFalha.length ? ` (${postPendente.gruposFalha.join(", ")})` : ""} não saiu: {postPendente.motivo}.
           </p>
           <div className="mt-2 flex gap-2">
             <button type="button" disabled={repostando} onClick={() => void repostarReserva()} className="flex-1 min-h-[44px] rounded-xl bg-amber-500 text-white text-sm font-bold disabled:opacity-60">{repostando ? "Postando…" : "Tentar postar de novo"}</button>
@@ -983,11 +1109,11 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
             <div className="rounded-2xl border border-slate-300 bg-white p-3 shadow">
               <p className="text-sm font-bold text-slate-900">Reservar estes lotes?</p>
               <div className="mt-1.5 space-y-0.5">
-                {agruparPorQuadra(divReserva.permitidos.map(({ p }) => p)).map((g) => (
+                {agruparPorQuadra(reservaSel.lotes).map((g) => (
                   <p key={g.quadra} className="text-sm text-slate-800">Quadra {g.quadra} · Lotes {g.lotes.map((p) => p.lote).join(" e ")}</p>
                 ))}
               </div>
-              <p className="mt-1.5 text-[13px] text-slate-600">A reserva entra no seu nome.</p>
+              <p className="mt-1.5 text-[13px] text-slate-600">A reserva entra {nomeDaReserva}.</p>
               <label className="mt-1 flex items-center gap-2.5 min-h-[44px] cursor-pointer">
                 <input type="checkbox" checked={enviarReservaGrupo} onChange={(e) => setEnviarReservaGrupo(e.target.checked)} className="w-5 h-5 shrink-0 accent-[#4d7c2a]" />
                 <span className="text-sm font-bold text-slate-900">Enviar no grupo</span>
@@ -997,8 +1123,8 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
               ) : (
                 <p className="text-[13px] font-semibold text-amber-800">Sem a caixinha: a reserva fica só no sistema, nada vai ao grupo.</p>
               )}
-              {divReserva.barrados.length > 0 && (
-                <p className="mt-1.5 text-[13px] font-semibold text-amber-800">Ficam de fora: {divReserva.barrados.map(({ p, bloqueio }) => `Q${p.quadra} L${p.lote} — ${motivoBloqueioReserva(bloqueio)}`).join(" · ")}</p>
+              {reservaSel.barrados.length > 0 && (
+                <p className="mt-1.5 text-[13px] font-semibold text-amber-800">Ficam de fora: {reservaSel.barrados.map((b) => `${b.rotulo} — ${b.motivo}`).join(" · ")}</p>
               )}
               {erroSel && <p role="alert" className="mt-1.5 text-sm font-semibold text-red-700">{erroSel}</p>}
               <div className="mt-2.5 flex gap-2">
@@ -1238,6 +1364,16 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
         <FolhaQuemVendeu d={d} rotulos={selQuem.entram.map((p) => `Q${p.quadra} L${p.lote}`)} fora={selQuem.fora.length} salvando={salvandoQuem} erro={erroQuem}
           onEscolher={(c) => void aplicarQuemVendeu(c)} onCancelar={() => setQuemAberto(false)} />
       )}
+      {quemMarcarAberto && (
+        <FolhaQuemVendeu d={d} rotulos={itensSel.map((p) => `Q${p.quadra} L${p.lote}`)} fora={0} salvando={salvandoMarcar} erro={erroMarcar} rotuloFolha="Quem vendeu"
+          onEscolher={(c) => void aplicarMarcarVendido(c)} onCancelar={() => setQuemMarcarAberto(false)} />
+      )}
+      {quemReservaAberto && (
+        <FolhaQuemVendeu d={d} titulo={`Quem reservou ${reservaSel.lotes.length === 1 ? "este lote" : `estes ${reservaSel.lotes.length} lotes`}?`}
+          rotulos={reservaSel.lotes.map((l) => `Q${l.quadra} L${l.lote}`)} fora={reservaSel.barrados.length} salvando={false} erro="" rotuloFolha="Quem reservou"
+          textoFora={`${reservaSel.barrados.length} ${reservaSel.barrados.length === 1 ? "lote da seleção não pode ser reservado e fica" : "lotes da seleção não podem ser reservados e ficam"} de fora — o motivo de cada um aparece na confirmação.`}
+          onEscolher={escolherQuemReserva} onCancelar={() => setQuemReservaAberto(false)} />
+      )}
       <button type="button" aria-expanded={baixar} onClick={() => setBaixar((v) => !v)} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900 flex items-center justify-center gap-2"><Download size={16} />Baixar mapa</button>
       {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={marcados && marcados.length === 1 && d.corretores.some((c) => c.id === marcados[0]) ? marcados[0] : ""} vencidasInicial={vencidas} per={per} />}
      </section>
@@ -1277,27 +1413,31 @@ function DeQuem({ d, atual, onSalvar }: { d: CentralTela; atual: string; onSalva
     </div>
   );
 }
-/** Folha do "Editar quem vendeu" em lote (30/12/2026, prévia
- *  aprovada): a lista de corretores do cadastro (bolinha na cor de
- *  cada um) + "Sem corretor". Tocar num corretor APLICA na hora a
- *  decisão dono: em todos os lotes que entram (a folha já avisa
- *  quantos são e quantos livres ficam de fora — lote livre não
- *  recebe atribuição e nada nele muda). */
-function FolhaQuemVendeu({ d, rotulos, fora, salvando, erro, onEscolher, onCancelar }: {
+/** Folha de corretores da Central (30/12/2026, prévia aprovada):
+ *  a lista do cadastro (bolinha na cor de cada um) + "Sem
+ *  corretor". Nasceu pro "Editar quem vendeu" em lote e é a MESMA
+ *  folha das escolhas AO MARCAR (extensão do mesmo dia): "Quem
+ *  vendeu estes N lotes?" ao marcar vendido pela barra e "Quem
+ *  reservou estes N lotes?" no botão Reservar — título, aviso de
+ *  quem fica de fora e texto de seleção vazia vêm por prop, com
+ *  os textos do Editar como padrão. Tocar num corretor ESCOLHE
+ *  na hora (quem chama aplica a decisão dono:). */
+function FolhaQuemVendeu({ d, rotulos, fora, salvando, erro, onEscolher, onCancelar, titulo, textoFora, textoVazio, rotuloFolha }: {
   d: CentralTela; rotulos: string[]; fora: number; salvando: boolean; erro: string;
   onEscolher: (c: string) => void; onCancelar: () => void;
+  titulo?: string; textoFora?: string; textoVazio?: string; rotuloFolha?: string;
 }) {
   const n = rotulos.length;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true" aria-label="Editar quem vendeu">
+    <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true" aria-label={rotuloFolha || "Editar quem vendeu"}>
       <button type="button" aria-label="Fechar" onClick={onCancelar} className="absolute inset-0 bg-slate-900/50" />
       <div className="relative w-full max-w-lg max-h-[86vh] overflow-y-auto rounded-t-3xl bg-white px-4 pt-3 pb-4 shadow-2xl">
         <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-slate-300" aria-hidden="true" />
-        <p className="text-lg font-black text-slate-900">Quem vendeu {n === 1 ? "este lote" : `estes ${n} lotes`}?</p>
+        <p className="text-lg font-black text-slate-900">{titulo ?? <>Quem vendeu {n === 1 ? "este lote" : `estes ${n} lotes`}?</>}</p>
         {n > 0
           ? <p className="mt-0.5 text-sm text-slate-500">Vale {n === 1 ? "pra bolinha selecionada" : `pras ${n} bolinhas selecionadas`}: {rotulos.join(" · ")}</p>
-          : <p className="mt-0.5 text-sm font-semibold text-amber-700">Nenhum lote da seleção tem venda ou reserva marcada — nada pra atribuir aqui.</p>}
-        {fora > 0 && <p className="mt-0.5 text-sm font-semibold text-amber-700">{fora} {fora === 1 ? "lote fica" : "lotes ficam"} de fora (livre, sem venda nem reserva marcada): nada muda {fora === 1 ? "nele" : "neles"}.</p>}
+          : <p className="mt-0.5 text-sm font-semibold text-amber-700">{textoVazio ?? "Nenhum lote da seleção tem venda ou reserva marcada — nada pra atribuir aqui."}</p>}
+        {fora > 0 && <p className="mt-0.5 text-sm font-semibold text-amber-700">{textoFora ?? `${fora} ${fora === 1 ? "lote fica" : "lotes ficam"} de fora (livre, sem venda nem reserva marcada): nada muda ${fora === 1 ? "nele" : "neles"}.`}</p>}
         <div className="mt-2 divide-y divide-slate-100">
           <button type="button" disabled={salvando || !n} onClick={() => onEscolher("")}
             className="flex w-full min-h-[52px] items-center gap-3 text-left text-[15px] font-bold text-slate-900 active:bg-slate-50 disabled:opacity-50">
