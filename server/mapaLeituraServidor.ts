@@ -140,7 +140,7 @@ import {
   jpegDoPdf,
   lerPeloEncaixe,
   lerPeloGabarito,
-  nomeDeArquivoNaoEMapa,
+  nomeDescartadoComoMapa,
 } from "./mapaBolinhas.js";
 import { mudancaDoMapa, type MudancaMapa } from "./avisoMapa.js";
 import { gabaritosDoMapa } from "./gabaritosMapa.js";
@@ -521,6 +521,17 @@ export interface DepsProcessarMapa {
   /** Evidências de venda confirmada já carregadas (testes); sem
    *  elas, o processamento carrega do banco (best-effort). */
   evidencias?: EvidenciasDivergencia;
+  /** Chave "Ignorar tabela de preço" das Configurações do
+   *  Monitoramento (29/12/2026): ligada (padrão, sem a dep = como
+   *  sempre foi), a tabela de preço em PDF é descartada na
+   *  classificação; DESLIGADA, ela conta como mapa e é lida. */
+  ignorarTabelaPreco?: boolean;
+  /** Chave "Vendido nunca volta a livre sozinho" (29/12/2026):
+   *  ligada (padrão, sem a dep = como sempre foi), o azul do mapa
+   *  NÃO reverte lote com venda confirmada — vale o selo de
+   *  divergência e só ele libera na mão; DESLIGADA, o azul reverte
+   *  também a venda confirmada (o alerta de divergência continua). */
+  vendidoNuncaVolta?: boolean;
 }
 
 const RESUMO_VAZIO = {
@@ -1262,7 +1273,7 @@ export async function processarMapaVersaoServidor(
     return { ok: false, motivo: "mapa já processado", ...RESUMO_VAZIO };
   }
 
-  if (nomeDeArquivoNaoEMapa(doc.nomeArquivo)) {
+  if (nomeDescartadoComoMapa(doc.nomeArquivo, deps.ignorarTabelaPreco !== false)) {
     return falhar("não é mapa de lotes (tabela de preço ou outro documento)");
   }
 
@@ -1731,8 +1742,15 @@ export async function processarMapaVersaoServidor(
           // marca e ele enxerga na aba Empreendimentos (azul
           // com borda vermelha e o selo "?" na cor de quem
           // vendeu). Sem venda confirmada, vale a lei abaixo.
+          // (Desde 29/12/2026 esse "não reverte" é a chave
+          // "Vendido nunca volta a livre sozinho": desligada,
+          // o azul reverte até a venda confirmada.)
           const confirmada = vendaConfirmadaDoLote(ponto, evidencias);
-          if (confirmada) {
+          // A guarda é a chave "Vendido nunca volta a livre
+          // sozinho" (29/12/2026): DESLIGADA, o azul reverte
+          // também a venda confirmada — sem afrouxar mais nada
+          // (o alerta de divergência abaixo continua valendo).
+          if (confirmada && deps.vendidoNuncaVolta !== false) {
             marcarDivergencia(ponto, confirmada);
             protegidosMapa.push(l.chave);
           } else {
@@ -1741,6 +1759,9 @@ export async function processarMapaVersaoServidor(
             // divergência continua, pra ele enxergar o que voltou.
             // (Reservado lido azul NÃO muda aqui: o azul da reserva
             // é do ciclo de vida dela, no laço acima.)
+            // Chave desligada num lote que já tinha o selo: o selo
+            // sai junto — selo em lote livre é marca órfã.
+            if (confirmada && ponto.divergencia) limparDivergencia(ponto);
             mudarBolinha(ponto, "disponivel", {
               origem: "monitoramento_mapa",
               mapaMensagemId: linhaId,

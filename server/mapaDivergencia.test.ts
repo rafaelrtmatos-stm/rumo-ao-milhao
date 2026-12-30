@@ -211,9 +211,10 @@ function ponto(lote: string, status: string, att: string, extra: any = {}) {
 
 function semearMapa(
   fake: ReturnType<typeof criarSupabaseFalso>,
-  opts: { id: string; recebida: string }
+  opts: { id: string; recebida: string; nomeArquivo?: string }
 ) {
   const { id, recebida } = opts;
+  const nomeArquivo = opts.nomeArquivo || "Mapa de Lotes.pdf";
   fake.tabelas.mon_mensagens.set(id, {
     id,
     user_id: USER,
@@ -226,7 +227,7 @@ function semearMapa(
     resultado: { tipo: "documento_mapa" },
     documento: {
       empreendimento: "PAES DE CARVALHO",
-      nomeArquivo: "Mapa de Lotes.pdf",
+      nomeArquivo,
       bucket: "monitoramento-pdfs",
       storagePath: `grupo/${id}/mapa.pdf`,
       arquivoSalvo: true,
@@ -238,7 +239,7 @@ function semearMapa(
     id,
     user_id: USER,
     empreendimento_id: "PAES DE CARVALHO",
-    arquivo_nome: "Mapa de Lotes.pdf",
+    arquivo_nome: nomeArquivo,
     arquivo_url: `monitoramento-pdfs/grupo/${id}/mapa.pdf`,
     status: "aguardando_aprovacao",
     leitura: {},
@@ -426,6 +427,133 @@ function pontoDo(fake: any, empId: string, quadra: string, lote: string) {
   const q1 = pontoDo(fake2, "emp-div-c2", "1", "1");
   ok(r2.ok && q1.status === "indisponivel" && q1.divergencia?.mapaMensagemId === MAPA2,
     "C. azul de novo (outro mapa) → segue vendido e o selo aponta pro mapa mais novo");
+}
+
+// ══ D) Chave "Vendido nunca volta a livre sozinho" DESLIGADA ══
+// (29/12/2026: a chave desligada, o azul reverte TAMBÉM a venda
+// confirmada — sem selo; o alerta de divergência continua.)
+{
+  const fake = criarSupabaseFalso();
+  const emp = {
+    id: "emp-div-d",
+    data: {
+      nome: "PAES DE CARVALHO",
+      _versao: 1,
+      mapaPontos: [
+        ponto("1", "indisponivel", ANTES, { vendaId: "v-1" }),
+        ponto("2", "indisponivel", ANTES),
+        ponto("3", "indisponivel", ANTES),
+      ],
+      lotesInfo: {},
+    },
+  };
+  fake.tabelas.empreendimentos.set(emp.id, structuredClone(emp));
+  const MAPA = "120363@g.us:MAPA-DIV-D";
+  semearMapa(fake, { id: MAPA, recebida: MAPA_EM });
+  const evidencias: EvidenciasDivergencia = {
+    porChave: new Map([
+      ["1-2", { corretor: "Rafael Tavares", cor: "#111827", fonte: "venda", vendaId: "v-2" }],
+    ]),
+  };
+  const r = await processarMapaVersaoServidor(fake, USER, MAPA, {
+    agora: () => new Date("2026-12-25T11:00:00.000Z"),
+    renderizar: renderizarFalso(emp.data.mapaPontos, {}),
+    evidencias,
+    vendidoNuncaVolta: false,
+  });
+  ok(r.ok, `D. aplicação com a chave desligada rodou: ${JSON.stringify(r)}`);
+  const p1 = pontoDo(fake, "emp-div-d", "1", "1");
+  const p2 = pontoDo(fake, "emp-div-d", "1", "2");
+  const p3 = pontoDo(fake, "emp-div-d", "1", "3");
+  ok(p1.status === "disponivel" && !p1.divergencia,
+    "D. chave desligada: azul reverte até a venda do vendaId na bolinha, sem selo");
+  ok(p2.status === "disponivel" && !p2.divergencia,
+    "D. chave desligada: azul reverte a venda registrada, sem selo");
+  ok(p3.status === "disponivel" && !p3.divergencia,
+    "D. chave desligada: sem venda confirmada, reverte como sempre");
+  ok((r.protegidos || []).length === 0 && (r.revertidos || []).join(",") === "1-1,1-2,1-3",
+    `D. resumo: ninguém protegido, os três revertidos: ${JSON.stringify({ protegidos: r.protegidos, revertidos: r.revertidos })}`);
+  const alerta = [...fake.tabelas.mon_alertas.values()].find((a: any) => a.tipo === "mapa_divergente");
+  ok(!!alerta && alerta.evidencias.lotes.join(",") === "1-1,1-2,1-3",
+    "D. o alerta de divergência continua, listando os três que voltaram");
+
+  // D2: lote que JÁ tinha o selo perde o selo ao reverter.
+  const fake2 = criarSupabaseFalso();
+  const selo = {
+    tipo: "mapa_azul_venda_confirmada",
+    corretor: "Rafael Tavares",
+    cor: "#111827",
+    fonte: "venda",
+    vendaId: "v-1",
+    mapaChegouEm: ANTES,
+    mapaMensagemId: "mapa-antigo",
+  };
+  const emp2 = {
+    id: "emp-div-d2",
+    data: {
+      nome: "PAES DE CARVALHO",
+      _versao: 1,
+      mapaPontos: [ponto("1", "indisponivel", ANTES, { vendaId: "v-1", divergencia: structuredClone(selo) })],
+      lotesInfo: {},
+    },
+  };
+  fake2.tabelas.empreendimentos.set(emp2.id, structuredClone(emp2));
+  const MAPA2 = "120363@g.us:MAPA-DIV-D2";
+  semearMapa(fake2, { id: MAPA2, recebida: MAPA_EM });
+  const r2 = await processarMapaVersaoServidor(fake2, USER, MAPA2, {
+    agora: () => new Date("2026-12-25T11:00:00.000Z"),
+    renderizar: renderizarFalso(emp2.data.mapaPontos, {}),
+    evidencias: { porChave: new Map() },
+    vendidoNuncaVolta: false,
+  });
+  const q1 = pontoDo(fake2, "emp-div-d2", "1", "1");
+  ok(r2.ok && q1.status === "disponivel" && !("divergencia" in q1),
+    "D. lote já selado + chave desligada: reverte e o selo sai junto (sem marca órfã)");
+}
+
+// ══ E) Chave "Ignorar tabela de preço" no portão do leitor ══
+// (29/12/2026: ligada/padrão, a tabela é recusada na classificação;
+// desligada, ela é LIDA como mapa; outro documento segue recusado.)
+{
+  const montar = (nomeArquivo: string) => {
+    const fake = criarSupabaseFalso();
+    const emp = {
+      id: "emp-div-e",
+      data: {
+        nome: "PAES DE CARVALHO",
+        _versao: 1,
+        mapaPontos: [ponto("1", "indisponivel", ANTES)],
+        lotesInfo: {},
+      },
+    };
+    fake.tabelas.empreendimentos.set(emp.id, structuredClone(emp));
+    const MAPA = `120363@g.us:MAPA-DIV-E-${nomeArquivo}`;
+    semearMapa(fake, { id: MAPA, recebida: MAPA_EM, nomeArquivo });
+    return { fake, emp, MAPA };
+  };
+  const deps = (emp: any) => ({
+    agora: () => new Date("2026-12-25T11:00:00.000Z"),
+    renderizar: renderizarFalso(emp.data.mapaPontos, {}),
+    evidencias: { porChave: new Map() } as EvidenciasDivergencia,
+  });
+
+  const e1 = montar("Tabela de Preços.pdf");
+  const r1 = await processarMapaVersaoServidor(e1.fake, USER, e1.MAPA, deps(e1.emp));
+  ok(!r1.ok && /não é mapa de lotes/.test(r1.motivo || ""),
+    `E. chave ligada (padrão): a tabela de preço é recusada na classificação: ${JSON.stringify(r1.motivo)}`);
+  ok(pontoDo(e1.fake, "emp-div-e", "1", "1").status === "indisponivel",
+    "E. chave ligada: nada muda na bolinha");
+
+  const e2 = montar("Tabela de Preços.pdf");
+  const r2 = await processarMapaVersaoServidor(e2.fake, USER, e2.MAPA, { ...deps(e2.emp), ignorarTabelaPreco: false });
+  ok(r2.ok, `E. chave DESLIGADA: a tabela de preço é lida como mapa: ${JSON.stringify(r2)}`);
+  ok(pontoDo(e2.fake, "emp-div-e", "1", "1").status === "disponivel",
+    "E. chave desligada: a leitura da 'tabela' aplica o azul e a bolinha volta a livre");
+
+  const e3 = montar("Contrato.pdf");
+  const r3 = await processarMapaVersaoServidor(e3.fake, USER, e3.MAPA, { ...deps(e3.emp), ignorarTabelaPreco: false });
+  ok(!r3.ok && /não é mapa de lotes/.test(r3.motivo || ""),
+    "E. chave desligada: CONTRATO segue recusado (só a tabela de preço vira mapa)");
 }
 
 console.log(

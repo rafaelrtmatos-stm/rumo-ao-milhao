@@ -39,6 +39,29 @@ export function nomeDeArquivoNaoEMapa(nome: unknown): boolean {
   return /PRECO|TABELA|LICENCA|CONTRATO|CADASTRO|PROPOSTA|COMPROVANTE|BOLETO|RECIBO|CARNE|MEMORIAL/.test(t);
 }
 
+/** Só a parte "tabela de preço" da classificação acima (PREÇO/TABELA
+ *  no nome). Licença, contrato, cadastro etc. são outra coisa: não
+ *  viram mapa nem com a chave "Ignorar tabela de preço" desligada. */
+export function nomeDeArquivoEhTabelaPreco(nome: unknown): boolean {
+  const t = String(nome || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase();
+  return /PRECO|TABELA/.test(t);
+}
+
+/** O descarte do pipeline de leitura: este documento NÃO conta
+ *  como mapa. É a regra da chave "Ignorar tabela de preço" das
+ *  Configurações do Monitoramento (29/12/2026): ligada (padrão),
+ *  vale a classificação inteira de sempre; DESLIGADA, a tabela de
+ *  preço passa a contar como mapa — os demais documentos
+ *  (licença, contrato...) seguem descartados. */
+export function nomeDescartadoComoMapa(nome: unknown, ignorarTabelaPreco = true): boolean {
+  if (!nomeDeArquivoNaoEMapa(nome)) return false;
+  if (!ignorarTabelaPreco && nomeDeArquivoEhTabelaPreco(nome)) return false;
+  return true;
+}
+
 export async function fotoDoPdf(bytes: Uint8Array): Promise<Foto | null> {
   const pdfjs: any = await import("pdfjs-dist/legacy/build/pdf.js");
   const lib = pdfjs.getDocument ? pdfjs : pdfjs.default;

@@ -5,7 +5,7 @@
 // ainda não foi lido (servidor caiu no meio, leitor antigo falhou, tabela
 // de preço entrou na frente). Só dos últimos 3 dias; um por vez.
 // ============================================================
-import { nomeDeArquivoNaoEMapa } from "./mapaBolinhas.js";
+import { nomeDescartadoComoMapa } from "./mapaBolinhas.js";
 import {
   processarMapaVersaoServidor,
   VERSAO_LEITOR_MAPA,
@@ -26,12 +26,14 @@ const tentarDeNovo = (d: any, agora: number) =>
   /não encontrado no cadastro/.test(d?.erroLeitura || "") &&
   agora - (+new Date(d.tentadoEm || 0) || 0) >= 10 * 60_000;
 
-/** Puro: qual mapa precisa ser lido agora (o mais antigo na fila). */
-export function escolherMapaPendente(linhas: LinhaMapa[], agora = Date.now()): LinhaMapa | null {
+/** Puro: qual mapa precisa ser lido agora (o mais antigo na fila).
+ *  `ignorarTabelaPreco` é a chave das Configurações (29/12/2026):
+ *  desligada, a tabela de preço entra na fila como mapa. */
+export function escolherMapaPendente(linhas: LinhaMapa[], agora = Date.now(), ignorarTabelaPreco = true): LinhaMapa | null {
   const maisNovo = new Map<string, LinhaMapa>();
   for (const l of linhas) {
     const d = l.documento;
-    if (!d?.empreendimento || nomeDeArquivoNaoEMapa(d.nomeArquivo)) continue;
+    if (!d?.empreendimento || nomeDescartadoComoMapa(d.nomeArquivo, ignorarTabelaPreco)) continue;
     const k = normalizarTexto(d.empreendimento);
     const atual = maisNovo.get(k);
     if (!atual || new Date(l.recebida_em) > new Date(atual.recebida_em)) maisNovo.set(k, l);
@@ -64,7 +66,7 @@ export async function lerMapaPendente(
     .order("recebida_em", { ascending: false })
     .limit(200);
   if (error || !Array.isArray(data)) return null;
-  const alvo = escolherMapaPendente((data as LinhaMapa[]).filter((l) => !gruposFora.some((g) => l.id.startsWith(`${g}:`))), agora.getTime());
+  const alvo = escolherMapaPendente((data as LinhaMapa[]).filter((l) => !gruposFora.some((g) => l.id.startsWith(`${g}:`))), agora.getTime(), deps.ignorarTabelaPreco !== false);
   if (!alvo) return null;
   const r = await processarMapaVersaoServidor(supabase, userId, alvo.id, {
     ...deps,

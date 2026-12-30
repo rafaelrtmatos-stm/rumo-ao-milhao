@@ -27,7 +27,7 @@ export interface PendenciaTela {
   partes?: { quadras: string; lotes: string }; soVer?: boolean;
 }
 export interface GrupoTela { jid: string; nome: string; ler: boolean; pdf: boolean; emps: string[] }
-export interface AjustesTela { rankingPerde: boolean; mostrarDuvida: boolean; contarDuvida: boolean; bolinhasPdf: boolean; grupos: Record<string, { ler: boolean; pdf: boolean; emps: string[] }> }
+export interface AjustesTela { rankingPerde: boolean; mostrarDuvida: boolean; contarDuvida: boolean; bolinhasPdf: boolean; ignorarTabelaPreco: boolean; vendidoNuncaVolta: boolean; grupos: Record<string, { ler: boolean; pdf: boolean; emps: string[] }> }
 export interface HistoricoTela { id: string; r: string; em: string; por: string; lote: string; titulo: string; mapa: string; rotulo: string; fixo?: boolean }
 /** Trilha de editadas/apagadas (28/12/2026): a mensagem da marcação
  *  foi editada (saiu de `de`, passou a valer em `para`) ou apagada

@@ -1,7 +1,7 @@
 // Etapa 6 (25/12/2026): PDF do grupo → bolinhas → mapa do sistema.
 // Rodar: ./node_modules/.bin/tsx server/leituraPdfGrupo.test.ts [pdf real do Paes]
 import fs from "node:fs";
-import { acharBolinhas, fotoDoPdf, lerPeloEncaixe, lerPeloGabarito, nomeDeArquivoNaoEMapa, type Foto } from "./mapaBolinhas.js";
+import { acharBolinhas, fotoDoPdf, lerPeloEncaixe, lerPeloGabarito, nomeDeArquivoEhTabelaPreco, nomeDeArquivoNaoEMapa, nomeDescartadoComoMapa, type Foto } from "./mapaBolinhas.js";
 import { gabaritoDoMapa, gabaritosDoMapa } from "./gabaritosMapa.js";
 import { escolherMapaPendente, lerMapaPendente } from "./monitoramentoMapasPendentes.js";
 import { mapaDeDiaPosteriorMs } from "../src/monitoramento/reservas.js";
@@ -145,6 +145,11 @@ ok(!lerPeloEncaixe(embaralhadas, outroRef, H / W).ok, "desenho diferente (bolinh
 ok(nomeDeArquivoNaoEMapa("Preço - Paes de Carvalho (1).pdf") && nomeDeArquivoNaoEMapa("Tabela de Preços.pdf") && !nomeDeArquivoNaoEMapa("paes_de_carvalho_mapa_lotes_24-12-2026_12h50.pdf"), "tabela de preço não é mapa");
 const d = (id: string, em: string, nomeArquivo: string, extra = {}) => ({ id, recebida_em: em, documento: { empreendimento: "Paes", nomeArquivo, arquivoSalvo: true, storagePath: "x", ...extra } });
 ok(escolherMapaPendente([d("a", "2026-12-24T11:00:00Z", "mapa1.pdf"), d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { status: "substituido" }), d("c", "2026-12-24T17:03:00Z", "Preço.pdf")])?.id === "b", "tabela de preço não tira o mapa da fila");
+ok(nomeDeArquivoEhTabelaPreco("Tabela de Preços.pdf") && nomeDeArquivoEhTabelaPreco("Preço - Paes de Carvalho (1).pdf") && !nomeDeArquivoEhTabelaPreco("Contrato.pdf") && !nomeDeArquivoEhTabelaPreco("paes_mapa_lotes.pdf"), "só PREÇO/TABELA no nome é tabela de preço");
+ok(nomeDescartadoComoMapa("Tabela de Preços.pdf") && nomeDescartadoComoMapa("Contrato.pdf") && !nomeDescartadoComoMapa("paes_mapa_lotes.pdf"), "chave ligada (padrão): tabela e contrato descartados, mapa não");
+ok(!nomeDescartadoComoMapa("Tabela de Preços.pdf", false) && nomeDescartadoComoMapa("Contrato.pdf", false) && nomeDescartadoComoMapa("Licença.pdf", false) && !nomeDescartadoComoMapa("paes_mapa_lotes.pdf", false), "chave DESLIGADA: a tabela conta como mapa; contrato/licença seguem descartados");
+ok(escolherMapaPendente([d("a", "2026-12-24T11:00:00Z", "mapa1.pdf"), d("c", "2026-12-24T17:03:00Z", "Preço.pdf")])?.id === "a", "chave ligada: a tabela é ignorada e o mapa anterior é o da fila");
+ok(escolherMapaPendente([d("a", "2026-12-24T11:00:00Z", "mapa1.pdf"), d("c", "2026-12-24T17:03:00Z", "Preço.pdf")], Date.now(), false)?.id === "c", "chave desligada: a tabela de preço (mais nova) entra na fila como mapa");
 ok(escolherMapaPendente([d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 99 })]) === null, "mapa já lido não repete");
 const semCad = (tentadoEm: string) => [d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 99, tentadoEm, erroLeitura: 'empreendimento "PAES" não encontrado no cadastro' })];
 ok(escolherMapaPendente(semCad("2026-12-24T15:52:00Z"), Date.parse("2026-12-24T16:10:00Z"))?.id === "b" && escolherMapaPendente(semCad("2026-12-24T16:05:00Z"), Date.parse("2026-12-24T16:10:00Z")) === null, "cadastro não achado: tenta de novo depois de 10 minutos");
