@@ -252,6 +252,14 @@ export function alternarTodosDaSecao<T>(marcados: readonly T[] | null, todos: re
   if (!todos.length) return null;
   return secaoTodaMarcada(marcados, todos) ? null : [...todos];
 }
+/** Toque numa caixinha (30/12/2026): a tela mostra vazia a seção sem
+ *  nada marcado, então o primeiro toque marca SÓ aquele item. Tirou o
+ *  último → null (nada marcado = o mapa mostra tudo). */
+export function alternarItemDaSecao<T>(marcados: readonly T[] | null, item: T): T[] | null {
+  const base = marcados ?? [];
+  const novo = base.includes(item) ? base.filter((x) => x !== item) : [...base, item];
+  return novo.length ? novo : null;
+}
 export interface ClassificacaoMapa { vendidos: number; contando: number; vencidas: number; canceladas: number; livres: number; totalLivres: number; total: number }
 /** Classificação do mapa (prévia aprovada em 28/12/2026): cada bolinha
  *  cai em UMA linha e as linhas fecham no total de lotes do mapa.

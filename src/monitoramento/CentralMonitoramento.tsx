@@ -10,7 +10,7 @@ import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
+  FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor, type StatusBolinha,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
@@ -710,15 +710,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     const o = n.porC.get(c.id)!;
     return [o.vendido || "", o.possivel ? `${o.possivel} ?` : "", o.vencida ? `${o.vencida} venc.` : "", o.contando ? `${o.contando} cont.` : ""].filter(Boolean).join(" · ");
   };
-  const alternarCorretor = (cid: string) => {
-    const todosIds = listaCorretores.map((c) => c.id);
-    setMarcados((atualM) => {
-      const base = atualM ?? todosIds;
-      const novo = base.includes(cid) ? base.filter((x) => x !== cid) : [...base, cid];
-      // Tudo marcado (ou nada) = sem filtro, como sempre foi.
-      return !novo.length || novo.length === todosIds.length ? null : novo;
-    });
-  };
+  const alternarCorretor = (cid: string) => setMarcados((m) => alternarItemDaSecao(m, cid));
   // Classificação (mapa inteiro, não o período): as linhas fecham
   // no total de lotes — é o retrato do mapa, não do recorte de datas.
   // Desde a tela simplificada (28/12/2026) ela não é mais um bloco na
@@ -732,15 +724,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     { v: "canceladas", rotulo: "Reservas canceladas", n: classif.canceladas, bola: "x" },
     { v: "livres", rotulo: "Livres", n: classif.livres, bola: { cor: "#1f5ee9" } },
   ];
-  const alternarStatus = (v: StatusBolinha) => {
-    const todosV = linhasStatus.map((l) => l.v);
-    setStatusMarcados((atualS) => {
-      const base = atualS ?? todosV;
-      const novo = base.includes(v) ? base.filter((x) => x !== v) : [...base, v];
-      // Tudo marcado (ou nada) = sem restrição, como nos corretores.
-      return !novo.length || novo.length === todosV.length ? null : novo;
-    });
-  };
+  const alternarStatus = (v: StatusBolinha) => setStatusMarcados((m) => alternarItemDaSecao(m, v));
   // "Selecionar todos / Desmarcar todos" em CADA seção do funil
   // (pedido do Rafael, 30/12/2026): a opção mora no cabeçalho da
   // seção, ao lado do contador de marcados; o rótulo e a ação são
@@ -1204,7 +1188,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
             </div>
             {linhasStatus.map((l) => (
               <label key={l.v} className="flex items-center gap-2.5 min-h-[48px] border-b border-slate-200/70 cursor-pointer">
-                <input type="checkbox" checked={!statusMarcados || statusMarcados.includes(l.v)} onChange={() => alternarStatus(l.v)} className="w-5 h-5 shrink-0 accent-[#4d7c2a]" />
+                <input type="checkbox" checked={!!statusMarcados?.includes(l.v)} onChange={() => alternarStatus(l.v)} className="w-5 h-5 shrink-0 accent-[#4d7c2a]" />
                 {l.bola === "x"
                   ? <span aria-hidden="true" className="w-5 h-5 shrink-0 rounded-full bg-[#8a97a5] text-white text-[11px] font-black flex items-center justify-center">✕</span>
                   : <MiniBola bola={l.bola} />}
@@ -1221,7 +1205,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
             </div>
             {listaCorretores.map((c) => (
               <label key={c.id} className="flex items-center gap-2.5 min-h-[48px] border-b border-slate-200/70 cursor-pointer">
-                <input type="checkbox" checked={!marcados || marcados.includes(c.id)} onChange={() => alternarCorretor(c.id)} className="w-5 h-5 shrink-0 accent-[#4d7c2a]" />
+                <input type="checkbox" checked={!!marcados?.includes(c.id)} onChange={() => alternarCorretor(c.id)} className="w-5 h-5 shrink-0 accent-[#4d7c2a]" />
                 <MiniBola bola={{ cor: cor(c.id), metade: "#e02020" }} />
                 <span className="flex-1 min-w-0 text-sm font-semibold text-slate-900">{c.nome}</span>
                 <span className="text-xs text-slate-500">{contagemC(c)}</span>

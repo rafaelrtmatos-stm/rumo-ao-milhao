@@ -37,7 +37,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { alternarTodosDaSecao, canceladasDoMapa, classificacaoDoMapa, pontoVisivelNoFiltro, secaoTodaMarcada, statusDaBolinha, type CentralTela, type PontoCorretor, type StatusBolinha } from "./centralTela";
+import { alternarItemDaSecao, alternarTodosDaSecao, canceladasDoMapa, classificacaoDoMapa, pontoVisivelNoFiltro, secaoTodaMarcada, statusDaBolinha, type CentralTela, type PontoCorretor, type StatusBolinha } from "./centralTela";
 
 let falhas = 0;
 function ok(cond: boolean, nome: string) {
@@ -112,6 +112,11 @@ ok(alternarTodosDaSecao(["a", "b"], CORR)?.length === 3 && alternarTodosDaSecao(
 // Seção sem itens: nunca nasce lista vazia de marcas (apagaria o mapa).
 ok(alternarTodosDaSecao(null, [] as string[]) === null && !secaoTodaMarcada([], [] as string[]), "seção vazia: alternar todos devolve null, nunca a lista vazia");
 
+// ── Caixinha a caixinha (30/12/2026) ─────────────────────────────
+ok(JSON.stringify(alternarItemDaSecao(null, "a")) === '["a"]', "caixinha: da seção vazia marca só aquele");
+ok(JSON.stringify(alternarItemDaSecao(["a"], "b")) === '["a","b"]', "caixinha: soma o segundo");
+ok(alternarItemDaSecao(["a"], "a") === null, "caixinha: tirou o último, volta a mostrar tudo");
+ok(alternarItemDaSecao(["a", "b"], "c")?.length === 3, "caixinha: marcar o último item mantém todas marcadas");
 // ── canceladasDoMapa ─────────────────────────────────────────────
 const tela = { canceladas: ["A|1-1", "A|1-2", "B|1-1", "A|10-3"] } as unknown as CentralTela;
 const cancA = canceladasDoMapa(tela, "A");
