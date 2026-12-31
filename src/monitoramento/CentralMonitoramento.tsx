@@ -30,6 +30,7 @@ import { quandoCurto } from "./marcarTexto";
 import { Abas, BotaoFiltro, Cartao, Chave, EscolhaPeriodo, ListaEscolhas, MiniBola, Opcao, Pilula, Selecao, VerTodos } from "./pecasCentral";
 import { relogioRegressivo } from "./resumoSimples";
 import { consumirOrigemVolta, gravarOrigemVolta, type OrigemVolta } from "./origemVolta";
+import { gravarUltimoMapa, pegarUltimoMapa } from "./ultimoMapa";
 
 /** Reservar, trocar o tipo e cancelar levam a conta pronta da bolinha. */
 export type OpcoesMarcar = { mudar?: (p: any, por: string, agora: string) => any; soPonto?: boolean };
@@ -267,7 +268,7 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
     ranking: <Ranking d={d} />,
     horarios: <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} abaInicial={origemVolta?.area === "horarios" ? origemVolta.aba : undefined} />,
     precisa: d.admin ? <Precisa d={d} mandar={mandar} abrir={abrirConversa} /> : null,
-    mapa: <MapaCorretor d={d} developments={developments} atribuir={atribuir} onCadastrarVenda={onCadastrarVenda}
+    mapa: <MapaCorretor d={d} developments={developments} atribuir={atribuir} usuario={usuario} onCadastrarVenda={onCadastrarVenda}
       onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status, opcoes) => { await onMarcarStatusLotes(devId, lotes, status, opcoes); void carregar(); } : undefined}
       onPostarReserva={postarReservaNoGrupo} />,
     mapas: <Mapas d={d} aoErrar={setErro} />,
@@ -635,8 +636,8 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
 }
 
 // ── Mapa por corretor ───────────────────────────────────────────
-function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva }: {
-  d: CentralTela; developments: any[]; atribuir: Atribuir;
+function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva }: {
+  d: CentralTela; developments: any[]; atribuir: Atribuir; usuario: string;
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) => void;
   onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: OpcoesMarcar) => Promise<void>;
   /** Reservar pelo Monitoramento: posta a marcação no(s) grupo(s)
@@ -648,7 +649,12 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
     const x = developments.find((y) => y?.id === e.id);
     return x && (x.mapaImagemUrl || x.mapaImagemBase64) ? [{ ...e, dev: x }] : [];
   }).sort((a, b) => d.lotes.filter((l) => l.emp === b.id).length - d.lotes.filter((l) => l.emp === a.id).length), [d, developments]);
-  const [id, setId] = useState("");
+  // Abre no ÚLTIMO mapa que ele olhou (pedido dele, 31/12/2026;
+  // ultimoMapa.ts): o estado nasce com o mapa lembrado deste
+  // usuário e o `atual` resolve com o find || devs[0] de sempre —
+  // sem memória (ou com o mapa fora da lista), abre no primeiro,
+  // exatamente como era.
+  const [id, setId] = useState(() => pegarUltimoMapa(usuario));
   const [vencidas, setVencidas] = useState(true);
   // Filtro de corretores (28/12/2026, desenho C aprovado): lista
   // suspensa de múltipla escolha no lugar da fileira de chips que
@@ -1213,7 +1219,7 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
           A linha solta do "Último PDF" saiu daqui: virou um
           cartãozinho branco sobre o mapa (mais abaixo). */}
       <div className="mb-2 flex items-stretch gap-1.5">
-        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
+        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { gravarUltimoMapa(usuario, e.target.value); setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
           {porNome(devs).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
         </select>
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setMarcados(null); setStatusMarcados(null); setPer(p); }} />

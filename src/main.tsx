@@ -1,4 +1,5 @@
 import { apagarCopia } from "./lib/copiaMonitoramento";
+import { apagarUltimoMapa } from "./monitoramento/ultimoMapa";
 import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
@@ -122,6 +123,7 @@ export function clearAuthToken() {
     localStorage.removeItem('token');
   } catch {}
   apagarCopia();
+  apagarUltimoMapa();
 }
 
 export { authFetch } from "./lib/authFetch";
