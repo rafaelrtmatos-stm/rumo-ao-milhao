@@ -77,6 +77,10 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
   const paisagem = ehPaisagem(img.naturalWidth, img.naturalHeight);
   const W = paisagem ? 1273 : 900, H = solta ? Infinity : paisagem ? 900 : 1273;
   const CW = W - 2 * MARGEM, COLUNAS = paisagem ? 3 : 2;
+  // Folha do cliente (desenho aprovado pelo Rafael em 30/12/2026): margem
+  // mínima pra impressão — o mapa ocupa ~97% da largura da folha.
+  const MC = cliente ? Math.max(10, Math.round(W * 0.015)) : MARGEM;
+  const LARG = W - 2 * MC;
   const agora = quandoCurto(new Date().toISOString());
   const ano = new Date().getFullYear();
 
@@ -104,6 +108,7 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
     x.globalAlpha = 1;
   };
   const t = (z: string, X: number, Y: number, w: number, s: number, c = "#141a22") => { x.font = `${w} ${s}px ${F}`; x.fillStyle = c; if (pg === alvo) x.fillText(z, X, Y); return X + x.measureText(z).width; };
+  const centro = (z: string, Y: number, w: number, s: number, c = "#141a22") => { x.font = `${w} ${s}px ${F}`; x.fillStyle = c; if (pg === alvo) { x.textAlign = "center"; x.fillText(z, W / 2, Y); x.textAlign = "left"; } };
   const caixa = (X: number, Y: number, w: number, h: number, r: number, c: string) => { if (pg !== alvo) return; x.beginPath(); x.roundRect(X, Y, w, h, r); x.fillStyle = c; x.fill(); };
   const linha = (X: number, Y: number, w: number, c = "#dee2e8") => { if (pg !== alvo) return; x.fillStyle = c; x.fillRect(X, Y, w, 0.9); };
   const corrido = (ps: [string, boolean][], X: number, Y: number, w: number, h: number) => {
@@ -120,9 +125,15 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
 
   const pintar = () => {
     pg = 0; y = 48;
-    t(cliente ? `${p.titulo}: lotes disponíveis` : so ? `${p.titulo}: ${nome(so)}` : `${p.titulo}: reservas e vendas`, 27, y, 800, 25);
+    // Folha do cliente: cabeçalho no centro da página (desenho de 30/12/2026)
+    // e título seco, só nome e etapa — sem o sufixo de disponibilidade
+    // (correção do Rafael, 30/12/2026 20:41).
+    if (cliente) centro(p.titulo, y, 800, 25);
+    else t(so ? `${p.titulo}: ${nome(so)}` : `${p.titulo}: reservas e vendas`, 27, y, 800, 25);
     y += 21;
-    t(`Atualizado em ${agora.slice(0, 5)}/${ano}${agora.slice(5)}. ${cliente ? "Consulte a disponibilidade antes de fechar." : `${p.periodo ? `Período: ${p.periodo}. ` : ""}${p.vencidas ? "Com" : "Sem"} reservas vencidas.`}`, 27, y, 400, 12.5, "#56616f");
+    const atualizado = `Atualizado em ${agora.slice(0, 5)}/${ano}${agora.slice(5)}. ${cliente ? "Consulte a disponibilidade antes de fechar." : `${p.periodo ? `Período: ${p.periodo}. ` : ""}${p.vencidas ? "Com" : "Sem"} reservas vencidas.`}`;
+    if (cliente) centro(atualizado, y, 400, 12.5, "#56616f");
+    else t(atualizado, 27, y, 400, 12.5, "#56616f");
     y += 26;
     // Legenda com a conta de cada um.
     const n = new Map<string, { b: Bola; rotulo: string; n: number; o: number }>();
@@ -138,22 +149,48 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
       };
       o.n++; n.set(chave, o);
     }
-    let X = 27;
-    for (const l of [...n.values()].sort((a, b) => a.o - b.o)) {
+    const itens = [...n.values()].sort((a, b) => a.o - b.o).map((l) => {
       x.font = `700 11px ${F}`;
-      const w = Math.max(x.measureText(l.rotulo).width, 60) + 40;
-      if (X + w > W - 16) { X = 27; y += 33; }
-      bola(X + 9, y + 3, 8, l.b);
-      t(l.rotulo, X + 23, y, 700, 11); t(`${l.n} ${l.n > 1 ? "lotes" : "lote"}`, X + 23, y + 13, 400, 11);
-      X += w;
+      return { l, w: Math.max(x.measureText(l.rotulo).width, 60) + 40 };
+    });
+    if (cliente) {
+      // Folha do cliente: a legenda do topo também fica no centro da
+      // página, junto do cabeçalho (correção do Rafael, 30/12/2026
+      // 20:41) — monta as linhas e centra cada uma.
+      const linhasLeg: (typeof itens)[] = [];
+      let atual: typeof itens = [], soma = 0;
+      for (const it of itens) {
+        if (atual.length && soma + it.w > LARG) { linhasLeg.push(atual); atual = []; soma = 0; }
+        atual.push(it); soma += it.w;
+      }
+      if (atual.length) linhasLeg.push(atual);
+      for (const linhaLeg of linhasLeg) {
+        const total = linhaLeg.reduce((s, it) => s + it.w, 0);
+        let X = (W - total) / 2;
+        for (const it of linhaLeg) {
+          bola(X + 9, y + 3, 8, it.l.b);
+          t(it.l.rotulo, X + 23, y, 700, 11); t(`${it.l.n} ${it.l.n > 1 ? "lotes" : "lote"}`, X + 23, y + 13, 400, 11);
+          X += it.w;
+        }
+        y += 33;
+      }
+      y -= 33;
+    } else {
+      let X = 27;
+      for (const it of itens) {
+        if (X + it.w > W - 16) { X = 27; y += 33; }
+        bola(X + 9, y + 3, 8, it.l.b);
+        t(it.l.rotulo, X + 23, y, 700, 11); t(`${it.l.n} ${it.l.n > 1 ? "lotes" : "lote"}`, X + 23, y + 13, 400, 11);
+        X += it.w;
+      }
     }
     y += 26;
     const reais = (v: unknown) => Number(v).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
     const precos = ((p.dev?.precosRegras || []) as any[]).filter((r) => /^#[0-9a-f]{6}$/i.test(r?.cor || "") && Number(r?.entrada) > 0 && Number(r?.parcela) > 0 && Number(r?.parcelas) > 0).slice(0, 4);
     // O mapa ocupa a largura toda, ou o que couber na página.
     const cabe = FIM - guardar - y - (precos.length ? 43 : 0);
-    k = Math.min(CW / (X1 - X0), cabe / (Y1 - Y0));
-    const MW = (X1 - X0) * k, MH = (Y1 - Y0) * k, MX = MARGEM + (CW - MW) / 2;
+    k = Math.min(LARG / (X1 - X0), cabe / (Y1 - Y0));
+    const MW = (X1 - X0) * k, MH = (Y1 - Y0) * k, MX = (W - MW) / 2;
     if (p.forma === "mapa" && !solta) y += (cabe - MH) / 2;
     if (pg === alvo) {
       x.save(); x.beginPath(); x.roundRect(MX, y, MW, MH, 7); x.clip();
@@ -169,22 +206,22 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
     y += MH + 7;
     depoisDoMapa = y;
     if (precos.length) {
-      const w = (CW - 7.5 * (precos.length - 1)) / precos.length;
+      // Folha do cliente: as barras têm a largura exata do mapa e começam
+      // e terminam nas bordas dele (desenho de 30/12/2026).
+      const base = cliente ? MX : 27, total = cliente ? MW : CW;
+      const w = (total - 7.5 * (precos.length - 1)) / precos.length;
       precos.forEach((r, i) => {
-        const q = 27 + i * (w + 7.5), tam = precos.length > 3 ? 11 : 13.5;
+        const q = base + i * (w + 7.5), tam = precos.length > 3 ? 11 : 13.5;
         caixa(q, y, w, 28, 5, r.cor);
         t(` + ${r.parcelas}x de R$ ${reais(r.parcela)}`, t(`Entrada R$ ${reais(r.entrada)}`, q + 10, y + 19, 700, tam), y + 19, 400, tam);
       });
       y += 36;
     }
     if (p.forma === "mapa") { y += 12; return; }
-    if (cliente) {
-      if (y + 60 > FIM) virar();
-      else y += 22;
-      t("Lotes livres", 27, y, 750, 17); y += 22;
-      y = corrido(porQuadra(pts.filter((q) => grupoCliente(p.pontos[q.k]?.tipo) === "livre").map((q) => ({ q: q.quadra, l: q.lote }))).flatMap(([q, l]) => [[`${q} `, true], [`${l}     `, false]] as [string, boolean][]), 27, y, CW, 21) + 14;
-      return;
-    }
+    // Folha do cliente termina nas barras de preço: a lista corrida de
+    // "Lotes livres" saiu (os livres já se veem nas bolinhas do mapa) e a
+    // contagem fica só na legenda do topo (desenho de 30/12/2026).
+    if (cliente) return;
     // Tabelas por corretor: uma linha por mensagem e quadra.
     const ORDEM: Record<string, number> = { contando: 0, vencida: 1, possivel: 2, vendido: 3 };
     const usados = new Set<string>();
@@ -250,7 +287,8 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
   alvo = -1;
   pintar();
   // Lista curta fica embaixo do mapa; comprida vai para a outra página.
-  const lista = p.forma === "mapa" ? 0 : y - depoisDoMapa + 70;
+  // A folha do cliente não tem lista embaixo do mapa (desenho de 30/12/2026).
+  const lista = p.forma === "mapa" || cliente ? 0 : y - depoisDoMapa + 70;
   FIM = H - MARGEM;
   if (!solta && lista > 82 && lista <= H * 0.3) guardar = lista;
   pintar();
