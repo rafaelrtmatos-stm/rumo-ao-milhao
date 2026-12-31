@@ -4,6 +4,26 @@ import L from "leaflet";
 import { Plus, Minus, Maximize2, Minimize2, Crosshair, X } from "lucide-react";
 import { travarPaisagem, destravarOrientacao } from "../lib/telaCheia";
 
+// O L.circle arredonda centro e raio para pixel inteiro: de longe, bolinhas
+// iguais saíam com 1, 2 ou 3 px e o anel sumia em algumas (visto no celular,
+// 31/12/2026). Esta desenha na medida exata.
+const BolaExata: any = (L.Circle as any).extend({
+  _project() {
+    const m = this._map, z = m.getZoom();
+    this._point = m.project(this._latlng, z).subtract(m.getPixelOrigin());
+    this._radius = this._mRadius * m.options.crs.scale(z);
+    this._updateBounds();
+  },
+  _updatePath() {
+    const r = this._renderer, c = r?._ctx;
+    if (!c || !r._drawing || this._empty()) return;
+    c.beginPath();
+    c.arc(this._point.x, this._point.y, this._radius, 0, Math.PI * 2);
+    r._fillStroke(c, this);
+  },
+});
+const bola = (ll: L.LatLngExpression, o: any): L.Circle => new BolaExata(ll, o);
+
 // ─────────────────────────────────────────────────────────────────────────────
 // MapaLeafletViewer — motor de exibição de mapa de lotes com Leaflet.
 //
@@ -546,7 +566,7 @@ export default function MapaLeafletViewer({
         // Halo da seleção múltipla: disco verde por baixo da bolinha
         // (o anel verde da prévia aprovada); o selo "✓" entra na
         // camada de marcadores, junto do selo da divergência.
-        const halo = L.circle(ll, {
+        const halo = bola(ll, {
           renderer,
           radius: raioUnidades * 1.5,
           stroke: false,
@@ -567,7 +587,7 @@ export default function MapaLeafletViewer({
       // em pixel de tela, que afinava ao aproximar e engrossava ao afastar.
       // O diâmetro total (2R) é o diâmetro calibrado que os chamadores
       // passam em raioFracaoLargura.
-      const externo = L.circle(ll, {
+      const externo = bola(ll, {
         renderer,
         radius: raioUnidades,
         stroke: false,
@@ -586,7 +606,7 @@ export default function MapaLeafletViewer({
         // fill (o AZUL de disponível que o chamador passou: o
         // mapa leu azul, mas a venda confirmada manda no status).
         // O selo "?" entra por cima, na camada de marcadores.
-        const anel = L.circle(ll, {
+        const anel = bola(ll, {
           renderer,
           radius: raioUnidades * 0.95,
           stroke: false,
@@ -598,7 +618,7 @@ export default function MapaLeafletViewer({
           if (onSelectRef.current) onSelectRef.current(p);
         });
         anel.addTo(layer);
-        const centro = L.circle(ll, {
+        const centro = bola(ll, {
           renderer,
           radius: raioUnidades * 0.45,
           stroke: false,
@@ -611,7 +631,7 @@ export default function MapaLeafletViewer({
         });
         centro.addTo(layer);
       } else {
-      const interno = L.circle(ll, {
+      const interno = bola(ll, {
         renderer,
         radius: raioUnidades * 0.8,
         stroke: false,
@@ -637,7 +657,7 @@ export default function MapaLeafletViewer({
       }
       }
       if (p.destaque) {
-        L.circle(ll, {
+        bola(ll, {
           renderer,
           radius: raioUnidades * 2.1,
           color: "#dc2626",
