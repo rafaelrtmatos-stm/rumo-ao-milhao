@@ -92,7 +92,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   const [pendente, setPendente] = useState<(() => void | Promise<void>) | null>(null);
   const [assim, setAssim] = useState(false);
   // O mapa como veio, para cortar e girar (e voltar para mexer de novo).
-  const [original, setOriginal] = useState<{ img: HTMLImageElement; blob: Blob; arquivo: File; pagina: number; giro: Giro; ajuste: { giro: Giro; corte: Corte } | null } | null>(null);
+  const [original, setOriginal] = useState<{ img: HTMLImageElement | null; blob: Blob; arquivo: File; pagina: number; giro: Giro; ajuste: { giro: Giro; corte: Corte } | null } | null>(null);
   // Bolinha no espaço livre: onde cabe em cada lote (de 0 a 1) e o tamanho.
   const [livre, setLivre] = useState<{ lugares: Map<number, { x: number; y: number }>; pct: number; ref: number } | null>(null);
   const [usarLivre, setUsarLivre] = useState(true), [fase, setFase] = useState(""), [soArrumar, setSoArrumar] = useState(false);
@@ -100,7 +100,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   const img = useRef<HTMLImageElement | null>(null), lidas = useRef<{ corte: Pedaco; lotes: any[] | null }[]>([]);
   // Mapa que já vem com bolinhas: a do sistema cobre a pintada, no mesmo lugar.
   const fixo = useRef<{ pct: number; ref: number } | null>(null), [totalMapa, setTotalMapa] = useState<{ achadas: number; escrito: number | null; cadastro?: { eram: number; casadas: number; novas: number } } | null>(null);
-  useEffect(() => { vivo.current = true; return () => { vivo.current = false; if (url.current) URL.revokeObjectURL(url.current); }; }, []);
+  useEffect(() => { vivo.current = true; return () => { vivo.current = false; img.current = null; novo.current = null; lidas.current = []; if (url.current) URL.revokeObjectURL(url.current); }; }, []);
 
   /** Mede o desenho e acha onde a bolinha não cobre nenhum número. */
   const arrumar = async (ls: LoteMapa[]) => {
@@ -186,7 +186,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   const cadastro = useMemo(() => ((dev?.mapaPontos || []) as any[]).map((p) => ({ q: parte(p.quadra), l: parte(p.lote), x: Number(p.xPercent) / 100, y: Number(p.yPercent) / 100 })).filter((p) => p.q && p.l && Number.isFinite(p.x) && Number.isFinite(p.y)), [dev?.mapaPontos]);
   const quadrasDoSistema = useMemo(() => new Set(cadastro.map((p) => p.q)), [cadastro]);
   const lerComBolinhas = async (i: HTMLImageElement): Promise<boolean> => {
-    const W = i.naturalWidth, H = i.naturalHeight, { bolinhas, raio } = bolinhasDaFoto(i, 16e6);
+    const W = i.naturalWidth, H = i.naturalHeight, { bolinhas, raio } = bolinhasDaFoto(i, 6e6);
     if (bolinhas.length < 20) return false;
     const prop = H / W, lido: (number | null)[] = bolinhas.map(() => null);
     let motivo = "", ruins = 0;
@@ -300,6 +300,20 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
       setOriginal({ img: i, blob, arquivo, pagina, giro, ajuste: null }); setPasso("ajustar");
     } catch (e: any) { if (vivo.current) { setErro(e?.message || "Não consegui abrir o mapa."); setPasso("escolher"); } }
   };
+  /** Volta ao corte. A imagem original não fica aberta durante a leitura. */
+  const reabrir = async () => {
+    if (!original) return;
+    setErro(""); setPendente(null); setPasso("lendo"); setFase(""); setFeitas([0, 0]);
+    // Solta o mapa cortado antes de abrir o outro.
+    img.current = null; novo.current = null; setFoto(null); setLotes([]);
+    if (url.current) { URL.revokeObjectURL(url.current); url.current = ""; }
+    const u = URL.createObjectURL(original.blob);
+    try {
+      const i = await abrirImagem(u);
+      if (vivo.current) { setOriginal({ ...original, img: i }); setPasso("ajustar"); }
+    } catch (e: any) { if (vivo.current) { setErro(e?.message || "Não consegui abrir o mapa."); setPasso("escolher"); } }
+    finally { URL.revokeObjectURL(u); }
+  };
   const comecar = async (escolhido: MapaEscolhido | null, arrumarSo = false) => {
     setErro(""); setPendente(null); setAssim(false); setTotalMapa(null); fixo.current = null; setSoArrumar(arrumarSo); setUsarLivre(true); setLivre(null); setPasso("lendo"); setFeitas([0, 0]);
     try {
@@ -391,7 +405,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
           <p className="text-[15px] text-slate-700">Escolha o mapa, com ou sem bolinhas. Com as bolinhas da equipe a leitura é melhor. Antes de ler, você pode girar e cortar. Depois confere e salva.</p>
           {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
           {pendente && <button type="button" onClick={() => void pendente()} className={`${claro} w-full min-h-[48px]`}>Ver mesmo assim e corrigir</button>}
-          {erro && original && <button type="button" onClick={() => { setErro(""); setPendente(null); setPasso("ajustar"); }} className={`${claro} w-full min-h-[48px]`}>Cortar ou girar de novo</button>}
+          {erro && original && <button type="button" onClick={() => void reabrir()} className={`${claro} w-full min-h-[48px]`}>Cortar ou girar de novo</button>}
           <label className={`${forte} flex items-center justify-center cursor-pointer`}>Escolher mapa
             <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void abrir(f); }} />
           </label>
@@ -401,9 +415,9 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
         </div></div>
       )}
 
-      {passo === "ajustar" && original && (
+      {passo === "ajustar" && original?.img && (
         <AjustarMapa key={original.arquivo.name + original.pagina} img={original.img} giroInicial={original.giro} inicio={original.ajuste} onVoltar={() => { setOriginal(null); setPasso("escolher"); }}
-          onPronto={(b, ajuste) => { setOriginal({ ...original, ajuste }); void comecar({ blob: b || original.blob, arquivo: original.arquivo, pagina: original.pagina, ajustado: !!b }); }} />
+          onPronto={(b, ajuste) => { setOriginal({ ...original, img: null, ajuste }); void comecar({ blob: b || original.blob, arquivo: original.arquivo, pagina: original.pagina, ajustado: !!b }); }} />
       )}
 
       {passo === "lendo" && (
@@ -442,7 +456,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
           {livre && <label className="flex items-center gap-3 min-h-[44px] text-[15px] text-slate-900"><input type="checkbox" checked={usarLivre} onChange={(e) => setUsarLivre(e.target.checked)} className="w-5 h-5 accent-[#1f3010]" />Bolinha fora dos números ({livre.lugares.size} de {lotes.length} lotes)</label>}
           {conferir.length > 0 && !por && <button type="button" onClick={proximo} className={`${claro} w-full border-red-300 text-red-700`}>{conferir.length} para conferir: ver {escolhido ? "o próximo" : "o primeiro"}</button>}
           {naoBate && <p role="alert" className="text-sm font-semibold text-red-800 bg-red-50 rounded-xl px-3 py-2">Esta leitura não reconheceu os lotes que já estão no sistema. Por segurança, ela não pode ser salva. Escolha outro mapa ou corte e gire este de novo.</p>}
-          {naoBate && original && <button type="button" onClick={() => setPasso("ajustar")} className={`${claro} w-full min-h-[48px]`}>Cortar ou girar de novo</button>}
+          {naoBate && original && <button type="button" onClick={() => void reabrir()} className={`${claro} w-full min-h-[48px]`}>Cortar ou girar de novo</button>}
           {!naoBate && presos.length > 0 && <Falta titulo="Vendidos ou reservados que não achei. Toque para colocar no mapa:" itens={presos} forte por={por} onPor={(x) => { setSel(null); setPor(x); }} />}
           {falta.length > 0 && !soArrumar && <Falta titulo="Falta na sequência:" itens={falta} por={por} onPor={(x) => { setSel(null); setPor(x); }} />}
           {!naoBate && saem.length > 0 && <p className="text-sm text-amber-900 bg-amber-50 rounded-xl px-3 py-2">Livres que vão sair do sistema: <b>{porExtenso(saem)}</b></p>}

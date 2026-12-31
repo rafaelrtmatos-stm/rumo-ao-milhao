@@ -181,6 +181,8 @@ interface ConexaoInfo {
   conectado: boolean;
   estado: string;
   numero?: string | null;
+  /** A Evolution ainda não respondeu: não é "desconectado". */
+  verificando?: boolean;
 }
 interface ListaResp {
   ok: boolean;
@@ -618,126 +620,52 @@ export function useMidiaUrl(jid: string | null, mensagemId: string | null) {
   return { url, erro };
 }
 
-// Prévia da 1ª página do PDF dentro da bolha (receita do CRM:
-// pdfjs sob demanda, só quando a bolha aparece na tela, com cache
-// — não baixa o arquivo inteiro de novo a cada rolagem).
-const cachePreviaPdf = new Map<string, string>();
+// Documento só baixa quando ele toca (31/12/2026). Antes, abrir a
+// conversa baixava cada PDF inteiro duas vezes (miniatura e cópia
+// no aparelho), mesmo os que nem apareciam na tela. A leitura das
+// bolinhas é no servidor e não depende disto.
+async function abrirDocumento(jid: string, mensagemId: string): Promise<string> {
+  const uid = usuarioIdDoToken();
+  const guardado = uid ? await lerMidiaPreload(uid, jid, mensagemId).catch(() => null) : null;
+  if (guardado) return urlObjetoMidia(`${jid}:${mensagemId}`, guardado);
+  const url = await pedirUrlMidia(jid, mensagemId);
+  const r = await fetch(url).catch(() => null);
+  // Sem os bytes, o visualizador abre com a URL e mostra o motivo.
+  if (!r?.ok) return url;
+  const blob = await r.blob();
+  if (uid) void gravarMidiaPreload(uid, jid, mensagemId, blob);
+  return urlObjetoMidia(`${jid}:${mensagemId}`, blob);
+}
 
-function PreviaPdf({
-  url,
-  nome,
-  onAbrir,
-}: {
-  url: string;
-  nome: string;
-  onAbrir: () => void;
-}) {
-  const caixaRef = useRef<HTMLDivElement | null>(null);
-  const [img, setImg] = useState<string | null>(
-    () => cachePreviaPdf.get(url) || null
-  );
+function BolhaDocumento({ jid, mensagemId, nome, ehPdf, onAbrir }: { jid: string | null; mensagemId: string; nome: string; ehPdf: boolean; onAbrir?: (d: MidiaAberta) => void }) {
+  const [abrindo, setAbrindo] = useState(false);
   const [falhou, setFalhou] = useState(false);
-  useEffect(() => {
-    if (img || falhou) return;
-    const el = caixaRef.current;
-    if (!el) return;
-    let cancelado = false;
-    const gerar = async () => {
-      try {
-        const pdfjs: any = await import("pdfjs-dist");
-        if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-          pdfjs.GlobalWorkerOptions.workerSrc = (
-            await import("pdfjs-dist/build/pdf.worker.min.js?url")
-          ).default;
-        }
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const dados = new Uint8Array(await resp.arrayBuffer());
-        const doc = await pdfjs.getDocument({ data: dados }).promise;
-        const pagina = await doc.getPage(1);
-        const base = pagina.getViewport({ scale: 1 });
-        const escala = (320 / base.width) * Math.min(window.devicePixelRatio || 1, 2);
-        const vp = pagina.getViewport({ scale: escala });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.floor(vp.width);
-        canvas.height = Math.floor(vp.height);
-        await pagina.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
-        const imgGerada = canvas.toDataURL("image/jpeg", 0.82);
-        try {
-          doc.destroy();
-        } catch {
-          /* sem problema */
-        }
-        if (cachePreviaPdf.size > 40) {
-          cachePreviaPdf.delete(cachePreviaPdf.keys().next().value as string);
-        }
-        cachePreviaPdf.set(url, imgGerada);
-        if (!cancelado) setImg(imgGerada);
-      } catch {
-        if (!cancelado) setFalhou(true);
-      }
-    };
-    if (typeof IntersectionObserver === "undefined") {
-      void gerar();
-      return () => {
-        cancelado = true;
-      };
+  const abrir = async () => {
+    if (!jid || abrindo) return;
+    setAbrindo(true);
+    setFalhou(false);
+    try {
+      onAbrir?.({ url: await abrirDocumento(jid, mensagemId), nome, tipo: ehPdf ? "pdf" : "documento" });
+    } catch {
+      setFalhou(true);
+    } finally {
+      setAbrindo(false);
     }
-    const obs = new IntersectionObserver(
-      ([e]) => {
-        if (e.isIntersecting) {
-          obs.disconnect();
-          void gerar();
-        }
-      },
-      { rootMargin: "200px" }
-    );
-    obs.observe(el);
-    return () => {
-      cancelado = true;
-      obs.disconnect();
-    };
-  }, [url, img, falhou]);
+  };
   return (
-    <button
-      type="button"
-      onClick={onAbrir}
-      className="block text-left w-[240px] max-w-full"
-      title="Toque para ver o PDF"
-    >
-      <div
-        ref={caixaRef}
-        className="relative overflow-hidden rounded-lg bg-[#f0f2f5] border border-black/5 min-h-[110px] max-h-56 flex items-start justify-center"
-      >
-        {img ? (
-          <img src={img} alt={nome} className="w-full h-auto" decoding="async" />
-        ) : (
-          <div className="h-[130px] w-full flex flex-col items-center justify-center gap-1.5 px-3 text-center text-[#8696a0]">
-            {falhou ? <Clock size={26} /> : <Loader2 size={20} className="animate-spin" />}
-            <span className="text-[10.5px] font-medium leading-snug">
-              {falhou
-                ? "Aguardando conexão — a prévia chega quando o WhatsApp reconectar"
-                : "Carregando prévia…"}
-            </span>
-          </div>
-        )}
-      </div>
-      <div className="flex items-center gap-1.5 pt-1 px-0.5">
-        <FileText size={14} style={{ color: "#ea0038" }} className="shrink-0" />
-        <span className="flex-1 min-w-0 text-[12.5px] font-medium truncate">
-          {nome}
+    <button type="button" onClick={() => void abrir()} disabled={!jid} aria-busy={abrindo} className="flex items-center gap-2.5 w-[240px] max-w-full min-h-[48px] text-left pb-0.5">
+      <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ backgroundColor: "rgba(0,0,0,0.06)", color: "#ea0038" }}>
+        {abrindo ? <Loader2 size={18} className="animate-spin" /> : <FileText size={18} />}
+      </span>
+      <span className="flex-1 min-w-0">
+        <span className="block text-[13.5px] font-medium leading-snug line-clamp-2 break-words">{nome}</span>
+        <span className="block text-[12.5px] font-semibold" style={{ color: falhou ? "#b91c1c" : "#00806a" }}>
+          {abrindo ? "Baixando…" : falhou ? "Não abriu. Toque para tentar de novo" : ehPdf ? "Ver PDF" : "Abrir arquivo"}
         </span>
-        <span
-          className="text-[10px] font-semibold uppercase shrink-0"
-          style={{ color: "#00a884" }}
-        >
-          Ver PDF
-        </span>
-      </div>
+      </span>
     </button>
   );
 }
-
 
 // Visualizador de arquivo DENTRO do sistema (o PDF abre aqui, sem
 // precisar baixar — o botão de baixar fica no cabeçalho dele).
@@ -1109,7 +1037,6 @@ function ConteudoMidia({
   const precisaUrl =
     msg.tipoMidia === "imagem" ||
     msg.tipoMidia === "video" ||
-    msg.tipoMidia === "documento" ||
     msg.tipoMidia === "figurinha";
   const { url, erro } = useMidiaUrl(
     precisaUrl ? jid : null,
@@ -1188,46 +1115,7 @@ function ConteudoMidia({
   }
   if (msg.tipoMidia === "documento") {
     const nome = msg.nomeArquivo || "Documento";
-    if (ehPdf && url) {
-      return (
-        <PreviaPdf
-          url={url}
-          nome={nome}
-          onAbrir={() => onAbrirMidia?.({ url, nome, tipo: "pdf" })}
-        />
-      );
-    }
-    return (
-      <button
-        type="button"
-        disabled={!url}
-        onClick={() =>
-          url &&
-          onAbrirMidia?.({
-            url,
-            nome,
-            tipo: ehPdf ? "pdf" : "documento",
-          })
-        }
-        className="flex items-center gap-2.5 min-w-[200px] max-w-[260px] text-left pb-0.5 disabled:opacity-60"
-      >
-        <span
-          className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-          style={{ backgroundColor: "rgba(0,0,0,0.06)", color: "#ea0038" }}
-        >
-          <FileText size={17} />
-        </span>
-        <span className="flex-1 min-w-0">
-          <span className="block text-[13.5px] font-medium truncate">{nome}</span>
-          <span
-            className="flex items-center gap-1 text-[10.5px] font-semibold uppercase"
-            style={{ color: "#00a884" }}
-          >
-            <Eye size={11} /> {url ? "Ver arquivo" : "Carregando…"}
-          </span>
-        </span>
-      </button>
-    );
+    return <BolhaDocumento jid={jid} mensagemId={msg.id} nome={nome} ehPdf={ehPdf} onAbrir={onAbrirMidia} />;
   }
   return null;
 }
@@ -3165,6 +3053,13 @@ export default function WhatsappApp({
 
   const menuMsg = menuMsgId && conversa ? conversa.mensagens.find((m) => m.id === menuMsgId) || null : null;
   const conectado = lista?.conexao.conectado === true;
+  const verificando = !conectado && lista?.conexao.verificando === true;
+  // A lista abriu sem esperar o WhatsApp: pergunta de novo logo em seguida.
+  useEffect(() => {
+    if (!verificando) return;
+    const t = setTimeout(() => void carregarLista(true), 4000);
+    return () => clearTimeout(t);
+  }, [verificando, lista, carregarLista]);
 
   const botaoVista = (v: typeof vista, rotulo: React.ReactNode) => (
     <button
@@ -3219,7 +3114,7 @@ export default function WhatsappApp({
       {lista
         ? conectado
           ? `Conectado${lista.conexao.numero ? ` · ${lista.conexao.numero}` : ""}`
-          : "Não conectado"
+          : verificando ? "Verificando…" : "Não conectado"
         : erroLista
           ? "Erro ao verificar"
           : "Verificando…"}
@@ -3268,7 +3163,7 @@ export default function WhatsappApp({
                 direto na busca + conversas, limpa. Grupos e
                 liberações seguem em Configurações → Usuários. */}
 
-            {lista && !conectado && (
+            {lista && !conectado && !verificando && (
               <button
                 type="button"
                 onClick={() => eu?.isAdmin && setVista("conexao")}

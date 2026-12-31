@@ -2,6 +2,7 @@
 // reservas: sai de lá e fica vermelho, na tela e no link do site
 // (26/12/2026). Só na hora da mensagem: se depois ele puser o lote de
 // volta, vale a escolha dele.
+import { lerEmpreendimentosCopia } from "./copiaEmpreendimentos.js";
 import { encontrarEmpreendimento } from "./cadastroMapaPontos.js";
 import { chaveReserva } from "./mapaReservas.js";
 
@@ -24,7 +25,7 @@ export async function tirarReservaDoOutro(supabase: any, userId: string, linhaId
 
   const { data: mapas } = await supabase.from("mapas_reserva").select("empreendimento_id, lotes, versao");
   if (!mapas?.length) return [];
-  const { data: emps } = await supabase.from("empreendimentos").select("id, data");
+  const { data: emps } = await lerEmpreendimentosCopia(supabase);
   const emp = encontrarEmpreendimento(emps || [], marcas[0].empreendimento_id || "", marcas[0].texto_original || "", marcas);
   if (!emp || !mapas.some((m: any) => m.empreendimento_id === emp.id)) return [];
 

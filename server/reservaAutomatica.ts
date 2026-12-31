@@ -19,6 +19,7 @@
 // (server/pixFonte.ts). Envio: Evolution, instância monitoramento
 // (o número dele), pelas mesmas variáveis do Monitoramento.
 // ─────────────────────────────────────────────────────────────
+import { lerEmpreendimentosCopia } from "./copiaEmpreendimentos.js";
 import { Router } from "express";
 import { timingSafeEqual } from "crypto";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
@@ -390,7 +391,7 @@ export async function gruposDoEmpreendimento(
   empreendimentoId: string,
   config: Record<string, any>
 ): Promise<{ jids: string[]; nomeGrupo: string; nomes: Record<string, string> }> {
-  const { data: emps } = await supabase.from("empreendimentos").select("id, data");
+  const { data: emps } = await lerEmpreendimentosCopia(supabase);
   const linhas = Array.isArray(emps) ? emps : [];
   const emp = linhas.find((l: any) => String(l.id) === String(empreendimentoId));
   const nomeCadastro = String(emp?.data?.nome || "");

@@ -140,6 +140,8 @@ teste("dados da individual", !!r.j.lida && !!r.j.entregue, JSON.stringify(r.j));
 teste("dados só das minhas", (await api(`conversas/${encodeURIComponent(G)}/mensagens/M3/dados`)).s === 404);
 teste("tracinho azul na individual", m(await conv(ANA), "M4").entrega === "lida");
 r = await api("conversas");
+// Os avisos são conferidos por trás, sem segurar a lista (31/12/2026).
+for (let i = 0; i < 40 && !soltarEventos.events.includes("CALL"); i++) await new Promise((ok) => setTimeout(ok, 50));
 teste("lista traz o tracinho e liga os avisos do WhatsApp", r.j.clientes?.[0]?.ultima?.entrega === "lida" && soltarEventos.events.includes("CALL") && soltarEventos.headers["x-monitoramento-secret"] === "seg", JSON.stringify([r.j.clientes?.[0], soltarEventos]));
 
 // Ligação

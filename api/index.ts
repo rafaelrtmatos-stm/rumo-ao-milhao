@@ -975,8 +975,10 @@ app.get("/api/empreendimentos", isAuthenticated, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const ids = idsDaQuery(req);
-    const rows = await executorEmpreendimentos.listar(SHARED_USER);
-    const filtradas = ids ? rows.filter((r) => ids.includes(r.id)) : rows;
+    // Com ?ids= o banco manda só os pedidos (antes vinham todos e sobravam).
+    const filtradas = ids
+      ? ids.length ? await db.select({ id: empreendimentos.id, data: empreendimentos.data }).from(empreendimentos).where(and(eq(empreendimentos.userId, SHARED_USER), inArray(empreendimentos.id, ids))) : []
+      : await executorEmpreendimentos.listar(SHARED_USER);
     // LISTA LEVE (21/12/2026): sem as imagens de mapa em base64 — elas só
     // são usadas quando aquele mapa abre (GET /:id/mapa, sob demanda).
     // O `_versao` vai junto: é ele que a tela declara ao gravar.

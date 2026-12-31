@@ -26,6 +26,19 @@ pool.on("error", () => {
 
 export const db = drizzle(pool, { schema });
 
+/** Só lê o catálogo. Mudou alguma tabela lá embaixo? Acrescente aqui. */
+export const SQL_TUDO_PRONTO = `
+  SELECT
+    (SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN
+      ('local_users','empreendimentos','clientes','vendas','app_config','sessions','users','conversas_cadastro','mapas_reserva')) = 9
+    AND (SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND rowsecurity AND tablename IN ('conversas_cadastro','mapas_reserva')) = 2
+    AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'conversas_cadastro_lista')
+    AND EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'mapas_reserva' AND policyname = 'mapas_reserva_leitura')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'mapas_reserva' AND column_name = 'config')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'reservas_site' AND column_name = 'automatico_em')
+    AS pronto
+`;
+
 export async function initDatabaseTables() {
   if (!isPgUrl) {
     console.log("[DB] No valid PostgreSQL DATABASE_URL configured. Running with Supabase and file storage.");
@@ -35,6 +48,10 @@ export async function initDatabaseTables() {
   try {
     const client = await pool.connect();
     try {
+      // JÁ ESTÁ TUDO PRONTO? (31/12/2026) Refazer CREATE/ALTER a cada vez que
+      // o servidor acorda travava tabela e obrigava o banco a recarregar.
+      const pronto = await client.query(SQL_TUDO_PRONTO).then((r) => r.rows[0]?.pronto === true, () => false);
+      if (pronto) { isDbAvailable = true; return; }
       await client.query(`
         CREATE TABLE IF NOT EXISTS "local_users" (
           "id" text PRIMARY KEY,

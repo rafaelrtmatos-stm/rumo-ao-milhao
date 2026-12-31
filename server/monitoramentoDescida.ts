@@ -44,6 +44,7 @@
 // erros voltam no resumo pra serem registrados no log do servidor.
 // ============================================================
 
+import { lerEmpreendimentosCopia } from "./copiaEmpreendimentos.js";
 import { reservaVencidaDoPonto } from "./marcarLote.js";
 import {
   derivarRegistrosMonitoramento,
@@ -134,7 +135,7 @@ async function lerLinhaMensagem(
 async function lerEmpreendimentos(
   supabase: Supa
 ): Promise<LinhaEmpreendimento[]> {
-  const { data } = await supabase.from("empreendimentos").select("id, data");
+  const { data } = await lerEmpreendimentosCopia(supabase, true);
   return Array.isArray(data) ? data : [];
 }
 

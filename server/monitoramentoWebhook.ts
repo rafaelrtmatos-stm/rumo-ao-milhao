@@ -122,6 +122,8 @@
 // está configurado, com o diagnóstico da persistência.
 // ============================================================
 
+import { lerEmpreendimentosCopia } from "./copiaEmpreendimentos.js";
+import { depoisDaResposta } from "./depoisDaResposta.js";
 import { tirarReservaDoOutro } from "./reservaDeOutro.js";
 import { chaveDoLote, empreendimentoDoArquivo, nomeDaMarcacao, situacaoDosLotes, type MarcacaoBanco } from "./marcarLote.js";
 import { numeroDoContato } from "./numeroContato.js";
@@ -1047,7 +1049,26 @@ interface EstadoConexao {
   erro?: string;
 }
 
+let conexaoVista: { valor: EstadoConexao; em: number } | null = null;
+let conferindoConexao: Promise<EstadoConexao> | null = null;
 async function estadoConexaoEvolution(): Promise<EstadoConexao> {
+  const valor = await consultarConexaoEvolution();
+  conexaoVista = { valor, em: Date.now() };
+  return valor;
+}
+/** Para abrir a lista: o último estado visto, sem esperar a Evolution. Sem
+ *  nenhum ainda, espera no máximo 1 segundo e diz "verificando". */
+async function estadoConexaoRapido(): Promise<EstadoConexao & { verificando?: boolean }> {
+  const idade = conexaoVista ? Date.now() - conexaoVista.em : Infinity;
+  if (idade < 25_000) return conexaoVista!.valor;
+  const conferir = () => (conferindoConexao ??= estadoConexaoEvolution().finally(() => { conferindoConexao = null; }));
+  if (idade < 5 * 60_000 && depoisDaResposta(conferir)) return conexaoVista!.valor;
+  const valor = await Promise.race([conferir(), new Promise<null>((ok) => setTimeout(() => ok(null), 1000))]);
+  if (valor) return valor;
+  depoisDaResposta(conferir);
+  return { configurada: true, acessivel: true, conectado: false, estado: "verificando", verificando: true, mensagem: "Verificando a conexão com o WhatsApp…" };
+}
+async function consultarConexaoEvolution(): Promise<EstadoConexao> {
   const base = evolutionBase();
   if (!base) {
     return {
@@ -1424,9 +1445,7 @@ async function lerNomesEmpreendimentosCadastro(
   const supabase = clienteServicoSupabase();
   if (supabase) {
     try {
-      const { data, error } = await supabase
-        .from("empreendimentos")
-        .select("data");
+      const { data, error } = await lerEmpreendimentosCopia(supabase);
       if (!error && Array.isArray(data)) {
         const nomes = new Set<string>();
         for (const linha of data as Array<{ data: any }>) {
@@ -1470,9 +1489,7 @@ async function lerLotesPorEmpreendimentoCadastro(
   const supabase = clienteServicoSupabase();
   if (supabase) {
     try {
-      const { data, error } = await supabase
-        .from("empreendimentos")
-        .select("data");
+      const { data, error } = await lerEmpreendimentosCopia(supabase);
       if (!error && Array.isArray(data)) {
         const mapa: LotesPorEmpreendimento = {};
         for (const linha of data as Array<{ data: any }>) {
@@ -2067,9 +2084,7 @@ export async function registrarDecisoesAgenteAoVivo(
       try {
         const supabase = clienteServicoSupabase();
         if (supabase) {
-          const { data } = await supabase
-            .from("empreendimentos")
-            .select("data");
+          const { data } = await lerEmpreendimentosCopia(supabase);
           if (Array.isArray(data)) {
             const av = avaliarLoteNoCadastro(
               data as Array<{ data: any }>,
@@ -2169,7 +2184,7 @@ async function statusLoteCadastroDaMarcacao(marcacao: {
   try {
     const supabase = clienteServicoSupabase();
     if (!supabase) return null;
-    const { data } = await supabase.from("empreendimentos").select("data");
+    const { data } = await lerEmpreendimentosCopia(supabase);
     if (!Array.isArray(data)) return null;
     const av = avaliarLoteNoCadastro(
       data as Array<{ data: any }>,
@@ -4810,9 +4825,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     if (itensEtiqueta.length > 0 && empreendimentoEtiqueta) {
       const supabase = clienteServicoSupabase();
       if (supabase) {
-        const { data } = await supabase
-          .from("empreendimentos")
-          .select("id, data");
+        const { data } = await lerEmpreendimentosCopia(supabase);
         const linhas = (data || []) as Array<{ data: any }>;
         const vendidos: any[] = [];
         for (const item of itensEtiqueta) {
@@ -6214,7 +6227,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       lerAceitesWhatsapp().catch(() => aceitesMemoria),
       lerResponder().catch(() => ({}) as Record<string, string[]>),
       lerSelecaoGrupos().catch(() => null),
-      estadoConexaoEvolution(),
+      estadoConexaoRapido(),
     ]);
     const registros: RegistroMensagem[] =
       (await lerRegistrosDaLista().catch(() => null)) ?? registrosDaMemoria();
@@ -6280,7 +6293,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         pessoas: r.jid.endsWith("@g.us") ? Math.max(1, (infos.get(r.jid)?.participantes || 100_000) - 1) : 1,
       }))
     );
-    if (u.isAdmin) await extras.garantirEventos().catch(() => {});
+    if (u.isAdmin && !depoisDaResposta(() => extras.garantirEventos())) await extras.garantirEventos().catch(() => {});
     const grupos = await Promise.all(
       aceites.grupos
         .filter((jid) => podeVerConversaAba(u, aceites, jid))
@@ -6884,17 +6897,15 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   /** Empreendimentos só com nome e bolinhas (cache de 20 s). */
   async function linhasComPontos(supabase: any): Promise<Array<{ id: string; data: any }>> {
     if (!linhasMarcarCache || linhasMarcarCache.expira < Date.now()) {
-      const { data, error } = await supabase
-        .from("empreendimentos")
-        .select("id, nome:data->>nome, pontos:data->mapaPontos");
+      const { data, error } = await lerEmpreendimentosCopia(supabase);
       if (error || !Array.isArray(data)) throw new Error("Não consegui ler os empreendimentos.");
       linhasMarcarCache = {
         expira: Date.now() + 20_000,
         valor: (data as any[]).map((e) => ({
           id: e.id,
           data: {
-            nome: e.nome || "",
-            mapaPontos: (Array.isArray(e.pontos) ? e.pontos : []).map((p: any) => ({ quadra: p?.quadra, lote: p?.lote, status: p?.status })),
+            nome: e.data?.nome || "",
+            mapaPontos: (Array.isArray(e.data?.mapaPontos) ? e.data.mapaPontos : []).map((p: any) => ({ quadra: p?.quadra, lote: p?.lote, status: p?.status })),
           },
         })),
       };
@@ -9150,7 +9161,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const u = exigirUsuario(req, res);
     if (!u) return;
     const prazo = await prazoReservaHorasDoPainel().catch(() => 24);
-    await tarefasDoMonitoramento(prazo);
+    // A tela não espera PDF nem vencimento: eles andam por trás e o que
+    // mudar aparece na próxima atualização (1 em 1 minuto).
+    if (!depoisDaResposta(() => tarefasDoMonitoramento(prazo))) await tarefasDoMonitoramento(prazo);
     const supabase = clienteServicoSupabase();
     const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
     if (!supabase || !dono) return res.status(503).json({ error: "Banco do Monitoramento fora do ar." });

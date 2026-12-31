@@ -11,6 +11,7 @@
 //     mensagem que a reservou.
 // Quem marcou em segundo não herda o lote: precisa marcar de novo.
 // ============================================================
+import { lerEmpreendimentosCopia } from "./copiaEmpreendimentos.js";
 import {
   acharPonto,
   encontrarEmpreendimento,
@@ -89,7 +90,7 @@ export async function vencerReservas(
       let vendidos: string[] = [];
       for (let t = 0; t < 6 && !gravou; t++) {
         if (t) await new Promise((ok) => setTimeout(ok, 60 * t));
-        const { data: emps, error: e2 } = await supabase.from("empreendimentos").select("id, data");
+        const { data: emps, error: e2 } = await lerEmpreendimentosCopia(supabase, true);
         if (e2 || !Array.isArray(emps)) throw new Error("cadastro indisponível");
         final = new Map();
         soltos = [];
