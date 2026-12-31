@@ -193,7 +193,7 @@ import { avisosDeMapa } from "./avisoMapa.js";
 import { limparPdfsVelhos } from "./limpezaPdfs.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
-import { CHAVE_POSTAGENS_RESERVA_GRUPO, chavePostagemReserva, decisaoPostagemReserva, gruposDoEmpreendimento, planoPostagemReserva, podarPostagensReserva, type LoteQl, type RegistroPostagensReserva } from "./reservaAutomatica.js";
+import { CHAVE_POSTAGENS_RESERVA_GRUPO, chavePostagemReserva, decisaoPostagemReserva, decidirVerificacaoPostagem, gruposDoEmpreendimento, mensagemConferePostagem, planoPostagemReserva, podarPostagensReserva, type LoteQl, type RegistroPostagensReserva } from "./reservaAutomatica.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -6632,6 +6632,23 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     return res.status(r.status).json(r.body);
   });
 
+  // O carimbo que amarra a postagem NESTE evento de reserva: o
+  // `data` mais novo das entradas `aguardandoGrupo` no histórico
+  // dos pontos pedidos. A rota de postar e a de VERIFICAR usam a
+  // MESMA conta — se divergirem, a conferência procura a reserva
+  // errada e o falso fracasso volta.
+  const carimboDaReserva = (pontosCad: any[], lotes: LoteQl[]): string => {
+    const chavesPedidas = new Set(lotes.map((l) => chaveDoLote(l.quadra, l.lote)));
+    let carimbo = "";
+    for (const p of pontosCad) {
+      if (!chavesPedidas.has(chaveDoLote(p?.quadra, p?.lote))) continue;
+      for (const h of Array.isArray(p?.historico) ? p.historico : []) {
+        if (h?.aguardandoGrupo === true && typeof h?.data === "string" && h.data > carimbo) carimbo = h.data;
+      }
+    }
+    return carimbo;
+  };
+
   // ── Reservar pelo mapa do Monitoramento (28/12/2026; rota de
   //    volta em 29/12/2026 10:36, refinando a ordem da madrugada
   //    que tinha desligado tudo: postagem AUTOMÁTICA continua
@@ -6684,14 +6701,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     // devolve o post existente; cancelar e reservar de novo gera
     // carimbo novo, chave nova, e posta de novo.
     const pontosCad: any[] = Array.isArray((empRow as any)?.data?.mapaPontos) ? (empRow as any).data.mapaPontos : [];
-    const chavesPedidas = new Set(lotesBrutos.map((l) => chaveDoLote(l.quadra, l.lote)));
-    let carimboReserva = "";
-    for (const p of pontosCad) {
-      if (!chavesPedidas.has(chaveDoLote(p?.quadra, p?.lote))) continue;
-      for (const h of Array.isArray(p?.historico) ? p.historico : []) {
-        if (h?.aguardandoGrupo === true && typeof h?.data === "string" && h.data > carimboReserva) carimboReserva = h.data;
-      }
-    }
+    const carimboReserva = carimboDaReserva(pontosCad, lotesBrutos);
     const chavePost = chavePostagemReserva(empreendimentoId, lotesBrutos, carimboReserva);
     const postagens: RegistroPostagensReserva = podarPostagensReserva(
       ((cfg[CHAVE_POSTAGENS_RESERVA_GRUPO] || {}) as RegistroPostagensReserva),
@@ -6791,6 +6801,113 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       ...(postado ? {} : { motivo: "falha_envio" }),
       grupos: jids.map((j) => g.nomes[j] || j),
       textos: plano.map((p) => p.texto),
+      envios,
+    });
+  });
+
+  // ── VERIFICAR a postagem da reserva (BUG 31/12/2026 16:22) ──
+  // A postagem de Q46 L1–6 SAIU no grupo, mas a resposta da rota
+  // se perdeu no 4G ("Load failed" no fetch) e o app declarou
+  // falha — falso fracasso, com risco de duplicar no "tentar de
+  // novo". Agora, quando a resposta do post se perde, o app
+  // chama ESTA rota antes de mostrar qualquer falha: ela confere
+  // a verdade — a mensagem no feed do grupo (mon_mensagens:
+  // grupo certo, texto do plano ou id do envio, janela colada
+  // no carimbo da reserva) e o registro de idempotência. Se a
+  // mensagem está no grupo mas o registro não assentou, ela
+  // ASSENTA o registro (cura): a próxima chamada da rota de
+  // postar devolve jaPostado em vez de postar a segunda vez.
+  // Vereditos por grupo: postado / nao_postado / incerto (trava
+  // "enviando" fresca — outra chamada ainda pode estar postando;
+  // a tela NÃO declara falha nesse caso).
+  router.post("/monitoramento/reservar-grupo/verificar", async (req: any, res: any) => {
+    const u = exigirUsuario(req, res);
+    if (!u) return;
+    const empreendimentoId = typeof req.body?.empreendimentoId === "string" ? req.body.empreendimentoId : "";
+    const lotesBrutos: LoteQl[] = (Array.isArray(req.body?.lotes) ? req.body.lotes : [])
+      .map((l: any) => ({ quadra: String(l?.quadra ?? "").trim(), lote: String(l?.lote ?? "").trim() }))
+      .filter((l: LoteQl) => !!l.quadra && !!l.lote)
+      .slice(0, 40);
+    if (!empreendimentoId || !lotesBrutos.length) {
+      return res.status(400).json({ error: "Diga o empreendimento e os lotes da reserva." });
+    }
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) {
+      return res.status(503).json({ error: "Banco do Monitoramento fora do ar — não consegui verificar agora." });
+    }
+    const cfg = ((await lerConfigCompartilhada().catch(() => null)) || {}) as Record<string, any>;
+    const { data: empRow } = await supabase.from("empreendimentos").select("data").eq("id", empreendimentoId).maybeSingle();
+    if (!String((empRow as any)?.data?.nome || "")) {
+      return res.status(404).json({ error: "Não achei esse empreendimento — não consegui verificar." });
+    }
+    const pontosCad: any[] = Array.isArray((empRow as any)?.data?.mapaPontos) ? (empRow as any).data.mapaPontos : [];
+    const carimboReserva = carimboDaReserva(pontosCad, lotesBrutos);
+    const chavePost = chavePostagemReserva(empreendimentoId, lotesBrutos, carimboReserva);
+    const postagens: RegistroPostagensReserva = podarPostagensReserva(
+      ((cfg[CHAVE_POSTAGENS_RESERVA_GRUPO] || {}) as RegistroPostagensReserva),
+      Date.now()
+    );
+    const g = await gruposDoEmpreendimento(supabase, dono, empreendimentoId, cfg);
+    const plano = planoPostagemReserva(lotesBrutos, g.nomeGrupo, "Vendido");
+    const soJids: string[] = Array.isArray(req.body?.soJids) ? req.body.soJids.map(String) : [];
+    const jids = soJids.length ? g.jids.filter((j) => soJids.includes(j)) : g.jids;
+    if (!jids.length) {
+      return res.json({ ok: true, verificado: "nao_postado", postado: false, grupos: [], textos: plano.map((p) => p.texto), envios: [] });
+    }
+    // Janela da conferência no feed: a postagem sai segundos
+    // depois da gravação da reserva — 2 min antes do carimbo
+    // (relógios) até agora. Sem carimbo, os últimos 30 min.
+    const msCarimbo = carimboReserva ? +new Date(carimboReserva) : NaN;
+    const desde = new Date((Number.isFinite(msCarimbo) ? msCarimbo : Date.now()) - (Number.isFinite(msCarimbo) ? 2 * 60_000 : 30 * 60_000)).toISOString();
+    const textosPlano = plano.map((p) => p.texto);
+    const quadrasPlano = plano.map((p) => String(p.quadra));
+    const envios: { grupo: string; jid: string; ok: boolean; jaPostado?: boolean; verificado: string }[] = [];
+    let curou = false;
+    for (const jid of jids) {
+      const nomeG = g.nomes[jid] || jid;
+      const estadoAnt = postagens[chavePost]?.grupos?.[jid];
+      const { data: msgs } = await supabase
+        .from("mon_mensagens")
+        .select("mensagem_id, texto_original")
+        .eq("user_id", dono)
+        .eq("grupo_jid", jid)
+        .gte("recebida_em", desde)
+        .order("recebida_em", { ascending: false })
+        .limit(100);
+      const achou = mensagemConferePostagem(textosPlano, (msgs || []) as any[], estadoAnt?.mensagemIds || []);
+      const verificado = decidirVerificacaoPostagem({ estado: estadoAnt, achouNoGrupo: achou, quadrasPlano, agoraMs: Date.now() });
+      if (verificado === "postado" && estadoAnt?.estado !== "postado") {
+        // Cura do registro: a mensagem ESTÁ no grupo; assenta
+        // pra rota de postar reconhecer a repetição e nunca
+        // duplicar — mesmo se o assento original se perdeu.
+        if (!postagens[chavePost]) postagens[chavePost] = { grupos: {} };
+        const idsAchados = (msgs || [])
+          .filter((m: any) => mensagemConferePostagem(textosPlano, [m], estadoAnt?.mensagemIds || []))
+          .map((m: any) => String(m.mensagem_id || ""))
+          .filter(Boolean);
+        postagens[chavePost].grupos[jid] = {
+          estado: "postado",
+          em: new Date().toISOString(),
+          quadras: [...new Set([...(estadoAnt?.quadras || []), ...quadrasPlano])],
+          mensagemIds: [...new Set([...(estadoAnt?.mensagemIds || []), ...idsAchados])],
+        };
+        curou = true;
+      }
+      envios.push({ grupo: nomeG, jid, ok: verificado === "postado", ...(verificado === "postado" ? { jaPostado: true } : {}), verificado });
+    }
+    if (curou) {
+      await gravarChaveConfigCompartilhada(CHAVE_POSTAGENS_RESERVA_GRUPO, postagens).catch(() => false);
+    }
+    const postado = envios.length > 0 && envios.every((e) => e.ok);
+    const verificado = postado ? "postado" : envios.some((e) => e.verificado === "incerto") ? "incerto" : "nao_postado";
+    return res.json({
+      ok: true,
+      verificado,
+      postado,
+      ...(postado ? {} : { motivo: verificado === "incerto" ? "inconfirmado" : "falha_envio" }),
+      grupos: jids.map((j) => g.nomes[j] || j),
+      textos: textosPlano,
       envios,
     });
   });

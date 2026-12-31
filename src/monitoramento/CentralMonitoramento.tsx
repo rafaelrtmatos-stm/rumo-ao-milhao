@@ -45,6 +45,11 @@ type AbrirConversa = (c: Conversa, origem?: OrigemAbrir) => void;
 type ResultadoPostagemReserva = {
   postado: boolean;
   motivo?: string;
+  /** Veredito da conferência (rota reservar-grupo/verificar) quando
+   *  a resposta do post se perdeu: "postado" (está no grupo),
+   *  "nao_postado" (conferido: não saiu) ou "incerto" (não deu pra
+   *  confirmar — a tela NÃO declara falha nesse caso). */
+  verificado?: "postado" | "nao_postado" | "incerto";
   grupos: string[];
   /** jaPostado: o servidor reconheceu a repetição da MESMA reserva
    *  e devolveu o post que já estava no grupo, sem postar de novo
@@ -156,13 +161,63 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   // ato manual dele, marcado a cada reserva.
   // Devolve o resultado estruturado pra tela distinguir postado de
   // falha parcial; erro de rede/HTTP vira exceção.
+  //
+  // FALSO FRACASSO (bug dele, 31/12/2026 16:22): a reserva de
+  // Q46 L1–6 POSTOU no grupo, mas a resposta desta chamada se
+  // perdeu no 4G (o fetch morreu com "Load failed") e a tela
+  // mostrou "a mensagem do grupo falhou" — mentira que convida a
+  // duplicar no "Tentar postar de novo". Regra nova: se a
+  // RESPOSTA se perde (fetch rejeita, sem resposta do servidor),
+  // NINGUÉM declara falha sem verificar — a rota
+  // reservar-grupo/verificar confere a mensagem no grupo e o
+  // registro da postagem, com algumas tentativas (o feed e o
+  // assento podem demorar segundos). Erro que VEIO numa resposta
+  // do servidor (400/404/503 com o motivo) é veredito de verdade
+  // e segue como exceção, sem verificar.
+  const verificarPostagemReserva = useCallback(async (devId: string, lotes: { quadra: string; lote: string }[], soJids?: string[]): Promise<ResultadoPostagemReserva | null> => {
+    const corpo = JSON.stringify({ empreendimentoId: devId, lotes, ...(soJids?.length ? { soJids } : {}) });
+    let ultimo: ResultadoPostagemReserva | null = null;
+    for (let tentativa = 0; tentativa < 4; tentativa++) {
+      if (tentativa > 0) await new Promise((r) => setTimeout(r, 3000));
+      try {
+        const resp = await authFetch("/api/monitoramento/reservar-grupo/verificar", { method: "POST", headers: { "Content-Type": "application/json" }, body: corpo });
+        const j = await resp.json().catch(() => ({}));
+        if (!resp.ok) continue;
+        ultimo = j as ResultadoPostagemReserva;
+        // "incerto" = outra chamada ainda pode estar postando:
+        // espera e confere de novo; os demais vereditos fecham.
+        if (ultimo.verificado !== "incerto") break;
+      } catch { /* rede ainda caída: tenta de novo até acabar */ }
+    }
+    return ultimo;
+  }, []);
+
   const postarReservaNoGrupo = useCallback(async (devId: string, lotes: { quadra: string; lote: string }[], soJids?: string[]): Promise<ResultadoPostagemReserva> => {
-    const resp = await authFetch("/api/monitoramento/reservar-grupo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ empreendimentoId: devId, lotes, ...(soJids?.length ? { soJids } : {}) }) });
-    const j = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(j?.error || "Não consegui postar no grupo.");
-    void carregar();
-    return j as ResultadoPostagemReserva;
-  }, [carregar]);
+    let erroDoServidor: Error | null = null;
+    try {
+      const resp = await authFetch("/api/monitoramento/reservar-grupo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ empreendimentoId: devId, lotes, ...(soJids?.length ? { soJids } : {}) }) });
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok) { erroDoServidor = new Error(j?.error || "Não consegui postar no grupo."); throw erroDoServidor; }
+      void carregar();
+      return j as ResultadoPostagemReserva;
+    } catch (e) {
+      if (erroDoServidor) throw erroDoServidor;
+      // Sem resposta do servidor: a postagem pode ter saído (foi
+      // o que aconteceu em 31/12) ou não — verificar antes de
+      // declarar qualquer coisa.
+      const v = await verificarPostagemReserva(devId, lotes, soJids);
+      if (v?.verificado === "postado") {
+        void carregar();
+        return { postado: true, verificado: "postado", grupos: v.grupos, envios: v.envios };
+      }
+      if (v && v.verificado === "nao_postado") throw e;
+      // Nem a verificação respondeu (ou segue incerto): a tela
+      // mostra o cartão de NÃO CONFIRMADO — nunca o de falhou —
+      // e o "tentar de novo" é seguro (a rota confere antes e
+      // não posta a segunda vez).
+      return { postado: false, motivo: "inconfirmado", verificado: "incerto", grupos: v?.grupos || [], envios: [] };
+    }
+  }, [carregar, verificarPostagemReserva]);
 
   // A aba WhatsApp lê "rumo_wa_abrir", abre a conversa e destaca a mensagem.
   // Com origem (área de reservas e demais listas do painel), grava
@@ -637,7 +692,7 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
   // A venda é marcada UMA vez: se a atribuição falhar, tocar no
   // corretor de novo só grava a atribuição — nunca remarca.
   const vendaMarcadaRef = useRef(false);
-  const [postPendente, setPostPendente] = useState<{ devId: string; lotes: { quadra: string; lote: string }[]; gruposFalha: string[]; soJids: string[]; motivo: string; nomeReserva: string } | null>(null);
+  const [postPendente, setPostPendente] = useState<{ devId: string; lotes: { quadra: string; lote: string }[]; gruposFalha: string[]; soJids: string[]; motivo: string; nomeReserva: string; inconformado?: boolean } | null>(null);
   const [repostando, setRepostando] = useState(false);
   const [baixar, setBaixar] = useState(false);
   // Tela cheia do mapa (pedido do Rafael, 28/12/2026): botão de
@@ -1010,6 +1065,11 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
         setAvisoReserva(r.envios?.length && r.envios.every((e) => e.jaPostado)
           ? `Reserva feita ${nomeRes} — a marcação desta reserva já estava no grupo ${r.grupos.join(", ")} como "Vendido"; não postei de novo.`
           : `Reserva feita ${nomeRes} e marcação postada no grupo ${r.grupos.join(", ")} como "Vendido".`);
+      } else if (r.motivo === "inconfirmado") {
+        // A resposta do post se perdeu e a conferência não fechou:
+        // cartão de NÃO CONFIRMADO (a marcação pode já estar no
+        // grupo) — nunca o de "falhou". Tentar de novo é seguro.
+        setPostPendente({ devId, lotes: entra, nomeReserva: nomeRes, gruposFalha: [], soJids: [], motivo: "inconfirmado", inconformado: true });
       } else {
         const falhas = (r.envios || []).filter((e) => !e.ok);
         setPostPendente({
@@ -1034,6 +1094,8 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
         setAvisoReserva(r.envios?.length && r.envios.every((e) => e.jaPostado)
           ? `A marcação já estava no grupo ${r.grupos.join(", ")} — tinha postado da primeira vez; não postei de novo.`
           : `Marcação postada no grupo ${r.grupos.join(", ")}.`);
+      } else if (r.motivo === "inconfirmado") {
+        setPostPendente({ ...postPendente, gruposFalha: [], soJids: [], motivo: "inconfirmado", inconformado: true });
       } else {
         const falhas = (r.envios || []).filter((e) => !e.ok);
         setPostPendente({
@@ -1041,6 +1103,7 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
           gruposFalha: falhas.map((e) => e.grupo),
           soJids: falhas.map((e) => e.jid),
           motivo: r.motivo === "sem_grupo" ? postPendente.motivo : (falhas[0]?.erro || postPendente.motivo),
+          inconformado: false,
         });
       }
     } catch { /* mantém o cartão como está pra ele tentar de novo */ }
@@ -1069,9 +1132,11 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
       )}
       {postPendente && (
         <div role="alert" className="pointer-events-auto rounded-xl border border-amber-400 bg-amber-50 px-3 py-2.5 shadow">
-          <p className="text-sm font-bold text-amber-900">Reserva feita, mas a mensagem do grupo falhou</p>
+          <p className="text-sm font-bold text-amber-900">{postPendente.inconformado ? "Reserva feita — não consegui confirmar o post no grupo" : "Reserva feita, mas a mensagem do grupo falhou"}</p>
           <p className="mt-0.5 text-[13px] text-amber-900">
-            {agruparPorQuadra(postPendente.lotes).map((g) => `Q${g.quadra}: Lotes ${g.lotes.map((l) => l.lote).join(" e ")}`).join(" · ")} — {nomeMapaDe(d, postPendente.devId)} já está reservado {postPendente.nomeReserva}; só o post no grupo{postPendente.gruposFalha.length ? ` (${postPendente.gruposFalha.join(", ")})` : ""} não saiu: {postPendente.motivo}.
+            {postPendente.inconformado
+              ? <>{agruparPorQuadra(postPendente.lotes).map((g) => `Q${g.quadra}: Lotes ${g.lotes.map((l) => l.lote).join(" e ")}`).join(" · ")} — {nomeMapaDe(d, postPendente.devId)} já está reservado {postPendente.nomeReserva}. A resposta do envio se perdeu na conexão e a conferência não fechou: a marcação PODE já estar no grupo. Tentar de novo é seguro — o sistema confere antes e não posta duas vezes.</>
+              : <>{agruparPorQuadra(postPendente.lotes).map((g) => `Q${g.quadra}: Lotes ${g.lotes.map((l) => l.lote).join(" e ")}`).join(" · ")} — {nomeMapaDe(d, postPendente.devId)} já está reservado {postPendente.nomeReserva}; só o post no grupo{postPendente.gruposFalha.length ? ` (${postPendente.gruposFalha.join(", ")})` : ""} não saiu: {postPendente.motivo}.</>}
           </p>
           <div className="mt-2 flex gap-2">
             <button type="button" disabled={repostando} onClick={() => void repostarReserva()} className="flex-1 min-h-[44px] rounded-xl bg-amber-500 text-white text-sm font-bold disabled:opacity-60">{repostando ? "Postando…" : "Tentar postar de novo"}</button>
