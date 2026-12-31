@@ -19,16 +19,22 @@ import { ordenarBlocos } from "./ordemBlocos";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { MapaToque, pontosDoMapa, type Bola, type MapaToqueRef, type PontoMapa } from "./MapaToque";
 import { type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
-import { PainelSelecaoLotes } from "./PainelSelecaoLotes";
-import { contarSelecao } from "./painelSelecao";
-import { agruparPorQuadra, alternarSelecao, bloqueioParaReserva, bloqueioParaVenda, dividirSelecaoParaReserva, dividirSelecaoParaVenda, grupoPrincipal, motivoBloqueioReserva, type BloqueioReserva, type BloqueioVenda } from "../lib/selecaoLotes";
+import { HistoricoDoPainel, PainelSelecaoLotes, type EscolhaReserva } from "./PainelSelecaoLotes";
+import { bloqueioDoReservar, contarSelecao, dadosDoLote, nomeNaBolinha } from "./painelSelecao";
+import { montarHistoricoLote } from "./historicoLote";
+import { configDoLink, useMapasReserva } from "../components/MapaReservas";
+import { pontoCancelado, pontoComTipo, pontoReservado, situacaoDoLote, type TipoReserva } from "../../server/mapaReservas";
+import { agruparPorQuadra, alternarSelecao, bloqueioParaVenda, dividirSelecaoParaVenda, grupoPrincipal, motivoBloqueioReserva, type BloqueioReserva, type BloqueioVenda } from "../lib/selecaoLotes";
 import { COR_DO_DONO, corDeExibicaoDoCorretor } from "./coresCorretor";
 import { quandoCurto } from "./marcarTexto";
 import { Abas, BotaoFiltro, Cartao, Chave, EscolhaPeriodo, ListaEscolhas, MiniBola, Opcao, Pilula, Selecao, VerTodos } from "./pecasCentral";
 import { relogioRegressivo } from "./resumoSimples";
 import { consumirOrigemVolta, gravarOrigemVolta, type OrigemVolta } from "./origemVolta";
 
+/** Reservar, trocar o tipo e cancelar levam a conta pronta da bolinha. */
+export type OpcoesMarcar = { mudar?: (p: any, por: string, agora: string) => any; soPonto?: boolean };
 export type Mandar = (rota: string, corpo: any) => Promise<void>;
+const parteDaChave = (v: unknown) => String(v ?? "").trim().toUpperCase().replace(/^0+(?=\d)/, "");
 type Conversa = { jid: string; mensagemId: string } | null;
 /** Origem de retorno de uma abertura de conversa (origemVolta.ts):
  *  de qual área do painel a conversa foi aberta — é ela que faz o
@@ -55,7 +61,7 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) => void;
   /** Opções da seleção múltipla no mapa: grava o status no cadastro
    *  pelo maquinário de sempre (quem chama é o App). */
-  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: { aguardandoGrupo?: boolean }) => Promise<void>;
+  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: OpcoesMarcar) => Promise<void>;
 }) {
   const usuario = usuarioDoToken(getAuthToken());
   // O que veio do servidor; `d` é isso com as escolhas de vendedor
@@ -243,7 +249,7 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
 
 interface EnvioDono { n: number; lotes: DonoPendente[]; corpo: Record<string, unknown>; erro: string }
 /** Resolve quando o servidor gravou (não espera a tela recarregar). */
-type Atribuir = (lotes: DonoPendente[], corpo: { titulo: string; mapa: string; rotulo: string }) => Promise<void>;
+type Atribuir = (lotes: DonoPendente[], corpo: { titulo: string; mapa: string; rotulo: string; dono?: string }) => Promise<void>;
 const nomeMapaDe = (d: CentralTela, id: string) => d.empreendimentos.find((e) => e.id === id)?.nome || "";
 const semEtapa = (n: string) => n.replace(/,\s*\d+ª etapa$/, "");
 const nomeC = (d: CentralTela, id: string) => d.corretores.find((c) => c.id === id)?.nome || "Sem nome";
@@ -577,7 +583,7 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
 function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva }: {
   d: CentralTela; developments: any[]; atribuir: Atribuir;
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) => void;
-  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: { aguardandoGrupo?: boolean }) => Promise<void>;
+  onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: OpcoesMarcar) => Promise<void>;
   /** Reservar pelo Monitoramento: posta a marcação no(s) grupo(s)
    *  do empreendimento (passo b do fluxo, rota do servidor) — só
    *  quando a caixinha "Enviar no grupo" está marcada. */
@@ -606,12 +612,11 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
   // e a barra embaixo traz chips, Iniciar venda e Opções.
   const [sel, setSel] = useState<string[]>([]);
   const [salvandoSel, setSalvandoSel] = useState(false);
+  const { mapas: mapasDoLink } = useMapasReserva(d.admin);
   const [erroSel, setErroSel] = useState("");
   // Reservar pelo Monitoramento (28/12/2026): cartão de confirmação,
   // aviso de sucesso e o cartão persistente de falha parcial (reserva
   // gravada, post no grupo falhou) com a nova tentativa só do post.
-  const [confirmandoReserva, setConfirmandoReserva] = useState(false);
-  const [reservando, setReservando] = useState(false);
   const [avisoReserva, setAvisoReserva] = useState("");
   // "Editar quem vendeu" em lote (30/12/2026): folha de corretores
   // da barra da seleção, salvamento e o aviso de sucesso.
@@ -632,29 +637,8 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
   // A venda é marcada UMA vez: se a atribuição falhar, tocar no
   // corretor de novo só grava a atribuição — nunca remarca.
   const vendaMarcadaRef = useRef(false);
-  const [quemReservaAberto, setQuemReservaAberto] = useState(false);
-  // Quem reservou, na escolha da folha: null = ainda não escolheu;
-  // "" = "Sem corretor"; id = o corretor escolhido.
-  const [quemReserva, setQuemReserva] = useState<string | null>(null);
-  // Retrato da seleção no momento do Reservar: depois que a
-  // reserva grava e a tela recarrega, a conta da seleção muda
-  // (os lotes já aparecem reservados) — o cartão de confirmação
-  // e as tentativas de novo trabalham com o RETRATO, nunca com
-  // a conta nova (senão a lista do cartão esvazia e a nova
-  // tentativa não acha mais lote pra atribuir).
-  const [reservaSel, setReservaSel] = useState<{ lotes: { quadra: string; lote: string; k: string }[]; barrados: { rotulo: string; motivo: string }[] }>({ lotes: [], barrados: [] });
-  // O que o Confirmar reserva já fez: tentar de novo depois de
-  // uma falha posterior NÃO duplica a reserva nem a atribuição.
-  const fluxoReservaRef = useRef({ marcado: false, atribuido: false });
   const [postPendente, setPostPendente] = useState<{ devId: string; lotes: { quadra: string; lote: string }[]; gruposFalha: string[]; soJids: string[]; motivo: string; nomeReserva: string } | null>(null);
   const [repostando, setRepostando] = useState(false);
-  // Caixinha "Enviar no grupo" (28/12/2026; de volta por ordem
-  // dele de 29/12/2026 10:36, refinando a ordem da madrugada que
-  // tinha tirado tudo): nasce DESMARCADA a cada confirmação — sem
-  // ela, o Reservar desta tela não posta nada no grupo; com ela, a
-  // marcação sai como "Vendido". Postagem automática segue
-  // proibida; esta é manual, escolha dele a cada reserva.
-  const [enviarReservaGrupo, setEnviarReservaGrupo] = useState(false);
   const [baixar, setBaixar] = useState(false);
   // Tela cheia do mapa (pedido do Rafael, 28/12/2026): botão de
   // expandir no mapa abre a camada ocupando a tela inteira do
@@ -751,7 +735,7 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
     }); });
     return () => { vivo = false; cancelAnimationFrame(r1); cancelAnimationFrame(r2); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selChave, confirmandoReserva, telaCheia, girar, editando]);
+  }, [selChave, telaCheia, girar, editando]);
   const [per, setPer] = useState<Per>(PER_TUDO);
   const atual = devs.find((x) => x.id === id) || devs[0];
   const todos = useMemo(() => (atual ? pontosPorCorretor(atual.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida) : {}), [atual?.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida]);
@@ -821,16 +805,15 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
   // vendido não entra; reserva contando de OUTRO corretor também
   // não ("assim como indisponível"). Reserva dele, vencida e lote
   // livre seguem podendo.
+  // Reserva de outro corretor, dentro das 24 horas, não entra; a dele, a
+  // vencida e a possível venda entram.
+  const porChave = useMemo(() => new Map(((atual?.dev?.mapaPontos || []) as any[]).map((p) => [`${parteDaChave(p?.quadra)}-${parteDaChave(p?.lote)}`, p])), [atual?.dev?.mapaPontos]);
   const bloqueioDoPonto = (k: string): BloqueioVenda | null => {
     const s = todos[k];
-    if (!s) return null;
+    if (!s || s.tipo === "possivel") return null;
     if (s.tipo === "vendido" || s.tipo === "semCorretor") return bloqueioParaVenda({ vendido: true, reservado: false, reservaDoOperador: null });
-    if (s.tipo === "contando") {
-      const dono = d.corretores.find((x) => x.id === s.c);
-      const dele = !!dono && (dono.dono === true || (dono.cor || "").toLowerCase() === COR_DO_DONO);
-      return bloqueioParaVenda({ vendido: false, reservado: true, reservaDoOperador: dele });
-    }
-    return null;
+    const c = situacaoDoLote(porChave.get(k)).classe;
+    return bloqueioParaVenda({ vendido: c === "vendido", reservado: c !== "vendido" && c !== "livre", reservaDoOperador: c !== "outro" });
   };
   const info = (p: PontoMapa) => {
     const s = todos[p.k];
@@ -897,11 +880,14 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
     setSel([]);
     setErroSel("");
   };
+  // Mudar situação não passa por cima da reserva de outro corretor.
+  const soltos = (ps: PontoMapa[]) => ps.filter((p) => bloqueioDoPonto(p.k) !== "reserva_outro");
   const marcarSel = async (status: StatusBarraSelecao) => {
     // "Marcar como vendido" passa pela folha de corretores
     // (escolher quem vendeu, ou deixar sem corretor) ANTES de
     // gravar — pedido dele, 30/12/2026. As outras Opções marcam
     // direto, como sempre.
+    if (!soltos(itensSel).length) { setErroSel("Reserva de outro corretor: só muda quando vencer ou se você cancelar a reserva."); return; }
     if (status === "indisponivel") {
       vendaMarcadaRef.current = false;
       setErroMarcar("");
@@ -909,9 +895,11 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
       return;
     }
     if (!onMarcarStatusLotes) return;
+    const vao = soltos(itensSel);
+    if (!vao.length) return;
     setSalvandoSel(true); setErroSel("");
     try {
-      await onMarcarStatusLotes(atual.id, itensSel.map((p) => ({ quadra: p.quadra, lote: p.lote })), status);
+      await onMarcarStatusLotes(atual.id, vao.map((p) => ({ quadra: p.quadra, lote: p.lote })), status);
       setSel([]);
     } catch (e: any) { setErroSel(e?.message || "Não consegui salvar."); }
     setSalvandoSel(false);
@@ -925,8 +913,8 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
   // marcada e a nova tentativa só atribui (vendaMarcadaRef).
   const aplicarMarcarVendido = async (c: string) => {
     if (!onMarcarStatusLotes) return;
-    const lotes = itensSel.map((p) => ({ quadra: p.quadra, lote: p.lote }));
-    const donosNovos = itensSel.map((p) => ({ emp: atual.id, k: p.k, q: p.quadra, l: p.lote, r: c, vermelho: true }));
+    const lotes = soltos(itensSel).map((p) => ({ quadra: p.quadra, lote: p.lote }));
+    const donosNovos = soltos(itensSel).map((p) => ({ emp: atual.id, k: p.k, q: p.quadra, l: p.lote, r: c, vermelho: true }));
     const n = lotes.length;
     if (!n) return;
     setSalvandoMarcar(true); setErroMarcar("");
@@ -964,124 +952,54 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
     const n = selQuem.entram.length;
     void atribuir(selQuem.entram.map((p) => ({ emp: atual.id, k: p.k, q: p.quadra, l: p.lote, r: c, vermelho: ["vendido", "possivel", "semCorretor"].includes(p.tipo) })), {
       titulo: `${n} ${n === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
-      rotulo: c ? `Quem vendeu: ${nomeC(d, c)}` : "Sem corretor",
+      rotulo: c ? `Quem vendeu: ${nomeC(d, c)}` : "Sem corretor", dono: c ? nomeNaBolinha({ nome: nomeC(d, c), dono: c === eleId }) : "",
     }).catch(() => setAvisoQuem(""));
     setQuemAberto(false);
     setSel([]);
     setAvisoQuem(`Quem vendeu em ${n} ${n === 1 ? "lote" : "lotes"}: ${c ? nomeC(d, c) : "sem corretor"}.`);
   };
-  // Bloqueio pro botão Reservar da seleção (regra do Rafael,
-  // 28/12/2026 — conta pura em lib/selecaoLotes): só lote LIVRE
-  // entra; vendido (incl. provável venda) e reservado por outro
-  // corretor ficam de fora; reserva dele já ativa não precisa de
-  // novo; reserva VENCIDA entra (renova a dele ou pega a de outro).
-  const bloqueioReservaDoPonto = (k: string): BloqueioReserva | null => {
-    const s = todos[k];
-    if (!s) return null;
-    if (s.tipo === "vendido" || s.tipo === "semCorretor") return bloqueioParaReserva({ vendido: true, reservado: false, reservaDoOperador: null });
-    if (s.tipo === "possivel") return bloqueioParaReserva({ vendido: false, provavelVenda: true, reservado: false, reservaDoOperador: null });
-    if (s.tipo === "contando") {
-      const dono = d.corretores.find((x) => x.id === s.c);
-      const dele = !!dono && (dono.dono === true || (dono.cor || "").toLowerCase() === COR_DO_DONO);
-      return bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: dele });
-    }
-    if (s.tipo === "reservado") return bloqueioParaReserva({ vendido: false, reservado: true, reservaDoOperador: null });
-    return null;
-  };
-  const divReserva = dividirSelecaoParaReserva(itensSel.map((p) => ({ p, bloqueio: bloqueioReservaDoPonto(p.k) })));
-  // "A reserva entra …": o nome de quem fica com a reserva,
-  // conforme a escolha na folha — ele mesmo (o nome dele ou a
-  // escolha vazia de antes da folha), um corretor, ou ninguém.
+  // ── Reservar, trocar o tipo e cancelar (31/12/2026) ──────────
+  // As mesmas contas e o mesmo painel de Empreendimentos: quem reservou,
+  // para quê, e a caixinha do grupo, que sempre nasce desmarcada.
+  const agoraMs = +new Date(d.agora);
   const eleId = d.corretores.find((x) => x.dono === true || (x.cor || "").toLowerCase() === COR_DO_DONO)?.id || "";
-  const nomeDaReserva = quemReserva === null || quemReserva === eleId ? "no seu nome" : quemReserva === "" ? "sem corretor atribuído" : `no nome de ${nomeC(d, quemReserva)}`;
-  const pedirReservaSel = () => {
-    setErroSel("");
-    // A caixinha nasce desmarcada em toda confirmação: postar no
-    // grupo é sempre uma escolha nova dele, nunca herdada.
-    setEnviarReservaGrupo(false);
-    if (!divReserva.permitidos.length) {
-      setErroSel(
-        divReserva.barrados.map(({ p, bloqueio }) => `Q${p.quadra} L${p.lote}: ${motivoBloqueioReserva(bloqueio)}`).join(" · ") +
-        " — nenhum lote da seleção pode ser reservado."
-      );
+  const divReserva = itensSel.map((p) => {
+    const t = todos[p.k]?.tipo;
+    return { p, b: bloqueioDoReservar(porChave.get(p.k), { vendido: t === "vendido" || t === "semCorretor", possivel: t === "possivel", agoraMs }) };
+  });
+  const mudarReserva = async (mudar: (p: any, por: string, agora: string) => any, status: StatusBarraSelecao, soPonto = false) => {
+    if (!onMarcarStatusLotes || itensSel.length !== 1) return;
+    setSalvandoSel(true); setErroSel("");
+    try { await onMarcarStatusLotes(atual.id, itensSel.map((p) => ({ quadra: p.quadra, lote: p.lote })), status, { mudar, soPonto }); }
+    catch (e: any) { setErroSel(e?.message || "Não consegui salvar."); }
+    setSalvandoSel(false);
+  };
+  const confirmarReservaSel = async (escolha: EscolhaReserva) => {
+    const lotes = divReserva.filter((x) => !x.b).map((x) => x.p), entra = lotes.map(({ quadra, lote }) => ({ quadra, lote }));
+    if (!entra.length || !onMarcarStatusLotes || !onPostarReserva) return;
+    const c = d.corretores.find((x) => x.id === escolha.corretor), dono = nomeNaBolinha(c && { nome: c.nome, dono: c.id === eleId });
+    const nomeRes = escolha.corretor === eleId ? "no seu nome" : `no nome de ${dono}`;
+    setSalvandoSel(true); setErroSel("");
+    try {
+      await onMarcarStatusLotes(atual.id, entra, "reservado", { mudar: (p, por, agora) => pontoReservado(p, { para: escolha.para, dono, por }, agora) });
+    } catch (e: any) {
+      setErroSel(e?.message || "Não consegui gravar a reserva. Nada foi postado no grupo.");
+      setSalvandoSel(false);
       return;
     }
-    // Retrato da seleção e fluxo zerado ANTES de abrir a folha
-    // "Quem reservou?" (30/12/2026): a escolha do corretor vem
-    // primeiro; o cartão de confirmação abre depois dela, já
-    // com o nome de quem fica com a reserva.
-    setReservaSel({
-      lotes: divReserva.permitidos.map(({ p }) => ({ quadra: p.quadra, lote: p.lote, k: p.k })),
-      barrados: divReserva.barrados.map(({ p, bloqueio }) => ({ rotulo: `Q${p.quadra} L${p.lote}`, motivo: motivoBloqueioReserva(bloqueio) })),
-    });
-    fluxoReservaRef.current = { marcado: false, atribuido: false };
-    setQuemReserva(null);
-    setQuemReservaAberto(true);
-  };
-  // Escolheu quem reservou na folha: guarda a escolha e abre o
-  // cartão de confirmação (com a caixinha do grupo, como sempre).
-  const escolherQuemReserva = (c: string) => {
-    setQuemReserva(c);
-    setQuemReservaAberto(false);
-    setConfirmandoReserva(true);
-  };
-  // Confirmar = (a) grava a reserva pela gravação de sempre, com
-  // o carimbo aguardandoGrupo (a marcação que voltar pelo feed
-  // funde com esta reserva, sem duplicidade); (b) grava a
-  // atribuição de quem reservou pela decisão dono: — a mesma do
-  // "Editar quem vendeu", inclusive "sem corretor" (r vazio), pra
-  // escolha valer na reserva do painel e continuar valendo
-  // quando a marcação do grupo voltar e fundir; depois (c) SÓ
-  // com a caixinha "Enviar no grupo" marcada, posta a marcação
-  // no(s) grupo(s) — com a palavra "Vendido" (regra dele: por
-  // padrão, o Reservar desta tela não posta nada no grupo; a
-  // caixinha é a escolha manual dele a cada reserva, 29/12/2026).
-  // Os lotes são os do RETRATO (reservaSel): depois que (a)
-  // grava e a tela recarrega, a conta da seleção muda e não
-  // acharia mais os lotes. Falha no (a) = nada atribuído nem
-  // postado; falha no (b) = a reserva JÁ está gravada e a nova
-  // tentativa tenta só a atribuição (fluxoReservaRef — sem
-  // duplicar a reserva); falha no (c) = cartão honesto com nova
-  // tentativa só do post.
-  const confirmarReservaSel = async () => {
-    const entra = reservaSel.lotes.map(({ quadra, lote }) => ({ quadra, lote }));
-    if (!entra.length || !onMarcarStatusLotes || !onPostarReserva) return;
-    setReservando(true); setErroSel("");
-    if (!fluxoReservaRef.current.marcado) {
-      try {
-        await onMarcarStatusLotes(atual.id, entra, "reservado", { aguardandoGrupo: true });
-        fluxoReservaRef.current.marcado = true;
-      } catch (e: any) {
-        setErroSel(e?.message || "Não consegui gravar a reserva — nada foi postado no grupo.");
-        setReservando(false);
-        return;
-      }
-    }
-    if (!fluxoReservaRef.current.atribuido) {
-      try {
-        await atribuir(reservaSel.lotes.map((l) => ({ emp: atual.id, k: l.k, q: l.quadra, l: l.lote, r: quemReserva ?? "", vermelho: false })), {
-          titulo: `${entra.length} ${entra.length === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
-          rotulo: quemReserva ? `Quem reservou: ${nomeC(d, quemReserva)}` : "Reserva sem corretor",
-        });
-        fluxoReservaRef.current.atribuido = true;
-      } catch (e: any) {
-        setErroSel("A reserva foi gravada, mas não consegui atribuir quem reservou — toca em Confirmar reserva de novo: ele tenta só a atribuição, sem duplicar a reserva.");
-        setReservando(false);
-        return;
-      }
-    }
+    // O nome já está na bolinha; a decisão é para o ranking. Falhou, o
+    // aviso com "Tentar de novo" refaz só ela.
+    void atribuir(lotes.map((l) => ({ emp: atual.id, k: l.k, q: l.quadra, l: l.lote, r: escolha.corretor, vermelho: false })), {
+      titulo: `${entra.length} ${entra.length === 1 ? "lote" : "lotes"}`, mapa: atual.nome, rotulo: `Quem reservou: ${dono}`, dono,
+    }).catch(() => undefined);
     const devId = atual.id;
-    const enviarGrupo = enviarReservaGrupo;
-    const nomeRes = nomeDaReserva;
-    setConfirmandoReserva(false);
     setSel([]);
-    setEnviarReservaGrupo(false);
     // Sem a caixinha: a reserva fica só no sistema — o passo (c)
     // nem é chamado e nada vai ao grupo.
-    if (!enviarGrupo) {
+    if (!escolha.grupo) {
       setPostPendente(null);
       setAvisoReserva(`Reserva feita ${nomeRes} — só no sistema, nada foi postado no grupo.`);
-      setReservando(false);
+      setSalvandoSel(false);
       return;
     }
     setAvisoReserva("");
@@ -1104,7 +1022,7 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
     } catch (e: any) {
       setPostPendente({ devId, lotes: entra, nomeReserva: nomeRes, gruposFalha: [], soJids: [], motivo: e?.message || "o envio falhou" });
     }
-    setReservando(false);
+    setSalvandoSel(false);
   };
   const repostarReserva = async () => {
     if (!postPendente || !onPostarReserva) return;
@@ -1163,48 +1081,37 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
       )}
     </>
   );
+  const cfgLink = configDoLink(atual.id, mapasDoLink);
+  const pontoUnico = itensSel.length === 1 ? porChave.get(itensSel[0].k) : null, sitUnico = pontoUnico ? todos[itensSel[0].k] : null;
+  const dadosUnico = pontoUnico ? dadosDoLote(pontoUnico, {
+    vendido: sitUnico?.tipo === "vendido" || sitUnico?.tipo === "semCorretor" ? info(itensSel[0]) : null,
+    possivel: sitUnico?.tipo === "possivel" ? nomeC(d, sitUnico.c) : null, cfg: cfgLink, prazoHoras: d.prazoHoras, agoraMs,
+  }) : null;
+  const historicoUnico = pontoUnico ? montarHistoricoLote({ ponto: pontoUnico, info: atual.dev.lotesInfo?.[`${pontoUnico.quadra}-${pontoUnico.lote}`], venda: null, central: d, empId: atual.id }) : [];
   const blocoSelecao = (
     <>
       {itensSel.length > 0 && (
         <div className={`pointer-events-auto ${editando ? "" : "w-full max-w-md"}`}>
-          {confirmandoReserva ? (
-            <div className={editando ? "" : "rounded-2xl border border-slate-300 bg-white p-3 shadow"}>
-              <p className="text-sm font-bold text-slate-900">Reservar estes lotes?</p>
-              <div className="mt-1.5 space-y-0.5">
-                {agruparPorQuadra(reservaSel.lotes).map((g) => (
-                  <p key={g.quadra} className="text-sm text-slate-800">Quadra {g.quadra} · Lotes {g.lotes.map((p) => p.lote).join(" e ")}</p>
-                ))}
-              </div>
-              <p className="mt-1.5 text-[13px] text-slate-600">A reserva entra {nomeDaReserva}.</p>
-              <label className="mt-1 flex items-center gap-2.5 min-h-[44px] cursor-pointer">
-                <input type="checkbox" checked={enviarReservaGrupo} onChange={(e) => setEnviarReservaGrupo(e.target.checked)} className="w-5 h-5 shrink-0 accent-[#4d7c2a]" />
-                <span className="text-sm font-bold text-slate-900">Enviar no grupo</span>
-              </label>
-              {enviarReservaGrupo ? (
-                <p className="text-[13px] font-semibold text-emerald-800">Com a caixinha: a marcação sai no grupo do empreendimento como "Vendido".</p>
-              ) : (
-                <p className="text-[13px] font-semibold text-amber-800">Sem a caixinha: a reserva fica só no sistema, nada vai ao grupo.</p>
-              )}
-              {reservaSel.barrados.length > 0 && (
-                <p className="mt-1.5 text-[13px] font-semibold text-amber-800">Ficam de fora: {reservaSel.barrados.map((b) => `${b.rotulo} — ${b.motivo}`).join(" · ")}</p>
-              )}
-              {erroSel && <p role="alert" className="mt-1.5 text-sm font-semibold text-red-700">{erroSel}</p>}
-              <div className="mt-2.5 flex gap-2">
-                <button type="button" disabled={reservando} onClick={() => setConfirmandoReserva(false)} className="min-h-[48px] px-5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 disabled:opacity-60">Cancelar</button>
-                <button type="button" disabled={reservando} onClick={() => void confirmarReservaSel()} className="flex-1 min-h-[48px] rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-60">{reservando ? "Reservando…" : "Confirmar reserva"}</button>
-              </div>
-            </div>
-          ) : (
+          {(
             <div className={editando ? "" : "rounded-2xl border border-slate-200 bg-white p-3 shadow"}>
               <PainelSelecaoLotes
-                itens={itensSel} conta={contarSelecao(itensSel.map((p) => todos[p.k]?.tipo))} info={itensSel.length === 1 ? info(itensSel[0]) : ""}
+                key={itensSel.length === 1 ? itensSel[0].k : "varios"}
+                itens={itensSel} conta={contarSelecao(itensSel.map((p) => todos[p.k]?.tipo))} unico={dadosUnico}
                 quadra={ultimoSel ? { nome: ultimoSel.quadra, total: vistosDaQuadra.length, toda: quadraToda, filtrada: vistosDaQuadra.length < lotesDaQuadra.length, onVirar: virarQuadra } : null}
                 onTirar={(k) => setSel((s) => alternarSelecao(s, k))}
                 onFechar={() => { setSel([]); setErroSel(""); }}
                 onIniciarVenda={iniciarVendaSel}
                 onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
-                onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}
-                onEditarQuemVendeu={d.admin ? () => { setAvisoQuem(""); setQuemAberto(true); } : undefined}
+                reservar={d.admin && onMarcarStatusLotes && onPostarReserva ? {
+                  corretores: d.corretores.map((c) => ({ id: c.id, nome: c.nome, dono: c.id === eleId })), vender: cfgLink ? cfgLink.venderMeusReservados : null,
+                  entram: divReserva.filter((x) => !x.b).length,
+                  fora: divReserva.filter((x) => x.b).map(({ p, b }) => `Q${p.quadra} L${p.lote} — ${motivoBloqueioReserva(b!)}`),
+                  onConfirmar: confirmarReservaSel,
+                } : undefined}
+                onTrocarTipo={d.admin && onMarcarStatusLotes ? (t: TipoReserva) => mudarReserva((p, por, agora) => pontoComTipo(p, t, por, agora), "reservado", true) : undefined}
+                onCancelarReserva={d.admin && onMarcarStatusLotes ? () => mudarReserva((p, por, agora) => pontoCancelado(p, por, agora), "disponivel") : undefined}
+                onEditarQuemVendeu={d.admin && selQuem.entram.some((p) => p.tipo !== "vencida") ? () => { setAvisoQuem(""); setQuemAberto(true); } : undefined}
+                historico={historicoUnico.length ? <HistoricoDoPainel entradas={historicoUnico} /> : undefined}
                 salvando={salvandoSel}
                 erro={erroSel}
               />
@@ -1241,7 +1148,7 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
           A linha solta do "Último PDF" saiu daqui: virou um
           cartãozinho branco sobre o mapa (mais abaixo). */}
       <div className="mb-2 flex items-stretch gap-1.5">
-        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setConfirmandoReserva(false); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
+        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
           {porNome(devs).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
         </select>
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setMarcados(null); setStatusMarcados(null); setPer(p); }} />
@@ -1322,7 +1229,7 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
         atravessa cartão nenhum. Fechado o cartão (fechadoMapa),
         some o mapa junto. */}
     {!fechadoMapa && (
-      <div data-editando={editando || undefined} className={editando ? "fixed inset-0 z-[99999] bg-white flex flex-col" : telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
+      <div data-editando={editando || undefined} className={editando ? "fixed inset-0 !m-0 z-[99999] bg-white flex flex-col" : telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
         style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))", ...(girar ? { top: "50%", left: "50%", right: "auto", bottom: "auto", width: "100dvh", height: "100dvw", transform: "translate(-50%, -50%) rotate(90deg)" } : {}) } : undefined}>
       {/* Largura total: fora da tela cheia, SÓ O MAPA vai de BORDA
           A BORDA da tela (classe mapa-borda-a-borda no index.css) —
@@ -1393,7 +1300,7 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
           Antes ela ficava no cartão das opções e o "Possível
           venda" caía pra segunda linha. */}
       <div className="mt-2 -mx-4 flex flex-nowrap items-center justify-between gap-1 px-1 text-[10px] leading-tight tracking-tight text-slate-600" aria-label="Legenda das bolinhas">
-        {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).filter(([, b]) => b.marca !== "duvida" || d.ajustes.mostrarDuvida).map(([t, b]) => <span key={t} className="flex items-center gap-0.5 whitespace-nowrap"><span className="flex shrink-0 [&_svg]:h-[15px] [&_svg]:w-[15px]"><MiniBola bola={b} /></span>{t}</span>)}
+        {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#2563eb", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).filter(([, b]) => b.marca !== "duvida" || d.ajustes.mostrarDuvida).map(([t, b]) => <span key={t} className="flex items-center gap-0.5 whitespace-nowrap"><span className="flex shrink-0 [&_svg]:h-[15px] [&_svg]:w-[15px]"><MiniBola bola={b} /></span>{t}</span>)}
       </div>
       {!telaCheia && <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{conteudoInfo()}</p>}
       {d.admin && !telaCheia && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
@@ -1434,14 +1341,8 @@ function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarSta
           onEscolher={aplicarQuemVendeu} onCancelar={() => setQuemAberto(false)} />
       )}
       {quemMarcarAberto && (
-        <FolhaQuemVendeu d={d} rotulos={itensSel.map((p) => `Q${p.quadra} L${p.lote}`)} fora={0} salvando={salvandoMarcar} erro={erroMarcar} aviso={avisoTroca(itensSel)} rotuloFolha="Quem vendeu"
+        <FolhaQuemVendeu d={d} rotulos={soltos(itensSel).map((p) => `Q${p.quadra} L${p.lote}`)} fora={0} salvando={salvandoMarcar} erro={erroMarcar} aviso={avisoTroca(itensSel)} rotuloFolha="Quem vendeu"
           onEscolher={(c) => void aplicarMarcarVendido(c)} onCancelar={() => setQuemMarcarAberto(false)} />
-      )}
-      {quemReservaAberto && (
-        <FolhaQuemVendeu d={d} titulo={`Quem reservou ${reservaSel.lotes.length === 1 ? "este lote" : `estes ${reservaSel.lotes.length} lotes`}?`}
-          rotulos={reservaSel.lotes.map((l) => `Q${l.quadra} L${l.lote}`)} fora={reservaSel.barrados.length} salvando={false} erro="" rotuloFolha="Quem reservou"
-          textoFora={`${reservaSel.barrados.length} ${reservaSel.barrados.length === 1 ? "lote da seleção não pode ser reservado e fica" : "lotes da seleção não podem ser reservados e ficam"} de fora — o motivo de cada um aparece na confirmação.`}
-          onEscolher={escolherQuemReserva} onCancelar={() => setQuemReservaAberto(false)} />
       )}
       <button type="button" aria-expanded={baixar} onClick={() => setBaixar((v) => !v)} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900 flex items-center justify-center gap-2"><Download size={16} />Baixar mapa</button>
       {baixar && <Baixar key={atual.id} d={d} dev={atual.dev} nome={atual.nome} soInicial={marcados && marcados.length === 1 && d.corretores.some((c) => c.id === marcados[0]) ? marcados[0] : ""} vencidasInicial={vencidas} per={per} />}

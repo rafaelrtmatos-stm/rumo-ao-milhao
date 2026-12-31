@@ -74,6 +74,7 @@ const rotuloStatus = (s: unknown): string => {
   return t ? t[0].toUpperCase() + t.slice(1) : "—";
 };
 
+const NOME_TIPO_HIST: Record<string, string> = { cliente: "já tem cliente", vender: "para vender" };
 const ehMonitoramento = (origem: unknown) =>
   /monitoramento/i.test(String(origem ?? ""));
 
@@ -203,6 +204,7 @@ export function montarHistoricoLote(args: {
   //    quando as marcações (item 3) já contam o mesmo fato — sem a
   //    central carregada, ela é o único registro e entra normal.
   const vistos = new Set<string>();
+  let contouVencida = false;
   const historicos: any[] = [
     ...(Array.isArray(ponto.historico) ? ponto.historico : []),
     ...(Array.isArray(info?.historicoStatus)
@@ -219,10 +221,24 @@ export function montarHistoricoLote(args: {
   for (const h of historicos) {
     if (!h || typeof h !== "object") continue;
     if (h.tipo === "alteracao_status") {
-      const chaveDup = `${h.data || ""}|${h.para || ""}|${h.usuario || ""}`;
+      // A bolinha e a ficha gravam a mesma troca com milésimos de diferença.
+      const chaveDup = `${String(h.data || "").slice(0, 16)}|${h.para || ""}|${h.usuario || ""}`;
       if (vistos.has(chaveDup)) continue;
       vistos.add(chaveDup);
       if (ehMonitoramento(h.origem) && temMarcacoes) continue;
+      if (h.motivo === "prazo_vencido" && h.para === "disponivel") {
+        contouVencida = true;
+        entradas.push({ tipo: "reserva", titulo: "Reserva vencida", detalhe: juntar([h.corretor || ponto.reservaVencida?.corretor ? `era de ${h.corretor || ponto.reservaVencida.corretor}` : null, "o lote voltou a ficar livre"]), quando: h.data || null });
+        continue;
+      }
+      if (h.motivo === "reserva_cancelada") {
+        entradas.push({ tipo: "liberacao", titulo: "Reserva cancelada", detalhe: juntar([h.reservaDe ? `era de ${h.reservaDe}` : null, h.usuario ? `cancelada por ${h.usuario}` : null]), quando: h.data || null });
+        continue;
+      }
+      if (h.para === "reservado" && h.tipoReserva) {
+        entradas.push({ tipo: "reserva", titulo: h.reservaDe ? `Reservado por ${h.reservaDe}` : "Reservado, sem corretor", detalhe: juntar([NOME_TIPO_HIST[h.tipoReserva], h.usuario && h.usuario !== h.reservaDe ? `marcado por ${h.usuario}` : null, h.eraReservaVencidaDe ? `antes era de ${h.eraReservaVencidaDe}, que venceu` : null]), quando: h.data || null });
+        continue;
+      }
       entradas.push({
         tipo: h.para === "reservado" ? "reserva" : "status",
         titulo: h.de
@@ -235,6 +251,10 @@ export function montarHistoricoLote(args: {
         ]),
         quando: h.data || null,
       });
+    } else if (h.tipo === "tipo_reserva") {
+      entradas.push({ tipo: "reserva", titulo: `Reserva trocada para "${NOME_TIPO_HIST[h.tipoReserva] || ""}"`, detalhe: h.usuario ? `por ${h.usuario}` : "", quando: h.data || null });
+    } else if (h.tipo === "dono_reserva") {
+      entradas.push({ tipo: "reserva", titulo: h.reservaDe ? `Reserva passou para ${h.reservaDe}` : "Reserva ficou sem corretor", detalhe: juntar([h.de ? `era de ${h.de}` : null, h.usuario ? `por ${h.usuario}` : null]), quando: h.data || null });
     } else if (h.tipo === "contrato_gerado") {
       entradas.push({
         tipo: "contrato",
@@ -374,12 +394,12 @@ export function montarHistoricoLote(args: {
 
   // 5) Reserva vencida guardada na bolinha — só quando as marcações
   //    do Monitoramento não estão na tela pra contar o mesmo fato.
-  if (!temMarcacoes && ponto.reservaVencida?.corretor) {
+  if (!temMarcacoes && !contouVencida && ponto.reservaVencida?.corretor) {
     entradas.push({
       tipo: "reserva",
       titulo: "Reserva vencida (Monitoramento)",
       detalhe: `era de ${ponto.reservaVencida.corretor}`,
-      quando: ponto.reservaVencida.data || null,
+      quando: ponto.reservaVencida.venceuEm || ponto.reservaVencida.data || null,
     });
   }
 

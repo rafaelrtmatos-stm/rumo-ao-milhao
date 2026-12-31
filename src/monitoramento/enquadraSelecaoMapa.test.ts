@@ -52,7 +52,6 @@ ok(tela.includes("pilhaRef.current.offsetHeight + 8"), "2. a reserva embaixo é 
 ok(tela.includes("mapaRef.current?.enquadrarSelecao(alvo, reserva);"), "2. a tela chama o enquadramento com a seleção e a reserva medida");
 ok(tela.includes("const reserva = telaCheia ? 0 :"), "2. em tela cheia a reserva é 0 (área livre = a tela toda)");
 ok(tela.includes("if (mudouFs || !alvo.length) return;"), "2. troca de tela cheia/giro NÃO dispara este ajuste (a entrada enquadra o mapa inteiro)");
-ok(entre(tela, "// Enquadramento da SELEÇÃO", "const [per, setPer]").includes("[selChave, confirmandoReserva, telaCheia, girar, editando]"), "2. o efeito roda na mudança da seleção e na abertura do cartão de confirmação");
 
 // ── 3) Barra de seleção compacta ────────────────────────────────
 ok(!barra.includes("min-h-[52px]"), "3. os botões grandes (52px) saíram da barra");

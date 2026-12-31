@@ -122,6 +122,7 @@
 // está configurado, com o diagnóstico da persistência.
 // ============================================================
 
+import { donoNaBolinha } from "./donoDaReserva.js";
 import { lerEmpreendimentosCopia } from "./copiaEmpreendimentos.js";
 import { depoisDaResposta } from "./depoisDaResposta.js";
 import { tirarReservaDoOutro } from "./reservaDeOutro.js";
@@ -9354,6 +9355,12 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
     const ok = await gravarChaveConfigCompartilhada(CHAVE_DECISOES, atuais);
     if (!ok) return res.status(502).json({ error: "Não consegui salvar. Tente de novo." });
+    // Lote reservado: a bolinha guarda o novo dono, porque é ela que o
+    // link do cliente lê (31/12/2026).
+    if (r !== null && typeof req.body?.dono === "string") {
+      const salvo = await donoNaBolinha(supabase, ids.filter((x) => x.startsWith("dono:")), texto(req.body.dono, 80), String((u as any).email || u.id)).catch(() => false);
+      if (!salvo) return res.status(502).json({ error: "Não consegui salvar de quem é a reserva. Tente de novo." });
+    }
     return res.json({ ok: true });
   });
 

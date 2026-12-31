@@ -91,6 +91,7 @@
 //     leituraServidor nos dois lugares, SEM erroLeitura.
 // ============================================================
 
+import { classificarPontoCliente, reservaDoPainel } from "./mapaReservas.js";
 import { createRequire } from "node:module";
 
 import {
@@ -1701,6 +1702,9 @@ export async function processarMapaVersaoServidor(
               resumo.emNegociacao++;
             }
           } else if (ciclo === "liberada") {
+            // Reserva dele não vence (31/12/2026): o azul não a derruba.
+            const segura = acharPonto(cadastro.data, m.quadra, m.lote);
+            if (segura && ["dele", "cliente"].includes(classificarPontoCliente(segura, agoraMs))) continue;
             transicionar(m, "liberada", { estado: "liberada" });
             resumo.liberados++;
             // A bolinha só volta a disponível quando foi a DESCIDA
@@ -1720,6 +1724,7 @@ export async function processarMapaVersaoServidor(
               m.data?.descida?.aplicada === true &&
               !ponto.contratoReservaId &&
               !ponto.vendaId &&
+              !reservaDoPainel(ponto) &&
               !outraAtiva
             ) {
               mudarBolinha(ponto, "disponivel", { motivo: "reserva_liberada_mapa" });

@@ -4,11 +4,12 @@
 // Conta do horário da mensagem. Acabou o prazo:
 //   · lote já vendido no sistema, ou vermelho no último PDF lido depois
 //     da marcação → fica VENDIDO e a marcação sai da lista;
-//   · senão → a marcação vence, mas o lote NÃO volta sozinho a livre
-//     (decisão do Rafael, 25/12/2026): a bolinha continua reservada, com
-//     o recado de quem perdeu o prazo, até alguém marcar ou vender. O
-//     recado só entra quando a bolinha tem a prova de que foi esta
-//     mensagem que a reservou.
+//   · senão → a marcação vence e o lote VOLTA A AZUL (decisão do Rafael,
+//     31/12/2026; antes ficava reservado até alguém mexer). Fica o recado
+//     de quem perdeu o prazo e o histórico. Só entra quando a bolinha tem
+//     a prova de que foi esta mensagem que a reservou.
+//   · a reserva do PRÓPRIO Rafael não vence: segue até ele vender ou
+//     cancelar, ou o mapa da equipe vir vermelho.
 // Quem marcou em segundo não herda o lote: precisa marcar de novo.
 // ============================================================
 import { lerEmpreendimentosCopia } from "./copiaEmpreendimentos.js";
@@ -20,10 +21,11 @@ import {
 } from "./cadastroMapaPontos.js";
 import { criarExecutorSupabase, gravarComTrava, versaoDoRegistro } from "./empreendimentoVersao.js";
 import { chaveLote, normalizarTexto } from "../src/monitoramento/motor.js";
+import { acompanharFicha, classificarPontoCliente, reservaDoPainel, reservaVencidaDoPonto, soltarVencida } from "./mapaReservas.js";
 
 export interface ResumoVencimento {
   vencidas: number;
-  /** Lotes cuja reserva venceu (seguem reservados, com o recado). */
+  /** Lotes cuja reserva venceu (voltaram a azul, com o recado). */
   liberados: string[];
   vendidos: string[];
   erros: string[];
@@ -75,7 +77,7 @@ export async function vencerReservas(
     // As que ainda estão no prazo entram só pra sair da lista se o lote já
     // foi vendido.
     const abertas: any[] = Array.isArray(data) ? data : [];
-    if (!abertas.length) return r;
+    if (!abertas.length) { await soltarParadas(supabase, agoraISO, r); return r; }
     const vermelhos = await vermelhosPorEmpreendimento(supabase, userId);
 
     const porEmp = new Map<string, any[]>();
@@ -133,6 +135,8 @@ export async function vencerReservas(
             final.set(m.id, { estado: "confirmada", motivo: "vermelho_no_pdf" });
             continue;
           }
+          // Reserva dele: segura o lote até ele resolver.
+          if (ponto && !vermelhoNoPdf && ["dele", "cliente"].includes(classificarPontoCliente(ponto, agora.getTime()))) continue;
           final.set(m.id, {
             estado: vermelhoNoPdf ? "confirmada" : "liberada",
             motivo: vermelhoNoPdf ? "vermelho_no_pdf" : "prazo_vencido",
@@ -145,6 +149,7 @@ export async function vencerReservas(
             status === "reservado" &&
             !ponto.vendaId &&
             !ponto.contratoReservaId &&
+            !reservaDoPainel(ponto) &&
             h?.origem === "monitoramento" &&
             h.para === "reservado" &&
             h.mensagemId === whats
@@ -155,7 +160,8 @@ export async function vencerReservas(
               marcadaEm: m.ocorrida_em,
               venceuEm: m.expira_em || new Date(new Date(m.ocorrida_em).getTime() + prazoMs).toISOString(),
             };
-            mudar("reservado", "prazo_vencido");
+            mudar("disponivel", "prazo_vencido");
+            acompanharFicha(cad!.data, ponto, "disponivel");
             soltos.push(chave);
           }
         }
@@ -193,8 +199,30 @@ export async function vencerReservas(
         else r.vencidas++;
       }
     }
+    await soltarParadas(supabase, agoraISO, r);
   } catch (e) {
     r.erros.push(e instanceof Error ? e.message : String(e));
   }
   return r;
+}
+
+/** Reservas que venceram sem marcação aberta por trás: as que já estavam
+ *  paradas com o recado e as feitas no painel no nome de outro corretor. */
+async function soltarParadas(supabase: any, agoraISO: string, r: ResumoVencimento) {
+  const agoraMs = Date.parse(agoraISO);
+  const parada = (p: any) =>
+    statusNormalizado(p?.status) === "reservado" && !p.vendaId && !p.contratoReservaId &&
+    (!!p.reservaVencida || !!reservaDoPainel(p)) && reservaVencidaDoPonto(p, agoraMs);
+  const pontosDe = (l: any) => (Array.isArray(l?.data?.mapaPontos) ? l.data.mapaPontos : []);
+  const { data: vista } = await lerEmpreendimentosCopia(supabase);
+  const ids = (vista || []).filter((l) => pontosDe(l).some(parada)).map((l) => l.id);
+  if (!ids.length) return;
+  const { data: linhas } = await lerEmpreendimentosCopia(supabase, true);
+  for (const l of (linhas || []).filter((x) => ids.includes(x.id))) {
+    const soltos = pontosDe(l).filter(parada).map((p: any) => soltarVencida(l.data, p, agoraISO)).filter(Boolean) as string[];
+    if (!soltos.length) continue;
+    // Outra tela gravou no meio: fica para a próxima volta, de minuto em minuto.
+    const g = await gravarComTrava(criarExecutorSupabase(supabase), { id: l.id, userId: "shared", dados: l.data, versaoEsperada: versaoDoRegistro(l.data) });
+    if (g.ok) r.liberados.push(...soltos);
+  }
 }

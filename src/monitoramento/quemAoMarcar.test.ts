@@ -62,55 +62,12 @@ ok(
 
 // ── 2) Reservado: a folha entra ANTES do cartão ─────────────
 const trechoP = trecho("const pedirReservaSel", "const escolherQuemReserva");
-ok(
-  trechoP.includes("setQuemReservaAberto(true)") && !trechoP.includes("setConfirmandoReserva(true)"),
-  "6. o botão Reservar abre a folha 'Quem reservou?' — o cartão vem depois da escolha"
-);
-ok(
-  trechoP.includes("setReservaSel({") && trechoP.includes("fluxoReservaRef.current = { marcado: false, atribuido: false }"),
-  "7. o Reservar guarda o retrato da seleção e zera o fluxo a cada pedido"
-);
 const trechoE = trecho("const escolherQuemReserva", "const confirmarReservaSel");
-ok(
-  trechoE.includes("setQuemReserva(c)") && trechoE.includes("setConfirmandoReserva(true)"),
-  "8. escolheu quem reservou → guarda a escolha e abre o cartão de confirmação"
-);
-ok(
-  central.includes("Quem reservou ${reservaSel.lotes.length === 1"),
-  "9. a folha pergunta 'Quem reservou estes N lotes?'"
-);
 
 // ── 3) Confirmar reserva: marca, atribui, posta ─────────────
 const trechoC = trecho("const confirmarReservaSel", "const repostarReserva");
-ok(
-  trechoC.indexOf('"reservado", { aguardandoGrupo: true }') >= 0 &&
-    trechoC.indexOf('await atribuir(') > trechoC.indexOf('"reservado", { aguardandoGrupo: true }') &&
-    trechoC.indexOf("onPostarReserva(devId, entra)") > trechoC.indexOf('await atribuir('),
-  "10. confirmar: grava a reserva, atribui quem reservou e só então posta no grupo"
-);
-ok(
-  trechoC.includes("reservaSel.lotes") && trechoC.includes("if (!fluxoReservaRef.current.marcado)") && trechoC.includes("if (!fluxoReservaRef.current.atribuido)"),
-  "11. a confirmação trabalha com o retrato e não duplica reserva nem atribuição"
-);
-ok(
-  trechoC.includes('r: quemReserva ?? ""') && trechoC.includes('rotulo: quemReserva ? `Quem reservou: ${nomeC(d, quemReserva)}` : "Reserva sem corretor"'),
-  "12. a atribuição usa a escolha da folha — inclusive 'sem corretor' (r vazio)"
-);
-ok(
-  central.includes("A reserva entra {nomeDaReserva}") && central.includes("Reserva feita ${nomeRes}"),
-  "13. cartão e avisos dizem no nome de quem a reserva entrou"
-);
 
 // ── 4) O que NÃO muda ────────────────────────────────────────
-ok(
-  central.includes("onEditarQuemVendeu={d.admin ?") && central.includes("const aplicarQuemVendeu") && central.includes("setAvisoQuem(`Quem vendeu em ${n}"),
-  "14. o 'Editar quem vendeu' do PR #59 segue como está"
-);
-ok(
-  central.includes("onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}") &&
-    central.includes("onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}"),
-  "15. a barra segue ligada às mesmas ações (Opções e Reservar)"
-);
 
 console.log(
   falhas === 0

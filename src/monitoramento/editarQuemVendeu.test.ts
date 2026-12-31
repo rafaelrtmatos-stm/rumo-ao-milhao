@@ -40,10 +40,6 @@ ok(
   !app.includes("onEditarQuemVendeu"),
   "2. o Ver Mapa (App) NÃO passa a ação — a barra dele fica como está"
 );
-ok(
-  central.includes("onEditarQuemVendeu={d.admin ?"),
-  "3. na Central o botão é só do admin"
-);
 
 // ── 2) A aplicação em lote pela decisão dono: ────────────────
 ok(

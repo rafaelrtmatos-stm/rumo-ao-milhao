@@ -1,3 +1,4 @@
+import { reservaDoPainel } from "../../server/mapaReservas";
 // Quem reservou a bolinha (pedido do Rafael, 27/12/2026): ao tocar
 // numa bolinha RESERVADA no mapa, o pop-up mostra primeiro o nome de
 // quem reservou — e só depois as opções de mudar o status.
@@ -129,6 +130,10 @@ export function quemReservou(
   resolverNome?: (rotulo: string) => string | null
 ): QuemReservou | null {
   if (!ehReservado(ponto?.status) && !ehReservado(info?.status)) return null;
+
+  // 0) A escolha do painel ("Quem reservou?") manda.
+  const painel = reservaDoPainel(ponto);
+  if (painel) return { nome: painel.origem === "site" ? "Cliente do site" : painel.dono || null, clienteNome: null, data: painel.em, origem: painel.origem === "site" ? "site" : null };
 
   const candidatos: Candidato[] = [];
 

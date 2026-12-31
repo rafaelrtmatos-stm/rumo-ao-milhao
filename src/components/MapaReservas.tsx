@@ -84,6 +84,12 @@ export function useMapasReserva(ativo: boolean) {
   }, []);
   return { mapas, estado, mudar };
 }
+/** As chaves do link deste mapa, ou null quando o link não segue as bolinhas
+ *  (sem página, desligado, ou com a lista escolhida à mão). */
+export const configDoLink = (devId: string, mapas: Record<string, MapaReservas>): ConfigMapaReservas | null => {
+  const m = mapas[devId], c = normalizarConfigMapa(m?.config);
+  return linkDoMapa(devId) && m?.ligado && c.automatico ? c : null;
+};
 export type ControleMapas = ReturnType<typeof useMapasReserva>;
 
 /** Azuis que o cliente vê: escolhidos e não vendidos no oficial. */
@@ -121,7 +127,7 @@ export function situacaoMapaReservas(
   if (mudanca !== undefined) return mudanca ? "meu" : of === "reservado" ? "ocupado" : "livre";
   if (naLista === "reservado") return "cliente";
   const classe = classificarPontoCliente(ponto, agoraMs);
-  if (classe === "dele") return "meu";
+  if (classe === "dele" || classe === "cliente") return "meu";
   if (classe === "outro") return "ocupado";
   if (naLista === "livre") return "meu";
   return of === "reservado" ? "ocupado" : "livre";
@@ -198,12 +204,12 @@ const OPCOES: { chave: keyof ConfigMapaReservas; titulo: string; descricao: stri
   {
     chave: "automatico",
     titulo: "Automático",
-    descricao: "O site se monta sozinho do mapa oficial: livre fica azul, vendido e reserva de outro corretor ficam vermelhos, a sua reserva ativa fica preta.",
+    descricao: "O site se monta sozinho do mapa oficial: livre fica azul, vendido e reserva de outro corretor ficam vermelhos, a sua reserva para vender segue a chave abaixo e a que já tem cliente fica vermelha.",
   },
   {
     chave: "venderMeusReservados",
     titulo: "Vender meus reservados",
-    descricao: "As suas reservas ativas aparecem azuis no site e o cliente pode comprar. Essa venda nunca é anunciada no grupo.",
+    descricao: "As suas reservas marcadas \"Para vender\" aparecem azuis no site e o cliente pode comprar. As que já têm cliente ficam sempre vermelhas. Essa venda nunca é anunciada no grupo.",
   },
   {
     chave: "reservarAutomatico",
@@ -256,11 +262,12 @@ export const FaixaMapaReservas: React.FC<{
   const cfg = normalizarConfigMapa(m.config);
   const { livres, reservados } = contarMapa(dev, m.lotes);
   // Números de hoje no modo Automático: a mesma classificação do site.
-  const auto = { livres: 0, meus: 0, outros: 0 };
+  const auto = { livres: 0, meus: 0, comCliente: 0, outros: 0 };
   for (const p of ((dev as any).mapaPontos || []) as any[]) {
     const c = classificarPontoCliente(p);
     if (c === "livre") auto.livres++;
     else if (c === "dele") auto.meus++;
+    else if (c === "cliente") auto.comCliente++;
     else if (c === "outro") auto.outros++;
   }
   const temPagina = !!linkDoMapa(dev.id);
@@ -334,7 +341,7 @@ export const FaixaMapaReservas: React.FC<{
               <div className="rounded-xl bg-white/70 border border-blue-100 p-2.5 space-y-1">
                 <p className="text-[12px] text-slate-600 leading-snug">
                   <b>Hoje:</b> {cfg.automatico
-                    ? `${lotesTxt(auto.livres)} entram sozinhos · ${auto.meus} reservado${auto.meus === 1 ? "" : "s"} seus · ${auto.outros} de outros corretores.`
+                    ? `${lotesTxt(auto.livres)} entram sozinhos · ${auto.meus} ${auto.meus === 1 ? "reservado seu" : "reservados seus"} para vender · ${auto.comCliente} já com cliente · ${auto.outros} de outros corretores.`
                     : `${lotesTxt(livres)} no mapa · ${reservados} reservado${reservados === 1 ? "" : "s"} por clientes.`}
                 </p>
                 <p className="text-[12px] text-slate-600 leading-snug">

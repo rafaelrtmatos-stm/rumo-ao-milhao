@@ -129,7 +129,7 @@ ok(est("a") === "aguardando_confirmacao" && est("c") === "aguardando_confirmacao
 ok(est("d") === "confirmada" && r.vencidas === 1, "lote já vendido sai da lista na hora", r);
 supa.tabelas.mon_mensagens.set("pdf", { id: "pdf", user_id: U, tipo_midia: "documento", recebida_em: h(10).toISOString(), documento: { empreendimento: N, leituraServidor: { vermelhos: ["1-2"] } } });
 r = await vencerReservas(supa, U, { agora: h(24.1) });
-ok(pt(1).status === "reservado" && pt(1).reservaVencida?.corretor === "Ana" && est("a") === "liberada", "24h depois: fica como reserva vencida, não volta a livre", r);
+ok(pt(1).status === "disponivel" && pt(1).reservaVencida?.corretor === "Ana" && est("a") === "liberada", "24h depois: volta a azul e guarda de quem era", r);
 ok(est("b") === "aguardando_confirmacao" && est("a2") === "aguardando_confirmacao", "o segundo não herda e repetir não renova o prazo");
 ok(pt(2).status === "vendido" && est("c") === "confirmada", "vermelho no PDF: vira vendido, não livre");
 ok(pt(3).status === "vendido" && est("d") === "confirmada", "vendido continua vendido");
@@ -140,5 +140,17 @@ ok(pt(1).status === "reservado" && !pt(1).reservaVencida && pt(1).historico.at(-
 r = await vencerReservas(supa, U, { agora: h(30) });
 ok(pt(1).status === "reservado" && est("b") === "liberada" && est("b2") === "aguardando_confirmacao", "marcação velha vencendo não derruba a nova", r);
 ok(supa.tabelas.empreendimentos.get("e").data._versao === v + 1, "sem mudança não grava à toa");
+// 31/12/2026: a dele não vence, a do painel no nome de outro vence sem
+// marcação por trás, e a que estava parada com o recado solta.
+await marca("rt", "Rafael Tavares Corretor", 5, h(30));
+Object.assign(pt(6), { status: "reservado", reserva: { para: "cliente", dono: "Daniel", em: h(30).toISOString() }, historico: [{ para: "reservado", usuario: "Rafael Tavares", data: h(30).toISOString() }] });
+Object.assign(pt(7), { status: "reservado", reservaVencida: { corretor: "Caio", marcadaEm: h(0).toISOString(), venceuEm: h(24).toISOString() }, historico: [{ para: "reservado", usuario: "Caio", data: h(0).toISOString(), origem: "monitoramento" }] });
+r = await vencerReservas(supa, U, { agora: h(40) });
+ok(pt(6).status === "reservado" && pt(7).status === "disponivel" && pt(7).reservaVencida.corretor === "Caio", "a parada solta na hora; a de 10 horas atrás segura", r);
+r = await vencerReservas(supa, U, { agora: h(55) });
+ok(pt(5).status === "reservado" && pt(6).status === "disponivel" && pt(6).reservaVencida.corretor === "Daniel", "a do Rafael fica; a do painel no nome de outro soltou", r);
+const v2 = supa.tabelas.empreendimentos.get("e").data._versao;
+await vencerReservas(supa, U, { agora: h(56) });
+ok(supa.tabelas.empreendimentos.get("e").data._versao === v2, "depois de soltar, não grava mais nada");
 console.log(falhas ? `${falhas} FALHA(S)` : "TUDO OK");
 process.exit(falhas ? 1 : 0);

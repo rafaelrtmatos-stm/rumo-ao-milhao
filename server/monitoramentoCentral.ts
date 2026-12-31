@@ -12,7 +12,7 @@
 // ============================================================
 import { encontrarEmpreendimento, statusNormalizado, type LinhaEmpreendimento } from "./cadastroMapaPontos.js";
 import { chaveDoLote, type MarcacaoBanco } from "./marcarLote.js";
-import { ultimaReservaDoPonto } from "./mapaReservas.js";
+import { reservaDoPainel, situacaoDoLote, ultimaReservaDoPonto } from "./mapaReservas.js";
 import { COR_DO_DONO, coresDosCorretores } from "../src/monitoramento/coresCorretor.js";
 import { nomeCurto, nomeDoCorretor } from "../src/monitoramento/marcarTexto.js";
 import { extrairLotes, extrairLotesSemQuadra, normalizarTexto } from "../src/monitoramento/motor.js";
@@ -353,14 +353,28 @@ export function montarCentral(e: EntradaCentral) {
   // a data em que a reserva atual nasceu. É com ela que a
   // decisão dono: atribui a reserva do painel (ramo próprio no
   // laço abaixo): sem essa data, nada é inventado.
-  const reservaCadastro = new Map<string, string>();
+  // Desde 31/12/2026 a bolinha guarda também DE QUEM é a reserva: a do
+  // painel manda no nome, e a do próprio Rafael não vence.
+  const reservaCadastro = new Map<string, { em: string; c: string; painel: boolean; dele: boolean }>();
+  const eleC = corretores.find((c) => e.corretores.some((x) => x.id === c.id && x.dono))?.id || achar("Rafael Tavares") || achar("Rafael Tavares Corretor");
+  const venceu = new Map<string, { c: string; em: string }>();
   for (const l of e.linhas) {
     for (const p of l.data?.mapaPontos || []) {
-      if (statusNormalizado(p?.status) !== "reservado") continue;
-      const ult = ultimaReservaDoPonto(p);
-      if (!ult?.data) continue;
+      const st = statusNormalizado(p?.status) || "disponivel";
+      const rv = (p as any)?.reservaVencida;
+      if (st !== "reservado" && !(st === "disponivel" && rv)) continue;
       const k = chaveDoLote(p?.quadra, p?.lote);
-      reservaCadastro.set(`${canon(l.id, k)}|${k}`, ult.data);
+      const chave = `${canon(l.id, k)}|${k}`;
+      if (st === "disponivel") {
+        const c = achar(rv.corretor || "", rv.corretorJid);
+        if (c) { venceu.set(chave, { c, em: rv.marcadaEm || rv.venceuEm || "" }); pegar(l.id, p.quadra, p.lote); }
+        continue;
+      }
+      const s = situacaoDoLote(p, agora), dele = s.classe === "dele" || s.classe === "cliente";
+      const em = s.em || ultimaReservaDoPonto(p)?.data;
+      if (!em) continue;
+      reservaCadastro.set(chave, { em, c: dele ? eleC : achar(s.dono || ""), painel: !!reservaDoPainel(p) && s.classe !== "livre", dele });
+      if (dele || reservaDoPainel(p)) pegar(l.id, p.quadra, p.lote);
     }
   }
 
@@ -397,7 +411,10 @@ export function montarCentral(e: EntradaCentral) {
     // dela — com a decisão dono: por cima, no ramo da marcação
     // logo abaixo — e a reserva do cadastro não a atropela.
     const reivindicacaoDoGrupo = x.marcas.some((m) => (ABERTA.has(m.m.estado) && m.desceu && m.fim > agora) || m.m.estado === "confirmada");
-    if (decDono && vermelho) {
+    const cad = st === "reservado" && !venda ? reservaCadastro.get(chave) : undefined;
+    if (cad && (cad.painel || (cad.dele && !decDono && (!vermelho || !dona)))) {
+      r = por(cad.c, "contando", cad.em, "voce", grupoDe(dona));
+    } else if (decDono && vermelho) {
       const minha = x.marcas.find((m) => m.c === decDono.r);
       r = decDono.r ? por(decDono.r, "vendido", venda?.data || minha?.m.ocorrida_em || "", "voce", grupoDe(minha)) : null;
     } else if (decDono && !venda && st === "reservado" && !reivindicacaoDoGrupo && reservaCadastro.has(chave)) {
@@ -409,8 +426,8 @@ export function montarCentral(e: EntradaCentral) {
       // bolinha + prazo), vencida depois; r vazio = a reserva
       // vale, sem corretor. Status e prazo não mudam — só a
       // autoria, como nas vendidas e nas reservas de marcação.
-      const iniReserva = reservaCadastro.get(chave)!;
-      r = por(decDono.r, +new Date(iniReserva) + prazoMs > agora ? "contando" : "vencida", iniReserva, "voce", "");
+      const { em: iniReserva, dele } = reservaCadastro.get(chave)!;
+      r = por(decDono.r, (dele && decDono.r === eleC) || +new Date(iniReserva) + prazoMs > agora ? "contando" : "vencida", iniReserva, "voce", "");
     } else if (decDono && dona && !venda) {
       // "Editar quem vendeu" nas RESERVAS (30/12/2026, pedido dele
       // com seleção mista): a decisão dono: também governa a
@@ -447,6 +464,9 @@ export function montarCentral(e: EntradaCentral) {
         r = por(ult.c, "vencida", ult.m.ocorrida_em, "grupo", grupoDe(ult));
       }
     }
+    // A reserva venceu e o lote voltou a azul: fica o recado de quem era.
+    const v = !r && !vermelho && venceu.get(chave);
+    if (v) r = por(v.c, "vencida", v.em, "grupo");
     if (rival && dona && !decDup && !decDono && !venda && (vermelho || dona.fim > agora)) dups.push({ ...x, a: dona, b: rival });
     if (r) lotes.push(r);
     final.set(chave, r);

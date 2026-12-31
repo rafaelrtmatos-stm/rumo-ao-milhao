@@ -194,8 +194,8 @@ const cQ = montarCentral(baseQ);
 const loteQ = (l: string) => cQ.lotes.find((y) => y.k === `11-${l}`);
 ok(loteQ("15")?.s === "contando" && hor(cQ, "i15")?.s === "contando", "Q11 L15: desceu = contando");
 ok(hor(cQ, "i15")?.fim === "2026-12-29T19:11:53.000Z", "Q11 L15: o timer de quem desceu acaba na hora original + 24h");
-ok(loteQ("16")?.s !== "contando" && hor(cQ, "i16")?.s !== "contando", "Q11 L16: marcação que NÃO desceu (a reserva do cadastro era de outro) = sem timer");
-ok(loteQ("17")?.s !== "contando" && hor(cQ, "r17")?.s !== "contando", "Q11 L17: recado que não desceu = sem timer fantasma");
+ok(loteQ("16")?.fonte === "voce" && hor(cQ, "i16")?.s !== "contando", "Q11 L16: marcação que NÃO desceu (a reserva do cadastro era de outro) = sem timer");
+ok(loteQ("17")?.fonte === "voce" && hor(cQ, "r17")?.s !== "contando", "Q11 L17: recado que não desceu = sem timer fantasma");
 ok(loteQ("18")?.s === "contando" && hor(cQ, "d18")?.s === "contando", "Q11 L18: sem o carimbo na linha, a prova no histórico da bolinha faz contar");
 ok(cQ.horarios.filter((h) => h.s === "contando").length === 2, "Q11: no Contando só entram os dois que desceram");
 // ── "Editar quem vendeu" nas RESERVAS (30/12/2026) ─────────────
@@ -245,7 +245,7 @@ const linhasPainel = [
 const basePainel: EntradaCentral = { ...base, linhas: linhasPainel, vendas: [], marcacoes: [] as any, decisoes: {} };
 const loteP = (x: ReturnType<typeof montarCentral>, l: string) => x.lotes.find((y) => y.k === `1-${l}`);
 const semDecisao = montarCentral(basePainel);
-ok(!loteP(semDecisao, "7") && !loteP(semDecisao, "8") && !loteP(semDecisao, "9"), "reserva do painel SEM decisão: nenhum lote (como hoje)");
+ok(loteP(semDecisao, "7")?.s === "contando" && loteP(semDecisao, "8")?.s === "contando" && !loteP(semDecisao, "9"), "reserva dele sem decisão: conta como dele e não vence; sem histórico, nada");
 const painelAna = montarCentral({ ...basePainel, decisoes: { "dono:A2|1-7": { r: "ana", em: "" } } });
 ok(loteP(painelAna, "7")?.s === "contando" && loteP(painelAna, "7")?.c === "ana" && loteP(painelAna, "7")?.fonte === "voce" && loteP(painelAna, "7")?.em === "2026-01-10T10:00:00Z", "reserva do painel com corretor escolhido ao reservar: contando dele, da data do histórico");
 const painelSem = montarCentral({ ...basePainel, decisoes: { "dono:A2|1-7": { r: "", em: "" } } });
@@ -254,7 +254,7 @@ const painelVenc = montarCentral({ ...basePainel, decisoes: { "dono:A2|1-8": { r
 ok(loteP(painelVenc, "8")?.s === "vencida" && loteP(painelVenc, "8")?.c === "ana", "reserva do painel fora do prazo com decisão: vencida do escolhido");
 ok(!loteP(montarCentral({ ...basePainel, decisoes: { "dono:A2|1-9": { r: "ana", em: "" } } }), "9"), "bolinha reservada sem histórico: a decisão não inventa reserva");
 const ptsPainel = pontosPorCorretor({ id: "A2", ...linhasPainel[0].data }, painelAna.lotes, true, true);
-ok(ptsPainel["1-7"].tipo === "contando" && ptsPainel["1-7"].c === "ana" && ptsPainel["1-8"].tipo === "reservado", "mapa por corretor: reserva do painel atribuída pinta contando na cor dele; sem decisão, segue reservada");
+ok(ptsPainel["1-7"].tipo === "contando" && ptsPainel["1-7"].c === "ana" && ptsPainel["1-8"].tipo === "contando", "mapa por corretor: reserva atribuída pinta na cor dele; a do Rafael também conta");
 ok(contarPontos(ptsPainel).porC.get("ana")?.contando === 1, "contagens: a reserva atribuída ao marcar conta pro corretor escolhido");
 // Marcação válida do grupo continua mandando (a decisão governa
 // ELA, pelo ramo do PR #59): a data é a da marcação, não a do

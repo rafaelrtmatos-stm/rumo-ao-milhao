@@ -633,7 +633,9 @@ export async function aplicarDescidaDaMensagem(
         const vencida = reservaVencidaDoPonto(ponto);
 
         if (statusAtual === "disponivel" || vencida) {
+          const venceuDe = vencida || ponto.reservaVencida || null;
           delete ponto.reservaVencida;
+          delete ponto.reserva;
           ponto.status = "reservado";
           ponto.atualizadoEm = agoraISO;
           if (!Array.isArray(ponto.historico)) ponto.historico = [];
@@ -646,7 +648,7 @@ export async function aplicarDescidaDaMensagem(
             origem: "monitoramento",
             mensagemId: linha.mensagem_id,
             chave: item.chave,
-            ...(vencida ? { eraReservaVencidaDe: vencida.corretor || null } : {}),
+            ...(venceuDe ? { eraReservaVencidaDe: venceuDe.corretor || null } : {}),
             ...(marcacao.cliente_nome
               ? { clienteNome: marcacao.cliente_nome }
               : {}),
@@ -661,7 +663,7 @@ export async function aplicarDescidaDaMensagem(
                 aplicada: true,
                 em: agoraISO,
                 statusAnterior: statusAtual,
-                ...(vencida ? { reservaVencidaAnterior: vencida } : {}),
+                ...(venceuDe ? { reservaVencidaAnterior: venceuDe } : {}),
                 chave: item.chave,
               },
             },
@@ -1093,7 +1095,7 @@ export async function desfazerDescidaDaMensagem(
           anterior = "reservado";
         }
         ponto.status = anterior;
-        if (anterior === "reservado" && marcacao.data?.descida?.reservaVencidaAnterior) {
+        if (["reservado", "disponivel"].includes(String(anterior)) && marcacao.data?.descida?.reservaVencidaAnterior) {
           ponto.reservaVencida = marcacao.data.descida.reservaVencidaAnterior;
         }
         ponto.atualizadoEm = agoraISO;

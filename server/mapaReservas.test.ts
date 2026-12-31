@@ -29,10 +29,10 @@ const ponto = (status: string, extra: any = {}) => ({ quadra: "37", lote: "9", s
 const histRes = (usuario: string, data: string, origem = "monitoramento") => [{ tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario, data, origem }];
 t("disponível = livre", classificarPontoCliente(ponto("disponivel"), agora) === "livre");
 t("vendido = vendido", classificarPontoCliente(ponto("indisponivel"), agora) === "vendido");
-t("reserva dele ativa = dele", classificarPontoCliente(ponto("reservado", { historico: histRes("Rafael Tavares Corretor", "2026-12-27T15:00:00Z") }), agora) === "dele");
+t("anunciou no grupo = já tem cliente", classificarPontoCliente(ponto("reservado", { historico: histRes("Rafael Tavares Corretor", "2026-12-27T15:00:00Z") }), agora) === "cliente");
 t("reserva de outro = outro", classificarPontoCliente(ponto("reservado", { historico: histRes("Daniel Andrade", "2026-12-27T15:00:00Z") }), agora) === "outro");
 t("reserva sem autor = outro", classificarPontoCliente(ponto("reservado"), agora) === "outro");
-t("reserva vencida dele = livre", classificarPontoCliente(ponto("reservado", { historico: histRes("Rafael Tavares", "2026-12-26T10:00:00Z") }), agora) === "livre");
+t("a dele não vence sozinha", classificarPontoCliente(ponto("reservado", { historico: histRes("Rafael Tavares", "2026-12-26T10:00:00Z") }), agora) === "cliente");
 t("reserva vencida de outro = livre", classificarPontoCliente(ponto("reservado", { historico: histRes("Daniel Andrade", "2026-12-25T10:00:00Z") }), agora) === "livre");
 t("reserva manual recente dele não vence pela idade", classificarPontoCliente(ponto("reservado", { historico: histRes("Rafael Tavares", "2026-12-25T10:00:00Z", "manual") }), agora) === "dele");
 t("carimbo reservaVencida = livre", reservaVencidaDoPonto(ponto("reservado", { historico: histRes("Rafael Tavares", "2026-12-27T10:00:00Z"), reservaVencida: { corretor: "Rafael Tavares", marcadaEm: "2026-12-27T10:00:00Z", venceuEm: "2026-12-27T19:00:00Z" } }), agora) === true);
@@ -55,7 +55,7 @@ t("reserva de outro fora da lista = ocupado (vermelho)", situacaoMapaReservas(pt
 t("na lista mas reservado por outro = ocupado (vermelho)", situacaoMapaReservas(pt("reservado", { historico: resDele("2026-12-29T18:00:00Z", "Daniel Andrade") }), "livre", undefined, agoraTela) === "ocupado");
 t("vendido = vendido, mesmo na lista", situacaoMapaReservas(pt("indisponivel"), "livre", undefined, agoraTela) === "vendido" && situacaoMapaReservas(pt("vendido"), undefined, undefined, agoraTela) === "vendido");
 t("cliente reservou pelo link = cliente (roxo)", situacaoMapaReservas(pt("disponivel"), "reservado", undefined, agoraTela) === "cliente");
-t("reserva dele VENCIDA fora da lista não é meu", situacaoMapaReservas(pt("reservado", { historico: [{ tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "Rafael Tavares", data: "2026-12-28T10:00:00Z", origem: "monitoramento" }] }), undefined, undefined, agoraTela) === "ocupado");
+t("a dele não vence: segue meu", situacaoMapaReservas(pt("reservado", { historico: [{ tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "Rafael Tavares", data: "2026-12-28T10:00:00Z", origem: "monitoramento" }] }), undefined, undefined, agoraTela) === "meu");
 t("livre fora da lista = livre (azul)", situacaoMapaReservas(pt("disponivel"), undefined, undefined, agoraTela) === "livre");
 t("toque pendente pra pôr ocupado na lista = meu", situacaoMapaReservas(pt("reservado", { historico: resDele("2026-12-29T18:00:00Z", "Daniel Andrade") }), undefined, true, agoraTela) === "meu");
 t("toque pendente pra tirar da lista (livre) = livre", situacaoMapaReservas(pt("disponivel"), "livre", false, agoraTela) === "livre");

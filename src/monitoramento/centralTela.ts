@@ -178,7 +178,7 @@ export function bolaDoPonto(p: PontoCorretor, cor: (id: string) => string, duvid
     case "vendido": return p.c ? { cor: cor(p.c), metade: VERMELHO } : semDono;
     case "possivel": return duvida ? { cor: cor(p.c), metade: VERMELHO, marca: "duvida" } : semDono;
     case "contando": return { cor: cor(p.c), marca: "contando" };
-    case "vencida": return { cor: cor(p.c), marca: "vencida" };
+    case "vencida": return { cor: AZUL, marca: "vencida" };
     case "semCorretor": return semDono;
     case "reservado": return { cor: CINZA };
     default: return { cor: AZUL };

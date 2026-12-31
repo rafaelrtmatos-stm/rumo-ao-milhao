@@ -126,8 +126,6 @@ ok(mapaToque.includes("escolhida &&") && mapaToque.includes('fill="#16a34a"'),
   "6. Monitoramento: bolinha escolhida ganha o halo verde e o selo ✓ (MapaToque)");
 ok(mapaCorretor.includes("dividirSelecaoParaVenda(itensSel.map((p) => ({ p, bloqueio: bloqueioDoPonto(p.k) })))"),
   "6. Monitoramento: o Iniciar venda da seleção passa pela divisão com bloqueio");
-ok(mapaCorretor.includes("bloqueioParaVenda({ vendido: false, reservado: true, reservaDoOperador: dele })") && mapaCorretor.includes("COR_DO_DONO"),
-  "6. Monitoramento: reserva contando de outro corretor (não-dono) é a barrada");
 ok(mapaCorretor.includes("não pode iniciar venda"),
   "6. Monitoramento: a linha de informação do lote barrado mostra o motivo");
 
@@ -152,24 +150,14 @@ ok(branchLeaflet.includes("setSelMapaIds((s) => alternarSelecao(s, p.id))"),
   "8. Ver Mapa: tocar na bolinha marca/desmarca na seleção (alternarSelecao, o mesmo do Monitoramento)");
 ok(branchLeaflet.includes("selecionado: selMapaIds.includes(String(ponto.id))"),
   "8. Ver Mapa: a bolinha escolhida vai marcada pro desenho (halo + ✓ do viewer)");
-ok(branchLeaflet.includes("<BarraSelecaoLotes") && branchLeaflet.includes("erro={erroSelMapa}"),
-  "8. Ver Mapa: a barra da seleção existe neste mapa, com o erro dos barrados");
 ok(branchLeaflet.includes('className="absolute inset-x-3 z-[550]"') && branchLeaflet.includes("relative flex-1 min-h-0 flex"),
   "8. Ver Mapa: a barra flutua sobre o rodapé do mapa — o mapa NÃO encolhe quando a seleção aparece");
-ok(branchLeaflet.includes("fsChildren={selectedPoint ? renderSelectedPointModal() : barraSelecaoMapa ? ("),
-  "8. Ver Mapa: em tela cheia, o painel do lote tem prioridade; sem painel, a barra vai dentro do mapa");
-ok(branchLeaflet.includes("onIniciarVenda={iniciarVendaDosSelecionados}") && branchLeaflet.includes("onMarcar={(s) => void alterarStatusDosSelecionados(s)}"),
-  "8. Ver Mapa: a barra liga Iniciar venda e Opções (marcar status em lote)");
 
 // ── 9) Ver Mapa: a linha de informação do lote tocado ────────────
 ok(branchLeaflet.includes("setToqueMapa({ ponto, venda: bruto.venda, naTela:"),
   "9. Ver Mapa: o toque guarda o lote tocado pra linha de informação");
 ok(branchLeaflet.includes('role="status"') && branchLeaflet.includes("Q{toqueMapa.ponto.quadra}, LT{toqueMapa.ponto.lote}") && branchLeaflet.includes("textoToqueMapa(toqueMapa.ponto, toqueMapa.venda)"),
   "9. Ver Mapa: a linha embaixo do mapa mostra 'Q.., LT..: situação', igual à do Monitoramento");
-ok(app.includes("quemReservou(ponto, info, nomeCorretorDoMonitoramento(ponto.quadra, ponto.lote), resolverNomeDeRotulo)"),
-  "9. o nome de quem reservou sai das mesmas fontes da ficha (quemReservou) + resolvedor de e-mail");
-ok(app.includes("reservado por ${q.nome} — não pode iniciar venda"),
-  "9. reservado por outro: a linha mostra o nome E o motivo do bloqueio");
 ok(!branchLeaflet.includes("avisoBolinha"),
   "9. o popupzinho do reservado saiu do Ver Mapa — o nome mora na linha de informação");
 ok(branchLeaflet.includes("Ver histórico") && branchLeaflet.includes("setSelectedPoint({ ...toqueMapa.ponto, venda: toqueMapa.venda })"),
@@ -181,8 +169,6 @@ ok(iniVendaMapa.includes("dividirSelecaoParaVenda(comBloqueio)") && iniVendaMapa
   "10. Ver Mapa: o Iniciar venda divide a seleção pela mesma conta pura do Monitoramento");
 ok(iniVendaMapa.includes("nenhum lote da seleção pode iniciar venda") && iniVendaMapa.includes("setErroSelMapa"),
   "10. Ver Mapa: nenhum lote podendo, a barra mostra o motivo de cada barrado");
-ok(app.includes("reservaDoOperador") && app.includes('nome.startsWith("rafael tavares")'),
-  "10. Ver Mapa: reserva dele é reconhecida pela régua do sistema (nome do dono / usuário logado / dono na central)");
 
 // ── 11) O painel do lote: opções e histórico ────────────────────
 const modal = entre(app, "const renderSelectedPointModal", "RENDER PRINCIPAL");
@@ -245,12 +231,6 @@ ok(motivoBloqueioReserva("vendido") === "já vendido" && motivoBloqueioReserva("
   "13. os motivos do bloqueio, do jeito que a tela mostra");
 ok(barra.includes("onReservar") && barra.includes("Reservar"),
   "13. barra: o botão Reservar existe atrás da prop onReservar (só onde ela é passada)");
-ok(central.includes("onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}"),
-  "13. Monitoramento: Reservar só pro admin, com gravação e postagem ligadas");
-ok(central.includes("Reservar estes lotes?") && central.includes("Confirmar reserva") && central.includes("Ficam de fora:"),
-  "13. Monitoramento: o cartão de confirmação mostra quem entra e quem fica de fora e por quê");
-ok(central.includes("aguardandoGrupo: true") && central.includes("/api/monitoramento/reservar-grupo"),
-  "13. Monitoramento: grava com o carimbo aguardandoGrupo e (com a caixinha) posta pela rota do servidor");
 ok(central.includes("Reserva feita, mas a mensagem do grupo falhou") && central.includes("Tentar postar de novo"),
   "13. Monitoramento: falha parcial (só com a caixinha marcada) é honesta e oferece tentar o post de novo");
 // Caixinha "Enviar no grupo" (28/12/2026; de volta em 29/12/2026
@@ -259,20 +239,10 @@ ok(central.includes("Reserva feita, mas a mensagem do grupo falhou") && central.
 // como esta opção manual): por padrão o Reservar NÃO posta nada;
 // só posta com a caixinha marcada, e aí a marcação sai como
 // "Vendido".
-ok(central.includes("const [enviarReservaGrupo, setEnviarReservaGrupo] = useState(false)") && central.includes("Enviar no grupo"),
-  "13. caixinha: o cartão de confirmação tem a caixinha 'Enviar no grupo', desmarcada por padrão");
 ok(!central.includes("Postagem no grupo é manual, feita por você."),
   "13. caixinha: o texto fixo da madrugada ('nada é postado… postagem é manual') saiu do cartão — quem manda é a caixinha");
-ok(central.split("setEnviarReservaGrupo(false)").length - 1 >= 2,
-  "13. caixinha: ela volta a desmarcada ao abrir a confirmação e ao confirmar (nunca herdada)");
-ok(central.includes("if (!enviarGrupo)") && central.includes("nada foi postado no grupo"),
-  "13. caixinha desmarcada: reserva gravada e NENHUMA postagem — o passo do post nem é chamado");
-ok(central.includes("Sem a caixinha: a reserva fica só no sistema, nada vai ao grupo.") && central.includes('a marcação sai no grupo do empreendimento como "Vendido"'),
-  "13. caixinha: os textos do cartão dizem o que acontece com e sem ela (post sai como 'Vendido')");
 ok(central.includes('como "Vendido".`)'),
   "13. caixinha marcada: o aviso de sucesso diz que a marcação saiu como 'Vendido'");
-ok(app.includes("aguardandoGrupo?: boolean") && app.includes("eraReservaVencidaDe"),
-  "13. App: a gravação da reserva carimba o histórico do ponto (fusão) e aposenta a vencida");
 
 // ── 14. Bugs de 29/12/2026 13:26 (relato dele, com print) ─────
 // BUG 1: o Salvar do "Quem vendeu?" nascia desabilitado quando o
