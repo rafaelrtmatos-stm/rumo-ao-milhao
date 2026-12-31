@@ -18,3 +18,8 @@ ok(r.lotes?.length === 1 && pedidos[1].modelo !== pedidos[0].modelo, "modelo len
 finge(() => lento);
 ok(((await lerPedaco("a", "b")) as any).falha === "demorou", "todos lentos: diz que demorou");
 globalThis.fetch = real;
+import { arrumarNumeros, arrumarQuadras } from "./mapaLimpo.js";
+const nu = arrumarNumeros('```json {"A":12,"B":"7","C":null,"D":"10,03","zz":3} ```');
+ok(nu?.A === 12 && nu.B === 7 && nu.C === null && nu.D === null && !("zz" in nu), "números: medida não vira lote", nu);
+const qd = arrumarQuadras('{"quadras":["QA","Quadra 07","QQ",""],"total":"462"}');
+ok(qd?.quadras.join("|") === "A|7|Q|" && qd.total === 462, "nome das quadras e total", qd);

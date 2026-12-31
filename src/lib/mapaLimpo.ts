@@ -1,6 +1,7 @@
 // Regras da leitura do mapa limpo (27/12/2026). Sem tela, para dar pra testar.
 export interface Achado { q: string; l: string; x: number; y: number } // x e y de 0 a 1, da imagem inteira
-export interface LoteMapa { id: number; q: string; l: string; x: number; y: number; duvida: string }
+/** `cor`: situação da bolinha do mapa; `g`: lotes da mesma quadra, para trocar o nome de todos juntos. */
+export interface LoteMapa { id: number; q: string; l: string; x: number; y: number; duvida: string; cor?: string; g?: number }
 export interface Pedaco { x: number; y: number; w: number; h: number } // de 0 a 1
 
 export const parte = (v: unknown) => String(v ?? "").trim().toUpperCase().replace(/^0+(?=.)/, "");
@@ -95,7 +96,7 @@ export function pontosNovos(atuais: any[], lotes: LoteMapa[], devId: string, ago
   const velhos = new Map(atuais.map((p) => [chave(p?.quadra, p?.lote), p]));
   return lotes.map((l) => {
     const v = velhos.get(chave(l.q, l.l)), pos = { xPercent: Math.round(l.x * 1e5) / 1e3, yPercent: Math.round(l.y * 1e5) / 1e3 };
-    if (!v) return { id: `lido-${devId}-${parte(l.q)}-${parte(l.l)}`, quadra: parte(l.q), lote: parte(l.l), status: "disponivel", historico: [], criadoEm: agora, atualizadoEm: agora, empreendimentoId: devId, ...pos };
+    if (!v) return { id: `lido-${devId}-${parte(l.q)}-${parte(l.l)}`, quadra: parte(l.q), lote: parte(l.l), status: l.cor || "disponivel", historico: [], criadoEm: agora, atualizadoEm: agora, empreendimentoId: devId, ...pos };
     // A bolinha saiu da fila antiga: não anda mais junto com as outras.
     const { linhaSeqId: _l, grupoId: _g, ...resto } = v;
     return { ...resto, ...pos };

@@ -5479,7 +5479,7 @@ const LotDashboard = ({
     return canvas.toDataURL("image/webp", 0.85);
   };
 
-  const renderPdfPageToBlob = async (buffer: ArrayBuffer, scale: number, pageNum = 1) => {
+  const renderPdfPageToBlob = async (buffer: ArrayBuffer, scale: number, pageNum = 1, areaMax = Infinity) => {
     await new Promise(r => setTimeout(r, 0));
     const pdfjsLib = await loadPdfJsIfNeeded();
     await new Promise(r => setTimeout(r, 0));
@@ -5490,9 +5490,7 @@ const LotDashboard = ({
     const viewport = page.getViewport({ scale });
     // Permitir ultra-alta resolução (até 8192px) para preservar nitidez em detalhes minúsculos e zoom de 500%+
     const maxPx = 8192;
-    const finalScale = viewport.width > maxPx || viewport.height > maxPx
-      ? scale * (maxPx / Math.max(viewport.width, viewport.height))
-      : scale;
+    const finalScale = scale * Math.min(1, maxPx / Math.max(viewport.width, viewport.height), Math.sqrt(areaMax / (viewport.width * viewport.height)));
     const vp = finalScale !== scale ? page.getViewport({ scale: finalScale }) : viewport;
     const canvas = document.createElement("canvas");
     canvas.width = Math.floor(vp.width);
@@ -6108,6 +6106,12 @@ const LotDashboard = ({
     for (const k of Object.keys(lotesInfo)) {
       const i = k.indexOf("-");
       if (fora.has(chaveMapaLido(k.slice(0, i), k.slice(i + 1)))) delete lotesInfo[k];
+    }
+    // Lote novo que veio pintado de vendido ou reservado já entra assim.
+    const jaTinha = new Set((((localDev as any).mapaPontos || []) as any[]).map((p) => chaveMapaLido(p.quadra, p.lote)));
+    for (const p of pontos) {
+      const k = getLotInfoKey(p.quadra, p.lote);
+      if (p.status && p.status !== "disponivel" && !jaTinha.has(chaveMapaLido(p.quadra, p.lote)) && !lotesInfo[k]?.status) lotesInfo[k] = { ...(lotesInfo[k] || {}), status: p.status };
     }
     const pronto: any = ensureLotsExistBatch({ ...next, lotesInfo } as Empreendimento, pontos.map((p) => ({ quadra: p.quadra, lote: p.lote })));
     // O total acompanha os lotes que ficaram.
@@ -7080,7 +7084,7 @@ const LotDashboard = ({
       {lerMapa && canEditMap && (
         <React.Suspense fallback={null}>
           <LerMapaLimpo dev={localDev} inicial={lerMapa.inicial} onFechar={() => setLerMapa(null)} onSalvar={salvarMapaLido}
-            abrirPdf={async (f, pagina) => (await renderPdfPageToBlob(await f.arrayBuffer(), 3.0, pagina)).blob} />
+            abrirPdf={async (f, pagina) => (await renderPdfPageToBlob(await f.arrayBuffer(), 4.8, pagina, 16e6)).blob} />
         </React.Suspense>
       )}
       {/* SELETOR DE CORES HEX / TABELA MODAL */}

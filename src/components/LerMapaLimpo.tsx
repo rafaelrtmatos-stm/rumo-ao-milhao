@@ -4,7 +4,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
+import { acharBolinhasComRaio } from "../lib/acharBolinhas";
 import { espacosLivres } from "../lib/espacoLivre";
+import { folhas, lerPelasFilas, paraReler, type QuadraLida } from "../lib/filasMapa";
 import { chave, comEspacoLivre, cortar, emOrdem, faltando, juntar, marcarDuvidas, numeracaoTrocada, parte, pedacosParaReler, pontosNovos, porExtenso, sobraDoSistema, travado, type LoteMapa, type Pedaco } from "../lib/mapaLimpo";
 import { MapaToque, type Bola, type MapaToqueRef, type PontoMapa } from "../monitoramento/MapaToque";
 
@@ -31,6 +33,28 @@ function desenhar(img: HTMLImageElement, c: Pedaco, maior: number, marca?: Pedac
   return s;
 }
 
+/** Recorte ampliado com um círculo amarelo em cima de cada bolinha pedida. */
+function desenharMarcas(img: HTMLImageElement, c: Pedaco, maior: number, marcas: { x: number; y: number; letra?: string }[], raio: number): string {
+  const W = img.naturalWidth, H = img.naturalHeight, w = c.w * W, h = c.h * H, k = Math.min(maior / Math.max(w, h), 3);
+  const cv = document.createElement("canvas");
+  cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+  const x = cv.getContext("2d")!;
+  x.fillStyle = "#fff"; x.fillRect(0, 0, cv.width, cv.height);
+  x.imageSmoothingQuality = "high";
+  x.drawImage(img, c.x * W, c.y * H, w, h, 0, 0, cv.width, cv.height);
+  const r = raio * 1.35 * k;
+  x.textAlign = "center"; x.textBaseline = "middle"; x.font = `900 ${Math.round(r * 1.5)}px Arial, sans-serif`;
+  for (const m of marcas) {
+    const px = (m.x * W - c.x * W) * k, py = (m.y * H - c.y * H) * k;
+    x.beginPath(); x.arc(px, py, r, 0, Math.PI * 2); x.fillStyle = "#ffe600"; x.fill();
+    if (m.letra) { x.lineWidth = Math.max(1.5, r / 8); x.strokeStyle = "#000"; x.stroke(); x.fillStyle = "#000"; x.fillText(m.letra, px, py + r * 0.08); }
+  }
+  const s = cv.toDataURL("image/jpeg", 0.88);
+  cv.width = cv.height = 0;
+  return s;
+}
+const ALFA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
 export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFechar }: {
   dev: any;
   /** Mapa já escolhido na janela "Carregar mapa". */
@@ -53,6 +77,8 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   const [usarLivre, setUsarLivre] = useState(true), [fase, setFase] = useState(""), [soArrumar, setSoArrumar] = useState(false);
   const mapa = useRef<MapaToqueRef>(null), novo = useRef<MapaEscolhido | null>(null), vivo = useRef(true), url = useRef("");
   const img = useRef<HTMLImageElement | null>(null), lidas = useRef<{ corte: Pedaco; lotes: any[] | null }[]>([]);
+  // Mapa que já vem com bolinhas: a do sistema cobre a pintada, no mesmo lugar.
+  const fixo = useRef<{ pct: number; ref: number } | null>(null), [totalMapa, setTotalMapa] = useState<{ achadas: number; escrito: number | null } | null>(null);
   useEffect(() => { vivo.current = true; return () => { vivo.current = false; if (url.current) URL.revokeObjectURL(url.current); }; }, []);
 
   /** Mede o desenho e acha onde a bolinha não cobre nenhum número. */
@@ -122,14 +148,97 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
       motivo = "";
     }
     setSemLer(lidas.current.length - boas.length);
+    // Leitura que não fecha a conta não vai para ele conferir um por um.
+    const mal = achou.filter((l) => l.duvida).length + faltando(achou).length;
+    if (boas.length === lidas.current.length && achou.length > 20 && mal > achou.length * 0.25) { setErro(`A numeração não fechou em ${mal} lotes. Esta leitura não é confiável e não vou usar. Um mapa com as bolinhas da equipe costuma ler melhor.`); setPasso("escolher"); return; }
     if (!achou.length) { setErro(motivo || "Não achei número de lote neste mapa. Tente uma imagem maior e mais nítida."); setPasso("escolher"); return; }
     setErro(boas.length < lidas.current.length ? motivo : "");
     await arrumar(achou);
     if (!vivo.current) return;
     setLotes(achou); setSel(null); setPasso("conferir");
   };
+  /** Mapa com bolinhas: o programa acha cada uma, a IA só lê o número ao lado
+   *  e a sequência da quadra confere. Devolve false se o mapa não tem bolinhas. */
+  const lerComBolinhas = async (i: HTMLImageElement): Promise<boolean> => {
+    const W = i.naturalWidth, H = i.naturalHeight, k = Math.min(1, Math.sqrt(16e6 / (W * H)));
+    const cv = document.createElement("canvas");
+    cv.width = Math.round(W * k); cv.height = Math.round(H * k);
+    const c = cv.getContext("2d", { willReadFrequently: true })!;
+    c.drawImage(i, 0, 0, cv.width, cv.height);
+    const px = c.getImageData(0, 0, cv.width, cv.height).data, larg = cv.width, alt = cv.height, rgb = new Uint8Array(larg * alt * 3);
+    cv.width = cv.height = 0;
+    for (let a = 0, b = 0; a < px.length; a += 4) { rgb[b++] = px[a]; rgb[b++] = px[a + 1]; rgb[b++] = px[a + 2]; }
+    const { bolinhas, raio: r0 } = acharBolinhasComRaio({ largura: larg, altura: alt, rgb });
+    if (bolinhas.length < 20) return false;
+    const raio = r0 / k, prop = H / W, lido: (number | null)[] = bolinhas.map(() => null);
+    let motivo = "", ruins = 0;
+    const pedir = async (corpo: unknown) => {
+      for (let vez = 0; vez < 2 && vivo.current; vez++) {
+        try {
+          const r = await authFetch("/api/mapa-limpo/ler", { method: "POST", body: JSON.stringify(corpo), signal: AbortSignal.timeout(45_000) });
+          const j = await r.json().catch(() => ({}));
+          if (r.ok) return j;
+          motivo = j.error || "A leitura não respondeu.";
+          if (r.status === 401 || r.status === 429) break;
+        } catch (e: any) { motivo = /Timeout|Abort/.test(e?.name || "") ? "A internet demorou demais para enviar o mapa." : "Sem internet para ler o mapa."; }
+      }
+      return null;
+    };
+    const ler = async (quais: number[], por: number, nome: string, alvo: (number | null)[]) => {
+      const fila = folhas(bolinhas, prop, quais, por), todas = fila.length;
+      let n = 0, seguidas = 0;
+      setFase(nome); setFeitas([0, todas]); ruins = 0;
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        for (let f = fila.shift(); f && vivo.current && seguidas < 4; f = fila.shift()) {
+          const j = await pedir({ tipo: "numeros", imagens: [desenharMarcas(i, f, 1500, f.itens.map((b, a) => ({ ...bolinhas[b], letra: ALFA[a] })), raio)] });
+          if (j?.numeros) { seguidas = 0; f.itens.forEach((b, a) => { const v = j.numeros[ALFA[a]]; if (v) alvo[b] = v; }); } else { seguidas++; ruins++; }
+          if (vivo.current) setFeitas([++n, todas]);
+        }
+      }));
+      ruins += fila.length;
+    };
+    await ler(bolinhas.map((_, a) => a), 24, `Lendo o número de ${bolinhas.length} lotes`, lido);
+    if (!vivo.current) return true;
+    if (lido.filter(Boolean).length < bolinhas.length * 0.5) throw new Error(motivo || "A IA não conseguiu ler os números deste mapa. Tente uma imagem maior e mais nítida.");
+    let quadras: QuadraLida[] = lerPelasFilas(bolinhas, lido, prop);
+    // Segunda leitura, com mais zoom, só do que não fechou a conta.
+    const denovo = paraReler(quadras, lido);
+    if (denovo.length) {
+      const l2 = [...lido], pend = (q: QuadraLida[]) => q.reduce((s, x) => s + x.ver.length, 0);
+      await ler(denovo, 12, "Conferindo as dúvidas", l2);
+      if (!vivo.current) return true;
+      const q2 = lerPelasFilas(bolinhas, l2, prop);
+      if (pend(q2) <= pend(quadras)) quadras = q2;
+    }
+    const aConferir = quadras.reduce((s, q) => s + q.ver.length, 0);
+    if (aConferir > bolinhas.length * 0.4) throw new Error(`Achei ${bolinhas.length} bolinhas, mas a numeração não fechou em ${aConferir}. Esta leitura não é confiável e não vou usar. Tente uma imagem maior e mais nítida.`);
+    // O nome de cada quadra, até 6 por pergunta.
+    const nomes: string[] = [], geral = desenhar(i, { x: 0, y: 0, w: 1, h: 1 }, 1800);
+    let total: number | null = null;
+    setFase("Lendo o nome das quadras"); setFeitas([0, quadras.length]);
+    for (let a = 0; a < quadras.length && vivo.current; a += 6) {
+      const seis = quadras.slice(a, a + 6);
+      const j = await pedir({ tipo: "quadras", geral, imagens: seis.map((q) => {
+        const p = q.itens.map((o) => bolinhas[o.i]), xs = p.map((o) => o.x), ys = p.map((o) => o.y), m = (raio * 4) / W;
+        const x = Math.max(0, Math.min(...xs) - m), y = Math.max(0, Math.min(...ys) - m / prop);
+        return desenharMarcas(i, { x, y, w: Math.min(1, Math.max(...xs) + m) - x, h: Math.min(1, Math.max(...ys) + m / prop) - y }, 900, p, raio * 0.7);
+      }) });
+      seis.forEach((_, b) => nomes.push(parte(j?.quadras?.[b])));
+      if (j?.total) total = j.total;
+      setFeitas([Math.min(quadras.length, a + 6), quadras.length]);
+    }
+    if (!vivo.current) return true;
+    let id = 0;
+    const ls = quadras.flatMap((q, g) => q.itens.map((o): LoteMapa => ({ id: id++, q: nomes[g] || "", l: o.n ? String(o.n) : "", x: bolinhas[o.i].x, y: bolinhas[o.i].y, cor: bolinhas[o.i].cor, g, duvida: q.ver.includes(o.i) ? q.motivo || "Longe do resto da quadra" : "" })));
+    const ref = W > H ? 1123 : 794;
+    fixo.current = { ref, pct: Math.min(220, Math.max(40, Math.round((raio * 1.45 * ref * 20) / W))) };
+    setTotalMapa({ achadas: bolinhas.length, escrito: total });
+    lidas.current = []; setSemLer(0); setLivre(null); setFase(""); setErro("");
+    setLotes(marcarDuvidas(ls)); setSel(null); setPasso("conferir");
+    return true;
+  };
   const comecar = async (arquivo: File | null, pagina = 1, arrumarSo = false) => {
-    setErro(""); setSoArrumar(arrumarSo); setUsarLivre(true); setLivre(null); setPasso("lendo"); setFeitas([0, 0]);
+    setErro(""); setTotalMapa(null); fixo.current = null; setSoArrumar(arrumarSo); setUsarLivre(true); setLivre(null); setPasso("lendo"); setFeitas([0, 0]);
     try {
       let blob: Blob;
       if (arquivo) blob = arquivo.type === "application/pdf" ? await abrirPdf(arquivo, pagina) : arquivo;
@@ -152,6 +261,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
         if (vivo.current) { setLotes(ls); setSel(null); setPasso("conferir"); }
         return;
       }
+      if (await lerComBolinhas(i)) return;
       lidas.current = cortar(i.naturalWidth, i.naturalHeight).map((corte) => ({ corte, lotes: null }));
       await rodada();
     } catch (e: any) { if (vivo.current) { setErro(e?.message || "Não consegui ler o mapa."); setPasso("escolher"); } }
@@ -165,7 +275,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   const conferir = lotes.filter((l) => l.duvida), travados = lotes.filter(travado), falta = useMemo(() => faltando(lotes).filter((k) => !presos.includes(k)), [lotes, presos]);
   const quadras = useMemo(() => [...new Set(lotes.map((l) => l.q).filter(Boolean))].sort(emOrdem), [lotes]);
   const k = (id: number) => `#${id}-X`;
-  const devFoto = useMemo(() => ({ id: "leitura", mapaImagemUrl: foto?.url, mapaImagemNaturalWidth: foto?.w, mapaImagemNaturalHeight: foto?.h, mapaPontos: lotes.map((l) => { const p = (usarLivre && livre?.lugares.get(l.id)) || l; return { quadra: `#${l.id}`, lote: "X", xPercent: p.x * 100, yPercent: p.y * 100 }; }), mapaBolinhaLivre: usarLivre && !!livre, mapaMarkerSizePercent: livre?.pct, mapaMarkerReferenceWidth: livre?.ref }), [foto, lotes, livre, usarLivre]);
+  const devFoto = useMemo(() => ({ id: "leitura", mapaImagemUrl: foto?.url, mapaImagemNaturalWidth: foto?.w, mapaImagemNaturalHeight: foto?.h, mapaPontos: lotes.map((l) => { const p = (usarLivre && livre?.lugares.get(l.id)) || l; return { quadra: `#${l.id}`, lote: "X", xPercent: p.x * 100, yPercent: p.y * 100 }; }), mapaBolinhaLivre: (usarLivre && !!livre) || !!fixo.current, mapaMarkerSizePercent: livre?.pct ?? fixo.current?.pct, mapaMarkerReferenceWidth: livre?.ref ?? fixo.current?.ref }), [foto, lotes, livre, usarLivre]);
   const trocas = useMemo(() => (soArrumar || novo.current || !foto ? [] : numeracaoTrocada(atuais, lotes, foto.h / foto.w)), [atuais, lotes, foto, soArrumar]);
   const { bolas, rotulos } = useMemo(() => {
     const b: Record<string, Bola> = {}, r: Record<string, string> = {};
@@ -173,6 +283,8 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
     return { bolas: b, rotulos: r };
   }, [lotes, quadras]);
   const escolhido = lotes.find((l) => l.id === sel);
+  // O nome da quadra vale para todos os lotes que a leitura juntou.
+  const trocarQuadra = (q: string) => mudar((l) => l.map((x) => (x.id === sel || (escolhido?.g !== undefined && x.g === escolhido.g) ? { ...x, q, duvida: travado(x) ? "" : x.duvida } : x)));
   const editar = (m: Partial<LoteMapa>) => mudar((l) => l.map((x) => (x.id === sel ? { ...x, ...m, duvida: "" } : x)));
   const proximo = () => {
     const lista = travados.length ? travados : conferir, i = lista.findIndex((l) => l.id === sel), p = lista[(i + 1) % lista.length];
@@ -191,7 +303,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
       // Numeração trocada: o lugar antigo do lote é o de quem estava em cima dele.
       const por = new Map(atuais.map((p) => [chave(p.quadra, p.lote), p])), donos = new Map(trocas.map((t) => [t.para, por.get(t.de)])), errados = new Set(trocas.map((t) => t.de));
       const antes = novo.current ? [] : lotes.flatMap((l) => { const k = chave(l.q, l.l), p = donos.get(k) || (errados.has(k) ? null : por.get(k)); return p ? [{ ...p, quadra: l.q, lote: l.l }] : []; });
-      await onSalvar(arruma ? comEspacoLivre(prontos, (_p, n) => arruma.lugares.get(lotes[n].id) || null, antes) : prontos, saem, novo.current, arruma ? { pct: arruma.pct, ref: arruma.ref } : undefined);
+      await onSalvar(arruma ? comEspacoLivre(prontos, (_p, n) => arruma.lugares.get(lotes[n].id) || null, antes) : prontos, saem, novo.current, arruma ? { pct: arruma.pct, ref: arruma.ref } : fixo.current || undefined);
       onFechar();
     }
     catch (e: any) { if (vivo.current) { setErro(e?.message || "Não consegui salvar."); setSalvando(false); } }
@@ -211,9 +323,9 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
 
       {passo === "escolher" && (
         <div className="flex-1 overflow-y-auto p-4"><div className="max-w-md mx-auto space-y-3">
-          <p className="text-[15px] text-slate-700">Escolha a planta sem bolinhas. O sistema acha os lotes e você confere antes de salvar.</p>
+          <p className="text-[15px] text-slate-700">Escolha o mapa, com ou sem bolinhas. Com as bolinhas da equipe a leitura é melhor. Você confere antes de salvar.</p>
           {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
-          <label className={`${forte} flex items-center justify-center cursor-pointer`}>Escolher mapa limpo
+          <label className={`${forte} flex items-center justify-center cursor-pointer`}>Escolher mapa
             <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void comecar(f); }} />
           </label>
           {mapaTem && <button type="button" onClick={() => void comecar(null)} className={`${claro} w-full min-h-[48px]`}>Ler o mapa que já está aqui</button>}
@@ -241,7 +353,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
             <div>
               {escolhido.duvida && <p className="mb-1.5 text-sm font-semibold text-red-700">{escolhido.duvida === "Repetido" ? `Já existe outro ${porExtenso([chave(escolhido.q, escolhido.l)])}.` : escolhido.duvida === "Sem quadra" ? "Diga a quadra e o lote." : `${escolhido.duvida}. Confira.`}</p>}
               <div className="grid grid-cols-2 gap-2">
-                <label className="text-xs text-slate-500">Quadra<input key={`q${sel}`} defaultValue={escolhido.q} autoCapitalize="characters" onBlur={(e) => { const v = parte(e.target.value); if (v !== escolhido.q) editar({ q: v }); }} className={campo} /></label>
+                <label className="text-xs text-slate-500">{escolhido.g === undefined ? "Quadra" : "Quadra (muda a quadra toda)"}<input key={`q${sel}`} defaultValue={escolhido.q} autoCapitalize="characters" onBlur={(e) => { const v = parte(e.target.value); if (v !== escolhido.q) trocarQuadra(v); }} className={campo} /></label>
                 <label className="text-xs text-slate-500">Lote<input key={`l${sel}`} defaultValue={escolhido.l} inputMode="numeric" onBlur={(e) => { const v = parte(e.target.value); if (v !== escolhido.l) editar({ l: v }); }} className={campo} /></label>
               </div>
               <div className="flex gap-2 mt-2">
@@ -252,6 +364,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
           ) : (
             <p role="status" className="text-[15px] text-slate-900"><b>{lotes.length} lotes</b> em {quadras.length} {quadras.length === 1 ? "quadra" : "quadras"} ({quadras.join(", ")}). {soArrumar ? "Só a posição e o tamanho das bolinhas mudam." : "Toque em uma bolinha para corrigir."}</p>
           )}
+          {totalMapa && <p className={`text-sm rounded-xl px-3 py-2 ${totalMapa.escrito && totalMapa.escrito !== totalMapa.achadas ? "text-red-800 bg-red-50 font-semibold" : "text-green-900 bg-green-50"}`}>{totalMapa.escrito ? (totalMapa.escrito === totalMapa.achadas ? `O mapa diz ${totalMapa.escrito} lotes e achei os ${totalMapa.achadas}.` : `O mapa diz ${totalMapa.escrito} lotes, mas achei ${totalMapa.achadas} bolinhas.`) : `Achei ${totalMapa.achadas} bolinhas no mapa.`}</p>}
           {trocas.length > 0 && <p role="alert" className="text-sm text-red-800 bg-red-50 rounded-xl px-3 py-2"><b>Numeração trocada no cadastro: {porExtenso(trocas.map((t) => t.de))}.</b> Ao salvar, cada bolinha vai para o número certo. Confira a cor desses lotes: ela pode ter vindo do vizinho.</p>}
           {livre && <label className="flex items-center gap-3 min-h-[44px] text-[15px] text-slate-900"><input type="checkbox" checked={usarLivre} onChange={(e) => setUsarLivre(e.target.checked)} className="w-5 h-5 accent-[#1f3010]" />Bolinha fora dos números ({livre.lugares.size} de {lotes.length} lotes)</label>}
           {conferir.length > 0 && !por && <button type="button" onClick={proximo} className={`${claro} w-full border-red-300 text-red-700`}>{conferir.length} para conferir: ver {escolhido ? "o próximo" : "o primeiro"}</button>}
