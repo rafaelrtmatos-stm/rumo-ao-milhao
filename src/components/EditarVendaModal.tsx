@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { X } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
 import { chaveLote, semMapaDeLotes, situacaoDoLote } from "../../server/edicaoVenda";
+import { diaDaVenda, erroDoDia, hojeDaVenda } from "../../server/dataDaVenda";
 import type { Cliente, Empreendimento, Venda } from "../types";
 
 // EDITAR VENDA pelo Histórico de Vendas (pedido do Rafael,
@@ -31,7 +32,7 @@ const mostrar = (v: any) =>
 const brl = (v: number) => (v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 type Form = Record<
-  "empreendimentoId" | "clienteNome" | "quadra" | "numeroLote" | "valorLote" | "valorEntrada" | "quantidadeParcelas" | "valorParcela" | "dataVencimento",
+  "empreendimentoId" | "clienteNome" | "quadra" | "numeroLote" | "valorLote" | "valorEntrada" | "quantidadeParcelas" | "valorParcela" | "dataVencimento" | "dataVenda",
   string
 >;
 const NUMEROS = ["valorLote", "valorEntrada", "quantidadeParcelas", "valorParcela"];
@@ -57,6 +58,7 @@ export const EditarVendaModal: React.FC<{
     quantidadeParcelas: String(venda.quantidadeParcelas ?? 0),
     valorParcela: mostrar(venda.valorParcela),
     dataVencimento: String(venda.dataVencimento || "").slice(0, 10),
+    dataVenda: diaDaVenda(venda.dataVenda),
   }));
   const [f, setF] = useState<Form>(inicial);
   const [etapa, setEtapa] = useState<"editar" | "confirmar" | "pronto">("editar");
@@ -116,6 +118,7 @@ export const EditarVendaModal: React.FC<{
     if (!isOnline) return setErro("Sem internet. Conecte para editar a venda.");
     if (!f.clienteNome.trim()) return setErro("Informe o nome do cliente.");
     if (Object.keys(mudancas()).length === 0) return setErro("Nada foi alterado.");
+    if (f.dataVenda !== inicial.dataVenda && erroDoDia(f.dataVenda)) return setErro(erroDoDia(f.dataVenda));
     if (aviso?.trava) return;
     setAvisoServidor("");
     setEtapa("confirmar");
@@ -221,7 +224,8 @@ export const EditarVendaModal: React.FC<{
                 {campo("valorEntrada", "Entrada", { inputMode: "decimal" })}
                 {campo("quantidadeParcelas", "Parcelas", { inputMode: "numeric", type: "number", min: 0 })}
                 {campo("valorParcela", "Valor da parcela", { inputMode: "decimal" })}
-                {campo("dataVencimento", "Vencimento", { type: "date" }, true)}
+                {campo("dataVenda", "Data da venda", { type: "date", max: hojeDaVenda() })}
+                {campo("dataVencimento", "Vencimento", { type: "date" })}
               </div>
               {naoBate && caixa("amber", `Entrada + parcelas dá ${brl(soma)}, diferente do valor total (${brl(total)}).`)}
             </>
@@ -233,6 +237,12 @@ export const EditarVendaModal: React.FC<{
                 <br />
                 {brl(total)} · entrada {brl(entrada)}
                 {parcelas > 0 ? ` · ${parcelas}x de ${brl(lerValorBR(f.valorParcela))}` : ""}
+                {f.dataVenda && (
+                  <>
+                    <br />
+                    Data da venda: {f.dataVenda.split("-").reverse().join("/")}
+                  </>
+                )}
               </p>
               {trocou &&
                 caixa(

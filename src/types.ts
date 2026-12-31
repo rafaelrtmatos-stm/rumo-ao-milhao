@@ -34,6 +34,8 @@ export interface Venda {
   valorParcela: number;
   dataVencimento: string;
   dataVenda: string;
+  /** Só no formulário (AAAA-MM-DD): vira dataVenda ao salvar. */
+  diaVenda?: string;
   vendedor: string;
   vendedorId?: string;
   status: "ativo" | "pago" | "atrasado" | "cancelado" | "pendente" | "rascunho";

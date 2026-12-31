@@ -201,6 +201,7 @@ import { CadastroConversa } from "./contratos/components/CadastroConversa";
 import { GeoCorretorDentro, type DestinoGeo } from "./components/GeoCorretorDentro";
 import { configDoLink, EditorMapaReservas, FaixaMapaReservas, etapaCerta, useMapasReserva } from "./components/MapaReservas";
 import { EditarVendaModal, type RespostaEdicao } from "./components/EditarVendaModal";
+import { diaDaVenda, erroDoDia, gravarDia, hojeDaVenda } from "../server/dataDaVenda";
 import { sugerirGeneroPorNome } from "./contratos/utils/generoNome";
 import { parseFicha, limparCargoDoNome, normalizarDadosChat, sugerirEmpreendimentoPorNome, normalizarNomeEmpreendimento, pontuarEmpreendimento } from "./lib/cadastroTexto";
 import * as pdfjsLibLocal from "pdfjs-dist";
@@ -14404,7 +14405,7 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                             {String(v.clienteNome||'—').split(' ').slice(0,2).join(' ')}
                           </p>
                           <p className="text-[9px] text-slate-400">
-                            Q{v.quadra} · L{v.numeroLote} · {v.dataVenda ? new Date(v.dataVenda+'T12:00:00').toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit'}) : '—'}
+                            Q{v.quadra} · L{v.numeroLote} · {diaDaVenda(v.dataVenda).slice(2).split('-').reverse().join('/') || '—'}
                           </p>
                         </div>
                         <span className="text-[8px] font-black px-1.5 py-0.5 rounded-md flex-shrink-0"
@@ -20152,6 +20153,11 @@ const VendasSection = ({
     formaPagamento: "Boleto",
     ...initialSaleData,
   });
+  // DATA DA VENDA (31/12/2026): nova venda começa em hoje; edição, no dia
+  // gravado. O dia escolhido vai junto no rascunho e não passa para a
+  // próxima venda.
+  const diaVenda: string =
+    (saleData as any).diaVenda || (editingEntry ? diaDaVenda(editingEntry.venda.dataVenda) : "") || hojeDaVenda();
   const [tipoVenda, setTipoVenda] = useState<'avista' | 'parcelado'>(
     initialSaleData?.quantidadeParcelas === 0 ? 'avista' : 'parcelado'
   );
@@ -20587,6 +20593,9 @@ const VendasSection = ({
   const [isExtractingFiles, setIsExtractingFiles] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [lastSavedVenda, setLastSavedVenda] = useState<Venda | null>(null);
+  useEffect(() => {
+    if (lastSavedVenda) setSaleData((p) => ({ ...p, diaVenda: undefined } as any));
+  }, [lastSavedVenda]);
   const [pendingMissingLotSale, setPendingMissingLotSale] = useState<{ venda: Venda; cliente: Cliente } | null>(null);
   // Confirmação "lote já vendido/vinculado" (pedido do Rafael, 21/12/2026):
   // em vez de bloquear a venda com um alerta seco de OK, o sistema mostra de
@@ -21243,6 +21252,11 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
       return;
     }
 
+    if (erroDoDia(diaVenda)) {
+      mostrarErroFinalizar(erroDoDia(diaVenda));
+      return;
+    }
+
     // Se era reserva online (rascunho) e agora tem lote+quadra+valor → promover para pendente
     const isRascunho = (saleData as any).origemReserva === "site_publico" || saleData.status === "rascunho";
     if (isRascunho && saleData.quadra && saleData.numeroLote && saleData.valorLote > 0) {
@@ -21342,6 +21356,8 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         clienteNome: updatedCliente.nome,
         empreendimentoNome: dev?.nome || editingEntry.venda.empreendimentoNome,
         valorParcela: saleData.valorParcela || 0,
+        dataVenda: diaVenda === diaDaVenda(editingEntry.venda.dataVenda) ? editingEntry.venda.dataVenda : gravarDia(diaVenda),
+        diaVenda: undefined,
         comprador2: hasSecondBuyer ? comprador2Limpo : undefined,
       };
       onUpdateVendaFull(updatedVenda, updatedCliente);
@@ -21386,7 +21402,8 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
         clienteNome: cliente.nome,
         empreendimentoNome: dev?.nome || "",
         valorParcela: saleData.valorParcela || 0,
-        dataVenda: new Date().toISOString(),
+        dataVenda: gravarDia(diaVenda),
+        diaVenda: undefined,
         status: "pendente",
         quadra,
         numeroLote: lote,
@@ -21477,7 +21494,8 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
           clienteNome: clienteBase.nome,
           empreendimentoNome: dev?.nome || "",
           valorParcela: saleData.valorParcela || 0,
-          dataVenda: new Date().toISOString(),
+          dataVenda: gravarDia(diaVenda),
+          diaVenda: undefined,
           status: "pendente",
           quadra,
           numeroLote: lote,
@@ -24773,6 +24791,25 @@ VENDEDOR: ${[(vendaResumo.vendedor || ""), ((vendaResumo as any).vendedor2 || ""
                           dataVencimento: e.target.value,
                         });
                       }}
+                    />
+                  </div>
+                </div>
+                )}
+                {!modoContratoAtivo && (
+                <div>
+                  <label className="label" htmlFor="data-da-venda">Data da Venda</label>
+                  <div className="relative">
+                    <Calendar
+                      size={18}
+                      className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                    />
+                    <input
+                      id="data-da-venda"
+                      type="date"
+                      max={hojeDaVenda()}
+                      className="input-field pl-12 font-bold"
+                      value={diaVenda}
+                      onChange={(e) => setSaleData({ ...saleData, diaVenda: e.target.value } as any)}
                     />
                   </div>
                 </div>

@@ -1,4 +1,5 @@
 // Rodar: npx tsx server/edicaoVenda.test.ts
+import { diaDaVenda, gravarDia, hojeDaVenda } from "./dataDaVenda";
 import { aplicarEdicaoVenda, chaveLote, situacaoDoLote } from "./edicaoVenda";
 import { limparConversaRecebida } from "./conversasCadastro";
 import { avisoLoteOcupado, diaDaConversa, filtrarConversas, montarConversaSalva, textoParaReaproveitar } from "../src/contratos/utils/historicoConversas";
@@ -69,6 +70,21 @@ t("cancelada não edita", (aplicarEdicaoVenda({ ...base, venda: { ...venda, stat
   t("sem mapa: inclui o lote", x.ok && x.devNovo.quadras === "1" && x.devNovo.totalLotes === 1 && situacaoDoLote(x.devNovo, 1, 5) === "vendido" && !("quadras" in semMapa), x);
   t("empreendimento que não existe", (aplicarEdicaoVenda({ ...e2, devNovo: null, patch: pe }) as any).codigo === "sem_empreendimento");
   t("empreendimento mudou em outro aparelho", (aplicarEdicaoVenda({ ...e2, antes: { quadra: "37", numeroLote: "2", empreendimentoId: "zz" }, patch: pe }) as any).codigo === "mudou");
+}
+{
+  const ag = "2026-12-31T01:30:00.000Z"; // 30/12, 22h30 em Santarém
+  const d = dev() as any;
+  d.mapaPontos[2] = { ...d.mapaPontos[2], dataVenda: "2026-12-24T18:16:00.000Z" };
+  const b = { ...base, agora: ag, dev: d, venda: { ...venda, dataVenda: "2026-12-25T00:24:00.000Z" } };
+  const ed = (dataVenda: any) => aplicarEdicaoVenda({ ...b, patch: { dataVenda } }) as any;
+  t("dia de Santarém, não o de UTC", diaDaVenda("2026-12-25T00:24:00.000Z") === "2026-12-24" && hojeDaVenda(new Date(ag)) === "2026-12-30");
+  t("mesmo dia não muda nada", ed("2026-12-24").codigo === "nada");
+  const y = ed("2026-12-20");
+  t("muda a data, guarda o antes e não troca de lote", y.ok && !y.trocou && diaDaVenda(y.venda.dataVenda) === "2026-12-20" && y.venda.historicoEdicoes[0].antes.dataVenda === "2026-12-25T00:24:00.000Z", y);
+  t("a data do lote acompanha, o resto do mapa não", y.dev.mapaPontos[2].dataVenda === y.venda.dataVenda && y.dev.lotesInfo["37-2"].dataVenda === y.venda.dataVenda && y.dev.mapaPontos[2].status === "indisponivel" && [0, 1, 3, 4].every((i) => y.dev.mapaPontos[i] === d.mapaPontos[i]) && y.dev.lotesVendidos === 2);
+  t("lote de outra venda não é tocado", (aplicarEdicaoVenda({ ...b, venda: { ...b.venda, id: "v9" }, patch: { dataVenda: "2026-12-20" } }) as any).dev === null);
+  t("amanhã não passa, nem data torta", ed("2026-12-31").codigo === "data" && ed("2026-02-31").codigo === "data" && ed("").codigo === "data");
+  t("hoje guarda a hora; outro dia, meio-dia", gravarDia("2026-12-30", new Date(ag)) === ag && gravarDia("2026-12-23", new Date(ag)) === "2026-12-23T15:00:00.000Z");
 }
 t("chave", chaveLote("07", "19a") === "7-19A");
 

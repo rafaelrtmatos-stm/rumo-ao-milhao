@@ -6,6 +6,8 @@
 // aberto no aparelho por cima do mapa do banco.
 // ─────────────────────────────────────────────────────────────
 
+import { diaDaVenda, erroDoDia, gravarDia } from "./dataDaVenda.js";
+
 export const CAMPOS_EDITAVEIS_VENDA = [
   "clienteNome",
   "quadra",
@@ -15,6 +17,7 @@ export const CAMPOS_EDITAVEIS_VENDA = [
   "quantidadeParcelas",
   "valorParcela",
   "dataVencimento",
+  "dataVenda",
 ] as const;
 
 const CAMPOS_NUMERO = new Set(["valorLote", "valorEntrada", "quantidadeParcelas", "valorParcela"]);
@@ -84,6 +87,13 @@ export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
   for (const campo of CAMPOS_EDITAVEIS_VENDA) {
     if (!(campo in (e.patch || {}))) continue;
     let valor: any = e.patch[campo];
+    if (campo === "dataVenda") {
+      const dia = String(valor ?? "").trim();
+      const erro = erroDoDia(dia, new Date(agora));
+      if (erro) return falha(400, "data", erro);
+      if (dia !== diaDaVenda(venda.dataVenda)) mudancas.dataVenda = gravarDia(dia, new Date(agora));
+      continue;
+    }
     if (CAMPOS_NUMERO.has(campo)) {
       valor = Number(valor);
       if (!Number.isFinite(valor) || valor < 0) {
@@ -156,7 +166,7 @@ export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
     ],
     ...(venda.contratoGerado ? { contratoDesatualizado: true } : {}),
   };
-  if (!trocou) return { ok: true, venda: novaVenda, dev: null, trocou: false, liberou: false };
+  if (!trocou) return { ok: true, venda: novaVenda, dev: "dataVenda" in mudancas ? datarLote(dev, novaVenda) : null, trocou: false, liberou: false };
 
   // Lote antigo só é liberado se nenhuma outra venda ativa o segura.
   const liberou = !donaDe(venda.empreendimentoId, venda.quadra, venda.numeroLote) && !!dev;
@@ -171,6 +181,22 @@ export function aplicarEdicaoVenda(e: EntradaEdicao): ResultadoEdicao {
   }
   novoDev = mudarLote(novoDev, quadra, lote, "vendido", novaVenda, venda, agora, e.usuario);
   return { ok: true, venda: novaVenda, dev: novoDev, trocou: true, liberou };
+}
+
+/** A data que o lote mostra acompanha a da venda dele. Sem lote ligado a
+ *  esta venda, o mapa não é tocado. */
+function datarLote(dev: any, venda: any): any | null {
+  if (!dev) return null;
+  let mexeu = false;
+  const datar = (x: any) => {
+    if (!x || x.vendaId !== venda.id) return x;
+    mexeu = true;
+    return { ...x, dataVenda: venda.dataVenda };
+  };
+  const novo = { ...dev };
+  if (dev.lotesInfo) novo.lotesInfo = Object.fromEntries(Object.entries(dev.lotesInfo).map(([k, v]) => [k, datar(v)]));
+  if (Array.isArray(dev.mapaPontos)) novo.mapaPontos = dev.mapaPontos.map(datar);
+  return mexeu ? novo : null;
 }
 
 /** Lote que ainda não existe no cadastro (o usuário confirmou na tela):
