@@ -365,6 +365,76 @@ export function decisaoPostagemReserva(estado: PostagemGrupoEstado | undefined, 
   return "postar";
 }
 
+// ── Verificação da postagem (BUG 31/12/2026 16:22) ───────────
+// A reserva de Q46 L1–6 (Paes 3ª Etapa) POSTOU no grupo (a
+// mensagem caiu às 16:22 e o registro assentou "postado"), mas a
+// RESPOSTA da rota se perdeu no caminho de volta pro celular
+// (4G: o fetch morreu com "Load failed") e o app mostrou o
+// cartão "Reserva feita, mas a mensagem do grupo falhou" — um
+// FALSO fracasso, com o risco de ele tocar "Tentar postar de
+// novo" e duplicar. Lição: resposta perdida NÃO é prova de que
+// não postou. Antes de declarar falha, o sistema CONFERE, por
+// grupo, nesta ordem: (1) a mensagem de verdade no feed do grupo
+// (mon_mensagens — grupo certo, texto do plano ou id conhecido,
+// janela colada no carimbo da reserva) — é a verdade do grupo;
+// (2) o registro de idempotência assentado "postado"; (3) trava
+// "enviando" fresca = ainda pode estar postando → INCERTO, não
+// falha. Só é "não postou" quando nada disso aparece — e aí o
+// retry é seguro porque a rota é idempotente e retoma parcial.
+
+/** Texto comparável: o feed pode guardar a mensagem com
+ *  quebras/espaços levemente diferentes do texto do plano. */
+export function normalizarTextoPostagem(texto: unknown): string {
+  return String(texto ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** A mensagem desta postagem apareceu no grupo? Confere pelo id
+ *  (quando o registro guardou os ids do envio) ou pelo texto
+ *  exato do plano (normalizado). */
+export function mensagemConferePostagem(
+  textosPlano: string[],
+  candidatos: { mensagem_id?: unknown; texto_original?: unknown }[],
+  idsConhecidos: string[] = []
+): boolean {
+  const ids = new Set((idsConhecidos || []).map(String).filter(Boolean));
+  const textos = new Set((textosPlano || []).map(normalizarTextoPostagem).filter(Boolean));
+  for (const c of candidatos || []) {
+    if (c?.mensagem_id && ids.has(String(c.mensagem_id))) return true;
+    const t = normalizarTextoPostagem(c?.texto_original);
+    if (t && textos.has(t)) return true;
+  }
+  return false;
+}
+
+export type VerificacaoPostagem = "postado" | "nao_postado" | "incerto";
+
+/** O veredito da conferência de UM grupo. `quadrasPlano` são as
+ *  quadras das mensagens desta reserva naquele grupo. */
+export function decidirVerificacaoPostagem(args: {
+  estado: PostagemGrupoEstado | undefined;
+  achouNoGrupo: boolean;
+  quadrasPlano: string[];
+  agoraMs: number;
+}): VerificacaoPostagem {
+  // A verdade do grupo vence qualquer registro.
+  if (args.achouNoGrupo) return "postado";
+  const { estado, agoraMs } = args;
+  if (estado) {
+    const em = +new Date(estado.em);
+    if (Number.isFinite(em)) {
+      if (estado.estado === "postado" && agoraMs - em < JANELA_POSTAGEM_RESERVA_MS) return "postado";
+      if (estado.estado === "enviando" && agoraMs - em < TRAVA_ENVIO_RESERVA_MS) return "incerto";
+      if (estado.estado === "parcial") {
+        // Parcial com TODAS as quadras do plano já marcadas como
+        // feitas: as mensagens saíram; só o assento final falhou.
+        const feitas = new Set((estado.quadras || []).map(String));
+        if (args.quadrasPlano.length > 0 && args.quadrasPlano.every((q) => feitas.has(String(q)))) return "postado";
+      }
+    }
+  }
+  return "nao_postado";
+}
+
 /** Tira do registro as reservas velhas (a janela já passou) e
  *  limita o tamanho — o registro mora na config compartilhada e
  *  não pode crescer pra sempre. */

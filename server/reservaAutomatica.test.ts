@@ -12,6 +12,9 @@ import {
   montarSvgCartaoPix,
   chavePostagemReserva,
   decisaoPostagemReserva,
+  decidirVerificacaoPostagem,
+  mensagemConferePostagem,
+  normalizarTextoPostagem,
   podarPostagensReserva,
   CHAVE_POSTAGENS_RESERVA_GRUPO,
   JANELA_POSTAGEM_RESERVA_MS,
@@ -407,6 +410,86 @@ const entradaBase = { codigo: "abc123abc123abc123abc123", empreendimentoId: EMP,
     t("idem rota: trava em andamento no processo contra chamadas simultâneas", rota.includes("postagensReservaEmAndamento"), rota.slice(0, 80));
     t("idem rota: o registro mora na config compartilhada", rota.includes("CHAVE_POSTAGENS_RESERVA_GRUPO") && rota.includes("gravarChaveConfigCompartilhada"), rota.slice(0, 80));
     t("idem rota: o envio devolve jaPostado pro cliente", rota.includes("jaPostado: true"), rota.slice(0, 80));
+  }
+  // ── Verificação da postagem (BUG 31/12/2026 16:22) ─────────
+  // A reserva de Q46 L1–6 POSTOU (mensagem no grupo + registro
+  // "postado"), mas a resposta da rota se perdeu no 4G ("Load
+  // failed") e o app declarou falha. Agora: resposta perdida →
+  // o app VERIFICA antes de declarar qualquer coisa. As peças
+  // puras da conferência, caso a caso:
+  {
+    const agora = Date.parse("2026-12-31T19:23:00.000Z");
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const textoPlano = planoPostagemReserva(
+      [{ quadra: "46", lote: "1" }, { quadra: "46", lote: "2" }, { quadra: "46", lote: "3" }, { quadra: "46", lote: "4" }, { quadra: "46", lote: "5" }, { quadra: "46", lote: "6" }],
+      "Paes de Carvalho", "Vendido"
+    ).map((p) => p.texto);
+    t("verif: o plano de Q46 é o texto que caiu no grupo", textoPlano[0] === "Lote 1, 2, 3, 4, 5 e 6\nQuadra 46\nPaes de Carvalho\nVendido\nRafael Tavares", textoPlano);
+
+    // O casamento da mensagem no feed: texto exato, texto com
+    // espaços/quebras diferentes, id conhecido — e os negativos.
+    t("verif: casa pelo texto exato do plano",
+      mensagemConferePostagem(textoPlano, [{ mensagem_id: "X1", texto_original: textoPlano[0] }], []));
+    t("verif: casa com quebras e espaços diferentes (normalizado)",
+      mensagemConferePostagem(textoPlano, [{ mensagem_id: "X2", texto_original: "Lote 1, 2, 3, 4, 5 e 6\r\nQuadra 46  \nPaes de Carvalho\nVendido\nRafael Tavares " }], []));
+    t("verif: casa pelo id do envio mesmo com o texto diferente",
+      mensagemConferePostagem(textoPlano, [{ mensagem_id: "3EB080382FF6948DC1A2A8", texto_original: "outra coisa" }], ["3EB080382FF6948DC1A2A8"]));
+    t("verif: NÃO casa texto de outra quadra",
+      !mensagemConferePostagem(textoPlano, [{ mensagem_id: "X3", texto_original: "Lote 1, 2, 3, 4, 5 e 6\nQuadra 45\nPaes de Carvalho\nVendido\nRafael Tavares" }], []));
+    t("verif: NÃO casa lista vazia nem texto vazio",
+      !mensagemConferePostagem(textoPlano, [], []) && !mensagemConferePostagem(textoPlano, [{ texto_original: "" }], []));
+    t("verif: a normalização junta os espaços", normalizarTextoPostagem(" a\n\n b  c ") === "a b c");
+
+    // (a) O caso do bug: postou e assentou, a resposta se perdeu.
+    // A conferência reconhece POSTADO — pelo registro e, se o
+    // assento tiver se perdido, pela mensagem no grupo. E a
+    // decisão de postar continua ja_postado: nada duplica.
+    t("verif (a): registro 'postado' + resposta perdida = POSTADO",
+      decidirVerificacaoPostagem({ estado: { estado: "postado", em: iso(agora - 15_000), mensagemIds: ["3EB080382FF6948DC1A2A8"] }, achouNoGrupo: false, quadrasPlano: ["46"], agoraMs: agora }) === "postado");
+    t("verif (a): sem registro, mas a mensagem está no grupo = POSTADO",
+      decidirVerificacaoPostagem({ estado: undefined, achouNoGrupo: true, quadrasPlano: ["46"], agoraMs: agora }) === "postado");
+    t("verif (a): depois de verificar postado, a rota NÃO posta de novo",
+      decisaoPostagemReserva({ estado: "postado", em: iso(agora - 15_000) }, agora) === "ja_postado");
+
+    // (b) Não postou de verdade: sem registro e sem mensagem no
+    // grupo → NAO_POSTADO, e a decisão de postar segue "postar"
+    // (o retry posta — uma única vez, pela idempotência).
+    t("verif (b): nada no registro e nada no grupo = NAO_POSTADO",
+      decidirVerificacaoPostagem({ estado: undefined, achouNoGrupo: false, quadrasPlano: ["46"], agoraMs: agora }) === "nao_postado");
+    t("verif (b): NAO_POSTADO libera o retry que posta uma vez",
+      decisaoPostagemReserva(undefined, agora) === "postar");
+
+    // (c) Outra chamada ainda postando (trava fresca) e o feed
+    // ainda sem a mensagem: INCERTO — a tela não declara falha.
+    t("verif (c): trava 'enviando' fresca = INCERTO (não é falha)",
+      decidirVerificacaoPostagem({ estado: { estado: "enviando", em: iso(agora - 20_000) }, achouNoGrupo: false, quadrasPlano: ["46"], agoraMs: agora }) === "incerto");
+    t("verif (c): trava 'enviando' vencida sem mensagem = NAO_POSTADO",
+      decidirVerificacaoPostagem({ estado: { estado: "enviando", em: iso(agora - TRAVA_ENVIO_RESERVA_MS - 1000) }, achouNoGrupo: false, quadrasPlano: ["46"], agoraMs: agora }) === "nao_postado");
+    t("verif: parcial com todas as quadras do plano = POSTADO",
+      decidirVerificacaoPostagem({ estado: { estado: "parcial", em: iso(agora - 60_000), quadras: ["46"] }, achouNoGrupo: false, quadrasPlano: ["46"], agoraMs: agora }) === "postado");
+    t("verif: parcial faltando quadra = NAO_POSTADO (retry retoma)",
+      decidirVerificacaoPostagem({ estado: { estado: "parcial", em: iso(agora - 60_000), quadras: ["46"] }, achouNoGrupo: false, quadrasPlano: ["46", "47"], agoraMs: agora }) === "nao_postado");
+    t("verif: 'postado' fora da janela (outro evento) = NAO_POSTADO",
+      decidirVerificacaoPostagem({ estado: { estado: "postado", em: iso(agora - JANELA_POSTAGEM_RESERVA_MS - 1000) }, achouNoGrupo: false, quadrasPlano: ["46"], agoraMs: agora }) === "nao_postado");
+  }
+  {
+    // As rotas e as telas usam a conferência de verdade:
+    const webhook = readFileSync(new URL("./monitoramentoWebhook.ts", import.meta.url), "utf8");
+    const iniV = webhook.indexOf('router.post("/monitoramento/reservar-grupo/verificar"');
+    const rotaV = iniV >= 0 ? webhook.slice(iniV, webhook.indexOf("router.post(", iniV + 10) > iniV ? webhook.indexOf("router.post(", iniV + 10) : undefined) : "";
+    t("verif rota: a rota de verificar existe", iniV >= 0);
+    t("verif rota: confere o feed (mon_mensagens) e o registro, e cura o assento",
+      rotaV.includes("mon_mensagens") && rotaV.includes("mensagemConferePostagem") && rotaV.includes("decidirVerificacaoPostagem") && rotaV.includes('estado: "postado"'), rotaV.slice(0, 80));
+    t("verif rota: a chave é a MESMA da postagem (carimbo compartilhado)",
+      rotaV.includes("carimboDaReserva") && webhook.includes("const carimboDaReserva"), rotaV.slice(0, 80));
+    const central = readFileSync(new URL("../src/monitoramento/CentralMonitoramento.tsx", import.meta.url), "utf8");
+    t("verif tela: a Central verifica antes de declarar falha",
+      central.includes("reservar-grupo/verificar") && central.includes("verificarPostagemReserva") && central.includes("inconfirmado"), central.slice(0, 0));
+    t("verif tela: o cartão de NÃO CONFIRMADO existe e o de falhou segue pros casos de verdade",
+      central.includes("não consegui confirmar o post no grupo") && central.includes("Reserva feita, mas a mensagem do grupo falhou"), central.slice(0, 0));
+    const noGrupo = readFileSync(new URL("../src/monitoramento/reservaNoGrupo.ts", import.meta.url), "utf8");
+    t("verif tela: o Reservar de Empreendimentos também verifica (mesmo furo)",
+      noGrupo.includes("reservar-grupo/verificar") && noGrupo.includes("verificarNoGrupo") && noGrupo.includes("Não consegui confirmar se a mensagem saiu no grupo"), noGrupo.slice(0, 0));
   }
 
   console.log(`\n${n - f}/${n}`);
