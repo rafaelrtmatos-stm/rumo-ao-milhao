@@ -4,8 +4,10 @@
 // com o mapa inteiro (para a IA saber de qual quadra é cada lote).
 // Só com login; nada é gravado aqui.
 // ============================================================
-const MODELOS = () => [...new Set([process.env.GEMINI_MODEL, "gemini-3.6-flash", "gemini-3.5-flash", "gemini-flash-latest"].filter(Boolean) as string[])];
+const MODELOS = () => [...new Set([process.env.GEMINI_MODEL, "gemini-3.6-flash", "gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-flash-latest"].filter(Boolean) as string[])];
 const PRAZO = 27_000;
+/** Cada modelo tem a sua vez: um lento não gasta o tempo do seguinte. */
+const POR_MODELO = 15_000;
 
 const PEDIDO = `Você lê plantas de loteamento.
 A PRIMEIRA imagem é a planta inteira; o retângulo vermelho grosso mostra a parte ampliada. A SEGUNDA imagem é essa parte ampliada.
@@ -41,31 +43,42 @@ export function arrumarResposta(texto: string): LoteLido[] | null {
   });
 }
 
-type Falha = { falha: "chave" | "limite" | "fora"; detalhe: string };
+type Falha = { falha: "chave" | "limite" | "demorou" | "fora"; detalhe: string };
 export async function lerPedaco(geral: string, pedaco: string): Promise<{ lotes: LoteLido[] } | Falha> {
   const chave = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.AI_INTEGRATIONS_GEMINI_API_KEY;
   if (!chave) return { falha: "chave", detalhe: "sem chave" };
   const fim = Date.now() + PRAZO, img = (data: string) => ({ inlineData: { mimeType: "image/jpeg", data } });
   const r: Falha = { falha: "fora", detalhe: "" };
-  for (const m of MODELOS()) {
-    const resta = fim - Date.now();
-    if (resta < 6000) break;
+  // Ler número não pede raciocínio: sem isto o modelo "pensa" até estourar o
+  // tempo (30/12/2026, Jardim Cipoal parado em 0%).
+  let pensar: Record<string, unknown> = { thinkingConfig: { thinkingLevel: "minimal" } };
+  const fila = MODELOS();
+  while (fila.length) {
+    const m = fila.shift()!, resta = fim - Date.now();
+    if (resta < 5000) break;
     try {
       const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [img(geral), img(pedaco), { text: PEDIDO }] }],
-          generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 16000 },
+          generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 16000, ...pensar },
         }),
-        signal: AbortSignal.timeout(resta),
+        signal: AbortSignal.timeout(Math.min(resta, POR_MODELO)),
       });
+      if (resp.status === 400 && pensar.thinkingConfig) {
+        const erro = await resp.text();
+        r.detalhe = `${m} HTTP 400 ${erro.slice(0, 160)}`;
+        // Modelo que não aceita a opção: mais uma chance sem ela.
+        if (/thinking/i.test(erro)) { pensar = {}; fila.unshift(m); }
+        continue;
+      }
       if (!resp.ok) { r.falha = resp.status === 429 ? "limite" : "fora"; r.detalhe = `${m} HTTP ${resp.status} ${(await resp.text()).slice(0, 160)}`; continue; }
       const j: any = await resp.json();
       const lotes = arrumarResposta((j?.candidates?.[0]?.content?.parts || []).map((p: any) => (p?.thought ? "" : p?.text || "")).join(""));
       if (lotes) return { lotes };
       r.detalhe = `${m} não devolveu lista`;
-    } catch (e: any) { r.falha = "fora"; r.detalhe = `${m} ${e?.name || e}`; }
+    } catch (e: any) { r.falha = /Timeout|Abort/.test(e?.name || "") ? "demorou" : "fora"; r.detalhe = `${m} ${e?.name || e}`; }
   }
   return r;
 }
@@ -78,6 +91,6 @@ export async function rotaLerMapa(req: any, res: any) {
   if ("lotes" in r) return res.json({ ok: true, lotes: r.lotes });
   console.error("[mapa-limpo]", r.falha, r.detalhe);
   return res.status(r.falha === "limite" ? 429 : 502).json({
-    error: r.falha === "limite" ? "A leitura por IA chegou no limite de agora. Tente daqui a pouco." : r.falha === "chave" ? "A leitura por IA não está ligada neste sistema." : "A leitura por IA não respondeu. Tente de novo.",
+    error: r.falha === "limite" ? "A leitura por IA chegou no limite de agora. Tente daqui a pouco." : r.falha === "chave" ? "A leitura por IA não está ligada neste sistema." : r.falha === "demorou" ? "A leitura por IA demorou demais nesta parte." : "A leitura por IA não respondeu. Tente de novo.",
   });
 }

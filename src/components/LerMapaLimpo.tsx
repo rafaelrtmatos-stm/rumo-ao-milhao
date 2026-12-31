@@ -79,26 +79,28 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   const rodada = async () => {
     const i = img.current!, faltam = lidas.current.filter((p) => !p.lotes);
     setPasso("lendo"); setErro(""); setFeitas([lidas.current.length - faltam.length, lidas.current.length]);
-    let motivo = "";
+    let motivo = "", seguidas = 0, tentadas = lidas.current.length - faltam.length;
     setLivre(null); setFase("");
     const umaParte = async (p: (typeof faltam)[number]) => {
       const corpo = JSON.stringify({ geral: desenhar(i, { x: 0, y: 0, w: 1, h: 1 }, 1500, p.corte), pedaco: desenhar(i, p.corte, 1400) });
       for (let vez = 0; vez < 2 && vivo.current; vez++) {
         try {
-          const r = await authFetch("/api/mapa-limpo/ler", { method: "POST", body: corpo });
+          const r = await authFetch("/api/mapa-limpo/ler", { method: "POST", body: corpo, signal: AbortSignal.timeout(45_000) });
           const j = await r.json().catch(() => ({}));
-          if (r.ok && Array.isArray(j.lotes)) { p.lotes = j.lotes; return; }
+          if (r.ok && Array.isArray(j.lotes)) { p.lotes = j.lotes; seguidas = 0; return; }
           motivo = j.error || "A leitura não respondeu.";
-          if (r.status === 401 || r.status === 429) return;
-        } catch { motivo = "Sem internet para ler o mapa."; }
+          if (r.status === 401 || r.status === 429) break;
+        } catch (e: any) { motivo = /Timeout|Abort/.test(e?.name || "") ? "A internet demorou demais para enviar o mapa." : "Sem internet para ler o mapa."; }
       }
+      seguidas++;
     };
     const lerTodas = async (lista: typeof faltam) => {
       const fila = [...lista];
       await Promise.all(Array.from({ length: 3 }, async () => {
-        for (let p = fila.shift(); p && vivo.current; p = fila.shift()) {
+        // Três partes seguidas sem resposta: para e diz o motivo, em vez de insistir.
+        for (let p = seguidas < 3 ? fila.shift() : undefined; p && vivo.current; p = seguidas < 3 ? fila.shift() : undefined) {
           await umaParte(p);
-          if (vivo.current) setFeitas([lidas.current.filter((q) => q.lotes).length, lidas.current.length]);
+          if (vivo.current) setFeitas([++tentadas, lidas.current.length]);
         }
       }));
     };
@@ -110,7 +112,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
     // mais zoom. Se não ajudar, vale a primeira.
     const reler = achou.length ? pedacosParaReler(achou, i.naturalHeight / i.naturalWidth).map((corte) => ({ corte, lotes: null as any[] | null })) : [];
     if (reler.length) {
-      setFase("Conferindo as dúvidas"); setFeitas([0, reler.length]);
+      seguidas = 0; setFase("Conferindo as dúvidas"); setFeitas([0, reler.length]);
       let n = 0;
       await Promise.all(reler.map(async (p) => { await umaParte(p); if (vivo.current) setFeitas([++n, reler.length]); }));
       if (!vivo.current) return;

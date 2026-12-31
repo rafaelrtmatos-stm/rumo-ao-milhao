@@ -1,0 +1,20 @@
+// npx tsx server/mapaLimpoLeitura.test.ts — a conversa com a IA, sem rede.
+import { lerPedaco } from "./mapaLimpo.js";
+process.env.GEMINI_API_KEY = "x"; delete process.env.GEMINI_MODEL;
+const ok = (c: unknown, t: string, d?: unknown) => { if (!c) { console.error("FALHOU", t, d ?? ""); process.exit(1); } console.log("ok", t); };
+const real = globalThis.fetch, bom = () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '[{"q":"1","l":"2","p":[500,500]}]' }] } }] }));
+let pedidos: { modelo: string; pensa: any }[] = [];
+const finge = (f: (n: number) => Response | Error) => { pedidos = []; globalThis.fetch = (async (u: any, i: any) => { pedidos.push({ modelo: /models\/([^:]+)/.exec(String(u))![1], pensa: JSON.parse(i.body).generationConfig.thinkingConfig }); const r = f(pedidos.length); if (r instanceof Error) throw r; return r; }) as any; };
+finge(bom);
+let r: any = await lerPedaco("a", "b");
+ok(r.lotes?.length === 1 && pedidos[0].pensa.thinkingLevel === "minimal", "lê sem gastar tempo pensando", pedidos);
+finge((n) => (n === 1 ? new Response('{"error":{"message":"Thinking level is not supported"}}', { status: 400 }) : bom()));
+r = await lerPedaco("a", "b");
+ok(r.lotes?.length === 1 && pedidos.length === 2 && pedidos[1].modelo === pedidos[0].modelo && !pedidos[1].pensa, "modelo que não aceita a opção tenta de novo sem ela", pedidos);
+const lento = Object.assign(new Error("lento"), { name: "TimeoutError" });
+finge((n) => (n === 1 ? lento : bom()));
+r = await lerPedaco("a", "b");
+ok(r.lotes?.length === 1 && pedidos[1].modelo !== pedidos[0].modelo, "modelo lento passa a vez ao próximo", pedidos);
+finge(() => lento);
+ok(((await lerPedaco("a", "b")) as any).falha === "demorou", "todos lentos: diz que demorou");
+globalThis.fetch = real;
