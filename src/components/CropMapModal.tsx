@@ -344,11 +344,13 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
       // Desenhar a área recortada em alta fidelidade
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, sw, sh);
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
 
-      const croppedBase64 = canvas.toDataURL("image/png", 1.0);
+      // JPEG: o Safari não grava WebP e devolvia PNG, grande demais para enviar.
+      const croppedBase64 = canvas.toDataURL("image/jpeg", 0.92);
       const croppedBlob = await new Promise<Blob | null>((resolve) => {
-        canvas.toBlob((b) => resolve(b), "image/webp", 0.95);
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.92);
       });
 
       // Ajuste das bolinhas é OBRIGATÓRIO e sempre ativo: sem remapear, as bolinhas
@@ -370,7 +372,7 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
       onClose();
     } catch (err) {
       console.error("Erro ao recortar imagem:", err);
-      alert("Não foi possível recortar a imagem. Tente novamente.");
+      alert(err instanceof Error && /guardada/.test(err.message) ? err.message : "Não foi possível recortar a imagem. Tente novamente.");
     } finally {
       setIsProcessing(false);
     }
@@ -532,6 +534,26 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
               MAPA ficar com a maior parte da tela durante o recorte */}
           <div className="w-full lg:w-80 max-h-[45%] lg:max-h-none border-t lg:border-t-0 lg:border-l border-slate-100 p-4 sm:p-5 flex flex-col justify-between bg-white overflow-y-auto space-y-4">
             <div className="space-y-4">
+              {hasOriginalBackup && onRestoreOriginal && (
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={async () => {
+                    if (!window.confirm("Restaurar o mapa ao tamanho original? O corte é desfeito, as bolinhas voltam ao lugar e as vendas e reservas de agora continuam.")) return;
+                    setIsProcessing(true);
+                    try {
+                      await onRestoreOriginal();
+                      onClose();
+                    } finally {
+                      setIsProcessing(false);
+                    }
+                  }}
+                  className="w-full py-2.5 px-4 bg-red-50 hover:bg-red-100 text-red-700 font-black text-sm rounded-2xl transition-all border border-red-200 flex items-center justify-center gap-2"
+                >
+                  <RotateCcw size={15} />
+                  <span>Desfazer recorte</span>
+                </button>
+              )}
               <div>
                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 block mb-1">
                   Resolução e Dimensões
@@ -700,26 +722,6 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
 
             {/* Ações */}
             <div className="space-y-2 pt-3 border-t border-slate-100">
-              {hasOriginalBackup && onRestoreOriginal && (
-                <button
-                  type="button"
-                  disabled={isProcessing}
-                  onClick={async () => {
-                    if (!window.confirm("Restaurar o mapa ao tamanho original? O corte atual será desfeito e as bolinhas voltam às posições originais.")) return;
-                    setIsProcessing(true);
-                    try {
-                      await onRestoreOriginal();
-                      onClose();
-                    } finally {
-                      setIsProcessing(false);
-                    }
-                  }}
-                  className="w-full py-2.5 px-4 bg-red-50 hover:bg-red-100 text-red-700 font-black text-xs rounded-2xl transition-all border border-red-200 flex items-center justify-center gap-2"
-                >
-                  <RotateCcw size={15} />
-                  <span>Restaurar tamanho original</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={handleConfirm}

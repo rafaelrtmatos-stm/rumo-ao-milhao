@@ -3355,29 +3355,12 @@ const LotDashboard = ({
       img.src = croppedBase64;
     });
 
-    // 2. Limpar preview temporário de PDF da memória
+    // 2. Primeiro a imagem. Sem ela guardada, NADA é gravado: em 31/12/2026
+    // o envio falhou calado e as bolinhas do corte ficaram na imagem inteira.
+    const finalUrl = await uploadMapaBlob(croppedBlob || (await (await fetch(croppedBase64)).blob()), localDev.id, undefined, 'jpg', 'image/jpeg').catch(() => "");
+    if (!nw || !nh || !finalUrl.startsWith('http')) throw new Error("A imagem cortada não foi guardada. Nada mudou no mapa. Confira a internet e tente de novo.");
+    precacheMapaUrl(finalUrl);
     setPdfRenderedUrl("");
-
-    // 3. Fazer upload do mapa recortado para o Supabase Storage
-    let storageUrl = "";
-    try {
-      let uploadBlob = croppedBlob;
-      if (!uploadBlob) {
-        const res = await fetch(croppedBase64);
-        uploadBlob = await res.blob();
-      }
-      if (uploadBlob) {
-        storageUrl = await uploadMapaBlob(uploadBlob, localDev.id, undefined, 'webp', 'image/webp');
-      }
-      if (storageUrl && storageUrl.startsWith('http')) {
-        precacheMapaUrl(storageUrl);
-        console.log('[handleConfirmCrop] Imagem recortada salva no Supabase Storage:', storageUrl);
-      }
-    } catch (uploadErr) {
-      console.warn('[handleConfirmCrop] Falha no upload para Supabase Storage:', uploadErr);
-    }
-
-    const finalUrl = (storageUrl && storageUrl.startsWith('http')) ? storageUrl : croppedBase64;
     const isLandscape = (nw && nh) ? (nw >= nh) : true;
     const a4RefWidth = isLandscape ? 1123 : 794;
 
@@ -3388,15 +3371,9 @@ const LotDashboard = ({
     // corte APAGAVA os campos do PDF e sobrescrevia a imagem, sem volta.
     const backupExistente: any = (localDev as any).mapaOriginalBackup || null;
     const mapaOriginalBackup: any = backupExistente || {
-      mapaImagemBase64: (localDev as any).mapaImagemBase64 || "",
+      // O PDF não entra: o corte não mexe nele. Cópia pesada só sem URL.
+      mapaImagemBase64: (localDev as any).mapaImagemUrl ? "" : (localDev as any).mapaImagemBase64 || "",
       mapaImagemUrl: (localDev as any).mapaImagemUrl || "",
-      mapaImagemLeveBase64: (localDev as any).mapaImagemLeveBase64 || "",
-      mapaImagemMedResBase64: (localDev as any).mapaImagemMedResBase64 || "",
-      mapaImagemHighResBase64: (localDev as any).mapaImagemHighResBase64 || "",
-      mapaPdfOriginalBase64: (localDev as any).mapaPdfOriginalBase64 || "",
-      mapaPdfUrl: (localDev as any).mapaPdfUrl || "",
-      mapaPdfOriginalName: (localDev as any).mapaPdfOriginalName || "",
-      mapaPdfPagina: (localDev as any).mapaPdfPagina || 1,
       mapaImagemNaturalWidth: (localDev as any).mapaImagemNaturalWidth || 0,
       mapaImagemNaturalHeight: (localDev as any).mapaImagemNaturalHeight || 0,
       mapaOrientacao: (localDev as any).mapaOrientacao,
@@ -3490,10 +3467,6 @@ const LotDashboard = ({
       mapaImagemLeveBase64: backup.mapaImagemLeveBase64 || "",
       mapaImagemMedResBase64: backup.mapaImagemMedResBase64 || "",
       mapaImagemHighResBase64: backup.mapaImagemHighResBase64 || "",
-      mapaPdfOriginalBase64: backup.mapaPdfOriginalBase64 || ("" as any),
-      mapaPdfUrl: backup.mapaPdfUrl || ("" as any),
-      mapaPdfOriginalName: backup.mapaPdfOriginalName || ("" as any),
-      mapaPdfPagina: backup.mapaPdfPagina || 1,
       mapaImagemNaturalWidth: backup.mapaImagemNaturalWidth || (localDev as any).mapaImagemNaturalWidth,
       mapaImagemNaturalHeight: backup.mapaImagemNaturalHeight || (localDev as any).mapaImagemNaturalHeight,
       mapaOrientacao: backup.mapaOrientacao || (localDev as any).mapaOrientacao,
@@ -3512,11 +3485,7 @@ const LotDashboard = ({
     try {
       const versaoMapa = await dbService.salvarMapaEmpreendimento(localDev.id, {
         mapaImagemUrl: restoredDev.mapaImagemUrl,
-        mapaImagemBase64: backup.mapaImagemBase64 ?? "",
-        mapaPdfUrl: backup.mapaPdfUrl ?? "",
-        mapaPdfOriginalBase64: backup.mapaPdfOriginalBase64 ?? "",
-        mapaPdfOriginalName: backup.mapaPdfOriginalName ?? "",
-        mapaPdfPagina: backup.mapaPdfPagina ?? null,
+        mapaImagemBase64: backup.mapaImagemBase64 || null,
         mapaRecortado: false,
         mapaCrop: null,
         mapaOriginalBackup: null,
@@ -9187,6 +9156,15 @@ const LotDashboard = ({
               encolheria a cada seleção e as bolinhas sairiam do lugar
               entre um toque e outro. */}
           <div className="relative flex-1 min-h-0 flex">
+          {canEditMap && (localDev as any).mapaOriginalBackup && !selecionadosMapa.length && (
+            <button
+              type="button"
+              onClick={() => { if (window.confirm("Desfazer o recorte? O mapa volta inteiro, como era antes, e as vendas e reservas de agora continuam.")) void handleRestoreOriginalMap(); }}
+              className="absolute left-3 top-3 z-[550] min-h-[44px] px-4 rounded-2xl bg-white border border-slate-200 shadow-md text-slate-900 text-sm font-bold flex items-center gap-2"
+            >
+              <RotateCcw size={18} /> Desfazer recorte
+            </button>
+          )}
           <MapaLeafletViewer
             key={devIdStr}
             imageUrl={isPaesMapa ? undefined : imagemAltaMapa}

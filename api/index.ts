@@ -34,7 +34,7 @@ import {
   empreendimentoParaLista,
   preservarCamposPesados,
 } from "../server/listasLeves.js";
-import { converterCamposImagemParaStorage } from "../server/mapaImagemServidor.js";
+import { converterCamposImagemParaStorage, dataUrlParaBytes, subirMapaParaStorage } from "../server/mapaImagemServidor.js";
 import {
   assinarFotosCliente,
   mesclarFotosCliente,
@@ -1668,6 +1668,22 @@ app.put("/api/empreendimentos/:id/lotes", isAuthenticated, async (req: any, res)
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed to update lotesInfo" });
   }
+});
+
+// Guarda a imagem do mapa e devolve o endereço dela, sem mexer no
+// cadastro (31/12/2026). O envio direto do aparelho ao Storage é recusado
+// (o login do Rumo não é o do Supabase): o recorte gravava as bolinhas
+// novas sobre a imagem antiga. Quem chama só grava depois de ter a URL.
+app.post("/api/empreendimentos/:id/imagem-mapa", isAuthenticated, async (req: any, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const bytes = dataUrlParaBytes(req.body?.imagem);
+  if (!bytes || !["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(bytes.mime)) {
+    return res.status(400).json({ error: "Imagem do mapa inválida." });
+  }
+  if (!(await executorEmpreendimentos.ler(req.params.id, SHARED_USER))) return res.status(404).json({ error: "Empreendimento não encontrado." });
+  const url = await subirMapaParaStorage(storageDoBucket("mapas"), req.params.id, bytes);
+  if (!url) return res.status(502).json({ error: "A imagem do mapa não foi guardada. Tente de novo." });
+  res.json({ url });
 });
 
 // Upload separado da imagem do mapa (evita 413 — imagens base64 podem ter vários MB)

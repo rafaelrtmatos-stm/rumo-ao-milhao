@@ -3,6 +3,7 @@
  * Upload binário de mapas para Supabase Storage.
  */
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { authFetch } from './authFetch';
 
 const BUCKET = 'mapas';
 
@@ -40,6 +41,48 @@ export async function uploadMapaImagem(
   return uploadMapaBlob(webpBlob, empreendimentoId, onProgress, 'webp', 'image/webp');
 }
 
+const paraDataUrl = (b: Blob) => new Promise<string>((ok, erro) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result as string);
+  r.onerror = () => erro(new Error('Falha ao ler a imagem'));
+  r.readAsDataURL(b);
+});
+
+/** A requisição passa por um limite de 4,5 MB (o texto cresce 1/3): imagem
+ *  maior que isso é regravada em JPEG, sem mudar o tamanho em pontos. */
+const LIMITE = 3_000_000;
+async function caberNoEnvio(blob: Blob): Promise<Blob> {
+  if (blob.size <= LIMITE || !blob.type.startsWith('image/')) return blob;
+  const url = URL.createObjectURL(blob);
+  try {
+    const i = new Image();
+    await new Promise((ok, erro) => { i.onload = ok; i.onerror = () => erro(new Error('Falha ao abrir a imagem')); i.src = url; });
+    const cv = document.createElement('canvas');
+    cv.width = i.naturalWidth; cv.height = i.naturalHeight;
+    const c = cv.getContext('2d')!;
+    c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height); c.drawImage(i, 0, 0);
+    for (const q of [0.92, 0.85, 0.75, 0.62]) {
+      const b = await new Promise<Blob | null>((ok) => cv.toBlob(ok, 'image/jpeg', q));
+      if (b && b.size <= LIMITE) return b;
+    }
+    return blob;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/** Caminho do sistema publicado: o servidor guarda e devolve a URL. */
+async function enviarPeloServidor(blob: Blob, empreendimentoId: string): Promise<string | null> {
+  try {
+    const b = await caberNoEnvio(blob);
+    if (b.size > LIMITE) return null;
+    const r = await authFetch(`/api/empreendimentos/${encodeURIComponent(empreendimentoId)}/imagem-mapa`, { method: 'POST', body: JSON.stringify({ imagem: await paraDataUrl(b) }) });
+    const j = r.ok ? await r.json() : null;
+    return typeof j?.url === 'string' && j.url.startsWith('http') ? j.url : null;
+  } catch (e) {
+    console.warn('[mapaStorage] envio pelo servidor falhou:', e);
+    return null;
+  }
+}
+
 async function uploadToServer(blob: Blob | File, filename: string): Promise<string | null> {
   try {
     const res = await fetch('/api/upload-mapa', {
@@ -69,6 +112,8 @@ export async function uploadMapaBlob(
   contentType: string = 'image/webp'
 ): Promise<string> {
   onProgress?.(30);
+  const guardada = await enviarPeloServidor(blob, empreendimentoId);
+  if (guardada) { onProgress?.(100); return guardada; }
   const nome = `${empreendimentoId}_${Date.now()}.${ext}`;
 
   // 1. Tentar upload direto no servidor local (100% livre de limite de cota)
@@ -213,6 +258,8 @@ export async function uploadMapaPDF(
   onProgress?: (pct: number) => void
 ): Promise<string> {
   onProgress?.(10);
+  const guardado = await enviarPeloServidor(file, empreendimentoId);
+  if (guardado) { onProgress?.(100); return guardado; }
   const nome = `${empreendimentoId}_${Date.now()}.pdf`;
 
   // 1. Tentar upload local no servidor
