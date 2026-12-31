@@ -62,7 +62,7 @@ ok(!tela.includes("fullscreenchange") && !tela.includes("fsRef"), "2. sem sincro
 ok(mapa.includes("const girar = telaCheia && retrato;"), "2. o mesmo booleano gira a camada e avisa o mapa (impossível divergir)");
 
 // ── 3) A camada: mapa + informação + seleção, tudo dentro ───────
-const camada = entre(mapa, '<div className={telaCheia ? "fixed inset-0', "<details");
+const camada = entre(mapa, '<div data-editando=', "<details");
 ok(camada.includes('"fixed inset-0 z-[99999] bg-slate-100 flex flex-col'), "3. ligada, a camada ocupa a tela inteira (fixa, acima de tudo)");
 ok(camada.includes("safe-area-inset-top"), "3. a camada respeita as safe-areas (entalhe do aparelho)");
 ok(camada.includes("<MapaToque"), "3. o mapa está dentro da camada");
@@ -74,9 +74,9 @@ ok(camada.includes("<DeQuem"), "3. o 'Quem vendeu?' está dentro da camada");
 // pilha NÃO entra na vista de tela cheia (o cartão do Reservar
 // girava junto e cobria o mapa deitado): temBlocosReserva é falso
 // em tela cheia — a seleção fica nos estados e ele sai pra confirmar.
-ok(camada.includes("{blocosReserva}"), "3. a pilha flutuante do fluxo (barra/confirmação/avisos) é renderizada dentro do contêiner do mapa");
+ok(camada.includes("{avisosDoMapa}") && camada.includes("{!editando && blocoSelecao}"), "3. a pilha flutuante do fluxo (barra/confirmação/avisos) é renderizada dentro do contêiner do mapa");
 ok(mapa.includes("const temBlocosReserva = !telaCheia &&"), "3. em tela cheia a pilha flutuante NÃO aparece (só o mapa, Sair, zoom e a faixa de informação)");
-ok(entre(mapa, "const blocosReserva", "const temBlocosReserva").includes("<BarraSelecaoLotes"), "3. a barra de seleção (chips/Opções/Iniciar venda) está na pilha flutuante");
+ok(entre(mapa, "const blocoSelecao", "const temBlocosReserva").includes("<PainelSelecaoLotes"), "3. a barra de seleção (chips/Opções/Iniciar venda) está na pilha flutuante");
 ok(camada.includes('telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] mapa-borda-a-borda max-lg:rounded-none"'), "3. na tela cheia o mapa estica; fora dela, a altura de sempre e o mapa de borda a borda da janela (29/12/2026)");
 
 // ── 4) O botão ──────────────────────────────────────────────────

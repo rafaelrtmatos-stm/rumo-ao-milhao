@@ -1,0 +1,20 @@
+// npx tsx src/monitoramento/painelSelecao.test.ts
+import { aplicarDonosPendentes, type LoteTela } from "./centralTela";
+import { avisosDaMudanca, chipsDaLinha, contarSelecao, resumoDaSelecao } from "./painelSelecao";
+const ok = (c: unknown, t: string, d?: unknown) => { if (!c) { console.error("FALHOU", t, d ?? ""); process.exit(1); } console.log("ok", t); };
+const c = contarSelecao(["vendido", "semCorretor", "possivel", "contando", "vencida", "livre", undefined]);
+ok(c.vendidos === 3 && c.contando === 1 && c.vencidas === 1 && c.livres === 2, "conta por situação", c);
+ok(resumoDaSelecao(c) === "3 vendidos, 1 reservado, 1 reserva vencida, 2 livres", "resumo", resumoDaSelecao(c));
+ok(avisosDaMudanca(c, "disponivel").length === 3 && avisosDaMudanca(c, "disponivel")[0].includes("vão voltar a ficar livres"), "avisa antes de liberar vendido");
+ok(!avisosDaMudanca(contarSelecao(["livre", "livre"]), "reservado").length && !avisosDaMudanca(c, "indisponivel").length, "sem nada a perder, vai direto");
+const dez = Array.from({ length: 10 }, (_, i) => i);
+ok(chipsDaLinha(dez, true).mostra.length === 4 && chipsDaLinha(dez, true).resto === 6, "10 lotes: 4 na linha e +6");
+ok(chipsDaLinha([1, 2, 3, 4], true).resto === 0 && chipsDaLinha(dez, false).mostra.length === 2, "4 cabem; de quadras diferentes cabem menos");
+const l = (k: string, s: LoteTela["s"], q = "1") => ({ emp: "E", k, q, l: k.split("-")[1], c: "a", s, em: "x", fonte: "grupo", grupo: "" }) as LoteTela;
+const p = (k: string, r: string, vermelho: boolean) => ({ emp: "E", k, q: "1", l: k.split("-")[1], r, vermelho });
+const r = aplicarDonosPendentes([l("1-1", "possivel"), l("1-2", "vencida"), l("1-3", "vendido")], [p("1-1", "b", true), p("1-2", "b", false), p("1-3", "", true), p("1-4", "b", true), p("1-5", "b", false)]);
+const acha = (k: string) => r.find((x) => x.k === k);
+ok(acha("1-1")?.c === "b" && acha("1-1")?.s === "vendido", "possível venda vira venda do escolhido");
+ok(acha("1-2")?.c === "b" && acha("1-2")?.s === "vencida", "reserva só troca de corretor");
+ok(!acha("1-3") && acha("1-4")?.c === "b" && !acha("1-5"), "sem corretor, vermelho sem dono e livre");
+ok(aplicarDonosPendentes([l("1-1", "vendido")], [p("1-1", "b", true), p("1-1", "c", true)])[0].c === "c", "a última escolha vale");

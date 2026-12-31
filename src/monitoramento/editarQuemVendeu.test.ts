@@ -19,7 +19,7 @@ import { dirname, join } from "path";
 
 const aqui = dirname(fileURLToPath(import.meta.url));
 const central = readFileSync(join(aqui, "CentralMonitoramento.tsx"), "utf8");
-const barra = readFileSync(join(aqui, "..", "components", "BarraSelecaoLotes.tsx"), "utf8");
+const barra = readFileSync(join(aqui, "PainelSelecaoLotes.tsx"), "utf8"); // 31/12/2026: painel próprio do Monitoramento
 const app = readFileSync(join(aqui, "..", "App.tsx"), "utf8");
 
 let falhas = 0;
@@ -51,7 +51,7 @@ ok(
   "4. a Central separa a seleção mista pela conta pura (entram × fora)"
 );
 ok(
-  central.includes("selQuem.entram.map((p) => `dono:${atual.id}|${p.k}`)"),
+  central.includes("atribuir(selQuem.entram.map((p) => ({ emp: atual.id, k: p.k") && central.includes("ids: lotes.map((l) => `dono:${l.emp}|${l.k}`)"),
   "5. aplica a decisão dono: em todos os lotes que entram, de uma vez"
 );
 ok(
@@ -73,7 +73,7 @@ ok(
   "9. a folha avisa quantos livres ficam de fora"
 );
 ok(
-  central.includes("Quem vendeu atualizado em"),
+  central.includes("setAvisoQuem(`Quem vendeu em ${n}"),
   "10. salvar mostra o aviso de sucesso com a contagem"
 );
 

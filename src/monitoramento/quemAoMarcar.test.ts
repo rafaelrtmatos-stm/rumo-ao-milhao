@@ -44,7 +44,7 @@ ok(
 const trechoV = trecho("const aplicarMarcarVendido", "const selQuem");
 ok(
   trechoV.indexOf('onMarcarStatusLotes(atual.id, lotes, "indisponivel")') >= 0 &&
-    trechoV.indexOf('mandar("central/decidir"') > trechoV.indexOf('onMarcarStatusLotes(atual.id, lotes, "indisponivel")'),
+    trechoV.indexOf('atribuir(donosNovos') > trechoV.indexOf('onMarcarStatusLotes(atual.id, lotes, "indisponivel")'),
   "2. marcou vendido PRIMEIRO, atribuiu quem vendeu DEPOIS (decisão dono:)"
 );
 ok(
@@ -84,8 +84,8 @@ ok(
 const trechoC = trecho("const confirmarReservaSel", "const repostarReserva");
 ok(
   trechoC.indexOf('"reservado", { aguardandoGrupo: true }') >= 0 &&
-    trechoC.indexOf('mandar("central/decidir"') > trechoC.indexOf('"reservado", { aguardandoGrupo: true }') &&
-    trechoC.indexOf("onPostarReserva(devId, entra)") > trechoC.indexOf('mandar("central/decidir"'),
+    trechoC.indexOf('await atribuir(') > trechoC.indexOf('"reservado", { aguardandoGrupo: true }') &&
+    trechoC.indexOf("onPostarReserva(devId, entra)") > trechoC.indexOf('await atribuir('),
   "10. confirmar: grava a reserva, atribui quem reservou e só então posta no grupo"
 );
 ok(
@@ -103,7 +103,7 @@ ok(
 
 // ── 4) O que NÃO muda ────────────────────────────────────────
 ok(
-  central.includes("onEditarQuemVendeu={d.admin ?") && central.includes("const aplicarQuemVendeu") && central.includes("Quem vendeu atualizado em"),
+  central.includes("onEditarQuemVendeu={d.admin ?") && central.includes("const aplicarQuemVendeu") && central.includes("setAvisoQuem(`Quem vendeu em ${n}"),
   "14. o 'Editar quem vendeu' do PR #59 segue como está"
 );
 ok(

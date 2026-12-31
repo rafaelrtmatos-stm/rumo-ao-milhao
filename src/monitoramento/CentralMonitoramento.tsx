@@ -11,14 +11,16 @@ import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitorame
 import { porNome } from "../lib/porNome";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
+  FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, aplicarDonosPendentes, type DonoPendente, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor, type StatusBolinha,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
 import { ordenarBlocos } from "./ordemBlocos";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { MapaToque, pontosDoMapa, type Bola, type MapaToqueRef, type PontoMapa } from "./MapaToque";
-import { BarraSelecaoLotes, type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
+import { type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
+import { PainelSelecaoLotes } from "./PainelSelecaoLotes";
+import { contarSelecao } from "./painelSelecao";
 import { agruparPorQuadra, alternarSelecao, bloqueioParaReserva, bloqueioParaVenda, dividirSelecaoParaReserva, dividirSelecaoParaVenda, grupoPrincipal, motivoBloqueioReserva, type BloqueioReserva, type BloqueioVenda } from "../lib/selecaoLotes";
 import { COR_DO_DONO, corDeExibicaoDoCorretor } from "./coresCorretor";
 import { quandoCurto } from "./marcarTexto";
@@ -56,24 +58,30 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: { aguardandoGrupo?: boolean }) => Promise<void>;
 }) {
   const usuario = usuarioDoToken(getAuthToken());
-  const [d, setD] = useState<CentralTela | null>(() => pegarCopia<CentralTela>(usuario));
+  // O que veio do servidor; `d` é isso com as escolhas de vendedor
+  // que ainda estão sendo gravadas por cima (31/12/2026).
+  const [doServidor, setD] = useState<CentralTela | null>(() => pegarCopia<CentralTela>(usuario));
+  const [donos, setDonos] = useState<EnvioDono[]>([]);
+  const d = useMemo(() => (doServidor && donos.length ? { ...doServidor, lotes: aplicarDonosPendentes(doServidor.lotes, donos.filter((x) => !x.erro).flatMap((x) => x.lotes)) } : doServidor), [doServidor, donos]);
   // Mostrando a última tela guardada, até o servidor responder.
   const [antiga, setAntiga] = useState(!!d);
-  useEffect(() => { if (d) guardarCopia(usuario, d); }, [d, usuario]);
+  useEffect(() => { if (doServidor) guardarCopia(usuario, doServidor); }, [doServidor, usuario]);
   const [erro, setErro] = useState("");
   // Sem abas (30/12/2026): a seção abre no Painel; a Configuração
   // do Monitoramento é uma vista que a engrenagem abre e o botão
   // "Voltar ao painel" dela fecha.
   const [configAberta, setConfigAberta] = useState(false);
   const ocupado = useRef(0), mostrado = useRef(0);
+  // Gravados antes de a leitura começar: a leitura já traz a escolha.
+  const gravados = useRef(new Set<number>()), filaDonos = useRef<Promise<unknown>>(Promise.resolve()), nDono = useRef(0);
 
   const carregar = useCallback(async () => {
-    const vez = ++ocupado.current;
+    const vez = ++ocupado.current, prontos = new Set(gravados.current);
     try {
       const resp = await authFetch("/api/monitoramento/central");
       const j = await resp.json().catch(() => ({}));
       if (!resp.ok || !j?.ok) throw new Error(j?.error || `Erro ${resp.status}`);
-      if (vez > mostrado.current) { mostrado.current = vez; setD(j as CentralTela); setAntiga(false); setErro(""); }
+      if (vez > mostrado.current) { mostrado.current = vez; setD(j as CentralTela); if (prontos.size) { prontos.forEach((n) => gravados.current.delete(n)); setDonos((l) => l.filter((x) => !prontos.has(x.n))); } setAntiga(false); setErro(""); }
     } catch (e: any) {
       if (vez === ocupado.current) setErro(e?.message || "Não consegui carregar.");
     }
@@ -94,6 +102,41 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
     if (!resp.ok || j?.ok === false || j?.persistido === false) throw new Error(j?.error || "Não consegui salvar.");
     await carregar();
   }, [carregar]);
+
+  // QUEM VENDEU SEM TRAVAR (31/12/2026): antes a folha ficava presa em
+  // "Salvando…" até o Monitoramento inteiro recarregar. Agora a bolinha
+  // muda na hora e a gravação vai por trás, uma de cada vez e na ordem
+  // (o servidor lê e regrava a lista de decisões: duas juntas se
+  // apagariam). Falhou: a bolinha volta e o aviso oferece tentar de novo.
+  const enviarDono = useCallback((e: EnvioDono): Promise<void> => {
+    setDonos((l) => [...l.filter((x) => x.n !== e.n), { ...e, erro: "" }]);
+    const vai = filaDonos.current.then(async () => {
+      try {
+        const resp = await authFetch("/api/monitoramento/central/decidir", { method: "POST", body: JSON.stringify(e.corpo), keepalive: true, signal: AbortSignal.timeout(40_000) });
+        const j = await resp.json().catch(() => ({}));
+        if (!resp.ok || j?.ok === false || j?.persistido === false) throw new Error(j?.error || "Não consegui salvar.");
+        gravados.current.add(e.n);
+        void carregar();
+      } catch (x: any) {
+        const erro = /Timeout|Abort|Failed to fetch|Load failed|NetworkError/i.test(`${x?.name} ${x?.message}`) ? "A internet falhou." : x?.message || "Não consegui salvar.";
+        setDonos((l) => l.map((y) => (y.n === e.n ? { ...y, erro } : y)));
+        throw new Error(erro);
+      }
+    });
+    filaDonos.current = vai.catch(() => undefined);
+    return vai;
+  }, [carregar]);
+  const atribuir: Atribuir = useCallback((lotes, corpo) => {
+    // Escolha nova no mesmo lote vence a falha antiga: o "Tentar de novo"
+    // não pode trazer de volta o corretor anterior.
+    const novos = new Set(lotes.map((l) => `${l.emp}|${l.k}`));
+    setDonos((l) => l.flatMap((x) => {
+      if (!x.erro) return [x];
+      const ls = x.lotes.filter((y) => !novos.has(`${y.emp}|${y.k}`));
+      return ls.length ? [{ ...x, lotes: ls, corpo: { ...x.corpo, ids: ls.map((y) => `dono:${y.emp}|${y.k}`) } }] : [];
+    }));
+    return enviarDono({ n: ++nDono.current, lotes, corpo: { ...corpo, ids: lotes.map((l) => `dono:${l.emp}|${l.k}`), r: lotes[0]?.r ?? "" }, erro: "" });
+  }, [enviarDono]);
 
   // Reservar pelo Monitoramento: o passo (b) do fluxo, que só roda
   // com a caixinha "Enviar no grupo" marcada — posta a marcação
@@ -163,14 +206,25 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
     ranking: <Ranking d={d} />,
     horarios: <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} abaInicial={origemVolta?.area === "horarios" ? origemVolta.aba : undefined} />,
     precisa: d.admin ? <Precisa d={d} mandar={mandar} abrir={abrirConversa} /> : null,
-    mapa: <MapaCorretor d={d} developments={developments} mandar={mandar} onCadastrarVenda={onCadastrarVenda}
+    mapa: <MapaCorretor d={d} developments={developments} atribuir={atribuir} onCadastrarVenda={onCadastrarVenda}
       onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status, opcoes) => { await onMarcarStatusLotes(devId, lotes, status, opcoes); void carregar(); } : undefined}
       onPostarReserva={postarReservaNoGrupo} />,
     mapas: <Mapas d={d} aoErrar={setErro} />,
     grupos: <Grupos d={d} mandar={mandar} abrir={abrirConversa} />,
   };
+  const falhou = donos.filter((x) => x.erro);
   return (
     <div className="space-y-3">
+      {falhou.length > 0 && (
+        <div role="alert" className="fixed inset-x-3 z-[100001] rounded-2xl border border-red-300 bg-white p-3 shadow-xl" style={{ top: "calc(0.75rem + env(safe-area-inset-top, 0px))" }}>
+          <p className="text-sm font-bold text-red-700">Não gravei quem vendeu{falhou.length > 1 ? ` em ${falhou.length} vezes` : ""}: {falhou.flatMap((x) => x.lotes.map((l) => `Q${l.q} L${l.l}`)).slice(0, 6).join(", ")}{falhou.flatMap((x) => x.lotes).length > 6 ? ` e mais ${falhou.flatMap((x) => x.lotes).length - 6}` : ""}.</p>
+          <p className="text-[13px] text-slate-600">{falhou[0].erro} {falhou.flatMap((x) => x.lotes).length > 1 ? "As bolinhas voltaram" : "A bolinha voltou"} como antes.</p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" onClick={() => setDonos((l) => l.filter((x) => !x.erro))} className="min-h-[44px] px-4 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900">Deixar assim</button>
+            <button type="button" onClick={() => falhou.forEach((x) => void enviarDono(x).catch(() => undefined))} className="flex-1 min-h-[44px] rounded-xl bg-[#1f3010] text-sm font-bold text-white">Tentar de novo</button>
+          </div>
+        </div>
+      )}
       {antiga && <p role="status" className="text-center text-xs text-slate-600">{erro ? "Não consegui atualizar." : "Atualizando…"} Dados de {quandoCurto(d.agora)}.</p>}
       {erro && !antiga && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
       {configAberta && d.admin ? (
@@ -187,6 +241,9 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   );
 }
 
+interface EnvioDono { n: number; lotes: DonoPendente[]; corpo: Record<string, unknown>; erro: string }
+/** Resolve quando o servidor gravou (não espera a tela recarregar). */
+type Atribuir = (lotes: DonoPendente[], corpo: { titulo: string; mapa: string; rotulo: string }) => Promise<void>;
 const nomeMapaDe = (d: CentralTela, id: string) => d.empreendimentos.find((e) => e.id === id)?.nome || "";
 const semEtapa = (n: string) => n.replace(/,\s*\d+ª etapa$/, "");
 const nomeC = (d: CentralTela, id: string) => d.corretores.find((c) => c.id === id)?.nome || "Sem nome";
@@ -517,8 +574,8 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
 }
 
 // ── Mapa por corretor ───────────────────────────────────────────
-function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva }: {
-  d: CentralTela; developments: any[]; mandar: Mandar;
+function MapaCorretor({ d, developments, atribuir, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva }: {
+  d: CentralTela; developments: any[]; atribuir: Atribuir;
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) => void;
   onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: { aguardandoGrupo?: boolean }) => Promise<void>;
   /** Reservar pelo Monitoramento: posta a marcação no(s) grupo(s)
@@ -559,9 +616,9 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // "Editar quem vendeu" em lote (30/12/2026): folha de corretores
   // da barra da seleção, salvamento e o aviso de sucesso.
   const [quemAberto, setQuemAberto] = useState(false);
-  const [salvandoQuem, setSalvandoQuem] = useState(false);
-  const [erroQuem, setErroQuem] = useState("");
   const [avisoQuem, setAvisoQuem] = useState("");
+  // Some sozinho: parado, ele cobria as bolinhas da vez seguinte.
+  useEffect(() => { if (!avisoQuem) return; const t = setTimeout(() => setAvisoQuem(""), 2500); return () => clearTimeout(t); }, [avisoQuem]);
   // Escolher o corretor AO MARCAR (30/12/2026, extensão pedida
   // pelo Rafael horas depois do "Editar quem vendeu"): a MESMA
   // folha entra nas ações de marcar da barra — Opções → "Marcar
@@ -638,6 +695,17 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     return () => { window.removeEventListener("resize", conferir); window.removeEventListener("orientationchange", conferir); };
   }, []);
   const girar = telaCheia && retrato;
+  // EDITANDO (prévia aprovada, 31/12/2026): no celular, com bolinha
+  // escolhida ficam na tela só o mapa e as opções dela — o painel vai
+  // embaixo do mapa, nunca por cima. No computador há espaço de sobra e
+  // o painel segue flutuando no rodapé do mapa.
+  const [estreito, setEstreito] = useState<boolean>(() => typeof window !== "undefined" && window.innerWidth < 1024);
+  useEffect(() => {
+    const ver = () => setEstreito(window.innerWidth < 1024);
+    window.addEventListener("resize", ver);
+    return () => window.removeEventListener("resize", ver);
+  }, []);
+  const editando = estreito && !telaCheia && sel.length > 0;
   // Ao entrar em tela cheia, ENQUADRA O MAPA INTEIRO (ordem dele,
   // 29/12/2026 11:43): antes abria no zoom anterior, cortado, "sem
   // aproveitar o mapa tudinho". O fit roda depois que a camada fixa
@@ -664,19 +732,26 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // acima); aqui só vale a mudança de seleção em si.
   const fsAntRef = useRef({ telaCheia, girar });
   const selChave = sel.join(",");
+  const editAntRef = useRef(false), selAntRef = useRef<string[]>([]);
   useEffect(() => {
     const mudouFs = fsAntRef.current.telaCheia !== telaCheia || fsAntRef.current.girar !== girar;
     fsAntRef.current = { telaCheia, girar };
-    if (mudouFs || !sel.length) return;
+    const abriu = editando && !editAntRef.current, fechou = !editando && editAntRef.current && !telaCheia;
+    const alvo = sel.length ? sel : fechou ? selAntRef.current.slice(-1) : [];
+    editAntRef.current = editando; selAntRef.current = sel;
+    if (mudouFs || !alvo.length) return;
     let vivo = true, r1 = 0, r2 = 0;
     r1 = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => {
       if (!vivo) return;
-      const reserva = telaCheia ? 0 : (pilhaRef.current ? pilhaRef.current.offsetHeight + 8 : 0);
-      mapaRef.current?.enquadrarSelecao(sel, reserva);
+      const reserva = telaCheia ? 0 : editando ? 20 : (pilhaRef.current ? pilhaRef.current.offsetHeight + 8 : 0);
+      // Abriu: lote no meio do mapa grande. Fechou: o último lote mexido
+      // continua à vista no mapa pequeno.
+      if (abriu && alvo.length === 1) mapaRef.current?.centrarLote(alvo[0], reserva);
+      else mapaRef.current?.enquadrarSelecao(alvo, reserva);
     }); });
     return () => { vivo = false; cancelAnimationFrame(r1); cancelAnimationFrame(r2); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selChave, confirmandoReserva, telaCheia, girar]);
+  }, [selChave, confirmandoReserva, telaCheia, girar, editando]);
   const [per, setPer] = useState<Per>(PER_TUDO);
   const atual = devs.find((x) => x.id === id) || devs[0];
   const todos = useMemo(() => (atual ? pontosPorCorretor(atual.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida) : {}), [atual?.dev, d.lotes, vencidas, d.ajustes.mostrarDuvida]);
@@ -787,6 +862,15 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   };
   // Seleção múltipla: os pontos escolhidos, na ordem dos toques.
   const itensSel = sel.map((k) => pontoDeSel.get(k)).filter(Boolean) as PontoMapa[];
+  // Quadra do último lote tocado, para pegar inteira de uma vez. Com
+  // filtro ou período ligado, só entram as bolinhas que ele está vendo.
+  const ultimoSel = itensSel[itensSel.length - 1];
+  const lotesDaQuadra = ultimoSel ? [...pontoDeSel.values()].filter((p) => p.quadra === ultimoSel.quadra) : [];
+  const vistosDaQuadra = lotesDaQuadra.filter((p) => bolas[p.k]?.cor !== "#e2e8f0");
+  const quadraToda = vistosDaQuadra.length > 0 && vistosDaQuadra.every((p) => sel.includes(p.k));
+  const virarQuadra = () => setSel((s) => (quadraToda ? s.filter((k) => pontoDeSel.get(k)?.quadra !== ultimoSel.quadra) : [...new Set([...s.filter((k) => k !== ultimoSel.k), ...vistosDaQuadra.map((p) => p.k).filter((k) => k !== ultimoSel.k), ultimoSel.k])]));
+  const jaTemDono = (ps: PontoMapa[]) => ps.filter((p) => ["vendido", "possivel", "contando", "vencida"].includes(todos[p.k]?.tipo) && todos[p.k]?.c).length;
+  const avisoTroca = (ps: PontoMapa[]) => { const x = jaTemDono(ps); return ps.length > 1 && x ? `${x} ${x === 1 ? "já tem" : "já têm"} corretor e ${x === 1 ? "vai trocar" : "vão trocar"} para quem você escolher.` : ""; };
   const iniciarVendaSel = () => {
     // Vendido e reservado por outro corretor ficam de fora da venda
     // (regra dele, 28/12/2026); nenhum podendo, a barra mostra o
@@ -842,7 +926,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   const aplicarMarcarVendido = async (c: string) => {
     if (!onMarcarStatusLotes) return;
     const lotes = itensSel.map((p) => ({ quadra: p.quadra, lote: p.lote }));
-    const ids = itensSel.map((p) => `dono:${atual.id}|${p.k}`);
+    const donosNovos = itensSel.map((p) => ({ emp: atual.id, k: p.k, q: p.quadra, l: p.lote, r: c, vermelho: true }));
     const n = lotes.length;
     if (!n) return;
     setSalvandoMarcar(true); setErroMarcar("");
@@ -856,17 +940,12 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
         return;
       }
     }
-    try {
-      await mandar("central/decidir", {
-        ids, r: c,
-        titulo: `${n} ${n === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
-        rotulo: c ? `Quem vendeu: ${nomeC(d, c)}` : "Sem corretor",
-      });
-    } catch (e: any) {
-      setErroMarcar("A venda foi marcada, mas não consegui gravar quem vendeu — toca no corretor de novo que eu gravo só a atribuição (a venda não é marcada outra vez).");
-      setSalvandoMarcar(false);
-      return;
-    }
+    // A venda já está gravada; quem vendeu vai por trás e, se falhar, o
+    // aviso com "Tentar de novo" refaz só a atribuição.
+    void atribuir(donosNovos, {
+      titulo: `${n} ${n === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
+      rotulo: c ? `Quem vendeu: ${nomeC(d, c)}` : "Sem corretor",
+    }).catch(() => setAvisoQuem(""));
     setQuemMarcarAberto(false);
     setSel([]);
     setAvisoQuem(`${n} ${n === 1 ? "lote marcado" : "lotes marcados"} como vendido — quem vendeu: ${c ? nomeC(d, c) : "sem corretor"}.`);
@@ -880,21 +959,16 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // Aplica a decisão dono: em todas de uma vez (a rota já aceita
   // até 200 ids), igual ao "Quem vendeu?" de uma bolinha só.
   const selQuem = dividirSelecaoQuemVendeu(itensSel.map((p) => ({ ...p, tipo: todos[p.k]?.tipo ?? "livre" as const })));
-  const aplicarQuemVendeu = async (c: string) => {
+  const aplicarQuemVendeu = (c: string) => {
     if (!selQuem.entram.length) return;
-    setSalvandoQuem(true); setErroQuem("");
     const n = selQuem.entram.length;
-    try {
-      await mandar("central/decidir", {
-        ids: selQuem.entram.map((p) => `dono:${atual.id}|${p.k}`), r: c,
-        titulo: `${n} ${n === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
-        rotulo: c ? `Quem vendeu: ${nomeC(d, c)}` : "Sem corretor",
-      });
-      setQuemAberto(false);
-      setSel([]);
-      setAvisoQuem(`Quem vendeu atualizado em ${n} ${n === 1 ? "lote" : "lotes"}: ${c ? nomeC(d, c) : "sem corretor"}.`);
-    } catch (e: any) { setErroQuem(e?.message || "Não consegui salvar."); }
-    setSalvandoQuem(false);
+    void atribuir(selQuem.entram.map((p) => ({ emp: atual.id, k: p.k, q: p.quadra, l: p.lote, r: c, vermelho: ["vendido", "possivel", "semCorretor"].includes(p.tipo) })), {
+      titulo: `${n} ${n === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
+      rotulo: c ? `Quem vendeu: ${nomeC(d, c)}` : "Sem corretor",
+    }).catch(() => setAvisoQuem(""));
+    setQuemAberto(false);
+    setSel([]);
+    setAvisoQuem(`Quem vendeu em ${n} ${n === 1 ? "lote" : "lotes"}: ${c ? nomeC(d, c) : "sem corretor"}.`);
   };
   // Bloqueio pro botão Reservar da seleção (regra do Rafael,
   // 28/12/2026 — conta pura em lib/selecaoLotes): só lote LIVRE
@@ -985,8 +1059,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
     }
     if (!fluxoReservaRef.current.atribuido) {
       try {
-        await mandar("central/decidir", {
-          ids: reservaSel.lotes.map((l) => `dono:${atual.id}|${l.k}`), r: quemReserva ?? "",
+        await atribuir(reservaSel.lotes.map((l) => ({ emp: atual.id, k: l.k, q: l.quadra, l: l.lote, r: quemReserva ?? "", vermelho: false })), {
           titulo: `${entra.length} ${entra.length === 1 ? "lote" : "lotes"}`, mapa: atual.nome,
           rotulo: quemReserva ? `Quem reservou: ${nomeC(d, quemReserva)}` : "Reserva sem corretor",
         });
@@ -1068,7 +1141,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // lugar. Flutuando, nem o mapa muda de tamanho nem a página muda
   // de altura durante o fluxo: a vista fica onde ele está, do
   // início ao fim, igual ao Iniciar venda.
-  const blocosReserva = (
+  const avisosDoMapa = (
     <>
       {avisoReserva && (
         <p role="status" className="pointer-events-auto rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900 shadow">{avisoReserva}</p>
@@ -1088,10 +1161,14 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           </div>
         </div>
       )}
+    </>
+  );
+  const blocoSelecao = (
+    <>
       {itensSel.length > 0 && (
-        <div className="pointer-events-auto">
+        <div className={`pointer-events-auto ${editando ? "" : "w-full max-w-md"}`}>
           {confirmandoReserva ? (
-            <div className="rounded-2xl border border-slate-300 bg-white p-3 shadow">
+            <div className={editando ? "" : "rounded-2xl border border-slate-300 bg-white p-3 shadow"}>
               <p className="text-sm font-bold text-slate-900">Reservar estes lotes?</p>
               <div className="mt-1.5 space-y-0.5">
                 {agruparPorQuadra(reservaSel.lotes).map((g) => (
@@ -1118,17 +1195,20 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
               </div>
             </div>
           ) : (
-            <BarraSelecaoLotes
-              itens={itensSel.map((p) => ({ chave: p.k, rotulo: `Q${p.quadra} L${p.lote}` }))}
-              onTirar={(k) => setSel((s) => alternarSelecao(s, k))}
-              onLimpar={() => { setSel([]); setErroSel(""); }}
-              onIniciarVenda={iniciarVendaSel}
-              onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
-              onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}
-              onEditarQuemVendeu={d.admin ? () => { setErroQuem(""); setAvisoQuem(""); setQuemAberto(true); } : undefined}
-              salvando={salvandoSel}
-              erro={erroSel}
-            />
+            <div className={editando ? "" : "rounded-2xl border border-slate-200 bg-white p-3 shadow"}>
+              <PainelSelecaoLotes
+                itens={itensSel} conta={contarSelecao(itensSel.map((p) => todos[p.k]?.tipo))} info={itensSel.length === 1 ? info(itensSel[0]) : ""}
+                quadra={ultimoSel ? { nome: ultimoSel.quadra, total: vistosDaQuadra.length, toda: quadraToda, filtrada: vistosDaQuadra.length < lotesDaQuadra.length, onVirar: virarQuadra } : null}
+                onTirar={(k) => setSel((s) => alternarSelecao(s, k))}
+                onFechar={() => { setSel([]); setErroSel(""); }}
+                onIniciarVenda={iniciarVendaSel}
+                onMarcar={d.admin && onMarcarStatusLotes ? marcarSel : undefined}
+                onReservar={d.admin && onMarcarStatusLotes && onPostarReserva ? pedirReservaSel : undefined}
+                onEditarQuemVendeu={d.admin ? () => { setAvisoQuem(""); setQuemAberto(true); } : undefined}
+                salvando={salvandoSel}
+                erro={erroSel}
+              />
+            </div>
           )}
         </div>
       )}
@@ -1139,7 +1219,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   // junto e cobria o mapa deitado inteiro. Em tela cheia é SÓ o mapa
   // (Sair, zoom e a faixa de informação) — a seleção fica preservada
   // nos estados e ele sai da tela cheia pra confirmar.
-  const temBlocosReserva = !telaCheia && !!(avisoReserva || avisoQuem || postPendente || itensSel.length > 0);
+  const temBlocosReserva = !telaCheia && !!(avisoReserva || avisoQuem || postPendente || (!editando && itensSel.length > 0));
   // Conteúdo da linha de informação do lote tocado — o mesmo texto
   // embaixo do mapa (tela normal) e na faixa sobre o mapa (tela cheia).
   const conteudoInfo = () => toque ? <><b>Q{toque.quadra}, LT{toque.lote}</b>: {info(toque)}{(() => { const selo = seloInfo(toque); return selo ? <> <span className={`inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-black uppercase tracking-wide ${selo.classe}`}>{selo.rotulo}</span></> : null; })()}</> : "Toque em uma bolinha.";
@@ -1242,7 +1322,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
         atravessa cartão nenhum. Fechado o cartão (fechadoMapa),
         some o mapa junto. */}
     {!fechadoMapa && (
-      <div className={telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
+      <div data-editando={editando || undefined} className={editando ? "fixed inset-0 z-[99999] bg-white flex flex-col" : telaCheia ? "fixed inset-0 z-[99999] bg-slate-100 flex flex-col gap-2 overflow-y-auto" : undefined}
         style={telaCheia ? { padding: "calc(0.5rem + env(safe-area-inset-top, 0px)) calc(0.5rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.5rem + env(safe-area-inset-left, 0px))", ...(girar ? { top: "50%", left: "50%", right: "auto", bottom: "auto", width: "100dvh", height: "100dvw", transform: "translate(-50%, -50%) rotate(90deg)" } : {}) } : undefined}>
       {/* Largura total: fora da tela cheia, SÓ O MAPA vai de BORDA
           A BORDA da tela (classe mapa-borda-a-borda no index.css) —
@@ -1254,15 +1334,15 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           Fora do cartão, o sangramento é só main + página (28px no
           celular). Dentro da tela cheia a camada já é a tela
           inteira e o mapa segue o flex. */}
-      <div className={`relative rounded-2xl overflow-hidden ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] mapa-borda-a-borda max-lg:rounded-none"}`}>
-        <MapaToque key={atual.id} ref={mapaRef} dev={atual.dev} bolas={bolas} escolhidos={sel} girado={girar} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
+      <div className={`relative overflow-hidden ${editando ? "flex-1 min-h-0" : `rounded-2xl ${telaCheia ? "flex-1 min-h-0" : "h-[270px] sm:h-[360px] mapa-borda-a-borda max-lg:rounded-none"}`}`}>
+        <MapaToque key={atual.id} ref={mapaRef} dev={atual.dev} bolas={bolas} escolhidos={sel} girado={girar} semZoom={editando} onTocar={(p) => { setToque(p); setSel((s) => alternarSelecao(s, p.k)); }} className="absolute inset-0" />
         {/* Pilha do canto superior esquerdo do mapa (prévia
             aprovada, 29/12/2026): o cartãozinho branco do "Último
             PDF" e, LOGO ABAIXO dele, o botão de expandir — o botão
             desceu porque o cartãozinho ficou com o canto. Na tela
             cheia o cartãozinho some (lá é só o mapa) e fica só o
             botão "Sair", no mesmo canto. */}
-        <div className="absolute left-2.5 top-2.5 z-10 flex flex-col items-start gap-2">
+        {!editando && <div className="absolute left-2.5 top-2.5 z-10 flex flex-col items-start gap-2">
           {!telaCheia && (
             <p className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 shadow-md">
               {pdf ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdf.em)}</b></> : "Sem PDF nos últimos 45 dias"}
@@ -1272,14 +1352,15 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
             className={`h-11 rounded-xl bg-white shadow-md flex items-center justify-center gap-1.5 text-slate-900 ${telaCheia ? "px-3.5 text-sm font-bold" : "w-11"}`}>
             {telaCheia ? <><Minimize2 size={18} />Sair</> : <Maximize2 size={20} />}
           </button>
-        </div>
+        </div>}
         {/* Os blocos do fluxo de reservar flutuam sobre o rodapé do
             mapa (ver blocosReserva): a pilha não ocupa layout, então
             o mapa nunca muda de tamanho durante o fluxo. Fora dos
             cartões, o toque atravessa e o mapa segue arrastável. */}
         {temBlocosReserva && (
           <div ref={pilhaRef} className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex max-h-[calc(100%-4rem)] flex-col gap-2 overflow-y-auto">
-            {blocosReserva}
+            {avisosDoMapa}
+            {!editando && blocoSelecao}
           </div>
         )}
         {/* Na tela cheia, a informação do lote vira uma FAIXA fina
@@ -1289,6 +1370,9 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           <p role="status" className="absolute inset-x-0 bottom-0 z-10 bg-slate-900/70 px-3 py-1.5 text-[13px] text-white">{conteudoInfo()}</p>
         )}
       </div>
+      {editando && (
+        <div className="relative z-10 -mt-4 shrink-0 max-h-[64dvh] overflow-y-auto overscroll-contain rounded-t-3xl bg-white px-4 pt-3.5 shadow-[0_-6px_18px_rgba(15,23,42,0.18)]" style={{ paddingBottom: "calc(0.9rem + env(safe-area-inset-bottom, 0px))" }}>{blocoSelecao}</div>
+      )}
       </div>
     )}
     {!fechadoMapa && !telaCheia && (
@@ -1313,7 +1397,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
       </div>
       {!telaCheia && <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{conteudoInfo()}</p>}
       {d.admin && !telaCheia && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
-        <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => mandar("central/decidir", { ids: [`dono:${atual.id}|${toque.k}`], r: c, titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
+        <DeQuem key={`${atual.id}|${toque.k}`} d={d} atual={todos[toque.k].tipo === "vendido" ? todos[toque.k].c : ""} onSalvar={(c) => atribuir([{ emp: atual.id, k: toque.k, q: toque.quadra, l: toque.lote, r: c, vermelho: true }], { titulo: `Q${toque.quadra}, LT${toque.lote}`, mapa: atual.nome, rotulo: c ? `Vendido por ${nomeC(d, c)}` : "Sem corretor" })} />
       )}
       {fx && (
         <details key={chaveFx} className="mon-lista mt-1 border-t border-slate-200">
@@ -1346,11 +1430,11 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
         </details>
       )}
       {quemAberto && (
-        <FolhaQuemVendeu d={d} rotulos={selQuem.entram.map((p) => `Q${p.quadra} L${p.lote}`)} fora={selQuem.fora.length} salvando={salvandoQuem} erro={erroQuem}
-          onEscolher={(c) => void aplicarQuemVendeu(c)} onCancelar={() => setQuemAberto(false)} />
+        <FolhaQuemVendeu d={d} rotulos={selQuem.entram.map((p) => `Q${p.quadra} L${p.lote}`)} fora={selQuem.fora.length} salvando={false} erro="" aviso={avisoTroca(selQuem.entram)}
+          onEscolher={aplicarQuemVendeu} onCancelar={() => setQuemAberto(false)} />
       )}
       {quemMarcarAberto && (
-        <FolhaQuemVendeu d={d} rotulos={itensSel.map((p) => `Q${p.quadra} L${p.lote}`)} fora={0} salvando={salvandoMarcar} erro={erroMarcar} rotuloFolha="Quem vendeu"
+        <FolhaQuemVendeu d={d} rotulos={itensSel.map((p) => `Q${p.quadra} L${p.lote}`)} fora={0} salvando={salvandoMarcar} erro={erroMarcar} aviso={avisoTroca(itensSel)} rotuloFolha="Quem vendeu"
           onEscolher={(c) => void aplicarMarcarVendido(c)} onCancelar={() => setQuemMarcarAberto(false)} />
       )}
       {quemReservaAberto && (
@@ -1407,21 +1491,22 @@ function DeQuem({ d, atual, onSalvar }: { d: CentralTela; atual: string; onSalva
  *  quem fica de fora e texto de seleção vazia vêm por prop, com
  *  os textos do Editar como padrão. Tocar num corretor ESCOLHE
  *  na hora (quem chama aplica a decisão dono:). */
-function FolhaQuemVendeu({ d, rotulos, fora, salvando, erro, onEscolher, onCancelar, titulo, textoFora, textoVazio, rotuloFolha }: {
+function FolhaQuemVendeu({ aviso, d, rotulos, fora, salvando, erro, onEscolher, onCancelar, titulo, textoFora, textoVazio, rotuloFolha }: {
   d: CentralTela; rotulos: string[]; fora: number; salvando: boolean; erro: string;
   onEscolher: (c: string) => void; onCancelar: () => void;
-  titulo?: string; textoFora?: string; textoVazio?: string; rotuloFolha?: string;
+  aviso?: string; titulo?: string; textoFora?: string; textoVazio?: string; rotuloFolha?: string;
 }) {
   const n = rotulos.length;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true" aria-label={rotuloFolha || "Editar quem vendeu"}>
+    <div className="fixed inset-0 z-[100000] flex items-end justify-center" role="dialog" aria-modal="true" aria-label={rotuloFolha || "Editar quem vendeu"}>
       <button type="button" aria-label="Fechar" onClick={onCancelar} className="absolute inset-0 bg-slate-900/50" />
       <div className="relative w-full max-w-lg max-h-[86vh] overflow-y-auto rounded-t-3xl bg-white px-4 pt-3 pb-4 shadow-2xl">
         <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-slate-300" aria-hidden="true" />
         <p className="text-lg font-black text-slate-900">{titulo ?? <>Quem vendeu {n === 1 ? "este lote" : `estes ${n} lotes`}?</>}</p>
         {n > 0
-          ? <p className="mt-0.5 text-sm text-slate-500">Vale {n === 1 ? "pra bolinha selecionada" : `pras ${n} bolinhas selecionadas`}: {rotulos.join(" · ")}</p>
+          ? <p className="mt-0.5 text-sm text-slate-500">Vale {n === 1 ? "pra bolinha selecionada" : `pras ${n} bolinhas selecionadas`}: {rotulos.slice(0, 6).join(" · ")}{rotulos.length > 6 ? ` e mais ${rotulos.length - 6}` : ""}</p>
           : <p className="mt-0.5 text-sm font-semibold text-amber-700">{textoVazio ?? "Nenhum lote da seleção tem venda ou reserva marcada — nada pra atribuir aqui."}</p>}
+        {aviso && <p className="mt-0.5 text-sm font-semibold text-amber-700">{aviso}</p>}
         {fora > 0 && <p className="mt-0.5 text-sm font-semibold text-amber-700">{textoFora ?? `${fora} ${fora === 1 ? "lote fica" : "lotes ficam"} de fora (livre, sem venda nem reserva marcada): nada muda ${fora === 1 ? "nele" : "neles"}.`}</p>}
         <div className="mt-2 divide-y divide-slate-100">
           <button type="button" disabled={salvando || !n} onClick={() => onEscolher("")}

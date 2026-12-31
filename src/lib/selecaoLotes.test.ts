@@ -114,7 +114,7 @@ ok(eq(divisao.permitidos.map((l) => l.rotulo), ["livre", "dele"]) && eq(divisao.
 const mapaCorretor = entre(central, "function MapaCorretor", "// ── Mapas recebidos");
 ok(mapaCorretor.includes("escolhidos={sel}") && mapaCorretor.includes("alternarSelecao(s, p.k)"),
   "6. Monitoramento: o toque alterna a seleção (várias bolinhas)");
-ok(mapaCorretor.includes("<BarraSelecaoLotes") && mapaCorretor.includes("Q${p.quadra} L${p.lote}"),
+ok(mapaCorretor.includes("<PainelSelecaoLotes") && mapaCorretor.includes("itens={itensSel}"),
   "6. Monitoramento: a barra aparece com os chips dos lotes");
 ok(mapaCorretor.includes("onCadastrarVenda?.(atual.id, principal.quadra"),
   "6. Monitoramento: Iniciar venda leva os lotes da quadra principal pra Nova Venda");

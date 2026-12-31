@@ -110,6 +110,25 @@ export function ranking(d: CentralTela, f: Filtro, agora: number): LinhaRanking[
     .sort((a, b) => b.total - a.total || b.possiveis.length - a.possiveis.length || a.perdeu.length - b.perdeu.length || a.c.nome.localeCompare(b.c.nome, "pt"));
 }
 
+/** Quem vendeu escolhido agora e ainda não devolvido pelo servidor
+ *  (31/12/2026): a bolinha muda na hora e a gravação vai por trás. */
+export interface DonoPendente { emp: string; k: string; q: string; l: string; r: string; vermelho: boolean }
+/** Mesma regra do servidor (decisão dono:): no vermelho vira venda do
+ *  escolhido, na reserva só troca a autoria; r vazio = sem corretor. */
+export function aplicarDonosPendentes(lotes: LoteTela[], pend: DonoPendente[]): LoteTela[] {
+  if (!pend.length) return lotes;
+  const chave = (x: { emp: string; k: string }) => `${x.emp}|${x.k}`;
+  const m = new Map(lotes.map((l) => [chave(l), l]));
+  for (const p of pend) {
+    const id = chave(p), v = m.get(id);
+    if (p.vermelho) {
+      if (!p.r) m.delete(id);
+      else m.set(id, { ...(v || { emp: p.emp, k: p.k, q: p.q, l: p.l, em: "", grupo: "" }), c: p.r, s: "vendido", fonte: "voce" });
+    } else if (v) m.set(id, { ...v, c: p.r, fonte: "voce" });
+  }
+  return [...m.values()];
+}
+
 const cmp = (a: string, b: string) => a.localeCompare(b, "pt", { numeric: true });
 /** ["1","2","3","7"] → "1 a 3, 7". */
 export function juntarLotes(ls: string[]): string {

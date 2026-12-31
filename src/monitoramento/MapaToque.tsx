@@ -37,6 +37,9 @@ export interface MapaToqueRef {
    * tinha marcado atrás do cartão. A conta é de
    * lib/enquadrarSelecao; aqui só anima (pelo voo) e aplica. */
   enquadrarSelecao: (ks: string[], reservaBaixoPx: number) => void;
+  /** Abriu a edição (mapa mais alto): lote no meio e o desenho
+   *  preenchendo a altura, sem faixa vazia. Nunca afasta o zoom. */
+  centrarLote: (k: string, reservaBaixoPx: number) => void;
 }
 
 export function pontosDoMapa(dev: any): PontoMapa[] {
@@ -47,11 +50,12 @@ export function pontosDoMapa(dev: any): PontoMapa[] {
 }
 
 /** Desenho de uma bolinha, com o centro em 0,0 e raio r. */
-export function DesenhoBola({ bola, r, escolhida }: { bola: Bola; r: number; escolhida?: boolean }) {
+export function DesenhoBola({ bola, r, escolhida, varias }: { bola: Bola; r: number; escolhida?: boolean; varias?: boolean }) {
   const R = r * 0.84;
   return (
     <>
-      {escolhida && <><circle r={r * 1.85} fill="#16a34a" /><circle r={r * 1.5} fill="#fff" /></>}
+      {/* Várias escolhidas: anel fino, para um não cobrir o vizinho. */}
+      {escolhida && <><circle r={r * (varias ? 1.42 : 1.85)} fill="#16a34a" /><circle r={r * (varias ? 1.12 : 1.5)} fill="#fff" /></>}
       {bola.marca === "contando" ? <><circle r={r * 1.42} fill="#0f172a" /><circle r={r * 1.2} fill="#fff" /></> : <circle r={r} fill="#fff" />}
       <circle r={R} fill={bola.cor} />
       {bola.metade && <path d={`M0 ${-R}A${R} ${R} 0 0 1 0 ${R}Z`} fill={bola.metade} />}
@@ -85,7 +89,9 @@ export const MapaToque = forwardRef<MapaToqueRef, {
    * toques chegam no espaço da tela e são convertidos pro espaço
    * local do mapa em lib/rotacaoMapa. */
   girado?: boolean;
-}>(({ dev, bolas, escolhidos, onTocar, onVazio, rotulos, className, girado }, ref) => {
+  /** Esconde o − e o + (editando lotes): o zoom fica nos dedos. */
+  semZoom?: boolean;
+}>(({ dev, bolas, escolhidos, onTocar, onVazio, rotulos, className, girado, semZoom }, ref) => {
   const pontos = useMemo(() => pontosDoMapa(dev), [dev]);
   const [natural, setNatural] = useState<[number, number]>([Number(dev?.mapaImagemNaturalWidth) || 0, Number(dev?.mapaImagemNaturalHeight) || 0]);
   // Espelho em ref: os gestos leem o tamanho natural por aqui (a
@@ -435,6 +441,14 @@ export const MapaToque = forwardRef<MapaToqueRef, {
       const s = v.current, y = ((p.y * altura) / 100 - s.y) * s.e, limite = c.h - margem - 34;
       if (y > limite) { s.y += (y - limite) / s.e; pintar(); }
     },
+    centrarLote: (k, reservaBaixo) => {
+      if (voo.current.ativo) { cancelarAnimVoo(); confirmarVoo(); }
+      const p = pontos.find((q) => q.k === k), c = tamanhoVisao();
+      if (!p || !c?.w) return;
+      const livre = Math.max(40, c.h - reservaBaixo), e = Math.max(v.current.e, livre / altura), w = c.w / e, h = livre / e;
+      const prende = (n: number, max: number) => Math.min(Math.max(0, max), Math.max(0, n));
+      animarVista({ e, x: prende(p.x * 10 - w / 2, 1000 - w), y: prende((p.y * altura) / 100 - h / 2, altura - h) });
+    },
     enquadrarSelecao: (ks, reservaBaixo) => {
       // Gesto no meio do caminho: confirma a posição visual antes
       // de calcular (a conta parte da vista gravada).
@@ -475,17 +489,17 @@ export const MapaToque = forwardRef<MapaToqueRef, {
         {pontos.map((p, i) => (
           <g key={p.k + i} data-lote={p.k} transform={`translate(${p.x * 10} ${(p.y * altura) / 100})`}>
             <g style={{ transform: "scale(var(--b,1))" }}>
-              <DesenhoBola bola={bolas[p.k] || { cor: "#94a3b8" }} r={raio} escolhida={marcados.has(p.k)} />
+              <DesenhoBola bola={bolas[p.k] || { cor: "#94a3b8" }} r={raio} escolhida={marcados.has(p.k)} varias={marcados.size > 1} />
               {rotulos?.[p.k] && <text y={raio * 0.36} fontSize={raio * (rotulos[p.k].length > 2 ? 0.8 : 1.02)} fontWeight={800} fill="#fff" textAnchor="middle">{rotulos[p.k]}</text>}
             </g>
           </g>
         ))}
       </svg>
       </div>
-      <div className="absolute right-2.5 top-2.5 flex gap-2">
+      {!semZoom && <div className="absolute right-2.5 top-2.5 flex gap-2">
         <button type="button" onClick={() => zoom(1 / 1.8)} aria-label="Afastar" className="w-11 h-11 rounded-xl bg-white shadow-md flex items-center justify-center text-slate-900"><Minus size={20} /></button>
         <button type="button" onClick={() => zoom(1.8)} aria-label="Aproximar" className="w-11 h-11 rounded-xl bg-white shadow-md flex items-center justify-center text-slate-900"><Plus size={20} /></button>
-      </div>
+      </div>}
     </div>
   );
 });
