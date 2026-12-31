@@ -438,6 +438,11 @@ export function montarCentral(e: EntradaCentral) {
       // à das vendidas). r vazio = "sem corretor": a reserva
       // continua valendo, só fica sem atribuição.
       if (ABERTA.has(dona.m.estado) && dona.desceu && dona.fim > agora) r = por(decDono.r, "contando", dona.m.ocorrida_em, "voce", grupoDe(dona));
+      // Aberta e DENTRO DO PRAZO, só sem a prova de descida: NÃO é
+      // vencida (correção 31/12/2026, caso Q44 do Paes) — é
+      // pendência: sem situação na camada do corretor até descer
+      // ou o prazo passar. "Vencida" é só com o prazo estourado.
+      else if (ABERTA.has(dona.m.estado) && dona.fim > agora) r = null;
       else r = por(decDono.r, "vencida", dona.m.ocorrida_em, "voce", grupoDe(dona));
     } else if (decDup && x.marcas.some((m) => m.c === decDup.r)) {
       const m = x.marcas.find((y) => y.c === decDup.r)!;
@@ -459,6 +464,12 @@ export function montarCentral(e: EntradaCentral) {
           r = por(ult.c, "possivel", ult.m.ocorrida_em, "grupo", grupoDe(ult));
           poss.push({ ...x, a: ult });
         }
+      } else if (x.marcas.some((m) => ABERTA.has(m.m.estado) && !m.desceu && m.fim > agora)) {
+        // Marcação aberta DENTRO DO PRAZO que ainda não desceu:
+        // pendência, nunca "vencida" (correção 31/12/2026, caso
+        // Q44 do Paes). Sem situação na camada do corretor até
+        // descer ou o prazo passar.
+        r = null;
       } else {
         const ult = x.marcas[x.marcas.length - 1];
         r = por(ult.c, "vencida", ult.m.ocorrida_em, "grupo", grupoDe(ult));
@@ -522,6 +533,10 @@ export function montarCentral(e: EntradaCentral) {
     for (const m of x.marcas) {
       const p = /^([^:]+@g\.us):(.+)$/.exec(m.m.mensagem_id || "");
       const conta = ABERTA.has(m.m.estado) && m.desceu && m.fim > agora && r?.s === "contando" && r.c === m.c;
+      // Aberta e dentro do prazo (tenha descido ou não): ainda NÃO
+      // venceu — sem resultado no lote, a linha é "outro", nunca
+      // "vencida" (correção 31/12/2026, caso Q44 do Paes).
+      const abertaNoPrazo = ABERTA.has(m.m.estado) && m.fim > agora;
       // Vencida sem destino: venceu pelo prazo (liberada por
       // prazo_vencido, ou aberta com o prazo já estourado) e o lote
       // não teve outro destino: o resultado final não é venda nem
@@ -561,7 +576,7 @@ export function montarCentral(e: EntradaCentral) {
       }
       horarios.push({
         id: m.m.id, emp: x.emp, q: x.q, l: x.l, c: m.c, em: m.m.ocorrida_em, fim: new Date(m.fim).toISOString(),
-        s: conta ? "contando" : r && r.c === m.c && r.s !== "contando" ? (r.s as any) : r ? "outro" : "vencida",
+        s: conta ? "contando" : r && r.c === m.c && r.s !== "contando" ? (r.s as any) : r || abertaNoPrazo ? "outro" : "vencida",
         semDestino,
         grupo: p?.[1] || String(m.m.data?.grupoJid || ""), msg: p?.[2] || "", texto: String(m.m.texto_original || "").slice(0, 160),
         ...(editadaEm ? { editadaEm, anteriores } : {}),
