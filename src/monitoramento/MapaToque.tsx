@@ -2,6 +2,7 @@
 // pega a bolinha mais perto (pedido do Rafael, 25/12/2026).
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Minus, Plus } from "lucide-react";
+import { diametroDaBolinha } from "../lib/bolinhaMapa";
 import { pontoDaVisao, tamanhoDaVisao, type CaixaTela } from "../lib/rotacaoMapa";
 import { vistaParaSelecao } from "../lib/enquadrarSelecao";
 
@@ -51,12 +52,14 @@ export function pontosDoMapa(dev: any): PontoMapa[] {
 
 /** Desenho de uma bolinha, com o centro em 0,0 e raio r. */
 export function DesenhoBola({ bola, r, escolhida, varias }: { bola: Bola; r: number; escolhida?: boolean; varias?: boolean }) {
-  const R = r * 0.84;
+  // Prazo correndo: aro preto DENTRO do mesmo tamanho das outras.
+  const contando = bola.marca === "contando", R = r * (contando ? 0.68 : 0.84);
   return (
     <>
       {/* Várias escolhidas: anel fino, para um não cobrir o vizinho. */}
       {escolhida && <><circle r={r * (varias ? 1.42 : 1.85)} fill="#16a34a" /><circle r={r * (varias ? 1.12 : 1.5)} fill="#fff" /></>}
-      {bola.marca === "contando" ? <><circle r={r * 1.42} fill="#0f172a" /><circle r={r * 1.2} fill="#fff" /></> : <circle r={r} fill="#fff" />}
+      <circle r={r} fill={contando ? "#0f172a" : "#fff"} />
+      {contando && <circle r={r * 0.86} fill="#fff" />}
       <circle r={R} fill={bola.cor} />
       {bola.metade && <path d={`M0 ${-R}A${R} ${R} 0 0 1 0 ${R}Z`} fill={bola.metade} />}
       {bola.marca === "vencida" && (
@@ -215,19 +218,9 @@ export const MapaToque = forwardRef<MapaToqueRef, {
     if (quer !== usarLeveRef.current) { usarLeveRef.current = quer; setUsarLeve(quer); }
   };
 
-  // Raio: menos da metade da distância até a bolinha vizinha.
-  const raio = useMemo(() => {
-    const am = pontos.filter((_, i) => i % Math.max(1, Math.floor(pontos.length / 80)) === 0);
-    const ds = am.map((a) => {
-      let m = Infinity;
-      for (const b of pontos) if (b !== a) m = Math.min(m, Math.hypot((a.x - b.x) * 10, ((a.y - b.y) * altura) / 100));
-      return m;
-    }).filter(Number.isFinite).sort((a, b) => a - b);
-    const r = Math.max(1.2, Math.min(9, (ds[Math.floor(ds.length / 3)] || 8) * 0.42));
-    // Bolinhas postas no espaço livre do lote: o tamanho é o que cabe ali.
-    const pct = Number(dev?.mapaMarkerSizePercent), ref = Number(dev?.mapaMarkerReferenceWidth);
-    return dev?.mapaBolinhaLivre && pct > 0 && ref > 0 ? Math.min(r, Math.max(1, (50 * pct) / ref)) : r;
-  }, [pontos, altura, dev?.mapaBolinhaLivre, dev?.mapaMarkerSizePercent, dev?.mapaMarkerReferenceWidth]);
+  // Raio em milésimos da largura: o mesmo da aba Empreendimentos e do PDF
+  // (31/12/2026). A foto da leitura do mapa não tem cadastro.
+  const raio = useMemo(() => diametroDaBolinha(dev, dev?.mapaPontos, altura / 1000) * 500, [dev?.mapaPontos, altura, dev?.mapaMarkerSizePercent, dev?.mapaMarkerReferenceWidth]);
 
   // Caixa da área e pontos de toque no espaço LOCAL (o espaço em
   // que o mapa desenha). Sem giro, é a conta de sempre; com a camada

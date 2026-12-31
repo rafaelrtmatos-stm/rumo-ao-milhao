@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { X, Check, RotateCcw, Crop, AlertTriangle, ZoomIn, ZoomOut } from "lucide-react";
 import { MapaPonto } from "../types";
+import { recorteDosLotes } from "../lib/recorteMapa";
 
 interface CropMapModalProps {
   isOpen: boolean;
@@ -20,6 +21,17 @@ interface CropMapModalProps {
     croppedBlob?: Blob | null
   ) => Promise<void> | void;
 }
+
+const ALCAS: [string, string, string, string][] = [
+  ["n", "Topo", "-top-[22px] left-1/2 -translate-x-1/2", "w-8 h-2.5"],
+  ["s", "Base", "-bottom-[22px] left-1/2 -translate-x-1/2", "w-8 h-2.5"],
+  ["w", "Esquerda", "-left-[22px] top-1/2 -translate-y-1/2", "w-2.5 h-8"],
+  ["e", "Direita", "-right-[22px] top-1/2 -translate-y-1/2", "w-2.5 h-8"],
+  ["nw", "Canto de cima, esquerda", "-top-[22px] -left-[22px]", "w-5 h-5"],
+  ["ne", "Canto de cima, direita", "-top-[22px] -right-[22px]", "w-5 h-5"],
+  ["sw", "Canto de baixo, esquerda", "-bottom-[22px] -left-[22px]", "w-5 h-5"],
+  ["se", "Canto de baixo, direita", "-bottom-[22px] -right-[22px]", "w-5 h-5"],
+];
 
 export const CropMapModal: React.FC<CropMapModalProps> = ({
   isOpen,
@@ -193,7 +205,7 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
     const updateSize = () => {
       if (!viewportRef.current || !naturalSize.width || !naturalSize.height) return;
       const vpRect = viewportRef.current.getBoundingClientRect();
-      const pad = 24;
+      const pad = 48; // sobra para a alça da borda
       const availW = Math.max(100, vpRect.width - pad);
       const availH = Math.max(100, vpRect.height - pad);
       const imgAspect = naturalSize.width / naturalSize.height;
@@ -278,6 +290,17 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
       dragStartRef.current = null;
     }
   };
+
+  // Quanto cortar de cada lado, sem mexer no lado oposto.
+  const cortarLado = (lado: string, v: number) => {
+    const dir = crop.x + crop.width, base = crop.y + crop.height;
+    if (lado === "n") { const y = Math.min(v, base - 5); setCrop({ ...crop, y, height: base - y }); }
+    if (lado === "s") setCrop({ ...crop, height: Math.max(5, 100 - v - crop.y) });
+    if (lado === "w") { const x = Math.min(v, dir - 5); setCrop({ ...crop, x, width: dir - x }); }
+    if (lado === "e") setCrop({ ...crop, width: Math.max(5, 100 - v - crop.x) });
+  };
+  const area = recorteDosLotes(existingPoints);
+  const soOsLotes = area && { x: area.xMin, y: area.yMin, width: area.xMax - area.xMin, height: area.yMax - area.yMin };
 
   // Contagem de bolinhas dentro da área
   const pointsInside = existingPoints.filter(
@@ -395,7 +418,7 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
         {/* Corpo: Área do Mapa com Caixa de Recorte Interativa */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
           {/* Viewport da Imagem */}
-          <div ref={viewportRef} className="flex-1 bg-slate-900 relative overflow-hidden flex items-center justify-center p-3 select-none">
+          <div ref={viewportRef} className="flex-1 bg-slate-900 relative overflow-hidden flex items-center justify-center p-3 select-none" style={{ touchAction: "none", WebkitTouchCallout: "none" } as React.CSSProperties}>
             <div
               ref={containerRef}
               className="relative shadow-2xl rounded-lg select-none"
@@ -457,10 +480,12 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                   top: `${crop.y}%`,
                   width: `${crop.width}%`,
                   height: `${crop.height}%`,
+                  touchAction: "none",
                 }}
                 onPointerDown={(e) => handlePointerDown(e, "move")}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
               >
                 {/* Linhas de Terços (Grid) */}
                 <div className="absolute inset-0 pointer-events-none grid grid-cols-3 grid-rows-3 opacity-30">
@@ -475,41 +500,21 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                   <div />
                 </div>
 
-                {/* Handles dos 4 cantos */}
-                <div
-                  onPointerDown={(e) => handlePointerDown(e, "nw")}
-                  className="absolute -top-2 -left-2 w-4 h-4 bg-amber-400 border-2 border-white rounded-full cursor-nwse-resize shadow-md"
-                />
-                <div
-                  onPointerDown={(e) => handlePointerDown(e, "ne")}
-                  className="absolute -top-2 -right-2 w-4 h-4 bg-amber-400 border-2 border-white rounded-full cursor-nesw-resize shadow-md"
-                />
-                <div
-                  onPointerDown={(e) => handlePointerDown(e, "sw")}
-                  className="absolute -bottom-2 -left-2 w-4 h-4 bg-amber-400 border-2 border-white rounded-full cursor-nesw-resize shadow-md"
-                />
-                <div
-                  onPointerDown={(e) => handlePointerDown(e, "se")}
-                  className="absolute -bottom-2 -right-2 w-4 h-4 bg-amber-400 border-2 border-white rounded-full cursor-nwse-resize shadow-md"
-                />
-
-                {/* Handles das 4 bordas */}
-                <div
-                  onPointerDown={(e) => handlePointerDown(e, "n")}
-                  className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-8 h-2 bg-amber-400 border border-white rounded-full cursor-ns-resize shadow-sm"
-                />
-                <div
-                  onPointerDown={(e) => handlePointerDown(e, "s")}
-                  className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-8 h-2 bg-amber-400 border border-white rounded-full cursor-ns-resize shadow-sm"
-                />
-                <div
-                  onPointerDown={(e) => handlePointerDown(e, "w")}
-                  className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2 h-8 bg-amber-400 border border-white rounded-full cursor-ew-resize shadow-sm"
-                />
-                <div
-                  onPointerDown={(e) => handlePointerDown(e, "e")}
-                  className="absolute -right-1.5 top-1/2 -translate-y-1/2 w-2 h-8 bg-amber-400 border border-white rounded-full cursor-ew-resize shadow-sm"
-                />
+                {/* Alças: 44px de toque. touch-action none é o que impede o
+                    iPhone de tratar o gesto como rolagem e soltar a alça. */}
+                {ALCAS.map(([k, nome, pos, forma]) => (
+                  <div
+                    key={k}
+                    role="presentation"
+                    aria-label={nome}
+                    data-alca={k}
+                    onPointerDown={(e) => handlePointerDown(e, k)}
+                    className={`absolute z-10 w-11 h-11 flex items-center justify-center ${pos}`}
+                    style={{ touchAction: "none" }}
+                  >
+                    <span className={`block bg-amber-400 border-2 border-white shadow-md rounded-full pointer-events-none ${forma}`} />
+                  </div>
+                ))}
               </div>
 
               {/* Preview das bolinhas existentes pra orientar o recorte:
@@ -579,6 +584,15 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 block mb-1.5">
                   Atalhos de Enquadramento
                 </span>
+                {soOsLotes && (
+                  <button
+                    type="button"
+                    onClick={() => setCrop(soOsLotes)}
+                    className="w-full min-h-[44px] mb-1.5 px-2 bg-amber-500 text-white rounded-xl text-sm font-black"
+                  >
+                    Só os lotes
+                  </button>
+                )}
                 <div className="grid grid-cols-3 gap-1.5 mb-1.5">
                   <button
                     type="button"
@@ -664,33 +678,23 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 block">
                   Ajuste Fino por Borda
                 </span>
-                <div className="space-y-1.5 text-[11px]">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 font-bold">Topo:</span>
-                    <span className="font-mono text-slate-700">{Math.round(crop.y)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(0, 100 - crop.height)}
-                    value={crop.y}
-                    onChange={(e) => setCrop({ ...crop, y: Number(e.target.value) })}
-                    className="w-full accent-amber-500"
-                  />
-
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 font-bold">Base:</span>
-                    <span className="font-mono text-slate-700">{Math.round(100 - (crop.y + crop.height))}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={5}
-                    max={100 - crop.y}
-                    value={crop.height}
-                    onChange={(e) => setCrop({ ...crop, height: Number(e.target.value) })}
-                    className="w-full accent-amber-500"
-                  />
-                </div>
+                {([["Topo", "n", crop.y], ["Base", "s", 100 - crop.y - crop.height], ["Esquerda", "w", crop.x], ["Direita", "e", 100 - crop.x - crop.width]] as [string, string, number][]).map(([nome, lado, v]) => (
+                  <label key={lado} className="block text-xs">
+                    <span className="flex items-center justify-between">
+                      <span className="text-slate-500 font-bold">{nome}</span>
+                      <span className="font-mono text-slate-700">{Math.round(v)}%</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={95}
+                      step={0.5}
+                      value={v}
+                      onChange={(e) => cortarLado(lado, Number(e.target.value))}
+                      className="w-full h-8 accent-amber-500"
+                    />
+                  </label>
+                ))}
               </div>
             </div>
 

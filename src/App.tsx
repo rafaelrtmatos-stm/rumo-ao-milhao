@@ -157,7 +157,8 @@ import { HistoricoDoPainel, PainelSelecaoLotes, type EscolhaReserva } from "./mo
 import { gravarDonoDaReserva, postarNoGrupo } from "./monitoramento/reservaNoGrupo";
 import { ehDoRafael, pontoCancelado, pontoComTipo, pontoReservado, situacaoDoLote, type TipoReserva } from "../server/mapaReservas";
 import { bloqueioDoReservar, contarSelecao, dadosDoLote, nomeNaBolinha } from "./monitoramento/painelSelecao";
-import { recorteDosLotes } from "./lib/recorteMapa";
+import { areaVisivel } from "./lib/recorteMapa";
+import { ajustesDoCorte, diametroDaBolinha, diametroDerivadoMapa, pontosNoOriginal } from "./lib/bolinhaMapa";
 import { formatarTamanhoLote } from "./lib/tamanhoLote";
 // (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
 import ReservaPublica from "./components/ReservaPublica";
@@ -220,40 +221,6 @@ type OfflineVendaDraft = {
   hasSecondBuyer?: boolean;
   observacao?: string;
 };
-
-/**
- * Diâmetro da bolinha (fração da largura do mapa) DERIVADO dos próprios
- * lotes: 0,7 × distância mediana ao vizinho mais próximo (distância em
- * fração da largura; o eixo y é corrigido pelo aspecto altura/largura).
- * Usado somente quando o empreendimento NÃO tem a calibração oficial
- * (mapaMarkerSizePercent + mapaMarkerReferenceWidth) — nunca um valor
- * fixo genérico, que era o que explodia as bolinhas do Paes (1,26% da
- * largura = 1,8× o espaçamento entre lotes vizinhos).
- */
-function diametroDerivadoMapa(pontos: any[], aspectoHW: number): number {
-  const pts = (pontos || []).filter(
-    (p: any) => Number.isFinite(Number(p?.xPercent)) && Number.isFinite(Number(p?.yPercent))
-  );
-  if (pts.length < 2) return 0.005;
-  const nns: number[] = [];
-  for (let i = 0; i < pts.length; i++) {
-    const xi = Number(pts[i].xPercent);
-    const yi = Number(pts[i].yPercent);
-    let best = Infinity;
-    for (let j = 0; j < pts.length; j++) {
-      if (j === i) continue;
-      const dx = (xi - Number(pts[j].xPercent)) / 100;
-      const dy = ((yi - Number(pts[j].yPercent)) / 100) * aspectoHW;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      if (d < best) best = d;
-    }
-    if (Number.isFinite(best)) nns.push(best);
-  }
-  if (!nns.length) return 0.005;
-  nns.sort((a, b) => a - b);
-  const med = nns[Math.floor(nns.length / 2)];
-  return Math.max(0.001, 0.7 * med);
-}
 
 function readOfflineVendaDrafts(): OfflineVendaDraft[] {
   try {
@@ -3434,11 +3401,17 @@ const LotDashboard = ({
       mapaImagemNaturalHeight: (localDev as any).mapaImagemNaturalHeight || 0,
       mapaOrientacao: (localDev as any).mapaOrientacao,
       mapaMarkerReferenceWidth: (localDev as any).mapaMarkerReferenceWidth,
+      mapaMarkerSizePercent: (localDev as any).mapaMarkerSizePercent,
+      mapaEnquadramento: (localDev as any).mapaEnquadramento || null,
       mapaPontos: ((latestPontosRef.current || []) as any[]).map((p: any) => ({ ...p })),
     };
 
+    // A bolinha e a área que o site enquadra acompanham o corte.
+    const ajustes = cropArea ? ajustesDoCorte({ ...localDev, ...mapaOriginalBackup }, cropArea, a4RefWidth) : {};
+
     const nextDev: Empreendimento = {
       ...localDev,
+      ...ajustes,
       mapaImagemBase64: croppedBase64,
       mapaImagemUrl: finalUrl,
       mapaImagemLeveBase64: croppedBase64,
@@ -3505,9 +3478,10 @@ const LotDashboard = ({
   const handleRestoreOriginalMap = async () => {
     const backup: any = (localDev as any).mapaOriginalBackup;
     if (!backup) return;
-    const restoredPoints: MapaPonto[] = Array.isArray(backup.mapaPontos)
-      ? backup.mapaPontos
-      : (((localDev as any).mapaPontos || []) as MapaPonto[]);
+    // Situação de agora, posição do original: o backup é do dia do corte.
+    const restoredPoints: MapaPonto[] = (localDev as any).mapaCrop
+      ? pontosNoOriginal(mapaPontos, (localDev as any).mapaCrop)
+      : Array.isArray(backup.mapaPontos) ? backup.mapaPontos : mapaPontos;
 
     const restoredDev: Empreendimento = {
       ...localDev,
@@ -3524,6 +3498,8 @@ const LotDashboard = ({
       mapaImagemNaturalHeight: backup.mapaImagemNaturalHeight || (localDev as any).mapaImagemNaturalHeight,
       mapaOrientacao: backup.mapaOrientacao || (localDev as any).mapaOrientacao,
       mapaMarkerReferenceWidth: backup.mapaMarkerReferenceWidth || (localDev as any).mapaMarkerReferenceWidth,
+      ...(backup.mapaMarkerSizePercent ? { mapaMarkerSizePercent: backup.mapaMarkerSizePercent } : {}),
+      ...("mapaEnquadramento" in backup ? { mapaEnquadramento: backup.mapaEnquadramento } : {}),
       mapaRecortado: false,
       mapaCrop: null as any,
       mapaOriginalBackup: null,
@@ -6934,18 +6910,8 @@ const LotDashboard = ({
 
     // 5. Desenhar as bolinhas sobre o mapa recortado/ajustado
     const mapCtx = mapCanvas.getContext("2d")!;
-    const refWidth = Math.max(320, Number((localDev as any).mapaMarkerReferenceWidth || 794));
-    const pct = Math.max(40, Math.min(220, Number(markerSizePercent) || 100)) / 100;
-    const BASE_SIZE_A4 = 10;
-    const radius = Math.max(3, Math.round((BASE_SIZE_A4 / 2) * (imgW / refWidth) * pct));
-
-    let borderWidth: number;
-    if (markerKeepRatio) {
-      borderWidth = Math.max(1, Math.round((radius * 2) * ((markerBorderWidth || 3) / 14)));
-    } else {
-      const scaleFator = imgW / refWidth;
-      borderWidth = Math.max(1, Math.round((markerBorderWidth || 3) * scaleFator));
-    }
+    // Mesmo tamanho da tela, com o contorno para dentro (31/12/2026).
+    const radius = (diametroDaBolinha(localDev, mapaPontos, imgH / imgW, markerSizePercent) * imgW) / 2;
 
     mapaPontos.forEach((ponto) => {
       const venda = vendaDoLote(ponto.quadra, ponto.lote, ponto.vendaId);
@@ -6956,37 +6922,39 @@ const LotDashboard = ({
       const x = (xp / 100) * imgW;
       const y = (yp / 100) * imgH;
 
-      mapCtx.save();
-      mapCtx.beginPath();
-      mapCtx.arc(x, y, radius, 0, Math.PI * 2);
+      const disco = (raio: number, cor: string) => {
+        mapCtx.beginPath();
+        mapCtx.arc(x, y, raio, 0, Math.PI * 2);
+        mapCtx.fillStyle = cor;
+        mapCtx.fill();
+      };
 
       if (usePrecoColors) {
         // Aba Preços: preenchimento pela cor da faixa de preço
         // Contorno com cor do status: azul disponível, vermelho vendido, amarelo reservado.
         const corPreco = getCorPorPreco(ponto.quadra, ponto.lote, ponto);
-        mapCtx.fillStyle = corPreco || (indisponivel ? coresTabela.indisponivel : reservado ? coresTabela.reservado : coresTabela.disponivel);
-        mapCtx.shadowColor = 'transparent';
-        mapCtx.shadowBlur = 0;
-        mapCtx.fill();
-
-        mapCtx.lineWidth = borderWidth;
-        mapCtx.strokeStyle = indisponivel ? "#dc2626" : reservado ? "#d97706" : "#2563eb";
-        mapCtx.stroke();
+        disco(radius, indisponivel ? "#dc2626" : reservado ? "#d97706" : "#2563eb");
+        disco(radius * 0.66, corPreco || (indisponivel ? coresTabela.indisponivel : reservado ? coresTabela.reservado : coresTabela.disponivel));
       } else {
-        // Aba Disponíveis: preenchimento do status com contorno branco clássico e sombra sutil
-        mapCtx.fillStyle = indisponivel ? coresTabela.indisponivel : reservado ? coresTabela.reservado : coresTabela.disponivel;
-        mapCtx.shadowColor = 'rgba(0,0,0,0.3)';
-        mapCtx.shadowBlur = Math.round(radius * 0.25);
-        mapCtx.fill();
-
-        mapCtx.shadowColor = 'transparent';
-        mapCtx.shadowBlur = 0;
-        mapCtx.lineWidth = Math.max(1.5, Math.round(borderWidth * 0.75));
-        mapCtx.strokeStyle = "#ffffff";
-        mapCtx.stroke();
+        // Aba Disponíveis: anel branco de 10% do diâmetro, como na tela.
+        disco(radius, "#ffffff");
+        disco(radius * 0.8, indisponivel ? coresTabela.indisponivel : reservado ? coresTabela.reservado : coresTabela.disponivel);
       }
-      mapCtx.restore();
     });
+
+    // 5.1 Só a parte com lotes, como na tela (Paes 2ª e 3ª Etapa).
+    const area = areaVisivel(localDev, mapaPontos as any[]);
+    if (area) {
+      const ax = Math.round((area.xMin / 100) * imgW), ay = Math.round((area.yMin / 100) * imgH);
+      const aw = Math.round((area.xMax / 100) * imgW) - ax, ah = Math.round((area.yMax / 100) * imgH) - ay;
+      const parte = document.createElement("canvas");
+      parte.width = aw;
+      parte.height = ah;
+      parte.getContext("2d")!.drawImage(mapCanvas, ax, ay, aw, ah, 0, 0, aw, ah);
+      mapCanvas = parte;
+      imgW = aw;
+      imgH = ah;
+    }
 
     // 6. Montar Canvas final com Cabeçalho e Rodapé de Preços
     const headerH = Math.max(80, Math.round(imgW * 0.095));
@@ -7157,7 +7125,7 @@ const LotDashboard = ({
               ? (backupCrop.mapaImagemBase64 || backupCrop.mapaImagemUrl)
               : (localDev.mapaImagemBase64 || localDev.mapaImagemUrl || pdfRenderedUrl || (mapaImagem !== "pdf" ? mapaImagem : ""))) as string}
             onConfirmCrop={handleConfirmCrop}
-            existingPoints={editandoDoOriginal && Array.isArray(backupCrop.mapaPontos) ? backupCrop.mapaPontos : mapaPontos}
+            existingPoints={editandoDoOriginal ? ((localDev as any).mapaCrop ? pontosNoOriginal(mapaPontos, (localDev as any).mapaCrop) : backupCrop.mapaPontos || mapaPontos) : mapaPontos}
             initialCrop={editandoDoOriginal ? ((localDev as any).mapaCrop || undefined) : undefined}
             hasOriginalBackup={Boolean(backupCrop)}
             onRestoreOriginal={handleRestoreOriginalMap}
@@ -9224,7 +9192,7 @@ const LotDashboard = ({
             imageUrl={isPaesMapa ? undefined : imagemAltaMapa}
             natW={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalWidth) || 0}
             natH={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalHeight) || 0}
-            recorte={devIdStr === "1798049392345" ? recorteDosLotes(mapaPontos as any[]) : null}
+            recorte={areaVisivel(localDev, mapaPontos as any[])}
             tilesUrl={
               isPaesMapa
                 ? "https://www.rafaeltavarescorretor.com.br/imagens/paes-mapa-tiles-v4/{z}/{x}/{y}.jpg"

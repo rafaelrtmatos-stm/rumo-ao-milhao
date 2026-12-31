@@ -14,3 +14,9 @@ export function recorteDosLotes(
   const r = { xMin: f(Math.min(...xs) - 1.3), xMax: f(Math.max(...xs) + 1.3), yMin: f(Math.min(...ys) - 4), yMax: f(Math.max(...ys) + 4) };
   return r.xMax - r.xMin > 5 && r.yMax - r.yMin > 5 ? r : null;
 }
+
+/** Paes 2ª e 3ª Etapa: a planta tem uma área grande sem lote. A tela e o
+ *  PDF mostram só as quadras; a imagem gravada não muda. */
+const SO_OS_LOTES = ["1798049392345", "dev-1798582151105"];
+export const areaVisivel = (dev: any, pontos: any[]) =>
+  SO_OS_LOTES.includes(String(dev?.id ?? "")) && !dev?.mapaRecortado ? recorteDosLotes(pontos) : null;

@@ -3,6 +3,7 @@
 import { bolaDoPonto, porQuadra, type CorretorTela, type HorarioTela, type PontoCorretor, type TipoPonto } from "./centralTela";
 import type { Bola } from "./MapaToque";
 import { pontosDoMapa } from "./MapaToque";
+import { diametroDaBolinha } from "../lib/bolinhaMapa";
 import { quandoCurto } from "./marcarTexto";
 
 export type FormaMapa = "lista" | "mapa" | "cliente";
@@ -72,8 +73,8 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
   const grupoCliente = (t?: TipoPonto) => (t === "livre" || t === "vencida" ? "livre" : t === "contando" || t === "reservado" ? "reservado" : "vendido");
   const X0 = Math.max(0, Math.min(...pts.map((q) => q.X)) - 24), X1 = Math.min(1000, Math.max(...pts.map((q) => q.X)) + 24);
   const Y0 = Math.max(0, Math.min(...pts.map((q) => q.Y)) - 24), Y1 = Math.min(alturaImg, Math.max(...pts.map((q) => q.Y)) + 24);
-  const ds = pts.map((a) => Math.min(...pts.filter((b) => b !== a).map((b) => Math.hypot(a.X - b.X, a.Y - b.Y)))).filter((d) => Number.isFinite(d) && d > 0).sort((a, b) => a - b);
-  const R0 = Math.max(1.2, Math.min(9, (ds[Math.floor(ds.length / 3)] || 8) * 0.42));
+  // O mesmo tamanho da tela e da aba Empreendimentos (31/12/2026).
+  const R0 = diametroDaBolinha(p.dev, p.dev?.mapaPontos, alturaImg / 1000) * 500;
   const paisagem = ehPaisagem(img.naturalWidth, img.naturalHeight);
   const W = paisagem ? 1273 : 900, H = solta ? Infinity : paisagem ? 900 : 1273;
   const CW = W - 2 * MARGEM, COLUNAS = paisagem ? 3 : 2;
@@ -93,8 +94,11 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
     if (pg !== alvo) return;
     x.globalAlpha = alfa;
     const disco = (r: number, c: string) => { x.beginPath(); x.arc(X, Y, r, 0, 7); x.fillStyle = c; x.fill(); };
-    if (b.marca === "contando") { disco(R * 1.42, "#0f172a"); disco(R * 1.2, "#fff"); } else disco(R, "#fff");
-    const r = R * 0.84;
+    // Prazo correndo: aro preto dentro do mesmo tamanho das outras.
+    const contando = b.marca === "contando";
+    disco(R, contando ? "#0f172a" : "#fff");
+    if (contando) disco(R * 0.86, "#fff");
+    const r = R * (contando ? 0.68 : 0.84);
     disco(r, b.cor);
     if (b.metade) { x.beginPath(); x.arc(X, Y, r, -Math.PI / 2, Math.PI / 2); x.closePath(); x.fillStyle = b.metade; x.fill(); }
     if (b.marca === "vencida") for (const [c, l] of [["#0f172a", R * 0.52], ["#fff", R * 0.26]] as [string, number][]) {
@@ -259,7 +263,7 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
         if (Y + 24.5 > limite()) { proxima(); cabeca(true); }
         const q = MARGEM + coluna * (CL + VAO), B = Y + 16.5;
         linha(q, Y, CL);
-        bola(q + 9, Y + 12.5, z.s === "contando" ? 5.4 : 7, bolaDoPonto({ tipo: z.s as TipoPonto, c: b.c.id }, cor, p.duvida));
+        bola(q + 9, Y + 12.5, 7, bolaDoPonto({ tipo: z.s as TipoPonto, c: b.c.id }, cor, p.duvida));
         t(` ${porQuadra(z.l.map((l) => ({ q: z.q, l })))[0][1]}`, t(`Q${z.q}`, q + CX[0], B, 700, 12), B, 400, 12);
         t(quandoCurto(z.em), q + CX[1], B, 400, 12); t(quandoCurto(z.fim), q + CX[2], B, 400, 12);
         const G = ETIQUETA[z.s];
