@@ -22,13 +22,10 @@
 //     de cor são vendas reais da Q17 entre 21/12 e 28/12. Sem
 //     gabarito, o encaixe lê PARCIAL: 412 certos + os 9 incertos
 //     do diagnóstico original.
-//   Bela Vista: o gabarito cobre 626 dos 636 lotes — 10 pontos
-//     do CADASTRO estão fora do lugar (Q1 L17/L26, Q2 L8/L17,
-//     Q4 L6/L16, Q28 L6, Q29 L3, Q30 L5, Q31 L6) e ficam
-//     incertos em qualquer leitura até o cadastro ser corrigido;
-//     o encaixe confirma os mesmos 10. As 47 divergências de cor
-//     do gabarito são vendas reais (PDF vendido × sistema
-//     disponível) concentradas nas quadras 1, 2, 4 e 7.
+//   Bela Vista: o cadastro de 28/12 (fixture) tinha a numeração
+//     pulada uma casa em 7 quadras. Corrigido em 30/12/2026 pelos
+//     números da planta: o gabarito lê 636/636. O encaixe com o
+//     cadastro ANTIGO segue acusando os 10 lotes fora do lugar.
 //
 // Rodar: ./node_modules/.bin/tsx server/leituraMapasReais.test.ts
 // ─────────────────────────────────────────────────────────────────────────────
@@ -37,7 +34,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { lerPeloEncaixe, lerPeloGabarito, type Bolinha } from "./mapaBolinhas.js";
-import { gabaritosDoMapa } from "./gabaritosMapa.js";
+import { gabaritosDoMapa, pontosParaEncaixe } from "./gabaritosMapa.js";
 
 let falhas = 0;
 let total = 0;
@@ -124,24 +121,21 @@ const conjunto = (xs: string[]) => [...xs].sort().join(",");
   );
 }
 
-// ══ Bela Vista — 626 no gabarito; os 10 do cadastro fora do lugar ══
+// ══ Bela Vista — numeração corrigida pela planta: 636/636 ══
 {
   const { bolinhas, pontos } = carregar("bela-vista");
-  const status = new Map(pontos.map((p) => [chave(p.quadra, p.lote), norm(p.status)]));
   const [gab] = gabaritosDoMapa("dev-1788722022617");
-  ok(!!gab && gab.length === 626, "BV. gabarito da Bela Vista cobre 626 lotes (os 10 fora do lugar ficam de fora)");
+  ok(!!gab && gab.length === 636, "BV. gabarito da Bela Vista cobre os 636 lotes");
   const g = lerPeloGabarito(bolinhas, gab, 2898 / 4096);
   ok(
-    g.ok && g.lotes.length === 626 && g.incertos.length === 0,
-    "BV. gabarito lê os 626 lotes que cobre, sem incertos",
+    g.ok && g.lotes.length === 636 && g.incertos.length === 0,
+    "BV. gabarito lê os 636 lotes, sem incertos",
     { ok: g.ok, lotes: g.lotes.length, incertos: g.incertos.length, motivo: g.motivo }
   );
-  const difs = g.lotes.filter((l) => status.get(chave(l.quadra, l.lote)) !== l.cor);
-  ok(
-    difs.length === 47 && difs.every((l) => l.cor === "vendido"),
-    "BV. 47 divergências de cor, todas PDF vendido × sistema (vendas reais ainda não lançadas)",
-    difs.length
-  );
+  // Lidos na planta: vendidos e livres que a numeração trocada invertia.
+  const cor = new Map(g.lotes.map((l) => [chave(l.quadra, l.lote), l.cor]));
+  ok(["2-1", "2-8", "2-23", "2-24", "4-3", "4-6", "4-16", "4-20", "1-26", "1-27"].every((k) => cor.get(k) === "vendido"), "BV. vendidos nas pontas das quadras 1, 2 e 4");
+  ok(["1-28", "2-17", "2-18", "2-22"].every((k) => cor.get(k) === "disponivel"), "BV. Q1 LT28 e Q2 LT17 a 22 livres no PDF de 28/12");
   const e = lerPeloEncaixe(bolinhas, pontos, 2898 / 4096);
   ok(
     e.ok && e.lotes.length === 626 &&
@@ -150,6 +144,15 @@ const conjunto = (xs: string[]) => [...xs].sort().join(",");
     "BV. o encaixe confirma os MESMOS 10 lotes incertos (pontos do cadastro fora do lugar)",
     { ok: e.ok, lotes: e.lotes.length, incertos: e.incertos.map((i) => chave(i.quadra, i.lote)) }
   );
+}
+
+// ══ Paes 3ª etapa — bolinha fora do número não atrapalha a leitura ══
+{
+  const antes = pontosParaEncaixe("dev-1798582151105", [{ quadra: "1", lote: "1", x: 0.5, y: 0.5 }, { quadra: "99", lote: "1", x: 0.5, y: 0.5 }]);
+  ok(Math.abs(antes[0].x - 0.1338) < 1e-9 && Math.abs(antes[0].y - 0.5427) < 1e-9, "P3. o encaixe usa a posição de leitura", antes[0]);
+  ok(antes[1].x === 0.5, "P3. lote sem posição de leitura usa a do cadastro");
+  const outro = [{ quadra: "1", lote: "1", x: 0.5, y: 0.5 }];
+  ok(pontosParaEncaixe("outro", outro) === outro, "P3. os outros mapas não mudam");
 }
 
 console.log(

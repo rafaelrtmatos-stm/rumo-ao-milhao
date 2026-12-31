@@ -143,7 +143,7 @@ import {
   nomeDescartadoComoMapa,
 } from "./mapaBolinhas.js";
 import { mudancaDoMapa, type MudancaMapa } from "./avisoMapa.js";
-import { gabaritosDoMapa } from "./gabaritosMapa.js";
+import { gabaritosDoMapa, pontosParaEncaixe } from "./gabaritosMapa.js";
 
 const require = createRequire(import.meta.url);
 
@@ -1346,12 +1346,12 @@ export async function processarMapaVersaoServidor(
         ? tentativas.filter((t) => t.ok).sort((a, b) => b.lotes.length - a.lotes.length)[0] || tentativas[0]
         : lerPeloEncaixe(
             bolinhas,
-            pontosBrutos.map((p: any) => ({
+            pontosParaEncaixe(emp.id, pontosBrutos.map((p: any) => ({
               quadra: String(p?.quadra ?? ""),
               lote: String(p?.lote ?? ""),
               x: Number(p?.xPercent) / 100,
               y: Number(p?.yPercent) / 100,
-            })),
+            }))),
             proporcao
           );
       if (lido.ok === false) {
