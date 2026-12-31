@@ -33,7 +33,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { lerPeloEncaixe, lerPeloGabarito, type Bolinha } from "./mapaBolinhas.js";
+import { lerPeloEncaixe, lerPeloGabarito, quadrasComNumeracaoSuspeita, type Bolinha } from "./mapaBolinhas.js";
 import { gabaritosDoMapa, pontosParaEncaixe } from "./gabaritosMapa.js";
 
 let falhas = 0;
@@ -144,6 +144,13 @@ const conjunto = (xs: string[]) => [...xs].sort().join(",");
     "BV. o encaixe confirma os MESMOS 10 lotes incertos (pontos do cadastro fora do lugar)",
     { ok: e.ok, lotes: e.lotes.length, incertos: e.incertos.map((i) => chave(i.quadra, i.lote)) }
   );
+  // NUMERAÇÃO TROCADA: com o cadastro errado, acusa as 7 quadras e só elas.
+  ok(
+    conjunto(quadrasComNumeracaoSuspeita(e, e.incertos, 2898 / 4096)) === conjunto(["1", "2", "4", "28", "29", "30", "31"]),
+    "BV. acusa as 7 quadras com a numeração trocada, e só elas",
+    quadrasComNumeracaoSuspeita(e, e.incertos, 2898 / 4096)
+  );
+  ok(!quadrasComNumeracaoSuspeita(g, g.incertos, 2898 / 4096).length, "BV. corrigida, não acusa nada");
 }
 
 // ══ Paes 3ª etapa — bolinha fora do número não atrapalha a leitura ══

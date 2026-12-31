@@ -217,8 +217,11 @@ export const MapaToque = forwardRef<MapaToqueRef, {
       for (const b of pontos) if (b !== a) m = Math.min(m, Math.hypot((a.x - b.x) * 10, ((a.y - b.y) * altura) / 100));
       return m;
     }).filter(Number.isFinite).sort((a, b) => a - b);
-    return Math.max(1.2, Math.min(9, (ds[Math.floor(ds.length / 3)] || 8) * 0.42));
-  }, [pontos, altura]);
+    const r = Math.max(1.2, Math.min(9, (ds[Math.floor(ds.length / 3)] || 8) * 0.42));
+    // Bolinhas postas no espaço livre do lote: o tamanho é o que cabe ali.
+    const pct = Number(dev?.mapaMarkerSizePercent), ref = Number(dev?.mapaMarkerReferenceWidth);
+    return dev?.mapaBolinhaLivre && pct > 0 && ref > 0 ? Math.min(r, Math.max(1, (50 * pct) / ref)) : r;
+  }, [pontos, altura, dev?.mapaBolinhaLivre, dev?.mapaMarkerSizePercent, dev?.mapaMarkerReferenceWidth]);
 
   // Caixa da área e pontos de toque no espaço LOCAL (o espaço em
   // que o mapa desenha). Sem giro, é a conta de sempre; com a camada

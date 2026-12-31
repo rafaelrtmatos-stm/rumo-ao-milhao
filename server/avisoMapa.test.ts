@@ -22,3 +22,7 @@ ok(parcial.length === 1 && /Mapa lido em parte: 2 bolinhas não encaixaram/.test
 ok(!avisosDeMapa([p("8", { incertos: ["9-14", "9-15"] })], { [parcial[0].id]: 1 }).pendencias.length, "mesmo parcial não repete depois de visto");
 ok(avisosDeMapa([p("9", { incertos: ["9-14"] })], { [parcial[0].id]: 1 }).pendencias.length === 1, "parcial diferente avisa de novo");
 ok(avisosDeMapa([p("10", { erro: "falha real", incertos: ["9-14"] })], {}).pendencias[0].titulo === "Não consegui ler o mapa", "com erro, o aviso é o da falha (o parcial não esconde)");
+// NUMERAÇÃO TROCADA (30/12/2026): aviso próprio, no lugar do parcial.
+const num = avisosDeMapa([p("11", { incertos: ["1-14", "2-8"], numeracao: ["1", "2"] })], {}).pendencias;
+ok(num.length === 1 && num[0].titulo === "Numeração pode estar trocada: quadras 1 e 2" && /não mudou/.test(num[0].detalhe), "avisa a numeração trocada");
+ok(!avisosDeMapa([p("12", { incertos: ["1-14"], numeracao: ["2", "1"] })], { [num[0].id]: 1 }).pendencias.length, "já visto não repete");

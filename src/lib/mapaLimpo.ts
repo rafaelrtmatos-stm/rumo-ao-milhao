@@ -108,3 +108,51 @@ export function porExtenso(ks: string[]): string {
   for (const k of ks) { const i = k.indexOf("-"); m.set(k.slice(0, i), [...(m.get(k.slice(0, i)) || []), k.slice(i + 1)]); }
   return [...m].map(([q, l]) => `Q${q}, LT${l.join(", ")}`).join(" · ");
 }
+
+/** Segunda leitura: pedaços com mais zoom em volta do que ficou em dúvida ou
+ *  do número que falta entre dois vizinhos. No máximo 8. */
+export function pedacosParaReler(lotes: LoteMapa[], H_W: number, max = 8): Pedaco[] {
+  const lugar = new Map(lotes.map((l) => [chave(l.q, l.l), l])), alvos: { x: number; y: number }[] = lotes.filter((l) => l.duvida);
+  for (const k of faltando(lotes)) {
+    const i = k.indexOf("-"), q = k.slice(0, i), n = Number(k.slice(i + 1));
+    const a = lugar.get(`${q}-${n - 1}`), b = lugar.get(`${q}-${n + 1}`), p = a && b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : a || b;
+    if (p) alvos.push(p);
+  }
+  const w = 0.13, h = Math.min(1, w / Math.max(0.05, H_W)), out: Pedaco[] = [], resta = [...alvos];
+  while (resta.length && out.length < max) {
+    // O pedaço que resolve mais dúvidas de uma vez.
+    const nota = (p: { x: number; y: number }) => resta.filter((o) => Math.abs(o.x - p.x) < w * 0.4 && Math.abs(o.y - p.y) < h * 0.4);
+    const c = resta.reduce((m, p) => (nota(p).length > nota(m).length ? p : m));
+    const x = Math.min(1 - w, Math.max(0, c.x - w / 2)), y = Math.min(1 - h, Math.max(0, c.y - h / 2));
+    out.push({ x, y, w, h });
+    for (const o of nota(c)) resta.splice(resta.indexOf(o), 1);
+  }
+  return out;
+}
+
+/** Lotes que no cadastro estão em cima de outro número da planta.
+ *  Só vale quando a planta lida é a mesma do cadastro. */
+export function numeracaoTrocada(atuais: any[], lotes: LoteMapa[], H_W: number): { de: string; para: string }[] {
+  const por = new Map(lotes.map((l) => [chave(l.q, l.l), l])), d = (p: any, l: LoteMapa) => Math.hypot(Number(p.xPercent) / 100 - l.x, (Number(p.yPercent) / 100 - l.y) * H_W);
+  return atuais.flatMap((p) => {
+    const k = chave(p?.quadra, p?.lote), eu = por.get(k);
+    if (!eu || !Number.isFinite(Number(p?.xPercent))) return [];
+    let m = eu;
+    for (const l of lotes) if (d(p, l) < d(p, m)) m = l;
+    return m !== eu && d(p, m) < d(p, eu) * 0.8 ? [{ de: k, para: chave(m.q, m.l) }] : [];
+  });
+}
+
+/** Guarda onde a bolinha estava antes de sair de cima do número: é esse
+ *  lugar, parecido com o do PDF da equipe, que a leitura do grupo usa. */
+export function comEspacoLivre(pontos: any[], lugar: (p: any, i: number) => { x: number; y: number } | null, atuais: any[] = []): any[] {
+  const antes = new Map(atuais.map((p) => [chave(p?.quadra, p?.lote), p])), c = (n: number) => Math.round(n * 1e5) / 1e3;
+  return pontos.map((p, i) => {
+    const novo = lugar(p, i);
+    if (!novo) return p;
+    const v = antes.get(chave(p.quadra, p.lote)), l = v?.leitura, vale = l && l.px === v.xPercent && l.py === v.yPercent;
+    const base = v ? (vale ? { x: l.x, y: l.y } : { x: v.xPercent, y: v.yPercent }) : { x: p.xPercent, y: p.yPercent };
+    const x = c(novo.x), y = c(novo.y);
+    return { ...p, xPercent: x, yPercent: y, leitura: { ...base, px: x, py: y } };
+  });
+}

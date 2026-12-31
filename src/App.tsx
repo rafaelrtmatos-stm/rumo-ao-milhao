@@ -6072,7 +6072,7 @@ const LotDashboard = ({
   };
 
   // Mapa lido pela IA e conferido por ele: imagem, bolinhas e lotes de uma vez.
-  const salvarMapaLido = async (pontos: any[], saem: string[], novo: { blob: Blob; arquivo: File | null; pagina: number } | null) => {
+  const salvarMapaLido = async (pontos: any[], saem: string[], novo: { blob: Blob; arquivo: File | null; pagina: number } | null, tamanho?: { pct: number; ref: number }) => {
     let next: any = { ...localDev, mapaPontos: pontos };
     if (novo) {
       const local = URL.createObjectURL(novo.blob);
@@ -6099,6 +6099,8 @@ const LotDashboard = ({
         };
       } finally { URL.revokeObjectURL(local); }
     }
+    // Bolinha menor, para caber no espaço livre do lote.
+    if (tamanho) next = { ...next, mapaMarkerSizePercent: tamanho.pct, mapaMarkerReferenceWidth: tamanho.ref, mapaBolinhaLivre: true };
     const fora = new Set(saem), lotesInfo = { ...(next.lotesInfo || {}) };
     for (const p of ((localDev as any).mapaPontos || []) as any[]) {
       if (fora.has(chaveMapaLido(p.quadra, p.lote))) next = { ...next, ...removeLotFromLotesPorQuadra(next, p.quadra, p.lote) };

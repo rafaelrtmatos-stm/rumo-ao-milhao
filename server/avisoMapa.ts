@@ -34,6 +34,8 @@ export interface PdfDoMapa {
    *  sem leitura segura neste PDF (Revisão), vindas de
    *  leituraServidor.parcial.incertosLeitura. */
   incertos?: string[] | null;
+  /** Quadras em que a numeração parece trocada (30/12/2026). */
+  numeracao?: string[] | null;
 }
 
 /** `pdfs` do mais novo ao mais antigo. */
@@ -58,6 +60,16 @@ export function avisosDeMapa(pdfs: PdfDoMapa[], decisoes: Record<string, unknown
     const naoLeu = !m && !!p.erro && !/não é mapa de lotes/i.test(p.erro);
     const incertos = !m && !naoLeu && Array.isArray(p.incertos) && p.incertos.length ? p.incertos : null;
     if (!m && !naoLeu && !incertos) continue;
+    if (incertos && p.numeracao?.length) {
+      const qs = p.numeracao, chaveQ = `numeracao:${p.emp}:${[...qs].sort().join(",")}`;
+      if (!decisoes[chaveQ]) pendencias.push({
+        id: chaveQ, ids: [chaveQ], t: "msg", mapa: p.nome, em: p.em, opcoes: [], soVer: true,
+        titulo: `Numeração pode estar trocada: ${qs.length === 1 ? "quadra" : "quadras"} ${juntaLotes(qs)}`,
+        detalhe: `Sobrou bolinha sem lote e lote sem bolinha ${qs.length === 1 ? "nessa quadra. A cor dela não mudou" : "nessas quadras. A cor delas não mudou"}. Abra o empreendimento e toque em Ler mapa para conferir os números.`,
+        conversa: p.jid ? { jid: p.jid, mensagemId: p.id.slice(p.jid.length + 1) } : null,
+      });
+      continue;
+    }
     // O mesmo desenho não avisa de novo a cada PDF.
     const id = m
       ? `mapa:${p.emp}:${[...m.sairam].sort().join(",")}|${[...m.entraram].sort().join(",")}`

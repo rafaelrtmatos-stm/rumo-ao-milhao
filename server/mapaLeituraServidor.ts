@@ -141,6 +141,7 @@ import {
   lerPeloEncaixe,
   lerPeloGabarito,
   nomeDescartadoComoMapa,
+  quadrasComNumeracaoSuspeita,
 } from "./mapaBolinhas.js";
 import { mudancaDoMapa, type MudancaMapa } from "./avisoMapa.js";
 import { gabaritosDoMapa, pontosParaEncaixe } from "./gabaritosMapa.js";
@@ -503,7 +504,7 @@ export interface ResumoLeituraMapaServidor {
    *  segura (Revisão) — os de marcação aberta contam à parte.
    *  É daqui que a fila monta o aviso honesto ("X bolinhas não
    *  encaixaram — lotes na Revisão"). */
-  parcial?: { incertosLeitura: string[]; incertosMarcacoes: number };
+  parcial?: { incertosLeitura: string[]; incertosMarcacoes: number; numeracao?: string[] };
 }
 
 export interface DepsProcessarMapa {
@@ -1331,6 +1332,7 @@ export async function processarMapaVersaoServidor(
     // universo que o PDF representa (pra mudança de desenho só
     // ser calculada em leitura completa).
     let incertosLeitura: string[] = [];
+    let quadrasSuspeitas: string[] = [];
     let universoLeitura: string[] | null = null;
     if (!deps.renderizar) {
       // Leitor de bolinhas (25/12/2026; parcial desde 28/12/2026):
@@ -1349,8 +1351,10 @@ export async function processarMapaVersaoServidor(
             pontosParaEncaixe(emp.id, pontosBrutos.map((p: any) => ({
               quadra: String(p?.quadra ?? ""),
               lote: String(p?.lote ?? ""),
-              x: Number(p?.xPercent) / 100,
-              y: Number(p?.yPercent) / 100,
+              // Bolinha que saiu de cima do número: vale o lugar de antes.
+              ...(p?.leitura && p.leitura.px === p.xPercent && p.leitura.py === p.yPercent
+                ? { x: Number(p.leitura.x) / 100, y: Number(p.leitura.y) / 100 }
+                : { x: Number(p?.xPercent) / 100, y: Number(p?.yPercent) / 100 }),
             }))),
             proporcao
           );
@@ -1401,6 +1405,18 @@ export async function processarMapaVersaoServidor(
       const bolinhasSemDono = lido.bolinhas - lido.lotes.length;
       if (foraDoUniverso.length && bolinhasSemDono >= foraDoUniverso.length) {
         incertosLeitura = [...new Set([...incertosLeitura, ...foraDoUniverso])];
+      }
+      // NUMERAÇÃO TROCADA (30/12/2026): a quadra inteira fica como está até
+      // alguém conferir; as outras quadras seguem normais.
+      quadrasSuspeitas = quadrasComNumeracaoSuspeita(
+        lido,
+        [...lido.incertos, ...(foraDoUniverso.length && bolinhasSemDono >= foraDoUniverso.length ? foraDoUniverso.map((ch: string) => ({ quadra: ch.split("-")[0] })) : [])],
+        proporcao
+      );
+      if (quadrasSuspeitas.length) {
+        const presas = new Set(quadrasSuspeitas), daQuadra = (ch: string) => presas.has(ch.split("-")[0]);
+        incertosLeitura = [...new Set([...incertosLeitura, ...leitura.map((l) => l.chave).filter(daQuadra)])];
+        leitura = leitura.filter((l) => !daQuadra(l.chave));
       }
     } else {
       const render = await deps.renderizar(bytes);
@@ -1484,7 +1500,7 @@ export async function processarMapaVersaoServidor(
       if (!lidaPre || lidaPre.precisaConferencia) incertosPre++;
     }
     if (incertosLeitura.length || incertosPre > 0) {
-      resumo.parcial = { incertosLeitura, incertosMarcacoes: incertosPre };
+      resumo.parcial = { incertosLeitura, incertosMarcacoes: incertosPre, ...(quadrasSuspeitas.length ? { numeracao: quadrasSuspeitas } : {}) };
     }
 
     // Cópia de segurança PRÉ-aplicação, montada ANTES de qualquer

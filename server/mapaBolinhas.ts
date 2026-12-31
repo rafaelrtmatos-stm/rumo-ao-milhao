@@ -203,6 +203,9 @@ export interface ResultadoLeitura {
    *  as do gabarito; encaixe: as dos pontos do sistema). */
   universo: string[];
   bolinhas: number;
+  /** Bolinhas do PDF que não são de lote nenhum, e onde ficou cada lote lido. */
+  semDono?: Bolinha[];
+  lugares?: Array<{ quadra: string; x: number; y: number }>;
   /** ok=false: o motivo real, com os números da tentativa. */
   motivo?: string;
 }
@@ -238,12 +241,14 @@ export function lerPeloGabarito(
   const pontoUsado = new Set<number>();
   const bolinhaUsada = new Set<number>();
   const lotes: LoteNoPdf[] = [];
+  const lugaresLidos: Array<{ quadra: string; x: number; y: number }> = [];
   for (const c of candidatos) {
     if (pontoUsado.has(c.g) || bolinhaUsada.has(c.b)) continue;
     pontoUsado.add(c.g);
     bolinhaUsada.add(c.b);
     const g = gabarito[c.g];
     lotes.push({ quadra: g.quadra, lote: g.lote, cor: bolinhas[c.b].cor });
+    lugaresLidos.push({ quadra: g.quadra, x: bolinhas[c.b].x, y: bolinhas[c.b].y });
   }
   const incertos = gabarito.filter((_, g) => !pontoUsado.has(g));
   const minOk = Math.max(10, Math.ceil(gabarito.length * 0.9));
@@ -257,7 +262,25 @@ export function lerPeloGabarito(
       motivo: `só ${lotes.length} de ${gabarito.length} lotes estão no lugar conhecido do gabarito (${Math.round((lotes.length / Math.max(1, gabarito.length)) * 100)}%) — abaixo do mínimo pra ler com segurança; o desenho pode ter mudado ou o gabarito não é deste mapa. Nada foi lido.`,
     };
   }
-  return { ok: true, lotes, incertos, universo, bolinhas: n };
+  return { ok: true, lotes, incertos, universo, bolinhas: n, semDono: bolinhas.filter((_, i) => !bolinhaUsada.has(i)), lugares: lugaresLidos };
+}
+
+/** NUMERAÇÃO TROCADA (30/12/2026, caso Bela Vista): sobrou bolinha sem lote e
+ *  lote sem bolinha na MESMA quadra. É sinal de que os números pularam uma
+ *  casa no cadastro, e aí os vizinhos "certos" também estão errados. Devolve
+ *  as quadras; a cor delas não muda até alguém conferir. */
+export function quadrasComNumeracaoSuspeita(r: ResultadoLeitura, semBolinha: Array<{ quadra: string }>, proporcao: number): string[] {
+  if (!r.ok || !r.semDono?.length || !r.lugares?.length || !semBolinha.length) return [];
+  const falta = new Set(semBolinha.map((l) => l.quadra)), out = new Set<string>();
+  for (const b of r.semDono) {
+    let q = "", m = Infinity;
+    for (const l of r.lugares) {
+      const d = Math.hypot(b.x - l.x, (b.y - l.y) * proporcao);
+      if (d < m) { m = d; q = l.quadra; }
+    }
+    if (falta.has(q)) out.add(q);
+  }
+  return [...out].sort((a, b) => a.localeCompare(b, "pt", { numeric: true }));
 }
 
 /** Resolve o encaixe (deslocar, esticar, girar) por mínimos quadrados. */
@@ -355,11 +378,13 @@ export function lerPeloEncaixe(
   const pontoUsado = new Set<number>();
   const bolinhaUsada = new Set<number>();
   const lotes: LoteNoPdf[] = [];
+  const lugaresLidos: Array<{ quadra: string; x: number; y: number }> = [];
   for (const c of candidatos) {
     if (pontoUsado.has(c.p) || bolinhaUsada.has(c.b)) continue;
     pontoUsado.add(c.p);
     bolinhaUsada.add(c.b);
     lotes.push({ quadra: pontos[c.p].quadra, lote: pontos[c.p].lote, cor: bolinhas[c.b].cor });
+    lugaresLidos.push({ quadra: pontos[c.p].quadra, x: bolinhas[c.b].x, y: bolinhas[c.b].y });
   }
   const incertos = pontos.filter((_, p) => !pontoUsado.has(p));
   const minOk = Math.max(10, Math.ceil(pontos.length * 0.85));
@@ -368,5 +393,5 @@ export function lerPeloEncaixe(
       `só ${lotes.length} de ${pontos.length} bolinhas encaixaram uma a uma com os lotes do sistema (${Math.round((lotes.length / pontos.length) * 100)}%) — abaixo do mínimo pra ler com segurança; o desenho do PDF está muito diferente do cadastro. Nada foi lido.`
     );
   }
-  return { ok: true, lotes, incertos, universo, bolinhas: n };
+  return { ok: true, lotes, incertos, universo, bolinhas: n, semDono: bolinhas.filter((_, i) => !bolinhaUsada.has(i)), lugares: lugaresLidos };
 }
