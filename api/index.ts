@@ -1706,6 +1706,9 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       mapaImagemNaturalWidth,
       mapaImagemNaturalHeight,
       mapaOriginalBackup,
+      mapaOriginal,
+      mapaMarkerSizePercent,
+      mapaEnquadramento,
     } = req.body || {};
     if (!req.params.id) return res.status(400).json({ error: "ID inválido." });
     const esperada = versaoDoPedido(req.body);
@@ -1748,6 +1751,9 @@ app.put("/api/empreendimentos/:id/mapa", isAuthenticated, async (req: any, res) 
       ...(mapaImagemNaturalWidth !== undefined ? { mapaImagemNaturalWidth } : {}),
       ...(mapaImagemNaturalHeight !== undefined ? { mapaImagemNaturalHeight } : {}),
       ...(mapaOriginalBackup !== undefined ? { mapaOriginalBackup } : {}),
+      ...(mapaOriginal !== undefined ? { mapaOriginal } : {}),
+      ...(mapaMarkerSizePercent !== undefined ? { mapaMarkerSizePercent } : {}),
+      ...(mapaEnquadramento !== undefined ? { mapaEnquadramento } : {}),
     };
     if (mesmoConteudo(updatedData, existing)) {
       return res.json({ ok: true, _versao: versaoDoRegistro(existing), versao: versaoDoRegistro(existing) });

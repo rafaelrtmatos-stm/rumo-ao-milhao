@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { X, Check, RotateCcw, Crop, AlertTriangle, ZoomIn, ZoomOut } from "lucide-react";
 import { MapaPonto } from "../types";
+import { pontosCortados } from "../lib/bolinhaMapa";
 import { recorteDosLotes } from "../lib/recorteMapa";
 
 interface CropMapModalProps {
@@ -357,22 +358,14 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
       // sairiam dos lotes na imagem cortada (era a causa da "desordem" relatada).
       // novoX = (x − corteX) / corteLargura × 100 (idem no Y). Pontos fora da área
       // cortada são mantidos com a coordenada remapeada (fora de 0–100), nunca apagados.
-      const updatedPoints = existingPoints.map((p) => {
-        const newXPct = ((p.xPercent - crop.x) / crop.width) * 100;
-        const newYPct = ((p.yPercent - crop.y) / crop.height) * 100;
-        return {
-          ...p,
-          xPercent: Number(newXPct.toFixed(4)),
-          yPercent: Number(newYPct.toFixed(4)),
-          atualizadoEm: new Date().toISOString(),
-        };
-      });
+      const agora = new Date().toISOString();
+      const updatedPoints = pontosCortados(existingPoints, crop).map((p) => ({ ...p, atualizadoEm: agora }));
 
       await onConfirmCrop(croppedBase64, updatedPoints, crop, croppedBlob);
       onClose();
     } catch (err) {
       console.error("Erro ao recortar imagem:", err);
-      alert(err instanceof Error && /guardada/.test(err.message) ? err.message : "Não foi possível recortar a imagem. Tente novamente.");
+      alert(err instanceof Error && /guardad/.test(err.message) ? err.message : "Não foi possível recortar a imagem. Tente novamente.");
     } finally {
       setIsProcessing(false);
     }
@@ -539,7 +532,7 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                   type="button"
                   disabled={isProcessing}
                   onClick={async () => {
-                    if (!window.confirm("Restaurar o mapa ao tamanho original? O corte é desfeito, as bolinhas voltam ao lugar e as vendas e reservas de agora continuam.")) return;
+                    if (!window.confirm("Restaurar o mapa ao tamanho original? As bolinhas voltam ao lugar e as vendas e reservas de agora continuam.")) return;
                     setIsProcessing(true);
                     try {
                       await onRestoreOriginal();
@@ -551,7 +544,7 @@ export const CropMapModal: React.FC<CropMapModalProps> = ({
                   className="w-full py-2.5 px-4 bg-red-50 hover:bg-red-100 text-red-700 font-black text-sm rounded-2xl transition-all border border-red-200 flex items-center justify-center gap-2"
                 >
                   <RotateCcw size={15} />
-                  <span>Desfazer recorte</span>
+                  <span>Voltar ao original</span>
                 </button>
               )}
               <div>

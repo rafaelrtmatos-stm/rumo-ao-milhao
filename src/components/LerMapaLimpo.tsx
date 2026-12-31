@@ -13,7 +13,7 @@ import { folhas, lerPelasFilas, paraReler, type QuadraLida } from "../lib/filasM
 import { chave, comEspacoLivre, cortar, emOrdem, faltando, juntar, marcarDuvidas, naoReconheceu, nomeDeQuadra, numeracaoTrocada, parte, pedacosParaReler, pontosNovos, porExtenso, sobraDoSistema, travado, type LoteMapa, type Pedaco } from "../lib/mapaLimpo";
 import { MapaToque, type Bola, type MapaToqueRef, type PontoMapa } from "../monitoramento/MapaToque";
 
-export interface MapaEscolhido { blob: Blob; arquivo: File | null; pagina: number; /** Cortado ou girado por ele: o que se guarda é o `blob`. */ ajustado?: boolean }
+export interface MapaEscolhido { blob: Blob; arquivo: File | null; pagina: number; /** Cortado ou girado por ele: o que se guarda é o `blob`. */ ajustado?: boolean; /** Como o mapa veio, e o que ele girou e cortou. */ original?: { blob: Blob; w: number; h: number; giro: Giro; corte: Corte } }
 const CORES = ["#1f5ee9", "#0f766e", "#7c3aed", "#b45309", "#be185d", "#15803d", "#0369a1", "#4338ca", "#a21caf", "#57534e"];
 
 const abrirImagem = (url: string) => new Promise<HTMLImageElement>((certo, erro) => {
@@ -417,7 +417,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
 
       {passo === "ajustar" && original?.img && (
         <AjustarMapa key={original.arquivo.name + original.pagina} img={original.img} giroInicial={original.giro} inicio={original.ajuste} onVoltar={() => { setOriginal(null); setPasso("escolher"); }}
-          onPronto={(b, ajuste) => { setOriginal({ ...original, img: null, ajuste }); void comecar({ blob: b || original.blob, arquivo: original.arquivo, pagina: original.pagina, ajustado: !!b }); }} />
+          onPronto={(b, ajuste) => { setOriginal({ ...original, img: null, ajuste }); void comecar({ blob: b || original.blob, arquivo: original.arquivo, pagina: original.pagina, ajustado: !!b, original: b ? { blob: original.blob, w: original.img!.naturalWidth, h: original.img!.naturalHeight, giro: ajuste.giro, corte: ajuste.corte } : undefined }); }} />
       )}
 
       {passo === "lendo" && (

@@ -157,8 +157,8 @@ import { HistoricoDoPainel, PainelSelecaoLotes, type EscolhaReserva } from "./mo
 import { gravarDonoDaReserva, postarNoGrupo } from "./monitoramento/reservaNoGrupo";
 import { ehDoRafael, pontoCancelado, pontoComTipo, pontoReservado, situacaoDoLote, type TipoReserva } from "../server/mapaReservas";
 import { bloqueioDoReservar, contarSelecao, dadosDoLote, nomeNaBolinha } from "./monitoramento/painelSelecao";
-import { areaVisivel } from "./lib/recorteMapa";
-import { ajustesDoCorte, diametroDaBolinha, diametroDerivadoMapa, pontosNoOriginal } from "./lib/bolinhaMapa";
+import { areaVisivel, recorteDosLotes } from "./lib/recorteMapa";
+import { ajustesDoCorte, diametroDaBolinha, diametroDerivadoMapa, juntarCortes, pontosNoOriginal, voltarAoOriginal, type MapaOriginal } from "./lib/bolinhaMapa";
 import { formatarTamanhoLote } from "./lib/tamanhoLote";
 // (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
 import ReservaPublica from "./components/ReservaPublica";
@@ -3364,27 +3364,32 @@ const LotDashboard = ({
     const isLandscape = (nw && nh) ? (nw >= nh) : true;
     const a4RefWidth = isLandscape ? 1123 : 794;
 
-    // CORTE NÃO-DESTRUTIVO: antes do PRIMEIRO corte, guarda o estado original
-    // (imagem, referências do PDF e pontos no espaço original) em mapaOriginalBackup.
-    // Nas reedits o backup existente é mantido — ele é a referência do espaço original,
-    // e o editor já abre sobre ele (sem compor transformações). Antes desta correção o
-    // corte APAGAVA os campos do PDF e sobrescrevia a imagem, sem volta.
-    const backupExistente: any = (localDev as any).mapaOriginalBackup || null;
-    const mapaOriginalBackup: any = backupExistente || {
-      // O PDF não entra: o corte não mexe nele. Cópia pesada só sem URL.
-      mapaImagemBase64: (localDev as any).mapaImagemUrl ? "" : (localDev as any).mapaImagemBase64 || "",
-      mapaImagemUrl: (localDev as any).mapaImagemUrl || "",
-      mapaImagemNaturalWidth: (localDev as any).mapaImagemNaturalWidth || 0,
-      mapaImagemNaturalHeight: (localDev as any).mapaImagemNaturalHeight || 0,
-      mapaOrientacao: (localDev as any).mapaOrientacao,
-      mapaMarkerReferenceWidth: (localDev as any).mapaMarkerReferenceWidth,
-      mapaMarkerSizePercent: (localDev as any).mapaMarkerSizePercent,
-      mapaEnquadramento: (localDev as any).mapaEnquadramento || null,
-      mapaPontos: ((latestPontosRef.current || []) as any[]).map((p: any) => ({ ...p })),
-    };
-
+    // A cópia original é guardada no PRIMEIRO corte e não muda nos outros.
+    const antes: MapaOriginal | null = (localDev as any).mapaOriginal || null;
+    let original = antes;
+    // O tamanho do cadastro, se bater com a imagem cortada; senão, o dela.
+    const medida = (corte: number, pct = 100, gravada: unknown) => { const n = Math.round(corte / (pct / 100)), g = Number(gravada); return Math.abs(g - n) <= n * 0.01 ? g : n; };
+    if (!original) {
+      let url = String((localDev as any).mapaImagemUrl || "");
+      if (!url || url.startsWith("data:")) url = await uploadMapaBlob(await (await fetch(url || (localDev as any).mapaImagemBase64)).blob(), localDev.id, undefined, 'jpg', 'image/jpeg').catch(() => "");
+      if (!url || url.startsWith("data:")) throw new Error("A cópia original não foi guardada. Nada mudou no mapa. Confira a internet e tente de novo.");
+      original = {
+        url, giro: 0,
+        w: medida(nw, cropArea?.width, (localDev as any).mapaImagemNaturalWidth), h: medida(nh, cropArea?.height, (localDev as any).mapaImagemNaturalHeight),
+        orientacao: (localDev as any).mapaOrientacao, ref: (localDev as any).mapaMarkerReferenceWidth, sz: (localDev as any).mapaMarkerSizePercent, enq: (localDev as any).mapaEnquadramento || null,
+      };
+    }
+    // Entrou girado: guarda agora o tamanho da bolinha no original.
+    if (antes && !antes.sz) {
+      const v = voltarAoOriginal(localDev, mapaPontos);
+      original = { ...antes, ref: v.mapaMarkerReferenceWidth, sz: v.mapaMarkerSizePercent };
+    }
+    // Mapa girado: o corte novo foi feito em cima do que já estava cortado.
+    const sobreOAtual = !antes || !!antes.giro;
+    const corteTotal = cropArea && antes?.giro ? juntarCortes((localDev as any).mapaCrop, cropArea) : cropArea || (localDev as any).mapaCrop;
+    const de = sobreOAtual ? localDev : { mapaMarkerSizePercent: antes!.sz, mapaMarkerReferenceWidth: antes!.ref, mapaEnquadramento: antes!.enq };
     // A bolinha e a área que o site enquadra acompanham o corte.
-    const ajustes = cropArea ? ajustesDoCorte({ ...localDev, ...mapaOriginalBackup }, cropArea, a4RefWidth) : {};
+    const ajustes = cropArea ? ajustesDoCorte(de, cropArea, a4RefWidth) : {};
 
     const nextDev: Empreendimento = {
       ...localDev,
@@ -3395,13 +3400,13 @@ const LotDashboard = ({
       mapaImagemMedResBase64: croppedBase64,
       mapaImagemHighResBase64: croppedBase64,
       mapaRecortado: true,
-      mapaCrop: cropArea || (localDev as any).mapaCrop,
+      mapaCrop: corteTotal,
       // PDF original PRESERVADO (antes era zerado aqui — corte era destrutivo)
       mapaPdfOriginalBase64: (localDev as any).mapaPdfOriginalBase64 || ("" as any),
       mapaPdfUrl: (localDev as any).mapaPdfUrl || ("" as any),
       mapaPdfOriginalName: (localDev as any).mapaPdfOriginalName || ("" as any),
       mapaPdfPagina: (localDev as any).mapaPdfPagina || 1,
-      mapaOriginalBackup,
+      mapaOriginal: original,
       mapaImagemNaturalWidth: nw || (localDev as any).mapaImagemNaturalWidth,
       mapaImagemNaturalHeight: nh || (localDev as any).mapaImagemNaturalHeight,
       mapaOrientacao: isLandscape ? "landscape" : "portrait",
@@ -3420,11 +3425,11 @@ const LotDashboard = ({
         mapaImagemUrl: finalUrl,
         mapaImagemBase64: null,
         // Sem os nulls do PDF: os campos de origem são preservados no servidor
-        // (o endpoint só altera o que vem no corpo). Backup vai junto para o
-        // servidor guardar o estado pré-corte (reeditar/restaurar).
-        mapaOriginalBackup,
+        // (o endpoint só altera o que vem no corpo).
         mapaRecortado: true,
-        mapaCrop: cropArea || (localDev as any).mapaCrop,
+        mapaCrop: corteTotal,
+        mapaOriginal: original,
+        ...ajustes,
         mapaOrientacao: isLandscape ? "landscape" : "portrait",
         mapaMarkerReferenceWidth: a4RefWidth,
         mapaImagemNaturalWidth: nw || (localDev as any).mapaImagemNaturalWidth,
@@ -3450,34 +3455,12 @@ const LotDashboard = ({
     }, 120);
   };
 
-  // RESTAURAR O TAMANHO ORIGINAL: desfaz o corte com um toque — imagem, referências
-  // do PDF, dimensões e pontos voltam ao estado guardado em mapaOriginalBackup.
+  // VOLTAR AO ORIGINAL: imagem, tamanho e lugar das bolinhas voltam à cópia
+  // guardada; as vendas e reservas de agora continuam.
   const handleRestoreOriginalMap = async () => {
-    const backup: any = (localDev as any).mapaOriginalBackup;
-    if (!backup) return;
-    // Situação de agora, posição do original: o backup é do dia do corte.
-    const restoredPoints: MapaPonto[] = (localDev as any).mapaCrop
-      ? pontosNoOriginal(mapaPontos, (localDev as any).mapaCrop)
-      : Array.isArray(backup.mapaPontos) ? backup.mapaPontos : mapaPontos;
-
-    const restoredDev: Empreendimento = {
-      ...localDev,
-      mapaImagemBase64: backup.mapaImagemBase64 || "",
-      mapaImagemUrl: backup.mapaImagemUrl || "",
-      mapaImagemLeveBase64: backup.mapaImagemLeveBase64 || "",
-      mapaImagemMedResBase64: backup.mapaImagemMedResBase64 || "",
-      mapaImagemHighResBase64: backup.mapaImagemHighResBase64 || "",
-      mapaImagemNaturalWidth: backup.mapaImagemNaturalWidth || (localDev as any).mapaImagemNaturalWidth,
-      mapaImagemNaturalHeight: backup.mapaImagemNaturalHeight || (localDev as any).mapaImagemNaturalHeight,
-      mapaOrientacao: backup.mapaOrientacao || (localDev as any).mapaOrientacao,
-      mapaMarkerReferenceWidth: backup.mapaMarkerReferenceWidth || (localDev as any).mapaMarkerReferenceWidth,
-      ...(backup.mapaMarkerSizePercent ? { mapaMarkerSizePercent: backup.mapaMarkerSizePercent } : {}),
-      ...("mapaEnquadramento" in backup ? { mapaEnquadramento: backup.mapaEnquadramento } : {}),
-      mapaRecortado: false,
-      mapaCrop: null as any,
-      mapaOriginalBackup: null,
-      mapaPontos: restoredPoints,
-    };
+    const restoredDev = voltarAoOriginal(localDev, mapaPontos) as Empreendimento | null;
+    if (!restoredDev) return;
+    const restoredPoints = restoredDev.mapaPontos as MapaPonto[];
 
     setLocalDev(restoredDev);
     persistDev(restoredDev);
@@ -3485,10 +3468,12 @@ const LotDashboard = ({
     try {
       const versaoMapa = await dbService.salvarMapaEmpreendimento(localDev.id, {
         mapaImagemUrl: restoredDev.mapaImagemUrl,
-        mapaImagemBase64: backup.mapaImagemBase64 || null,
+        mapaImagemBase64: null,
         mapaRecortado: false,
         mapaCrop: null,
-        mapaOriginalBackup: null,
+        mapaOriginal: null,
+        mapaEnquadramento: restoredDev.mapaEnquadramento || null,
+        mapaMarkerSizePercent: restoredDev.mapaMarkerSizePercent,
         mapaOrientacao: restoredDev.mapaOrientacao,
         mapaMarkerReferenceWidth: restoredDev.mapaMarkerReferenceWidth,
         mapaImagemNaturalWidth: restoredDev.mapaImagemNaturalWidth,
@@ -6051,7 +6036,7 @@ const LotDashboard = ({
   };
 
   // Mapa lido pela IA e conferido por ele: imagem, bolinhas e lotes de uma vez.
-  const salvarMapaLido = async (pontos: any[], saem: string[], novo: { blob: Blob; arquivo: File | null; pagina: number; ajustado?: boolean } | null, tamanho?: { pct: number; ref: number }) => {
+  const salvarMapaLido = async (pontos: any[], saem: string[], novo: { blob: Blob; arquivo: File | null; pagina: number; ajustado?: boolean; original?: { blob: Blob; w: number; h: number; giro: 0 | 90 | 180 | 270; corte: { x: number; y: number; w: number; h: number } } } | null, tamanho?: { pct: number; ref: number }) => {
     let next: any = { ...localDev, mapaPontos: pontos };
     if (novo) {
       const local = URL.createObjectURL(novo.blob);
@@ -6069,14 +6054,19 @@ const LotDashboard = ({
           ? await uploadMapaBlob(novo.blob, localDev.id, undefined, "webp", "image/webp")
           : await uploadMapaImagem(novo.arquivo, localDev.id);
         if (!/^https?:|^\//.test(url || "")) throw new Error("O mapa novo não foi guardado. Tente de novo.");
+        // Entrou cortado ou girado: a cópia de como ele veio fica guardada.
+        const o = novo.ajustado ? novo.original : null, urlOriginal = o ? await uploadMapaBlob(o.blob, localDev.id, undefined, "jpg", "image/jpeg") : "";
+        if (o && !/^https?:|^\//.test(urlOriginal)) throw new Error("A cópia original não foi guardada. Tente de novo.");
         precacheMapaUrl(url);
         next = {
           ...next,
           mapaImagemUrl: url, mapaImagemBase64: "", mapaImagemLeveBase64: await gerarImagemLeve(local, 900, 0.4),
           mapaImagemMedResBase64: "", mapaImagemHighResBase64: "", mapaPdfOriginalBase64: "",
           mapaPdfUrl: "", mapaPdfOriginalName: pdf?.name || "", mapaPdfPagina: novo.pagina,
-          // O "antes do corte" guardado era de outro mapa: não vale para este.
-          mapaOriginalBackup: null,
+          // O original e o corte guardados eram de outro mapa.
+          mapaRecortado: !!o, mapaCrop: o ? { x: o.corte.x * 100, y: o.corte.y * 100, width: o.corte.w * 100, height: o.corte.h * 100 } : null,
+          mapaOriginal: o ? { url: urlOriginal, w: o.w, h: o.h, giro: o.giro } : null,
+          ...(next.mapaEnquadramento ? { mapaEnquadramento: recorteDosLotes(pontos) } : {}),
           mapaAltaResolucao: true, mapaMarkerReferenceWidth: nw > nh ? 1123 : 794,
           mapaOrientacao: nw > nh ? "landscape" : "portrait", mapaImagemNaturalWidth: nw, mapaImagemNaturalHeight: nh,
         };
@@ -6149,6 +6139,7 @@ const LotDashboard = ({
           mapaImagemHighResBase64: "",
           mapaPdfOriginalBase64: "",
           mapaPontos: mapaPontos,
+          mapaRecortado: false, mapaCrop: null, mapaOriginal: null,
           mapaAltaResolucao: true,
           mapaMarkerReferenceWidth: a4RefWidth,
           mapaOrientacao: isLandscape ? "landscape" : "portrait",
@@ -6197,6 +6188,7 @@ const LotDashboard = ({
         mapaPdfOriginalBase64: "",
         mapaPdfOriginalName: "",
         mapaPontos: mapaPontos,
+        mapaRecortado: false, mapaCrop: null, mapaOriginal: null,
         mapaAltaResolucao: true,
         mapaMarkerReferenceWidth: a4RefWidth,
         mapaOrientacao: isLandscape ? "landscape" : "portrait",
@@ -7084,19 +7076,17 @@ const LotDashboard = ({
         // (base64 primeiro). Antes o modal usava URL primeiro e a tela base64 primeiro:
         // quando os dois campos guardavam imagens diferentes, o corte remapeava as
         // bolinhas sobre a imagem errada e tudo saía do lugar.
-        const backupCrop: any = (localDev as any).mapaOriginalBackup || null;
-        const editandoDoOriginal = Boolean(backupCrop && (backupCrop.mapaImagemBase64 || backupCrop.mapaImagemUrl));
+        // Mapa que entrou girado abre como está: o corte novo soma ao de antes.
+        const orig: MapaOriginal | null = (localDev as any).mapaOriginal || null, noOriginal = !!orig && !orig.giro;
         return (
           <CropMapModal
             isOpen={showCropModal}
             onClose={() => setShowCropModal(false)}
-            imageUrl={(editandoDoOriginal
-              ? (backupCrop.mapaImagemBase64 || backupCrop.mapaImagemUrl)
-              : (localDev.mapaImagemBase64 || localDev.mapaImagemUrl || pdfRenderedUrl || (mapaImagem !== "pdf" ? mapaImagem : ""))) as string}
+            imageUrl={(noOriginal ? orig!.url : (localDev.mapaImagemBase64 || localDev.mapaImagemUrl || pdfRenderedUrl || (mapaImagem !== "pdf" ? mapaImagem : ""))) as string}
             onConfirmCrop={handleConfirmCrop}
-            existingPoints={editandoDoOriginal ? ((localDev as any).mapaCrop ? pontosNoOriginal(mapaPontos, (localDev as any).mapaCrop) : backupCrop.mapaPontos || mapaPontos) : mapaPontos}
-            initialCrop={editandoDoOriginal ? ((localDev as any).mapaCrop || undefined) : undefined}
-            hasOriginalBackup={Boolean(backupCrop)}
+            existingPoints={noOriginal ? pontosNoOriginal(mapaPontos, (localDev as any).mapaCrop) : mapaPontos}
+            initialCrop={noOriginal ? ((localDev as any).mapaCrop || undefined) : undefined}
+            hasOriginalBackup={!!orig}
             onRestoreOriginal={handleRestoreOriginalMap}
           />
         );
@@ -9156,13 +9146,13 @@ const LotDashboard = ({
               encolheria a cada seleção e as bolinhas sairiam do lugar
               entre um toque e outro. */}
           <div className="relative flex-1 min-h-0 flex">
-          {canEditMap && (localDev as any).mapaOriginalBackup && !selecionadosMapa.length && (
+          {canEditMap && (localDev as any).mapaOriginal?.url && !selecionadosMapa.length && (
             <button
               type="button"
-              onClick={() => { if (window.confirm("Desfazer o recorte? O mapa volta inteiro, como era antes, e as vendas e reservas de agora continuam.")) void handleRestoreOriginalMap(); }}
+              onClick={() => { if (window.confirm("Voltar ao mapa original? Ele volta inteiro, como era antes de cortar ou girar. As vendas e reservas de agora continuam.")) void handleRestoreOriginalMap(); }}
               className="absolute left-3 top-3 z-[550] min-h-[44px] px-4 rounded-2xl bg-white border border-slate-200 shadow-md text-slate-900 text-sm font-bold flex items-center gap-2"
             >
-              <RotateCcw size={18} /> Desfazer recorte
+              <RotateCcw size={18} /> Voltar ao original
             </button>
           )}
           <MapaLeafletViewer

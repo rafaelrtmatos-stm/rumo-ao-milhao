@@ -190,6 +190,8 @@ export interface Empreendimento {
     mapaMarkerReferenceWidth?: number;
     mapaPontos?: MapaPonto[];
   } | null;
+  /** Cópia de como o mapa era antes de cortar ou girar (lib/bolinhaMapa). */
+  mapaOriginal?: { url: string; w: number; h: number; giro: 0 | 90 | 180 | 270; orientacao?: string; ref?: number; sz?: number; enq?: any } | null;
   mapaPontos?: MapaPonto[];
   mapaBolinhaTamanho?: "pequena" | "media" | "grande";
   mapaHistorico?: any[];

@@ -140,15 +140,12 @@ import {
   fotoDoPdf,
   jpegDoPdf,
   desenhoMudou,
-  lerPeloDesenho,
-  lerPeloEncaixe,
-  lerPeloGabarito,
   nomeDescartadoComoMapa,
   quadrasComNumeracaoSuspeita,
 } from "./mapaBolinhas.js";
 import type { DesenhoMudou } from "./mapaBolinhas.js";
 import { mudancaDoMapa, type MudancaMapa } from "./avisoMapa.js";
-import { gabaritosDoMapa, pontosParaEncaixe } from "./gabaritosMapa.js";
+import { lerMapaDoGrupo } from "./lerMapaDoGrupo.js";
 
 const require = createRequire(import.meta.url);
 
@@ -1349,38 +1346,8 @@ export async function processarMapaVersaoServidor(
       const foto = await fotoDoPdf(bytes);
       if (!foto) return falhar("o PDF não tem a foto do mapa");
       const bolinhas = acharBolinhas(foto);
-      const proporcao = foto.altura / foto.largura;
-      const tentativas = gabaritosDoMapa(emp.id).map((g) => lerPeloGabarito(bolinhas, g, proporcao));
-      const pontosDoSistema = pontosParaEncaixe(emp.id, pontosBrutos.map((p: any) => ({
-        quadra: String(p?.quadra ?? ""),
-        lote: String(p?.lote ?? ""),
-        // Bolinha que saiu de cima do número: vale o lugar de antes.
-        ...(p?.leitura && p.leitura.px === p.xPercent && p.leitura.py === p.yPercent
-          ? { x: Number(p.leitura.x) / 100, y: Number(p.leitura.y) / 100 }
-          : { x: Number(p?.xPercent) / 100, y: Number(p?.yPercent) / 100 }),
-      })));
-      let lido = tentativas.length
-        ? tentativas.filter((t) => t.ok).sort((a, b) => b.lotes.length - a.lotes.length)[0] || tentativas[0]
-        : lerPeloEncaixe(bolinhas, pontosDoSistema, proporcao);
-      // MESMO MAPA, OUTRO DESENHO (31/12/2026): a leitura de sempre falhou
-      // ou deixou mais de 1 em 10 lotes de fora. Vale a que ler mais.
-      const segurosDe = (r: typeof lido) => {
-        const presas = new Set(quadrasComNumeracaoSuspeita(r, r.incertos, proporcao));
-        return r.ok ? r.lotes.filter((l) => !presas.has(l.quadra)).length : 0;
-      };
-      if (!lido.ok || segurosDe(lido) < lido.universo.length * 0.9) {
-        const nw = Number(emp.data?.mapaImagemNaturalWidth), nh = Number(emp.data?.mapaImagemNaturalHeight);
-        const outro = lerPeloDesenho(bolinhas, pontosDoSistema, proporcao, nw > 0 && nh > 0 ? nh / nw : proporcao);
-        // TRAVA DAS CORES: vendido não volta a livre em massa. Se muitos
-        // vendidos do sistema aparecem livres, o encaixe pegou a quadra
-        // errada (loteamento com quadras iguais) e nada é usado.
-        const antes = new Map(pontosBrutos.map((p: any) => [chaveLote(p?.quadra, p?.lote), String(p?.status || "")]));
-        const vendidos = outro.ok ? outro.lotes.filter((l) => statusEhVermelho(antes.get(chaveLote(l.quadra, l.lote)) as any)) : [];
-        const livres = vendidos.filter((l) => !statusEhVermelho(l.cor as any)).length;
-        const coresBatem = livres <= Math.max(5, vendidos.length * 0.12);
-        if (outro.ok && coresBatem && segurosDe(outro) > segurosDe(lido)) lido = outro;
-        else if (!lido.ok && outro.ok && !coresBatem) lido = { ...lido, motivo: `o desenho mudou e as cores não batem: ${livres} lotes vendidos no sistema aparecem livres neste PDF. Nada foi mudado.` };
-      }
+      // Sempre pelo mapa original e nas 4 posições (lerMapaDoGrupo.ts).
+      const { lido, proporcao } = lerMapaDoGrupo(emp.id, emp.data, bolinhas, foto.altura / foto.largura);
       if (lido.ok === false) {
         // Mapa que ainda não tem gabarito: a foto vai pra junto das plantas
         // do sistema e as posições ficam no documento, pra montar um.
