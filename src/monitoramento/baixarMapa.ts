@@ -13,7 +13,7 @@ export interface PedidoMapa {
   corretores: CorretorTela[];
   horarios: HorarioTela[];
   forma: FormaMapa;
-  vencidas: boolean;
+  vencidas: boolean; duvida?: boolean;
   so: string;
   /** "23/12 a 25/12". Vazio = tudo. */
   periodo?: string;
@@ -121,7 +121,7 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
     }
     return Y;
   };
-  const bolaDe = (q: PontoCorretor): Bola => (cliente ? { cor: CORES_CLIENTE[grupoCliente(q.tipo)] } : bolaDoPonto(q, cor));
+  const bolaDe = (q: PontoCorretor): Bola => (cliente ? { cor: CORES_CLIENTE[grupoCliente(q.tipo)] } : bolaDoPonto(q, cor, p.duvida));
 
   const pintar = () => {
     pg = 0; y = 48;
@@ -259,7 +259,7 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
         if (Y + 24.5 > limite()) { proxima(); cabeca(true); }
         const q = MARGEM + coluna * (CL + VAO), B = Y + 16.5;
         linha(q, Y, CL);
-        bola(q + 9, Y + 12.5, z.s === "contando" ? 5.4 : 7, bolaDoPonto({ tipo: z.s as TipoPonto, c: b.c.id }, cor));
+        bola(q + 9, Y + 12.5, z.s === "contando" ? 5.4 : 7, bolaDoPonto({ tipo: z.s as TipoPonto, c: b.c.id }, cor, p.duvida));
         t(` ${porQuadra(z.l.map((l) => ({ q: z.q, l })))[0][1]}`, t(`Q${z.q}`, q + CX[0], B, 700, 12), B, 400, 12);
         t(quandoCurto(z.em), q + CX[1], B, 400, 12); t(quandoCurto(z.fim), q + CX[2], B, 400, 12);
         const G = ETIQUETA[z.s];

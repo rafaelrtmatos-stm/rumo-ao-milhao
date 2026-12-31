@@ -62,7 +62,7 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
       </Cartao>
       <Cartao chave="config-ranking" titulo="Ranking">
         <Opcao titulo="Perde ponto se não sair no mapa" texto="Depois que a reserva vence"><Chave on={d.ajustes.rankingPerde} disabled={ocupado} nome="Perde ponto se não sair no mapa" onMudar={(v) => aj({ rankingPerde: v })} /></Opcao>
-        <Opcao titulo="Mostrar “?” de possível venda" texto="Saiu vendido e só ele marcou"><Chave on={d.ajustes.mostrarDuvida} disabled={ocupado} nome="Mostrar possível venda" onMudar={(v) => aj({ mostrarDuvida: v })} /></Opcao>
+        <Opcao titulo="Mostrar “?” no mapa" texto="Possível venda ou vendido sem corretor"><Chave on={d.ajustes.mostrarDuvida} disabled={ocupado} nome="Mostrar ? no mapa" onMudar={(v) => aj({ mostrarDuvida: v })} /></Opcao>
         <Opcao titulo="Contar o “?” como venda" texto="Se desligado, espera você confirmar"><Chave on={d.ajustes.contarDuvida} disabled={ocupado} nome="Contar possível venda" onMudar={(v) => aj({ contarDuvida: v })} /></Opcao>
       </Cartao>
       <Cartao chave="config-bolinhas" titulo="Mapa e bolinhas">

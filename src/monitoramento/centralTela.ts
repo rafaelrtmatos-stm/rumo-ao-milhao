@@ -101,7 +101,8 @@ export function ranking(d: CentralTela, f: Filtro, agora: number): LinhaRanking[
     .map((c) => {
       const meus = base.filter((l) => l.c === c.id);
       const vendidos = meus.filter((l) => l.s === "vendido");
-      const possiveis = d.ajustes.mostrarDuvida ? meus.filter((l) => l.s === "possivel") : [];
+      // "Contar como venda" vale mesmo com o "?" escondido no mapa (31/12/2026).
+      const possiveis = d.ajustes.mostrarDuvida || d.ajustes.contarDuvida ? meus.filter((l) => l.s === "possivel") : [];
       const perdeu = d.ajustes.rankingPerde ? meus.filter((l) => l.s === "vencida") : [];
       return { c, vendidos, possiveis, perdeu, total: vendidos.length + (d.ajustes.contarDuvida ? possiveis.length : 0) };
     })
@@ -151,13 +152,15 @@ export function pontosPorCorretor(dev: any, lotes: LoteTela[], vencidas: boolean
 /** Só os lotes marcados ou vendidos no período. "Tudo" (null) devolve todos. */
 export const pontosNoPeriodo = (ps: Record<string, PontoCorretor>, fx: [string, string] | null) =>
   fx ? Object.fromEntries(Object.entries(ps).filter(([, p]) => p.lote?.em && noPeriodo(p.lote.em, fx))) : ps;
-export function bolaDoPonto(p: PontoCorretor, cor: (id: string) => string): Bola {
+/** `duvida` = chave "Mostrar ? no mapa": desligada, vermelho liso (31/12/2026). */
+export function bolaDoPonto(p: PontoCorretor, cor: (id: string) => string, duvida = true): Bola {
+  const semDono: Bola = duvida ? { cor: VERMELHO, marca: "duvida" } : { cor: VERMELHO };
   switch (p.tipo) {
-    case "vendido": return p.c ? { cor: cor(p.c), metade: VERMELHO } : { cor: VERMELHO, marca: "duvida" };
-    case "possivel": return { cor: cor(p.c), metade: VERMELHO, marca: "duvida" };
+    case "vendido": return p.c ? { cor: cor(p.c), metade: VERMELHO } : semDono;
+    case "possivel": return duvida ? { cor: cor(p.c), metade: VERMELHO, marca: "duvida" } : semDono;
     case "contando": return { cor: cor(p.c), marca: "contando" };
     case "vencida": return { cor: cor(p.c), marca: "vencida" };
-    case "semCorretor": return { cor: VERMELHO, marca: "duvida" };
+    case "semCorretor": return semDono;
     case "reservado": return { cor: CINZA };
     default: return { cor: AZUL };
   }

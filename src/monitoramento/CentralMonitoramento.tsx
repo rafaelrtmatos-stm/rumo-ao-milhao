@@ -697,7 +697,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
   const bolas = useMemo(() => {
     const canc = atual ? canceladasDoMapa(d, atual.id) : new Set<string>();
     const o: Record<string, Bola> = {};
-    for (const [k, p] of Object.entries(todos)) o[k] = !pontos[k] || !pontoVisivelNoFiltro(p, marcadosSet, statusSet, statusDaBolinha(k, p, canc)) ? { cor: "#e2e8f0" } : bolaDoPonto(p, cor);
+    for (const [k, p] of Object.entries(todos)) o[k] = !pontos[k] || !pontoVisivelNoFiltro(p, marcadosSet, statusSet, statusDaBolinha(k, p, canc)) ? { cor: "#e2e8f0" } : bolaDoPonto(p, cor, d.ajustes.mostrarDuvida);
     return o;
   }, [todos, pontos, marcadosSet, statusSet, cor, atual, d]);
   const pontoDeSel = useMemo(() => new Map(pontosDoMapa(atual?.dev).map((p) => [p.k, p])), [atual?.dev]);
@@ -1309,7 +1309,7 @@ function MapaCorretor({ d, developments, mandar, onCadastrarVenda, onMarcarStatu
           Antes ela ficava no cartão das opções e o "Possível
           venda" caía pra segunda linha. */}
       <div className="mt-2 -mx-4 flex flex-nowrap items-center justify-between gap-1 px-1 text-[10px] leading-tight tracking-tight text-slate-600" aria-label="Legenda das bolinhas">
-        {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).map(([t, b]) => <span key={t} className="flex items-center gap-0.5 whitespace-nowrap"><span className="flex shrink-0 [&_svg]:h-[15px] [&_svg]:w-[15px]"><MiniBola bola={b} /></span>{t}</span>)}
+        {([["Vendido", { cor: "#ffc400", metade: "#e02020" }], ["Reserva vencida", { cor: "#ffc400", marca: "vencida" }], ["Contando", { cor: "#ffc400", marca: "contando" }], ["Possível venda", { cor: "#ffc400", metade: "#e02020", marca: "duvida" }]] as [string, Bola][]).filter(([, b]) => b.marca !== "duvida" || d.ajustes.mostrarDuvida).map(([t, b]) => <span key={t} className="flex items-center gap-0.5 whitespace-nowrap"><span className="flex shrink-0 [&_svg]:h-[15px] [&_svg]:w-[15px]"><MiniBola bola={b} /></span>{t}</span>)}
       </div>
       {!telaCheia && <p role="status" className="min-h-[24px] mt-2 text-sm text-slate-900">{conteudoInfo()}</p>}
       {d.admin && !telaCheia && toque && ["semCorretor", "vendido", "possivel"].includes(todos[toque.k]?.tipo) && (
@@ -1456,7 +1456,7 @@ function Baixar({ d, dev, nome, soInicial, vencidasInicial, per }: { d: CentralT
   const quem = d.corretores.filter((c) => Object.values(pontos).some((p) => p.c === c.id));
   const vai = async (tipo: "pdf" | "png") => {
     setIndo(true); setErro("");
-    try { await baixarMapa({ dev, titulo: nome, pontos, corretores: d.corretores, horarios: d.horarios, forma, vencidas, so: quem.some((c) => c.id === so) ? so : "", periodo: fx ? nomeDoPeriodo(per) : "" }, tipo); }
+    try { await baixarMapa({ dev, titulo: nome, pontos, corretores: d.corretores, horarios: d.horarios, forma, vencidas, duvida: d.ajustes.mostrarDuvida, so: quem.some((c) => c.id === so) ? so : "", periodo: fx ? nomeDoPeriodo(per) : "" }, tipo); }
     catch (e: any) { setErro(e?.message || "Não consegui montar o arquivo."); }
     setIndo(false);
   };

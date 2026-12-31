@@ -1,6 +1,6 @@
 import { comODono, montarCentral, normalizarAjustes, normalizarCorretores, partesDaMensagem, sugestoesDaMensagem, type EntradaCentral } from "./monitoramentoCentral.js";
 import { extrairLotes, leituraIncerta, classificarMensagem } from "../src/monitoramento/motor.js";
-import { bolaDoMapaPrincipal, FILTRO_INICIAL, contarPontos, dividirSelecaoQuemVendeu, faixaDoPeriodo, juntarLotes, ordenarHorarios, pontosNoPeriodo, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
+import { bolaDoMapaPrincipal, bolaDoPonto, FILTRO_INICIAL, contarPontos, dividirSelecaoQuemVendeu, faixaDoPeriodo, juntarLotes, ordenarHorarios, pontosNoPeriodo, pontosPorCorretor, ranking } from "../src/monitoramento/centralTela.js";
 
 let falhas = 0;
 const ok = (c: unknown, nome: string) => { if (c) console.log("ok", nome); else { falhas++; console.error("FALHOU", nome); } };
@@ -47,6 +47,12 @@ const tela: any = { ...c, admin: true, agora: base.agora.toISOString(), empreend
 const rk = ranking(tela, FILTRO_INICIAL, +base.agora);
 ok(rk[0].c.id === "ana" && rk[0].total === 2 && rk[1].possiveis.length === 1 && rk[1].perdeu.length === 1 && rk[1].total === 0, "ranking");
 ok(ranking({ ...tela, ajustes: normalizarAjustes({ contarDuvida: true }) }, FILTRO_INICIAL, +base.agora)[1].total === 1, "contar o ? como venda");
+ok(ranking({ ...tela, ajustes: normalizarAjustes({ contarDuvida: true, mostrarDuvida: false }) }, FILTRO_INICIAL, +base.agora)[1].total === 1, "contar vale com o ? escondido no mapa");
+{
+  const bolas = (duvida: boolean) => Object.values(pontosPorCorretor(linhas[0].data && { id: "A2", ...linhas[0].data }, c.lotes, true, duvida)).map((x) => bolaDoPonto(x, () => "#112233", duvida));
+  ok(bolas(false).every((b) => b.marca !== "duvida") && bolas(false).some((b) => b.metade), "chave desligada: nenhum ? no mapa e a metade do corretor fica");
+  ok(bolas(true).filter((b) => b.marca === "duvida").length === 2, "chave ligada: possível venda e sem corretor com ?");
+}
 ok(ranking(tela, { ...FILTRO_INICIAL, periodo: "Personalizado", de: "2026-01-08", ate: "2026-01-08" }, +base.agora).length === 1, "período personalizado");
 ok(faixaDoPeriodo({ periodo: "Ontem", de: "", ate: "" }, +new Date("2026-01-10T02:00:00Z"))![0] === "2026-01-08", "dia de Santarém");
 ok(juntarLotes(["10", "2", "1", "3", "7", "8"]) === "1 a 3, 7, 8, 10", "junta lotes");
