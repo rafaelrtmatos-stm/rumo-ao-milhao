@@ -280,6 +280,14 @@ img, video, canvas, svg, iframe {
 .app-header {
   z-index: 40;
 }
+/* LOTE ESCOLHIDO no mapa do empreendimento (celular, 31/12/2026): fica só o
+   mapa e as opções do lote. O cabeçalho, a barra de baixo e o botão "+" do
+   app somem sem sair do lugar, e voltam ao fechar. */
+body.app-mapa-em-selecao .app-header,
+body.app-mapa-em-selecao .app-bottom-nav,
+body.app-mapa-em-selecao .app-fab {
+  visibility: hidden !important;
+}
 
 /* ── TELA CHEIA PRÓPRIA dos mapas Leaflet (fallback sem Fullscreen API,
    correção 20/12/2026): no iPhone Safari requestFullscreen não existe

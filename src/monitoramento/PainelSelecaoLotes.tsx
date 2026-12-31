@@ -3,7 +3,7 @@
 // UMA linha (o resto vira "+6"), dá pra pegar a quadra inteira de uma vez
 // e as três situações aparecem no lugar dos botões.
 import React, { useState } from "react";
-import { ArrowLeft, Grid3x3, X } from "lucide-react";
+import { ArrowLeft, Grid3x3, History, X } from "lucide-react";
 import type { StatusBarraSelecao } from "../components/BarraSelecaoLotes";
 import { avisosDaMudanca, chipsDaLinha, resumoDaSelecao, type ContaSelecao } from "./painelSelecao";
 
@@ -13,7 +13,7 @@ const OPCOES: { status: StatusBarraSelecao; rotulo: string; cor: string }[] = [
   { status: "indisponivel", rotulo: "Vendido", cor: "#dc2626" },
 ];
 
-export function PainelSelecaoLotes({ itens: naOrdemDoToque, conta, info, quadra, onTirar, onFechar, onIniciarVenda, onMarcar, onReservar, onEditarQuemVendeu, salvando, erro }: {
+export function PainelSelecaoLotes({ itens: naOrdemDoToque, conta, info, quadra, onTirar, onFechar, onIniciarVenda, onMarcar, onReservar, onEditarQuemVendeu, historico, salvando, erro }: {
   itens: { k: string; quadra: string; lote: string }[];
   conta: ContaSelecao;
   /** Com um lote só: "reserva vencida de Daniel". */
@@ -22,9 +22,11 @@ export function PainelSelecaoLotes({ itens: naOrdemDoToque, conta, info, quadra,
   quadra: { nome: string; total: number; toda: boolean; filtrada: boolean; onVirar: () => void } | null;
   onTirar: (k: string) => void; onFechar: () => void; onIniciarVenda: () => void;
   onMarcar?: (s: StatusBarraSelecao) => void | Promise<void>; onReservar?: () => void; onEditarQuemVendeu?: () => void;
+  /** Com um lote só: quem vendeu ou reservou, e quando. */
+  historico?: React.ReactNode;
   salvando?: boolean; erro?: string;
 }) {
-  const [vista, setVista] = useState<"botoes" | "situacao" | "lotes" | StatusBarraSelecao>("botoes");
+  const [vista, setVista] = useState<"botoes" | "situacao" | "lotes" | "historico" | StatusBarraSelecao>("botoes");
   const itens = [...naOrdemDoToque].sort((a, b) => a.quadra.localeCompare(b.quadra, "pt", { numeric: true }) || a.lote.localeCompare(b.lote, "pt", { numeric: true }));
   const n = itens.length, quadras = [...new Set(itens.map((i) => i.quadra))];
   const inteira = quadras.length === 1 && !!quadra?.toda;
@@ -57,7 +59,9 @@ export function PainelSelecaoLotes({ itens: naOrdemDoToque, conta, info, quadra,
           : <button type="button" disabled={salvando} onClick={() => setVista(confirma ? "situacao" : "botoes")} className={sair}><ArrowLeft size={16} />Voltar</button>}
       </div>
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
-      {vista === "lotes" ? (
+      {vista === "historico" && historico ? (
+        <div className="max-h-[42dvh] overflow-y-auto overscroll-contain">{historico}</div>
+      ) : vista === "lotes" ? (
         <div className="flex max-h-[176px] flex-wrap content-start gap-1.5 overflow-y-auto overscroll-contain">{itens.map(chip)}</div>
       ) : vista === "situacao" ? (
         <div>
@@ -96,6 +100,7 @@ export function PainelSelecaoLotes({ itens: naOrdemDoToque, conta, info, quadra,
             <button type="button" disabled={salvando} onClick={onIniciarVenda} className="min-h-[52px] rounded-xl bg-[#4d7c2a] text-[15px] font-bold text-white active:opacity-90 disabled:opacity-50">{salvando ? "Salvando…" : "Iniciar venda"}</button>
             {onEditarQuemVendeu && <button type="button" disabled={salvando} onClick={onEditarQuemVendeu} className={borda}>Editar quem vendeu</button>}
             {onMarcar && <button type="button" disabled={salvando} onClick={() => setVista("situacao")} className={borda}>Mudar situação</button>}
+            {historico && <button type="button" disabled={salvando} onClick={() => setVista("historico")} className="col-span-2 flex min-h-[44px] items-center justify-center gap-2 text-sm font-bold text-slate-700"><History size={16} aria-hidden="true" />Ver histórico</button>}
           </div>
         </>
       )}

@@ -44,6 +44,9 @@ export interface MapaLeafletApi {
   zoomBy: (delta: number) => void;
   fit: () => void;
   focusOn: (x: number, y: number) => void;
+  /** Se o ponto ficou escondido (a caixa mudou de tamanho), anda só o
+   *  necessário para ele aparecer, sem mexer no zoom. */
+  mostrar: (x: number, y: number) => void;
   toggleFullscreen: () => void;
 }
 
@@ -83,6 +86,9 @@ interface MapaLeafletViewerProps {
   /** Ponto para centralizar (Ver no mapa): muda com nonce. */
   foco?: { x: number; y: number; nonce: number } | null;
   minAltura?: number;
+  /** Ocupa todo o espaço, sem a moldura na proporção da imagem (celular,
+   *  31/12/2026): em mapa comprido a moldura virava uma faixa estreita. */
+  preencher?: boolean;
   /** Mostra os botões próprios (+/−/encaixar/tela cheia). No modal de
    *  Empreendimentos do Rumo os botões externos do app já fazem esse
    *  papel (delegando para este viewer) — lá usa-se controles={false}
@@ -124,6 +130,7 @@ export default function MapaLeafletViewer({
   apiRef,
   foco,
   minAltura = 320,
+  preencher = false,
   controles = true,
   fsChildren,
   avisoBolinha = null,
@@ -333,6 +340,15 @@ export default function MapaLeafletViewer({
           const ll = L.latLng(-((y / 100) * H), (x / 100) * W);
           mapRef.current.flyTo(ll, Math.max(mapRef.current.getZoom(), fitZoomRef.current + 2), { duration: 0.6 });
         },
+        mostrar: (x: number, y: number) => {
+          const m = mapRef.current;
+          if (!m) return;
+          m.invalidateSize({ pan: false });
+          const ll = L.latLng(-((y / 100) * H), (x / 100) * W), p = m.latLngToContainerPoint(ll), t = m.getSize(), borda = 56;
+          const dx = p.x < borda ? p.x - borda : p.x > t.x - borda ? p.x - t.x + borda : 0;
+          const dy = p.y < borda ? p.y - borda : p.y > t.y - borda ? p.y - t.y + borda : 0;
+          if (dx || dy) m.panBy([dx, dy], { animate: true, duration: 0.25 });
+        },
         // Mesma ação do botão "Tela cheia" do próprio viewer — exposta
         // porque os botões de expandir do LotDashboard ficam FORA do
         // viewer (que é renderizado com controles={false}). Passa pela
@@ -368,7 +384,8 @@ export default function MapaLeafletViewer({
       cancelAnimationFrame(rafResize);
       rafResize = requestAnimationFrame(() => {
         if (!mapRef.current) return;
-        mapRef.current.invalidateSize();
+        // Preso ao topo: o painel de opções muda de altura e o mapa não anda.
+        mapRef.current.invalidateSize(preencher ? { pan: false } : undefined);
         if (!autoFitRef.current) return;
         mapRef.current.fitBounds(bounds, { animate: false });
         fitZoomRef.current = mapRef.current.getZoom();
@@ -407,7 +424,8 @@ export default function MapaLeafletViewer({
     for (const p of spec.pontos) {
       // Selo "?" da divergência ou "✓" da seleção múltipla — um só
       // selo por bolinha; a divergência (alerta) tem prioridade.
-      const selo = p.divergencia ? { texto: "?", cor: p.divergencia.cor } : p.selecionado ? { texto: "✓", cor: "#16a34a" } : null;
+      // Escolhido vence: sem o ✓, o lote com "?" parecia não ter sido tocado.
+      const selo = p.selecionado ? { texto: "✓", cor: "#16a34a" } : p.divergencia ? { texto: "?", cor: p.divergencia.cor } : null;
       if (!selo) continue;
       if (p.x < 0 || p.x > 100 || p.y < 0 || p.y > 100) continue;
       const op = p.opacity == null ? 1 : p.opacity;
@@ -716,7 +734,7 @@ export default function MapaLeafletViewer({
   // numa tela e minúsculo noutra. Em tela cheia (nativa ou própria) o mapa
   // continua ocupando a tela inteira, como já era.
   const moldura = (() => {
-    if (!dims || emFs || !caixa || caixa.w <= 0 || caixa.h <= 0) return null;
+    if (preencher || !dims || emFs || !caixa || caixa.w <= 0 || caixa.h <= 0) return null;
     const ar = (dims.w * (rec.xMax - rec.xMin)) / (dims.h * (rec.yMax - rec.yMin));
     if (!Number.isFinite(ar) || ar <= 0) return null;
     const fw = Math.min(caixa.w, caixa.h * ar);
@@ -731,8 +749,8 @@ export default function MapaLeafletViewer({
   const conteudo = (
     <div
       ref={wrapRef}
-      className={`app-map-viewer relative bg-slate-100 overflow-hidden ${pseudoFs ? "app-map-pseudo-fs fixed inset-0" : moldura ? "rounded-2xl shrink-0" : "flex-1 min-h-0 w-full rounded-2xl"}`}
-      style={moldura ? { width: moldura.w, height: moldura.h } : { minHeight: minAltura }}
+      className={`app-map-viewer relative bg-slate-100 overflow-hidden ${pseudoFs ? "app-map-pseudo-fs fixed inset-0" : moldura ? "rounded-2xl shrink-0" : `flex-1 min-h-0 w-full ${preencher ? "" : "rounded-2xl"}`}`}
+      style={moldura ? { width: moldura.w, height: moldura.h } : { minHeight: preencher ? 0 : minAltura }}
       data-mapa-leaflet="true"
     >
       {fallbackUrl && !carregou && (

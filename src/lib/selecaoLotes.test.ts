@@ -162,7 +162,7 @@ ok(branchLeaflet.includes("onIniciarVenda={iniciarVendaDosSelecionados}") && bra
   "8. Ver Mapa: a barra liga Iniciar venda e Opções (marcar status em lote)");
 
 // ── 9) Ver Mapa: a linha de informação do lote tocado ────────────
-ok(branchLeaflet.includes("setToqueMapa({ ponto, venda: bruto.venda })"),
+ok(branchLeaflet.includes("setToqueMapa({ ponto, venda: bruto.venda, naTela:"),
   "9. Ver Mapa: o toque guarda o lote tocado pra linha de informação");
 ok(branchLeaflet.includes('role="status"') && branchLeaflet.includes("Q{toqueMapa.ponto.quadra}, LT{toqueMapa.ponto.lote}") && branchLeaflet.includes("textoToqueMapa(toqueMapa.ponto, toqueMapa.venda)"),
   "9. Ver Mapa: a linha embaixo do mapa mostra 'Q.., LT..: situação', igual à do Monitoramento");

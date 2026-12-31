@@ -153,6 +153,8 @@ import { porNome } from "./lib/porNome";
 import { uploadMapaImagem, uploadMapaBlob, uploadMapaPDF, precacheMapaUrl } from "./lib/mapaStorage";
 import { entrarTelaCheiaPaisagem, sairTelaCheiaPaisagem, destravarOrientacao } from "./lib/telaCheia";
 import { paesCadastroParaTilesX, paesCadastroParaTilesY, PAES_NOME_TILES } from "./lib/mapaPaesTiles";
+import { PainelSelecaoLotes } from "./monitoramento/PainelSelecaoLotes";
+import { contarSelecao } from "./monitoramento/painelSelecao";
 import { recorteDosLotes } from "./lib/recorteMapa";
 import { formatarTamanhoLote } from "./lib/tamanhoLote";
 // (LoadingScreen removido da abertura em 20/12/2026 — o app abre direto, sem animação.)
@@ -4139,7 +4141,7 @@ const LotDashboard = ({
   // informação embaixo do mapa mostra a situação dele (e, no
   // reservado, o nome de quem reservou).
   const [selMapaIds, setSelMapaIds] = useState<string[]>([]);
-  const [toqueMapa, setToqueMapa] = useState<{ ponto: any; venda: any } | null>(null);
+  const [toqueMapa, setToqueMapa] = useState<{ ponto: any; venda: any; naTela?: { x: number; y: number } } | null>(null);
   const [erroSelMapa, setErroSelMapa] = useState("");
   useEffect(() => { setSelMapaIds([]); setToqueMapa(null); setErroSelMapa(""); }, [(dev as any)?.id]);
   const [selectedLotSale, setSelectedLotSale] = useState<Venda | null>(null);
@@ -4998,6 +5000,29 @@ const LotDashboard = ({
   };
 
   const isEditingMap = canEditMap && mapAction !== "visualizar";
+  // CELULAR, LOTE ESCOLHIDO (31/12/2026, igual ao Mapa por corretor): só o
+  // mapa e as opções do lote; o resto da tela some e volta ao fechar.
+  const [telaEstreita, setTelaEstreita] = useState(() => window.innerWidth < 1024);
+  useEffect(() => {
+    const f = () => setTelaEstreita(window.innerWidth < 1024);
+    window.addEventListener("resize", f);
+    return () => window.removeEventListener("resize", f);
+  }, []);
+  const soMapaEOpcoes = telaEstreita && mode === "mapa" && !isEditingMap && !selectedPoint && selMapaIds.length > 0;
+  useEffect(() => {
+    if (!soMapaEOpcoes) return;
+    document.body.classList.add("app-mapa-em-selecao");
+    return () => document.body.classList.remove("app-mapa-em-selecao");
+  }, [soMapaEOpcoes]);
+  // A caixa do mapa mudou de tamanho: o lote tocado continua à vista.
+  useEffect(() => {
+    if (!soMapaEOpcoes || !toqueMapa) return;
+    const t = window.setTimeout(() => {
+      const p = toqueMapa.naTela;
+      if (p) leafletApiRef.current?.mostrar(p.x, p.y);
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [soMapaEOpcoes, toqueMapa]);
   const mapaPontos = ((localDev as any).mapaPontos || []) as any[];
   const isMapRecortado = Boolean((localDev as any).mapaRecortado || (localDev as any).mapaCrop);
   const mapaImagemOriginal = (localDev as any).mapaImagemBase64 || (localDev as any).mapaImagemUrl || (!isMapRecortado ? pdfRenderedUrl : "") || "";
@@ -9112,10 +9137,49 @@ const LotDashboard = ({
           erro={erroSelMapa}
         />
       ) : null;
+      // No celular, as opções do lote são o mesmo painel do Mapa por corretor.
+      const situacaoDe = (p: any) => (p.vendaId || vendaDoLote(p.quadra, p.lote, p.vendaId) || ["indisponivel", "vendido", "bloqueado"].includes(p.status) ? "vendido" : p.status === "reservado" ? "reservado" : "livre");
+      const doToque: any = [...selMapaIds].reverse().map((id) => mapaPontos.find((p) => String(p.id) === id)).find(Boolean);
+      const daQuadra = doToque ? mapaPontos.filter((p) => String(p.quadra) === String(doToque.quadra)).map((p) => String(p.id)) : [];
+      const quadraToda = daQuadra.length > 0 && daQuadra.every((id) => selMapaIds.includes(id));
+      const unico: any = selecionadosMapa.length === 1 ? selecionadosMapa[0] : null;
+      const vendaUnico = unico ? vendaDoLote(unico.quadra, unico.lote, unico.vendaId) : null;
+      const historicoUnico = unico && soMapaEOpcoes ? montarHistoricoLote({ ponto: unico, info: localDev.lotesInfo?.[getLotInfoKey(unico.quadra, unico.lote)], venda: vendaUnico, central, empId: String(localDev.id) }) : [];
+      const infoUnico = unico ? textoToqueMapa(unico, vendaUnico) : "";
+      const painelSelecaoMapa = soMapaEOpcoes ? (
+        <PainelSelecaoLotes
+          key={unico ? String(unico.id) : "varios"}
+          itens={selecionadosMapa.map((p) => ({ k: String(p.id), quadra: String(p.quadra), lote: String(p.lote) }))}
+          conta={contarSelecao(selecionadosMapa.map((p) => situacaoDe(p) as any))}
+          info={infoUnico.charAt(0).toUpperCase() + infoUnico.slice(1)}
+          quadra={doToque ? {
+            nome: String(doToque.quadra), total: daQuadra.length, toda: quadraToda, filtrada: false,
+            onVirar: () => { setErroSelMapa(""); setSelMapaIds((s) => (quadraToda ? s.filter((id) => !daQuadra.includes(id)) : [...s, ...daQuadra.filter((id) => !s.includes(id))])); },
+          } : null}
+          onTirar={(id) => setSelMapaIds((s) => alternarSelecao(s, id))}
+          onFechar={() => { setSelMapaIds([]); setErroSelMapa(""); setToqueMapa(null); }}
+          onIniciarVenda={iniciarVendaDosSelecionados}
+          onMarcar={(s) => void alterarStatusDosSelecionados(s)}
+          historico={historicoUnico.length ? (
+            <div className="space-y-2">
+              {historicoUnico.map((e, i) => (
+                <p key={i} className={`text-[15px] leading-snug ${e.destaque === "ambar" ? "rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900" : e.destaque === "vermelho" ? "rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-red-900" : e.riscado ? "text-slate-500 line-through" : "text-slate-700"}`}>
+                  {e.selo ? <span className={`mr-1.5 inline-block rounded-full px-2 py-0.5 text-[11px] font-bold text-white ${e.destaque === "vermelho" ? "bg-red-600" : "bg-amber-600"}`}>{e.selo}</span> : null}
+                  <b>{e.titulo}</b>{e.detalhe ? ` — ${e.detalhe}` : ""}{e.quando ? ` · ${formatarQuandoHistorico(e.quando)}` : ""}
+                </p>
+              ))}
+            </div>
+          ) : undefined}
+          salvando={alterandoStatus}
+          erro={erroSelMapa}
+        />
+      ) : null;
       return (
-        <div className="h-full flex flex-col overflow-hidden" data-mapa-container="true">
-          {barraBolinhasMapa}
-          {mostrarBolinhasMapa && <LegendaCorretores central={central} dev={localDev} />}
+        <div className={soMapaEOpcoes ? "fixed inset-0 z-[60] flex flex-col bg-slate-100" : "h-full flex flex-col overflow-hidden"} data-mapa-container="true" data-so-mapa={soMapaEOpcoes || undefined}>
+          {!soMapaEOpcoes && <div className={telaEstreita ? "shrink-0 px-4 pt-3" : "contents"}>
+            {barraBolinhasMapa}
+            {mostrarBolinhasMapa && <LegendaCorretores central={central} dev={localDev} />}
+          </div>}
           {/* A barra da seleção flutua sobre o rodapé do mapa (como
               na tela cheia): se ela ocupasse espaço no layout, o mapa
               encolheria a cada seleção e as bolinhas sairiam do lugar
@@ -9137,6 +9201,7 @@ const LotDashboard = ({
             tilesMaxNativeZoom={6}
             pontos={mostrarBolinhasMapa ? pontosLeaflet : []}
             controles={false}
+            preencher={telaEstreita}
             raioFracaoLargura={raioFracaoMapa}
             fallbackUrl={(localDev as any).mapaImagemLeveBase64 || undefined}
             apiRef={leafletApiRef}
@@ -9157,17 +9222,22 @@ const LotDashboard = ({
               const ponto = bruto.ponto;
               if (!ponto) return;
               setErroSelMapa("");
-              setToqueMapa({ ponto, venda: bruto.venda });
+              setToqueMapa({ ponto, venda: bruto.venda, naTela: { x: p.x, y: p.y } });
               setSelMapaIds((s) => alternarSelecao(s, p.id));
             }}
           />
-          {barraSelecaoMapa && (
+          {barraSelecaoMapa && !soMapaEOpcoes && (
             <div className="absolute inset-x-3 z-[550]" style={{ bottom: "calc(0.75rem + env(safe-area-inset-bottom, 0px))" }}>
               {barraSelecaoMapa}
             </div>
           )}
           </div>
-          {toqueMapa && (
+          {painelSelecaoMapa && (
+            <div className="relative z-10 -mt-4 shrink-0 max-h-[64dvh] overflow-y-auto overscroll-contain rounded-t-3xl bg-white px-4 pt-3.5 shadow-[0_-6px_18px_rgba(15,23,42,0.18)]" style={{ paddingBottom: "calc(0.9rem + env(safe-area-inset-bottom, 0px))" }}>
+              {painelSelecaoMapa}
+            </div>
+          )}
+          {toqueMapa && !telaEstreita && (
             <p role="status" className="min-h-[24px] mt-2 shrink-0 text-sm text-slate-900">
               <b>Q{toqueMapa.ponto.quadra}, LT{toqueMapa.ponto.lote}</b>: {textoToqueMapa(toqueMapa.ponto, toqueMapa.venda)}
               {bloqueioDoPontoMapa(toqueMapa.ponto, toqueMapa.venda) === "vendido" && (
@@ -12422,7 +12492,7 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                 }`}
               >
                 <span className="w-2 h-2 rounded-full bg-blue-600" />
-                <span>Mapa (Disponíveis)</span>
+                <span>Mapa</span>
               </button>
               <button
                 type="button"
@@ -12464,7 +12534,7 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
             {renderMapa()}
 
             {/* Controles de Zoom Flutuantes (Download consolidado na barra superior) */}
-            <div className="absolute right-3.5 top-3.5 z-30 flex flex-col gap-1.5">
+            <div className={`absolute right-3.5 z-30 flex flex-col gap-1.5 ${mode === "mapa" ? "top-[84px]" : "top-3.5"}`}>
               <button
                 type="button"
                 onClick={() => {
