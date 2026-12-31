@@ -13,6 +13,9 @@ ok(r.lugares.every((l, n) => {
   const y = 5 + n * 48, R = r.raio, fora = (a: number, b: number, c: number, d: number) => Math.hypot(Math.max(a - l!.x, 0, l!.x - c), Math.max(b - l!.y, 0, l!.y - d)) >= R * 0.95;
   return fora(25, y + 14, 45, y + 30) && fora(55, y + 16, 100, y + 26) && l!.x - R >= 9 && l!.x + R <= 151 && l!.y - R >= y - 1 && l!.y + R <= y + 46;
 }), "a bolinha não cobre número nem m² e fica dentro do lote", r.lugares);
+// Alinhadas: as quatro na mesma reta, com o mesmo espaço entre elas.
+const [l0, , , l3] = r.lugares as { x: number; y: number }[];
+ok(r.lugares.every((l, n) => Math.abs(l!.x - (l0.x + ((l3.x - l0.x) * n) / 3)) < 1.5 && Math.abs(l!.y - (l0.y + ((l3.y - l0.y) * n) / 3)) < 1.5), "a fila fica numa linha só", r.lugares);
 const liso = new Uint8ClampedArray(W * H * 4).fill(120);
 ok((await espacosLivres({ largura: W, altura: H, rgba: liso }, lotes, 15)).lugares.every((l) => l === null), "sem divisa de lote, não inventa lugar");
 // Lote estreito colado num vizinho maior: a bolinha não pode pular a divisa.

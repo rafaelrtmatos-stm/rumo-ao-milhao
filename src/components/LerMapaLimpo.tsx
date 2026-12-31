@@ -68,7 +68,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
       cv.width = cv.height = 0;
       const temRef = !novo.current && Number(dev?.mapaMarkerReferenceWidth) > 0;
       const ref = temRef ? Number(dev.mapaMarkerReferenceWidth) : W > H ? 1123 : 794, pct = Number(dev?.mapaMarkerSizePercent) || 51;
-      const r = await espacosLivres({ largura: larg, altura: alt, rgba: d.data }, ls.map((l) => ({ x: l.x * larg, y: l.y * alt })), ((5 * pct) / 100 / ref) * larg, (p) => vivo.current && setFeitas([p * 100, 100]));
+      const r = await espacosLivres({ largura: larg, altura: alt, rgba: d.data }, ls.map((l) => ({ x: l.x * larg, y: l.y * alt, q: l.q })), ((5 * pct) / 100 / ref) * larg, (p) => vivo.current && setFeitas([p * 100, 100]));
       if (!vivo.current) return;
       const lugares = new Map<number, { x: number; y: number }>();
       r.lugares.forEach((l, n) => { if (l) lugares.set(ls[n].id, { x: l.x / larg, y: l.y / alt }); });
