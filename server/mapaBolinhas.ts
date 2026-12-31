@@ -11,7 +11,7 @@
 // inteiro — nunca ler o lote vizinho no lugar do certo.
 // ============================================================
 import type { PontoGabarito } from "./gabaritosMapa.js";
-import { casarComCadastro } from "../src/lib/casarCadastro.js";
+import { casarGirando, semLegenda } from "../src/lib/casarCadastro.js";
 import type { Bolinha, CorBolinhaPdf, Foto } from "../src/lib/acharBolinhas.js";
 
 export { acharBolinhas, type Bolinha, type CorBolinhaPdf, type Foto } from "../src/lib/acharBolinhas.js";
@@ -198,14 +198,15 @@ export function lerPeloGabarito(
  *  recorte, rua mais larga, quadra que sumiu ou entrou. Só entra quando a
  *  leitura de sempre não dá conta. O que casar na dúvida fica incerto. */
 export function lerPeloDesenho(
-  bolinhas: Bolinha[],
+  todas: Bolinha[],
   pontos: Array<{ quadra: string; lote: string; x: number; y: number }>,
   proporcao: number,
   proporcaoCadastro = proporcao
 ): ResultadoLeitura {
+  const bolinhas = semLegenda(todas, proporcao);
   const universo = pontos.map((p) => chaveSimples(p.quadra, p.lote)), n = bolinhas.length;
   const nao = (motivo: string): ResultadoLeitura => ({ ok: false, motivo, bolinhas: n, lotes: [], incertos: pontos.map((p) => ({ quadra: p.quadra, lote: p.lote })), universo });
-  const c = casarComCadastro(bolinhas, pontos.map((p) => ({ q: p.quadra, l: p.lote, x: p.x, y: p.y })), proporcao, proporcaoCadastro);
+  const c = casarGirando(bolinhas, pontos.map((p) => ({ q: p.quadra, l: p.lote, x: p.x, y: p.y })), proporcao, proporcaoCadastro);
   const casou = c.de.filter((k) => k >= 0).length;
   if (c.ambiguo) return nao("o desenho encaixa em mais de um lugar e não dá pra saber qual quadra é qual. Nada foi lido.");
   // Quadra pode sumir ou entrar, mas o que existe dos dois lados tem de bater.

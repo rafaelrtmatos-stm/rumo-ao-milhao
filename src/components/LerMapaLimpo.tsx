@@ -5,13 +5,15 @@ import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
 import { acharBolinhasComRaio } from "../lib/acharBolinhas";
-import { casarComCadastro, palpite } from "../lib/casarCadastro";
+import type { Corte, Giro } from "../lib/ajusteMapa";
+import { acertarNumeros, casarGirando, semLegenda } from "../lib/casarCadastro";
+import AjustarMapa from "./AjustarMapa";
 import { espacosLivres } from "../lib/espacoLivre";
 import { folhas, lerPelasFilas, paraReler, type QuadraLida } from "../lib/filasMapa";
-import { chave, comEspacoLivre, cortar, emOrdem, faltando, juntar, marcarDuvidas, numeracaoTrocada, parte, pedacosParaReler, pontosNovos, porExtenso, sobraDoSistema, travado, type LoteMapa, type Pedaco } from "../lib/mapaLimpo";
+import { chave, comEspacoLivre, cortar, emOrdem, faltando, juntar, marcarDuvidas, naoReconheceu, nomeDeQuadra, numeracaoTrocada, parte, pedacosParaReler, pontosNovos, porExtenso, sobraDoSistema, travado, type LoteMapa, type Pedaco } from "../lib/mapaLimpo";
 import { MapaToque, type Bola, type MapaToqueRef, type PontoMapa } from "../monitoramento/MapaToque";
 
-export interface MapaEscolhido { blob: Blob; arquivo: File | null; pagina: number }
+export interface MapaEscolhido { blob: Blob; arquivo: File | null; pagina: number; /** Cortado ou girado por ele: o que se guarda é o `blob`. */ ajustado?: boolean }
 const CORES = ["#1f5ee9", "#0f766e", "#7c3aed", "#b45309", "#be185d", "#15803d", "#0369a1", "#4338ca", "#a21caf", "#57534e"];
 
 const abrirImagem = (url: string) => new Promise<HTMLImageElement>((certo, erro) => {
@@ -54,6 +56,19 @@ function desenharMarcas(img: HTMLImageElement, c: Pedaco, maior: number, marcas:
   cv.width = cv.height = 0;
   return s;
 }
+/** Acha as bolinhas na foto (sem as da legenda) e o raio, em pontos dela. */
+function bolinhasDaFoto(i: HTMLImageElement, area: number) {
+  const W = i.naturalWidth, H = i.naturalHeight, k = Math.min(1, Math.sqrt(area / (W * H)));
+  const cv = document.createElement("canvas");
+  cv.width = Math.round(W * k); cv.height = Math.round(H * k);
+  const c = cv.getContext("2d", { willReadFrequently: true })!;
+  c.drawImage(i, 0, 0, cv.width, cv.height);
+  const px = c.getImageData(0, 0, cv.width, cv.height).data, largura = cv.width, altura = cv.height, rgb = new Uint8Array(largura * altura * 3);
+  cv.width = cv.height = 0;
+  for (let a = 0, b = 0; a < px.length; a += 4) { rgb[b++] = px[a]; rgb[b++] = px[a + 1]; rgb[b++] = px[a + 2]; }
+  const r = acharBolinhasComRaio({ largura, altura, rgb });
+  return { bolinhas: semLegenda(r.bolinhas, H / W), raio: r.raio / k };
+}
 const ALFA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFechar }: {
@@ -64,7 +79,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   onSalvar: (pontos: any[], saem: string[], novo: MapaEscolhido | null, tamanho?: { pct: number; ref: number }) => Promise<void>;
   onFechar: () => void;
 }) {
-  const [passo, setPasso] = useState<"escolher" | "lendo" | "conferir">("escolher");
+  const [passo, setPasso] = useState<"escolher" | "ajustar" | "lendo" | "conferir">("escolher");
   const [erro, setErro] = useState("");
   const [feitas, setFeitas] = useState<[number, number]>([0, 0]);
   const [foto, setFoto] = useState<{ url: string; w: number; h: number } | null>(null);
@@ -76,6 +91,8 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   // Leitura fraca: guarda o que achou, para ele poder ver e corrigir.
   const [pendente, setPendente] = useState<(() => void | Promise<void>) | null>(null);
   const [assim, setAssim] = useState(false);
+  // O mapa como veio, para cortar e girar (e voltar para mexer de novo).
+  const [original, setOriginal] = useState<{ img: HTMLImageElement; blob: Blob; arquivo: File; pagina: number; giro: Giro; ajuste: { giro: Giro; corte: Corte } | null } | null>(null);
   // Bolinha no espaço livre: onde cabe em cada lote (de 0 a 1) e o tamanho.
   const [livre, setLivre] = useState<{ lugares: Map<number, { x: number; y: number }>; pct: number; ref: number } | null>(null);
   const [usarLivre, setUsarLivre] = useState(true), [fase, setFase] = useState(""), [soArrumar, setSoArrumar] = useState(false);
@@ -166,18 +183,12 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   };
   /** Mapa com bolinhas: o programa acha cada uma, a IA só lê o número ao lado
    *  e a sequência da quadra confere. Devolve false se o mapa não tem bolinhas. */
+  const cadastro = useMemo(() => ((dev?.mapaPontos || []) as any[]).map((p) => ({ q: parte(p.quadra), l: parte(p.lote), x: Number(p.xPercent) / 100, y: Number(p.yPercent) / 100 })).filter((p) => p.q && p.l && Number.isFinite(p.x) && Number.isFinite(p.y)), [dev?.mapaPontos]);
+  const quadrasDoSistema = useMemo(() => new Set(cadastro.map((p) => p.q)), [cadastro]);
   const lerComBolinhas = async (i: HTMLImageElement): Promise<boolean> => {
-    const W = i.naturalWidth, H = i.naturalHeight, k = Math.min(1, Math.sqrt(16e6 / (W * H)));
-    const cv = document.createElement("canvas");
-    cv.width = Math.round(W * k); cv.height = Math.round(H * k);
-    const c = cv.getContext("2d", { willReadFrequently: true })!;
-    c.drawImage(i, 0, 0, cv.width, cv.height);
-    const px = c.getImageData(0, 0, cv.width, cv.height).data, larg = cv.width, alt = cv.height, rgb = new Uint8Array(larg * alt * 3);
-    cv.width = cv.height = 0;
-    for (let a = 0, b = 0; a < px.length; a += 4) { rgb[b++] = px[a]; rgb[b++] = px[a + 1]; rgb[b++] = px[a + 2]; }
-    const { bolinhas, raio: r0 } = acharBolinhasComRaio({ largura: larg, altura: alt, rgb });
+    const W = i.naturalWidth, H = i.naturalHeight, { bolinhas, raio } = bolinhasDaFoto(i, 16e6);
     if (bolinhas.length < 20) return false;
-    const raio = r0 / k, prop = H / W, lido: (number | null)[] = bolinhas.map(() => null);
+    const prop = H / W, lido: (number | null)[] = bolinhas.map(() => null);
     let motivo = "", ruins = 0;
     const pedir = async (corpo: unknown) => {
       for (let vez = 0; vez < 2 && vivo.current; vez++) {
@@ -213,21 +224,23 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
     };
     // LOTES JÁ CADASTRADOS (31/12/2026, Céu Azul 1): primeiro casa as
     // bolinhas com eles. A IA só olha as novas e as que casaram na dúvida.
-    const cad = ((dev?.mapaPontos || []) as any[]).map((p) => ({ q: parte(p.quadra), l: parte(p.lote), x: Number(p.xPercent) / 100, y: Number(p.yPercent) / 100 })).filter((p) => p.q && p.l && Number.isFinite(p.x) && Number.isFinite(p.y));
-    const casou = casarComCadastro(bolinhas, cad, prop);
-    if (casou.parte >= 0.7) {
-      const ver = casou.de.flatMap((c, b) => (c < 0 || casou.longe.has(b) ? [b] : []));
+    const casou = casarGirando(bolinhas, cadastro, prop), cad = cadastro;
+    if (casou.parte >= 0.7 && !casou.ambiguo) {
+      const nomes = casou.de.map((c) => (c < 0 ? null : { q: cad[c].q, l: cad[c].l })), ver = casou.de.flatMap((c, b) => (c < 0 || casou.longe.has(b) ? [b] : []));
       if (ver.length) await ler(ver, 12, `Conferindo ${ver.length} de ${bolinhas.length} bolinhas`, lido);
       if (!vivo.current) return true;
-      const nomes = casou.de.map((c) => (c < 0 ? null : { q: cad[c].q, l: cad[c].l })), novas = casou.de.filter((c) => c < 0).length;
+      // Se a leitura fecha a quadra, vale o que está escrito no mapa.
+      const certo = acertarNumeros(bolinhas, nomes, new Set(ver), lido, prop);
       const ls = bolinhas.map((b, n): LoteMapa => {
-        const o = nomes[n], v = lido[n];
-        if (!o) { const g = palpite(n, bolinhas, nomes, prop); return { id: n, q: g?.q || "", l: g?.l || (v ? String(v) : ""), x: b.x, y: b.y, cor: b.cor, duvida: g ? "Lote novo, não estava no sistema" : "" }; }
-        const duvida = !casou.longe.has(n) || String(v ?? "") === o.l ? "" : v ? `No sistema é o ${o.l}, mas parece ${v}` : "Fora do lugar esperado";
-        return { id: n, ...o, x: b.x, y: b.y, cor: b.cor, duvida };
+        const o = certo[n], v = lido[n];
+        const duvida = o.novo ? (o.q && o.l ? "Lote novo, não estava no sistema" : "")
+          : o.era ? `No sistema esta bolinha é ${porExtenso([o.era])}, mas no mapa parece ${porExtenso([chave(o.q, o.l)])}`
+          : !casou.longe.has(n) || String(v ?? "") === o.l ? "" : v ? `No sistema é o ${o.l}, mas parece ${v}` : "Fora do lugar esperado";
+        return { id: n, q: o.q, l: o.l, x: b.x, y: b.y, cor: b.cor, duvida };
       });
       // Lote do sistema sem bolinha aqui: fica, no lugar calculado, até ele decidir.
       casou.sobra.forEach((o, n) => ls.push({ id: bolinhas.length + n, q: cad[o.i].q, l: cad[o.i].l, x: o.x, y: o.y, duvida: "Está no sistema, mas sem bolinha neste mapa" }));
+      const novas = casou.de.filter((c) => c < 0).length;
       mostrar(ls, { achadas: bolinhas.length, escrito: null, cadastro: { eram: cad.length, casadas: bolinhas.length - novas, novas } });
       return true;
     }
@@ -256,7 +269,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
         const x = Math.max(0, Math.min(...xs) - m), y = Math.max(0, Math.min(...ys) - m / prop);
         return desenharMarcas(i, { x, y, w: Math.min(1, Math.max(...xs) + m) - x, h: Math.min(1, Math.max(...ys) + m / prop) - y }, 900, p, raio * 0.7);
       }) });
-      seis.forEach((_, b) => nomes.push(parte(j?.quadras?.[b])));
+      seis.forEach((_, b) => nomes.push(nomeDeQuadra(j?.quadras?.[b], quadrasDoSistema)));
       if (j?.total) total = j.total;
       setFeitas([Math.min(quadras.length, a + 6), quadras.length]);
     }
@@ -270,11 +283,28 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
     } else abre();
     return true;
   };
-  const comecar = async (arquivo: File | null, pagina = 1, arrumarSo = false) => {
+  /** Abre o arquivo e vai para o corte. Se já há lotes, vira igual a eles. */
+  const abrir = async (arquivo: File, pagina = 1) => {
+    setErro(""); setPendente(null); setFase(""); setFeitas([0, 0]); setPasso("lendo");
+    try {
+      const blob = arquivo.type === "application/pdf" ? await abrirPdf(arquivo, pagina) : arquivo, u = URL.createObjectURL(blob);
+      let i: HTMLImageElement;
+      try { i = await abrirImagem(u); await i.decode?.().catch(() => {}); } finally { URL.revokeObjectURL(u); }
+      if (!vivo.current) return;
+      let giro: Giro = 0;
+      if (cadastro.length >= 20) {
+        const { bolinhas } = bolinhasDaFoto(i, 6e6), c = casarGirando(bolinhas, cadastro, i.naturalHeight / i.naturalWidth);
+        if (c.parte >= 0.7 && !c.ambiguo) giro = ((360 - c.giro) % 360) as Giro;
+      }
+      if (!vivo.current) return;
+      setOriginal({ img: i, blob, arquivo, pagina, giro, ajuste: null }); setPasso("ajustar");
+    } catch (e: any) { if (vivo.current) { setErro(e?.message || "Não consegui abrir o mapa."); setPasso("escolher"); } }
+  };
+  const comecar = async (escolhido: MapaEscolhido | null, arrumarSo = false) => {
     setErro(""); setPendente(null); setAssim(false); setTotalMapa(null); fixo.current = null; setSoArrumar(arrumarSo); setUsarLivre(true); setLivre(null); setPasso("lendo"); setFeitas([0, 0]);
     try {
       let blob: Blob;
-      if (arquivo) blob = arquivo.type === "application/pdf" ? await abrirPdf(arquivo, pagina) : arquivo;
+      if (escolhido) blob = escolhido.blob;
       else {
         const r = await fetch(String(dev?.mapaImagemUrl || dev?.mapaImagemBase64 || ""));
         if (!r.ok) throw new Error("Não consegui abrir o mapa que está no sistema.");
@@ -284,7 +314,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
       url.current = URL.createObjectURL(blob);
       const i = await abrirImagem(url.current);
       if (!vivo.current) return;
-      img.current = i; novo.current = arquivo ? { blob, arquivo, pagina } : null;
+      img.current = i; novo.current = escolhido;
       setFoto({ url: url.current, w: i.naturalWidth, h: i.naturalHeight });
       if (arrumarSo) {
         // Sem IA: os lotes são os do cadastro, só a bolinha muda de lugar.
@@ -300,11 +330,13 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
     } catch (e: any) { if (vivo.current) { setErro(e?.message || "Não consegui ler o mapa."); setPasso("escolher"); } }
   };
   const comecou = useRef(false);
-  useEffect(() => { if (inicial && !comecou.current) { comecou.current = true; void comecar(inicial.arquivo, inicial.pagina); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => { if (inicial && !comecou.current) { comecou.current = true; void abrir(inicial.arquivo, inicial.pagina); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
 
   const mudar = (f: (l: LoteMapa[]) => LoteMapa[]) => setLotes((l) => marcarDuvidas(f(l)));
   const atuais = (dev?.mapaPontos || []) as any[];
   const { presos, saem } = useMemo(() => sobraDoSistema(atuais, lotes), [atuais, lotes]);
+  // Leitura que não reconheceu os lotes do sistema não tira nenhum deles.
+  const naoBate = !soArrumar && !totalMapa?.cadastro && naoReconheceu(atuais, lotes);
   const conferir = lotes.filter((l) => l.duvida), travados = lotes.filter(travado), falta = useMemo(() => faltando(lotes).filter((k) => !presos.includes(k)), [lotes, presos]);
   const quadras = useMemo(() => [...new Set(lotes.map((l) => l.q).filter(Boolean))].sort(emOrdem), [lotes]);
   const k = (id: number) => `#${id}-X`;
@@ -345,7 +377,7 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
   const campo = "block w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900";
   const claro = "min-h-[44px] rounded-full border border-slate-300 bg-white px-4 text-sm font-bold text-slate-900 disabled:opacity-50";
   const forte = "min-h-[48px] rounded-full bg-[#1f3010] px-5 text-[15px] font-bold text-white disabled:opacity-40";
-  const podeSalvar = !semLer && !travados.length && !presos.length && lotes.length > 0 && !salvando;
+  const podeSalvar = !semLer && !travados.length && !presos.length && !naoBate && lotes.length > 0 && !salvando;
 
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label="Ler mapa" className="fixed inset-0 z-[900] bg-white flex flex-col" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
@@ -356,16 +388,22 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
 
       {passo === "escolher" && (
         <div className="flex-1 overflow-y-auto p-4"><div className="max-w-md mx-auto space-y-3">
-          <p className="text-[15px] text-slate-700">Escolha o mapa, com ou sem bolinhas. Com as bolinhas da equipe a leitura é melhor. Você confere antes de salvar.</p>
+          <p className="text-[15px] text-slate-700">Escolha o mapa, com ou sem bolinhas. Com as bolinhas da equipe a leitura é melhor. Antes de ler, você pode girar e cortar. Depois confere e salva.</p>
           {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
           {pendente && <button type="button" onClick={() => void pendente()} className={`${claro} w-full min-h-[48px]`}>Ver mesmo assim e corrigir</button>}
+          {erro && original && <button type="button" onClick={() => { setErro(""); setPendente(null); setPasso("ajustar"); }} className={`${claro} w-full min-h-[48px]`}>Cortar ou girar de novo</button>}
           <label className={`${forte} flex items-center justify-center cursor-pointer`}>Escolher mapa
-            <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void comecar(f); }} />
+            <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void abrir(f); }} />
           </label>
           {mapaTem && <button type="button" onClick={() => void comecar(null)} className={`${claro} w-full min-h-[48px]`}>Ler o mapa que já está aqui</button>}
-          {mapaTem && (dev?.mapaPontos || []).length > 1 && <button type="button" onClick={() => void comecar(null, 1, true)} className={`${claro} w-full min-h-[48px]`}>Tirar as bolinhas de cima dos números</button>}
+          {mapaTem && (dev?.mapaPontos || []).length > 1 && <button type="button" onClick={() => void comecar(null, true)} className={`${claro} w-full min-h-[48px]`}>Tirar as bolinhas de cima dos números</button>}
           <p className="text-[13px] text-slate-500">Imagem ou PDF. Quanto maior e mais nítida, melhor a leitura.</p>
         </div></div>
+      )}
+
+      {passo === "ajustar" && original && (
+        <AjustarMapa key={original.arquivo.name + original.pagina} img={original.img} giroInicial={original.giro} inicio={original.ajuste} onVoltar={() => { setOriginal(null); setPasso("escolher"); }}
+          onPronto={(b, ajuste) => { setOriginal({ ...original, ajuste }); void comecar({ blob: b || original.blob, arquivo: original.arquivo, pagina: original.pagina, ajustado: !!b }); }} />
       )}
 
       {passo === "lendo" && (
@@ -403,13 +441,15 @@ export default function LerMapaLimpo({ dev, inicial, abrirPdf, onSalvar, onFecha
           {trocas.length > 0 && <p role="alert" className="text-sm text-red-800 bg-red-50 rounded-xl px-3 py-2"><b>Numeração trocada no cadastro: {porExtenso(trocas.map((t) => t.de))}.</b> Ao salvar, cada bolinha vai para o número certo. Confira a cor desses lotes: ela pode ter vindo do vizinho.</p>}
           {livre && <label className="flex items-center gap-3 min-h-[44px] text-[15px] text-slate-900"><input type="checkbox" checked={usarLivre} onChange={(e) => setUsarLivre(e.target.checked)} className="w-5 h-5 accent-[#1f3010]" />Bolinha fora dos números ({livre.lugares.size} de {lotes.length} lotes)</label>}
           {conferir.length > 0 && !por && <button type="button" onClick={proximo} className={`${claro} w-full border-red-300 text-red-700`}>{conferir.length} para conferir: ver {escolhido ? "o próximo" : "o primeiro"}</button>}
-          {presos.length > 0 && <Falta titulo="Vendidos ou reservados que não achei. Toque para colocar no mapa:" itens={presos} forte por={por} onPor={(x) => { setSel(null); setPor(x); }} />}
+          {naoBate && <p role="alert" className="text-sm font-semibold text-red-800 bg-red-50 rounded-xl px-3 py-2">Esta leitura não reconheceu os lotes que já estão no sistema. Por segurança, ela não pode ser salva. Escolha outro mapa ou corte e gire este de novo.</p>}
+          {naoBate && original && <button type="button" onClick={() => setPasso("ajustar")} className={`${claro} w-full min-h-[48px]`}>Cortar ou girar de novo</button>}
+          {!naoBate && presos.length > 0 && <Falta titulo="Vendidos ou reservados que não achei. Toque para colocar no mapa:" itens={presos} forte por={por} onPor={(x) => { setSel(null); setPor(x); }} />}
           {falta.length > 0 && !soArrumar && <Falta titulo="Falta na sequência:" itens={falta} por={por} onPor={(x) => { setSel(null); setPor(x); }} />}
-          {saem.length > 0 && <p className="text-sm text-amber-900 bg-amber-50 rounded-xl px-3 py-2">Livres que vão sair do sistema: <b>{porExtenso(saem)}</b></p>}
+          {!naoBate && saem.length > 0 && <p className="text-sm text-amber-900 bg-amber-50 rounded-xl px-3 py-2">Livres que vão sair do sistema: <b>{porExtenso(saem)}</b></p>}
           {semLer > 0 && <div className="flex items-center justify-between gap-3 text-sm text-red-700"><span>{semLer} {semLer > 1 ? "partes" : "parte"} do mapa não foi lida. {erro}</span><button type="button" className={claro} onClick={() => void rodada()}>Ler de novo</button></div>}
           {erro && !semLer && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
           {assim && conferir.length > 0 && <p role="alert" className="text-sm font-semibold text-amber-800 bg-amber-50 rounded-xl px-3 py-2">{conferir.length === 1 ? "Falta 1 para conferir" : `Faltam ${conferir.length} para conferir`}. Toque de novo se está tudo certo.</p>}
-          <button type="button" disabled={!podeSalvar} onClick={() => { if (conferir.length && !assim) { setAssim(true); return; } void salvar(); }} className={`${forte} w-full`}>{salvando ? "Salvando…" : assim && conferir.length ? "Está certo, salvar assim" : `Salvar ${lotes.length} lotes${saem.length ? ` e tirar ${saem.length}` : ""}`}</button>
+          <button type="button" disabled={!podeSalvar} onClick={() => { if (conferir.length && !assim) { setAssim(true); return; } void salvar(); }} className={`${forte} w-full`}>{salvando ? "Salvando…" : assim && conferir.length ? "Está certo, salvar assim" : `Salvar ${lotes.length} lotes${saem.length && !naoBate ? ` e tirar ${saem.length}` : ""}`}</button>
         </div></div>
       </>}
     </div>,

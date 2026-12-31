@@ -91,6 +91,18 @@ export function sobraDoSistema(atuais: any[], lotes: LoteMapa[]): { presos: stri
   return { presos: [...new Set(presos)].sort(emOrdem), saem: [...new Set(saem)].sort(emOrdem) };
 }
 
+/** O empreendimento já tinha lotes e a leitura não achou quase todos eles. */
+export function naoReconheceu(atuais: any[], lotes: LoteMapa[]): boolean {
+  const tem = new Set(atuais.filter((p) => parte(p?.quadra) && parte(p?.lote)).map((p) => chave(p.quadra, p.lote))), novos = new Set(lotes.map((l) => chave(l.q, l.l)));
+  return tem.size >= 20 && [...tem].filter((k) => novos.has(k)).length < tem.size * 0.9;
+}
+/** Nome de quadra lido no mapa. Medida ("10,00", "517,95") não é nome. */
+export function nomeDeQuadra(v: unknown, doSistema: Set<string>): string {
+  const q = parte(v);
+  if (/[.,]|M²|M2$/.test(q) || q.length > 5) return "";
+  return Number(q) >= 100 && !doSistema.has(q) ? "" : q;
+}
+
 /** As bolinhas novas, com tudo o que o lote já tinha (situação, histórico, venda). */
 export function pontosNovos(atuais: any[], lotes: LoteMapa[], devId: string, agora = new Date().toISOString()): any[] {
   const velhos = new Map(atuais.map((p) => [chave(p?.quadra, p?.lote), p]));

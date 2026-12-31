@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import { girar, girarCorte, INTEIRO, puxar, semAjuste, tamanhoFinal } from "./ajusteMapa";
+const c = { x: 0.1, y: 0.2, w: 0.5, h: 0.3 }, perto = (a: any, b: any) => Object.keys(b).forEach((k) => assert.ok(Math.abs(a[k] - b[k]) < 1e-9, k));
+perto(girarCorte(girarCorte(c, 90), -90), c);
+perto([1, 2, 3, 4].reduce((o) => girarCorte(o, 90), c), c);
+perto(girarCorte(c, 90), { x: 0.5, y: 0.1, w: 0.3, h: 0.5 });
+assert.equal(girar(0, -90), 270); assert.equal(girar(270, 90), 0);
+console.log("ok o corte acompanha o giro");
+perto(puxar(INTEIRO, "nw", 0.1, 0.2), { x: 0.1, y: 0.2, w: 0.9, h: 0.8 });
+perto(puxar(c, "move", 9, -9), { x: 0.5, y: 0, w: 0.5, h: 0.3 });
+assert.ok(puxar(c, "e", -9, 0).w >= 0.08 - 1e-9); assert.ok(puxar(c, "se", 9, 9).x + puxar(c, "se", 9, 9).w <= 1 + 1e-9);
+console.log("ok a moldura não sai do mapa nem some");
+assert.deepEqual(tamanhoFinal(4000, 3000, 90, INTEIRO), { w: 3000, h: 4000, k: 1 });
+const g = tamanhoFinal(8000, 6000, 0, INTEIRO); assert.ok(g.w * g.h <= 16.1e6);
+assert.ok(semAjuste(0, INTEIRO)); assert.ok(!semAjuste(90, INTEIRO)); assert.ok(!semAjuste(0, c));
+console.log("ok tamanho final e mapa sem ajuste");

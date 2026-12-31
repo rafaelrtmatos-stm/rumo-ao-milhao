@@ -6070,7 +6070,7 @@ const LotDashboard = ({
   };
 
   // Mapa lido pela IA e conferido por ele: imagem, bolinhas e lotes de uma vez.
-  const salvarMapaLido = async (pontos: any[], saem: string[], novo: { blob: Blob; arquivo: File | null; pagina: number } | null, tamanho?: { pct: number; ref: number }) => {
+  const salvarMapaLido = async (pontos: any[], saem: string[], novo: { blob: Blob; arquivo: File | null; pagina: number; ajustado?: boolean } | null, tamanho?: { pct: number; ref: number }) => {
     let next: any = { ...localDev, mapaPontos: pontos };
     if (novo) {
       const local = URL.createObjectURL(novo.blob);
@@ -6082,7 +6082,9 @@ const LotDashboard = ({
           i.src = local;
         });
         const pdf = novo.arquivo?.type === "application/pdf" ? novo.arquivo : null;
-        const url = pdf || !novo.arquivo
+        const url = novo.ajustado
+          ? await uploadMapaBlob(novo.blob, localDev.id, undefined, "jpg", "image/jpeg")
+          : pdf || !novo.arquivo
           ? await uploadMapaBlob(novo.blob, localDev.id, undefined, "webp", "image/webp")
           : await uploadMapaImagem(novo.arquivo, localDev.id);
         if (!/^https?:|^\//.test(url || "")) throw new Error("O mapa novo não foi guardado. Tente de novo.");
@@ -6092,6 +6094,8 @@ const LotDashboard = ({
           mapaImagemUrl: url, mapaImagemBase64: "", mapaImagemLeveBase64: await gerarImagemLeve(local, 900, 0.4),
           mapaImagemMedResBase64: "", mapaImagemHighResBase64: "", mapaPdfOriginalBase64: "",
           mapaPdfUrl: "", mapaPdfOriginalName: pdf?.name || "", mapaPdfPagina: novo.pagina,
+          // O "antes do corte" guardado era de outro mapa: não vale para este.
+          mapaOriginalBackup: null,
           mapaAltaResolucao: true, mapaMarkerReferenceWidth: nw > nh ? 1123 : 794,
           mapaOrientacao: nw > nh ? "landscape" : "portrait", mapaImagemNaturalWidth: nw, mapaImagemNaturalHeight: nh,
         };
