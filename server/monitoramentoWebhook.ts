@@ -7030,6 +7030,38 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     }
     return linhasMarcarCache!.valor;
   }
+
+  let linhasCentralCache: { valor: Array<{ id: string; data: any }>; expira: number } | null = null;
+  /** Empreendimentos com a bolinha COMPLETA que a Central lê
+   *  (histórico, reserva do painel e o carimbo de vencida): sem
+   *  eles, montarCentral não enxerga a reserva do cadastro — foi
+   *  o caso Q44 do Paes (31/12/2026), em que a reserva dele feita
+   *  pelo painel não segurava o "contando" e o lote saía com o
+   *  selo errado de vencida. Cache próprio de 20 s, só da rota
+   *  /monitoramento/central (o fluxo de Marcar segue com a versão
+   *  enxuta acima). */
+  async function linhasComPontosCompletos(supabase: any): Promise<Array<{ id: string; data: any }>> {
+    if (!linhasCentralCache || linhasCentralCache.expira < Date.now()) {
+      const { data, error } = await lerEmpreendimentosCopia(supabase);
+      if (error || !Array.isArray(data)) throw new Error("Não consegui ler os empreendimentos.");
+      linhasCentralCache = {
+        expira: Date.now() + 20_000,
+        valor: (data as any[]).map((e) => ({
+          id: e.id,
+          data: {
+            nome: e.data?.nome || "",
+            mapaPontos: (Array.isArray(e.data?.mapaPontos) ? e.data.mapaPontos : []).map((p: any) => ({
+              quadra: p?.quadra, lote: p?.lote, status: p?.status,
+              ...(p?.reserva ? { reserva: p.reserva } : {}),
+              ...(p?.reservaVencida ? { reservaVencida: p.reservaVencida } : {}),
+              ...(Array.isArray(p?.historico) ? { historico: p.historico } : {}),
+            })),
+          },
+        })),
+      };
+    }
+    return linhasCentralCache!.valor;
+  }
   async function contextoMarcar(u: UsuarioResolvidoMon) {
     const supabase = clienteServicoSupabase();
     const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
@@ -9289,7 +9321,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const desde = (dias: number) => new Date(agora.getTime() - dias * 86_400_000).toISOString();
     try {
       const [linhas, cfg, marc, vendas, docs, revis, reservas, selecao, gruposNomes, estado, minhas, hist] = await Promise.all([
-        linhasComPontos(supabase),
+        linhasComPontosCompletos(supabase),
         lerConfigCompartilhada(),
         supabase.from("mon_marcacoes")
           .select("id, empreendimento_id, quadra, lote, corretor_nome, corretor_jid, estado, ocorrida_em, expira_em, mensagem_id, texto_original, data")

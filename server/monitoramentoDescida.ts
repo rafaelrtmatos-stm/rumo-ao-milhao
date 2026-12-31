@@ -687,6 +687,33 @@ export async function aplicarDescidaDaMensagem(
             nomeComparavel(detentor.corretorNome) === meuCorretor &&
             meuCorretor !== ""
           ) {
+            // O lote já está reservado por uma marcação DO MESMO
+            // corretor: a reserva não muda, mas ESTA marcação
+            // também conta como descida (correção 31/12/2026 —
+            // caso Q44 do Paes: a mensagem nova dele chegava com a
+            // bolinha já reservada pela marcação anterior, ficava
+            // sem a prova de descida e a Central a chamava de
+            // "vencida"). O statusAnterior "reservado" diz a
+            // verdade pro desfazer: antes dela o lote já estava
+            // reservado — igual ao carimbo da fusão com o cadastro.
+            if (!marcacao.data?.descida?.aplicada) {
+              await supabase
+                .from("mon_marcacoes")
+                .update({
+                  data: {
+                    ...(marcacao.data || {}),
+                    descida: {
+                      aplicada: true,
+                      em: agoraISO,
+                      statusAnterior: "reservado",
+                      chave: item.chave,
+                    },
+                  },
+                  updated_at: agoraISO,
+                })
+                .eq("user_id", userId)
+                .eq("id", item.marcacaoId);
+            }
             resumo.mantidas.push(item.chave);
             continue;
           }
@@ -1046,6 +1073,9 @@ export async function desfazerDescidaDaMensagem(
       cadastroId: string;
       marcacaoId: string;
       chave: string;
+      empreendimentoId: string;
+      /** Status que a bolinha assume com o desfazer desta marcação. */
+      anterior: string;
       data: Record<string, any> | null;
     }> = [];
 
@@ -1076,9 +1106,41 @@ export async function desfazerDescidaDaMensagem(
           userId,
           marcacao.empreendimento_id,
           marcacao.chave,
-          linhaId
+          linhaId,
+          agora.getTime()
         );
-        if (detentor) continue;
+        if (detentor) {
+          // Outra marcação ativa segura o lote: a reserva NÃO cai
+          // — ela PASSA pra essa marcação (correção 31/12/2026,
+          // caso Q44 do Paes: a mensagem dele foi apagada, a
+          // seguinte já estava marcada e ficava órfã "sem descida"
+          // pra sempre, e a Central a chamava de vencida). A
+          // detentora ganha a prova de descida com statusAnterior
+          // "reservado": antes dela o lote já estava reservado.
+          if (
+            detentor.marcacaoId &&
+            !(detentor.data as any)?.descida?.aplicada
+          ) {
+            await supabase
+              .from("mon_marcacoes")
+              .update({
+                data: {
+                  ...(detentor.data || {}),
+                  descida: {
+                    aplicada: true,
+                    em: agoraISO,
+                    statusAnterior: "reservado",
+                    chave: marcacao.chave,
+                  },
+                },
+                updated_at: agoraISO,
+              })
+              .eq("user_id", userId)
+              .eq("id", detentor.marcacaoId);
+            resumo.mantidas.push(marcacao.chave);
+          }
+          continue;
+        }
         let anterior =
           typeof marcacao.data?.descida?.statusAnterior === "string" &&
           marcacao.data.descida.statusAnterior
@@ -1116,6 +1178,8 @@ export async function desfazerDescidaDaMensagem(
           cadastroId: cadastro.id,
           marcacaoId: marcacao.id,
           chave: marcacao.chave,
+          empreendimentoId: marcacao.empreendimento_id || "",
+          anterior,
           data: marcacao.data?.descida
             ? {
                 ...marcacao.data,
@@ -1136,6 +1200,7 @@ export async function desfazerDescidaDaMensagem(
 
     // Cadastro PRIMEIRO (com trava); marcação só depois da
     // confirmação. Recusado = marcação intacta, nada desfeito.
+    const liberados: Array<{ empreendimentoId: string; chave: string }> = [];
     for (const cadastro of mudados.values()) {
       const gravou = await gravarCadastroComTrava(supabase, cadastro);
       const pendentes = pendentesDesfazer.filter(
@@ -1156,6 +1221,61 @@ export async function desfazerDescidaDaMensagem(
             .eq("id", pendente.marcacaoId);
         }
         resumo.desfeitas.push(pendente.chave);
+        if (pendente.anterior === "disponivel" && pendente.empreendimentoId) {
+          liberados.push({
+            empreendimentoId: pendente.empreendimentoId,
+            chave: pendente.chave,
+          });
+        }
+      }
+    }
+
+    // ── Reprocesso (correção 31/12/2026, caso Q44 do Paes) ────
+    // Lote que o desfazer soltou de verdade (voltou a disponivel):
+    // as marcações ABERTAS dele são reprocessadas, da mais antiga
+    // pra mais nova — a seguinte assume a reserva descendo sobre o
+    // lote livre, em vez de ficar órfã sem descida. (Quando outra
+    // marcação ativa segurava o lote, o desfazer não soltou: a
+    // descida dela foi carimbada no ramo do detentor, acima.)
+    if (liberados.length) {
+      try {
+        const candidatos = new Map<string, number>();
+        for (const { empreendimentoId, chave } of liberados) {
+          const { data: abertas } = await supabase
+            .from("mon_marcacoes")
+            .select("mensagem_id, ocorrida_em")
+            .eq("user_id", userId)
+            .eq("empreendimento_id", empreendimentoId)
+            .eq("chave", chave)
+            .in("estado", ["aguardando_confirmacao", "em_negociacao"])
+            .neq("mensagem_id", linhaId);
+          for (const m of Array.isArray(abertas) ? abertas : []) {
+            if (!m?.mensagem_id || m.mensagem_id === linhaId) continue;
+            const t = new Date(m.ocorrida_em || "").getTime();
+            if (!candidatos.has(m.mensagem_id) || t < candidatos.get(m.mensagem_id)!) {
+              candidatos.set(m.mensagem_id, t);
+            }
+          }
+        }
+        for (const [origemId] of [...candidatos.entries()].sort(
+          (a, b) => a[1] - b[1]
+        )) {
+          const r = await aplicarDescidaDaMensagem(supabase, userId, origemId, {
+            agora,
+          });
+          resumo.aplicadas.push(...r.aplicadas);
+          resumo.mantidas.push(...r.mantidas);
+          resumo.duplicidades.push(...r.duplicidades);
+          resumo.divergencias.push(...r.divergencias);
+          resumo.vendasNoGrupo.push(...r.vendasNoGrupo);
+          resumo.semBolinha.push(...r.semBolinha);
+          resumo.semCadastro = resumo.semCadastro || r.semCadastro;
+          resumo.erros.push(...r.erros);
+        }
+      } catch (e) {
+        resumo.erros.push(
+          `reprocesso pós-apagada: ${e instanceof Error ? e.message : String(e)}`
+        );
       }
     }
   } catch (e) {

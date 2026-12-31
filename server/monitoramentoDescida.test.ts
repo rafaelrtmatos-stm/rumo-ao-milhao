@@ -641,6 +641,188 @@ async function main() {
     ok(b.status === "reservado" && !b.historico.some((h: any) => h.fundidaComCadastro), "10. sem carimbo: nada funde");
   }
 
+  // ── 11) Mesmo corretor marca de novo: a 2ª marcação CARIMBA ──
+  // Correção 31/12/2026 (caso Q44 do Paes): a marcação que chega
+  // com a bolinha já reservada por outra marcação DO MESMO
+  // corretor saía "mantida" mas SEM a prova de descida — e a
+  // Central a chamava de vencida. Agora ela carimba a descida
+  // com statusAnterior "reservado" (a reserva não muda).
+  {
+    const supa = criarSupabaseFalso();
+    semearCadastros(supa);
+    const m1 = linha({
+      id: `${GRUPO_ALENQUER}:W60`,
+      mensagem_id: "W60",
+      remetente_nome: "Daniel Andrade",
+      texto_original: "Lote 18 Quadra 12 / Paes de Carvalho vendido",
+      resultado: {
+        tipo: "venda",
+        chave: "12-18",
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+      },
+    });
+    await processarComoPipeline(supa, m1);
+    await aplicarDescidaDaMensagem(supa, USER, m1.id);
+    const m2 = linha({
+      ...m1,
+      id: `${GRUPO_ALENQUER}:W61`,
+      mensagem_id: "W61",
+      recebida_em: "2026-12-23T16:00:00.000Z",
+    });
+    await processarComoPipeline(supa, m2);
+    const r = await aplicarDescidaDaMensagem(supa, USER, m2.id);
+    const b = acharBolinha(supa, "1798049392345", "12", "18");
+    ok(r.mantidas.join() === "12-18" && r.duplicidades.length === 0, "11. mesmo corretor: mantém sem alerta");
+    const marc2 = supa.tabelas.mon_marcacoes.get(m2.id);
+    ok(
+      marc2?.data?.descida?.aplicada === true &&
+        marc2?.data?.descida?.statusAnterior === "reservado",
+      "11. a marcação mantida CARIMBA a descida (statusAnterior reservado)"
+    );
+    ok(b.historico.length === 1, "11. histórico da bolinha não ganha entrada nova");
+  }
+
+  // ── 12) Apagada com detentora ativa: a descida PASSA pra ela ─
+  // Correção 31/12/2026: Daniel desceu; Rafael marcou por cima
+  // (duplicidade, aberta sem descida). A mensagem do Daniel é
+  // apagada: a bolinha NÃO cai (a do Rafael segura), e a
+  // marcação do Rafael ganha a prova de descida — é ela que
+  // assume a reserva, em vez de ficar órfã "sem descida".
+  {
+    const supa = criarSupabaseFalso();
+    semearCadastros(supa);
+    const daniel = linha({
+      id: `${GRUPO_ALENQUER}:W70`,
+      mensagem_id: "W70",
+      remetente_nome: "Daniel Andrade",
+      texto_original: "Lote 18 Quadra 12 / Paes de Carvalho vendido",
+      recebida_em: "2026-12-23T14:00:00.000Z",
+      resultado: {
+        tipo: "venda",
+        chave: "12-18",
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+      },
+    });
+    await processarComoPipeline(supa, daniel);
+    await aplicarDescidaDaMensagem(supa, USER, daniel.id);
+    const rafael = linha({
+      id: `${GRUPO_ALENQUER}:W71`,
+      mensagem_id: "W71",
+      remetente_nome: "Rafael Tavares",
+      texto_original: "Lote 18 Quadra 12 / Paes de Carvalho vendido",
+      recebida_em: "2026-12-23T15:00:00.000Z",
+      resultado: {
+        tipo: "venda",
+        chave: "12-18",
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+      },
+    });
+    await processarComoPipeline(supa, rafael);
+    const rdup = await aplicarDescidaDaMensagem(supa, USER, rafael.id);
+    ok(rdup.duplicidades.join() === "12-18", "12. preparação: a do Rafael é duplicidade, sem descida");
+    const gravada = supa.tabelas.mon_mensagens.get(daniel.id);
+    supa.tabelas.mon_mensagens.set(daniel.id, {
+      ...gravada,
+      resultado: {
+        tipo: "revisao",
+        motivo: "mensagem_apagada",
+        marcacaoAnterior: {
+          tipo: "venda",
+          chave: "12-18",
+          empreendimento: "PAES DE CARVALHO",
+          confianca: "alta",
+        },
+      },
+    });
+    await sincronizarMensagemNasTabelas(supa, USER, daniel.id);
+    const r = await desfazerDescidaDaMensagem(supa, USER, daniel.id, {
+      agora: new Date("2026-12-23T15:30:00.000Z"),
+    });
+    const b = acharBolinha(supa, "1798049392345", "12", "18");
+    ok(b.status === "reservado", "12. bolinha segue reservada (a detentora segura)");
+    ok(r.desfeitas.length === 0, "12. nada foi solto: a reserva mudou de mãos, não caiu");
+    const marcR = supa.tabelas.mon_marcacoes.get(rafael.id);
+    ok(
+      marcR?.data?.descida?.aplicada === true &&
+        marcR?.data?.descida?.statusAnterior === "reservado",
+      "12. a marcação detentora ganha a prova de descida (assumiu a reserva)"
+    );
+  }
+
+  // ── 13) Apagada solta e a seguinte ASSUME descendo ──────────
+  // Correção 31/12/2026: a marcação seguinte já passou da janela
+  // de 24h que o desfazer usa pra reconhecer detentora (o job de
+  // vencimento ainda não rodou, ela segue aberta). A apagada
+  // solta a bolinha e o REPROCESSO roda a descida da seguinte
+  // sobre o lote livre: ela assume a reserva de verdade.
+  {
+    const supa = criarSupabaseFalso();
+    semearCadastros(supa);
+    const daniel = linha({
+      id: `${GRUPO_ALENQUER}:W80`,
+      mensagem_id: "W80",
+      remetente_nome: "Daniel Andrade",
+      texto_original: "Lote 18 Quadra 12 / Paes de Carvalho vendido",
+      recebida_em: "2026-12-23T14:00:00.000Z",
+      resultado: {
+        tipo: "venda",
+        chave: "12-18",
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+      },
+    });
+    await processarComoPipeline(supa, daniel);
+    await aplicarDescidaDaMensagem(supa, USER, daniel.id);
+    const rafael = linha({
+      id: `${GRUPO_ALENQUER}:W81`,
+      mensagem_id: "W81",
+      remetente_nome: "Rafael Tavares",
+      texto_original: "Lote 18 Quadra 12 / Paes de Carvalho vendido",
+      recebida_em: "2026-12-23T15:00:00.000Z",
+      resultado: {
+        tipo: "venda",
+        chave: "12-18",
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+      },
+    });
+    await processarComoPipeline(supa, rafael);
+    await aplicarDescidaDaMensagem(supa, USER, rafael.id);
+    const gravada = supa.tabelas.mon_mensagens.get(daniel.id);
+    supa.tabelas.mon_mensagens.set(daniel.id, {
+      ...gravada,
+      resultado: {
+        tipo: "revisao",
+        motivo: "mensagem_apagada",
+        marcacaoAnterior: {
+          tipo: "venda",
+          chave: "12-18",
+          empreendimento: "PAES DE CARVALHO",
+          confianca: "alta",
+        },
+      },
+    });
+    await sincronizarMensagemNasTabelas(supa, USER, daniel.id);
+    const r = await desfazerDescidaDaMensagem(supa, USER, daniel.id, {
+      agora: new Date("2026-12-25T15:30:00.000Z"),
+    });
+    const b = acharBolinha(supa, "1798049392345", "12", "18");
+    ok(r.desfeitas.join() === "12-18", "13. o desfazer soltou a bolinha da apagada");
+    ok(r.aplicadas.join() === "12-18", "13. o reprocesso desceu a marcação seguinte");
+    ok(b.status === "reservado", "13. bolinha reservada de novo — agora pela seguinte");
+    const marcR = supa.tabelas.mon_marcacoes.get(rafael.id);
+    ok(marcR?.data?.descida?.aplicada === true, "13. a seguinte carimbou a descida de verdade");
+    ok(
+      b.historico.some(
+        (h: any) => h.origem === "monitoramento" && h.mensagemId === "W81" && h.para === "reservado"
+      ),
+      "13. o histórico da bolinha prova que foi a seguinte que reservou"
+    );
+  }
+
   console.log(`\n${total - falhas}/${total} testes passaram`);
   if (falhas > 0) process.exit(1);
 }

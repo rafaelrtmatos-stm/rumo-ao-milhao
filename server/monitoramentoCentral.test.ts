@@ -276,4 +276,55 @@ const linhasRenova = [
 ];
 const renova = montarCentral({ ...base, linhas: linhasRenova, decisoes: { "dono:A2|1-4": { r: "ana", em: "" } } });
 ok(lote(renova, "4")?.s === "contando" && lote(renova, "4")?.c === "ana", "renovou no painel a reserva vencida de outro: contando do escolhido (a reserva nova manda)");
+// ── Aberta no prazo SEM descida NÃO é vencida (31/12/2026) ────
+// O caso real da Q44 do Paes 3ª: a marcação dele (A50C) chegou
+// com a bolinha já reservada pela marcação anterior, nunca
+// ganhou a prova de descida e a Central a selava "vencida" com
+// 2 minutos de vida — o prazo (24h) estava longe de acabar.
+// Vencida é só com o prazo estourado (ou liberada/prazo_vencido);
+// aberta dentro do prazo sem descida é pendência: sem situação
+// na camada do corretor e "outro" nos Horários.
+const linhasSD = [
+  { id: "A2", data: { nome: "VILA TESTE 2ª ETAPA", mapaPontos: [p("1", "20", "disponivel"), p("1", "21", "disponivel")] } },
+];
+const semDescida = montarCentral({ ...base, linhas: linhasSD, vendas: [], decisoes: {}, marcacoes: [
+  marca("s1", "20", "Beto", "2026-01-10T10:00:00Z", "aguardando_confirmacao"),
+] as any });
+ok(!lote(semDescida, "20"), "sem descida no prazo: lote NÃO sai vencida (sem situação na camada)");
+ok(hor(semDescida, "s1")?.s === "outro" && hor(semDescida, "s1")?.semDestino === false, "sem descida no prazo: horário é 'outro', fora das Reservas vencidas");
+const semDescidaDec = montarCentral({ ...base, linhas: linhasSD, vendas: [], decisoes: { "dono:A2|1-20": { r: "ana", em: "" } }, marcacoes: [
+  marca("s1", "20", "Beto", "2026-01-10T10:00:00Z", "aguardando_confirmacao"),
+] as any });
+ok(!lote(semDescidaDec, "20"), "sem descida no prazo COM decisão dono:: também não sai vencida");
+const semDescidaVelha = montarCentral({ ...base, linhas: linhasSD, vendas: [], decisoes: {}, marcacoes: [
+  marca("s2", "21", "Beto", "2026-01-08T10:00:00Z", "aguardando_confirmacao"),
+] as any });
+ok(lote(semDescidaVelha, "21")?.s === "vencida" && hor(semDescidaVelha, "s2")?.s === "vencida", "sem descida mas com o prazo ESTOURADO: vencida de verdade, como sempre");
+// O caso Q44 inteiro, com a bolinha completa que a rota
+// /central agora entrega (reserva do painel + histórico): a
+// reserva dele pelo painel segura o "contando" mesmo com a
+// marcação do grupo sem descida e a decisão dono: por cima.
+const pontoQ44 = {
+  quadra: "44", lote: "7", status: "reservado", xPercent: 1, yPercent: 1,
+  reserva: { para: "vender", dono: "Rafael Tavares", em: "2026-12-31T20:19:11.886Z", por: "Rafael Tavares" },
+  historico: [
+    { tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "Rafael Tavares", data: "2026-12-31T19:40:48.346Z", aguardandoGrupo: true, reservaDe: "Rafael Tavares", tipoReserva: "vender" },
+    { tipo: "alteracao_status", de: "reservado", para: "reservado", usuario: "Rafael Tavares Corretor", data: "2026-12-31T19:41:01.457Z", origem: "monitoramento", mensagemId: "3EB0Q44", chave: "44-7", fundidaComCadastro: true },
+    { tipo: "alteracao_status", de: "reservado", para: "disponivel", usuario: "Rafael Tavares", data: "2026-12-31T20:19:00.904Z" },
+    { tipo: "alteracao_status", de: "disponivel", para: "reservado", usuario: "Rafael Tavares", data: "2026-12-31T20:19:11.886Z", aguardandoGrupo: true, reservaDe: "Rafael Tavares", tipoReserva: "vender" },
+  ],
+};
+const marcaQ44 = {
+  id: "a50c", empreendimento_id: "PAES TESTE 3", quadra: "44", lote: "7", corretor_nome: "Rafael Tavares Corretor", corretor_jid: "Rafael Tavares Corretor@lid", estado: "aguardando_confirmacao",
+  ocorrida_em: "2026-12-31T20:17:39.000Z", expira_em: null, mensagem_id: "9@g.us:a50c", texto_original: "Lote 7, 8, 21 Quadra 44", data: { grupoJid: "9@g.us" },
+};
+const cQ44 = montarCentral({
+  linhas: [{ id: "P3", data: { nome: "PAES TESTE 3", mapaPontos: [pontoQ44] } }],
+  vendas: [], decisoes: { "dono:P3|44-7": { r: "rafa", em: "" } }, agora: new Date("2026-12-31T20:25:00.000Z"), prazoHoras: 24, nomeMapa: (l) => l.data.nome,
+  corretores: [{ id: "rafa", nome: "Rafael Tavares", dono: true, nomes: ["Rafael Tavares Corretor"], jids: ["Rafael Tavares Corretor@lid"] }],
+  marcacoes: [marcaQ44] as any,
+});
+const loteQ44 = cQ44.lotes.find((y) => y.k === "44-7");
+ok(loteQ44?.s === "contando" && loteQ44?.c === "rafa" && loteQ44?.fonte === "voce", "Q44: reserva do painel dele segura o contando (marcação sem descida não derruba pra vencida)");
+ok(hor(cQ44, "a50c")?.s !== "vencida", "Q44: a marcação sem descida não é chamada de vencida nos Horários");
 if (falhas) { console.error(`${falhas} falha(s)`); process.exit(1); }
