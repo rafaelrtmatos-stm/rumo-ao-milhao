@@ -12,6 +12,8 @@ export interface Casado {
   longe: Set<number>;
   /** Parte dos lotes do cadastro que achou bolinha (0 a 1). */
   parte: number;
+  /** O desenho encaixa em mais de um lugar: não use sem conferir. */
+  ambiguo: boolean;
   /** Lotes do cadastro sem bolinha neste mapa e onde eles ficariam. */
   sobra: { i: number; x: number; y: number }[];
 }
@@ -41,10 +43,21 @@ const maisPerto = (p: V, lista: V[], pular = -1) => {
   return { i, d };
 };
 
-export function casarComCadastro(bolinhas: { x: number; y: number }[], pontos: PontoCad[], H_W: number): Casado {
-  const nada: Casado = { de: bolinhas.map(() => -1), longe: new Set(), parte: 0, sobra: [] };
+/** Escorregões mais votados: para cada par (lote, bolinha), quanto o desenho
+ *  teria de andar. O lugar certo junta muito mais votos que os outros. */
+function votar(P: V[], B: V[], casa: number): { v: V; n: number }[] {
+  const m = new Map<string, number[]>();
+  for (const p of P) for (const b of B) {
+    const x = b[0] - p[0], y = b[1] - p[1], k = `${Math.round(x / casa)},${Math.round(y / casa)}`, o = m.get(k);
+    if (o) { o[0]++; o[1] += x; o[2] += y; } else m.set(k, [1, x, y]);
+  }
+  return [...m.values()].sort((a, b) => b[0] - a[0]).slice(0, 40).map((o) => ({ v: [o[1] / o[0], o[2] / o[0]] as V, n: o[0] }));
+}
+/** `H_W_cad`: altura/largura do mapa do cadastro, quando é outra imagem. */
+export function casarComCadastro(bolinhas: { x: number; y: number }[], pontos: PontoCad[], H_W: number, H_W_cad = H_W): Casado {
+  const nada: Casado = { ambiguo: false, de: bolinhas.map(() => -1), longe: new Set(), parte: 0, sobra: [] };
   if (pontos.length < 10 || bolinhas.length < 10) return nada;
-  const B = bolinhas.map((b): V => [b.x, b.y * H_W]), P = pontos.map((p): V => [p.x, p.y * H_W]);
+  const B = bolinhas.map((b): V => [b.x, b.y * H_W]), P = pontos.map((p): V => [p.x, p.y * (H_W_cad || H_W)]);
   const viz = B.map((b, i) => maisPerto(b, B, i).d), passo = [...viz].sort((a, b) => a - b)[viz.length >> 1];
   const corte = (l: V[], k: number, f: number) => { const o = l.map((p) => p[k]).sort((a, b) => a - b), t = o.length - 1; return [o[Math.round(t * f)], o[Math.round(t * (1 - f))]]; };
   // Começos possíveis: o mesmo lugar, a caixa toda e o miolo (bolinha de
@@ -58,6 +71,18 @@ export function casarComCadastro(bolinhas: { x: number; y: number }[], pontos: P
     const ida = lugar.map((p) => maisPerto(p, B)), volta = B.map((b) => maisPerto(b, lugar).i);
     return ida.map((o, i) => (o.i >= 0 && volta[o.i] === i && o.d <= Math.min(viz[o.i], passo * 1.6) * max ? o.i : -1));
   };
+  // QUADRA QUE SUMIU OU ENTROU (31/12/2026): a caixa não serve de guia. O
+  // tamanho sai da distância entre vizinhas e o lugar, do voto.
+  const passoP = P.map((p, i) => maisPerto(p, P, i).d).sort((a, b) => a - b)[P.length >> 1] || passo;
+  const votados: { n: number; e: number; v: V }[] = [];
+  for (const g of [0, -0.01, 0.01, -0.02, 0.02, -0.035, 0.035, -0.05, 0.05]) {
+    const e = (passo / passoP) * (1 + g), Q = P.map((p): V => [p[0] * e, p[1] * e]);
+    for (const o of votar(Q, B, passo * 0.6).slice(0, 2)) votados.push({ n: o.n, e, v: o.v });
+  }
+  votados.sort((a, b) => b.n - a.n);
+  const daVez: typeof votados = [];
+  for (const o of votados) if (daVez.length < 4 && !daVez.some((k) => Math.abs(k.e / o.e - 1) < 0.015 && dist(k.v, o.v) < passo * 2)) daVez.push(o);
+  comecos.push(...daVez.map((o) => (p: V): V => [p[0] * o.e + o.v[0], p[1] * o.e + o.v[1]]));
   let melhor: { par: number[]; lugar: V[]; reto: V[]; n: number; erro: number } | null = null;
   for (const c of comecos) {
     let lugar = P.map(c);
@@ -82,6 +107,7 @@ export function casarComCadastro(bolinhas: { x: number; y: number }[], pontos: P
     }
     const par = pares(lugar, 0.49), ok = par.flatMap((b, i) => (b >= 0 ? [i] : [])), erro = ok.reduce((s, i) => s + dist(lugar[i], B[par[i]]), 0) / Math.max(1, ok.length);
     if (!melhor || ok.length > melhor.n || (ok.length === melhor.n && erro < melhor.erro)) melhor = { par, lugar, reto, n: ok.length, erro };
+    if (melhor.n >= Math.max(P.length, B.length) * 0.985) break;
   }
   if (!melhor) return nada;
   const de = bolinhas.map(() => -1), longe = new Set<number>();
@@ -98,8 +124,13 @@ export function casarComCadastro(bolinhas: { x: number; y: number }[], pontos: P
     if (v.d < passo * 2.5 && semBolinha.has(pontos[de[v.i]]?.q)) suspeitas.add(pontos[de[v.i]].q);
   });
   de.forEach((k, b) => { if (k >= 0 && suspeitas.has(pontos[k].q)) longe.add(b); });
+  // Quadras todas iguais: se o desenho encaixa quase tão bem andando uma
+  // quadra para o lado, não dá para saber qual é qual.
+  const firmes = melhor.par.filter((b) => b >= 0).length;
+  const outro = votar(melhor.lugar, B, passo * 0.6).find((o) => Math.hypot(o.v[0], o.v[1]) > passo * 1.2);
+  const ambiguo = !!outro && outro.n >= firmes * 0.85;
   const entre = (n: number) => Math.min(1, Math.max(0, n)), lugares = melhor.lugar;
-  return { de, longe, parte: melhor.n / pontos.length, sobra: pontos.flatMap((_, i) => (casado.has(i) ? [] : [{ i, x: entre(lugares[i][0]), y: entre(lugares[i][1] / H_W) }])) };
+  return { ambiguo, de, longe, parte: melhor.n / pontos.length, sobra: pontos.flatMap((_, i) => (casado.has(i) ? [] : [{ i, x: entre(lugares[i][0]), y: entre(lugares[i][1] / H_W) }])) };
 }
 
 /** Palpite para a bolinha nova: continua a fila das vizinhas (17, 18 → 19). */

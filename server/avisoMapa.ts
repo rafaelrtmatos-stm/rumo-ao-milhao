@@ -36,6 +36,8 @@ export interface PdfDoMapa {
   incertos?: string[] | null;
   /** Quadras em que a numeração parece trocada (30/12/2026). */
   numeracao?: string[] | null;
+  /** Quadra que sumiu ou entrou neste desenho (31/12/2026). */
+  desenho?: { sumiram: Array<{ quadra: string; lotes: number }>; novas: number; perto: string } | null;
 }
 
 /** `pdfs` do mais novo ao mais antigo. */
@@ -58,7 +60,22 @@ export function avisosDeMapa(pdfs: PdfDoMapa[], decisoes: Record<string, unknown
     // que o leitor registrou, e a leitura parcial mostra quantas
     // bolinhas não encaixaram e quais lotes ficaram na Revisão.
     const naoLeu = !m && !!p.erro && !/não é mapa de lotes/i.test(p.erro);
-    const incertos = !m && !naoLeu && Array.isArray(p.incertos) && p.incertos.length ? p.incertos : null;
+    const des = !naoLeu ? p.desenho : null, foram = new Set((des?.sumiram || []).map((s) => s.quadra));
+    if (des && (des.sumiram.length || des.novas)) {
+      const qs = des.sumiram.map((s) => s.quadra).sort(cmpLote), n = des.sumiram.reduce((t, s) => t + s.lotes, 0);
+      const id = `desenho:${p.emp}:${qs.join(",")}|${des.novas}`;
+      const saiu = qs.length ? `${qs.length === 1 ? "A quadra" : "As quadras"} ${juntaLotes(qs)} ${qs.length === 1 ? "sumiu" : "sumiram"} do mapa novo (${conta(n, "lote", "lotes")})` : "";
+      const entrou = des.novas ? `${des.novas === 1 ? "Entrou" : "Entraram"} ${conta(des.novas, "bolinha nova", "bolinhas novas")}${des.perto ? ` perto da quadra ${des.perto}` : ""}` : "";
+      if (!decisoes[id]) pendencias.push({
+        id, ids: [id], t: "msg", mapa: p.nome, em: p.em, opcoes: [], soVer: true,
+        titulo: saiu || entrou,
+        detalhe: [saiu && entrou, qs.length && "Nada foi apagado: esses lotes ficam como estavam até você decidir", des.novas && "Para cadastrar as novas, abra o empreendimento e toque em Ler mapa", "O resto do mapa foi atualizado"].filter(Boolean).join(". ") + ".",
+        conversa: p.jid ? { jid: p.jid, mensagemId: p.id.slice(p.jid.length + 1) } : null,
+      });
+    }
+    // O lote da quadra que sumiu já foi avisado acima.
+    const semAviso = (Array.isArray(p.incertos) ? p.incertos : []).filter((k) => !foram.has(k.slice(0, k.indexOf("-"))));
+    const incertos = !m && !naoLeu && semAviso.length ? semAviso : null;
     if (!m && !naoLeu && !incertos) continue;
     if (incertos && p.numeracao?.length) {
       const qs = p.numeracao, chaveQ = `numeracao:${p.emp}:${[...qs].sort().join(",")}`;

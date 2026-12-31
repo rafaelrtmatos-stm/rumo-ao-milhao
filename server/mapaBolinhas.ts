@@ -11,6 +11,7 @@
 // inteiro — nunca ler o lote vizinho no lugar do certo.
 // ============================================================
 import type { PontoGabarito } from "./gabaritosMapa.js";
+import { casarComCadastro } from "../src/lib/casarCadastro.js";
 import type { Bolinha, CorBolinhaPdf, Foto } from "../src/lib/acharBolinhas.js";
 
 export { acharBolinhas, type Bolinha, type CorBolinhaPdf, type Foto } from "../src/lib/acharBolinhas.js";
@@ -132,6 +133,8 @@ export interface ResultadoLeitura {
   /** Bolinhas do PDF que não são de lote nenhum, e onde ficou cada lote lido. */
   semDono?: Bolinha[];
   lugares?: Array<{ quadra: string; x: number; y: number }>;
+  /** Quadras que estão no desenho, só que fora do lugar esperado. */
+  andaram?: string[];
   /** ok=false: o motivo real, com os números da tentativa. */
   motivo?: string;
 }
@@ -189,6 +192,54 @@ export function lerPeloGabarito(
     };
   }
   return { ok: true, lotes, incertos, universo, bolinhas: n, semDono: bolinhas.filter((_, i) => !bolinhaUsada.has(i)), lugares: lugaresLidos };
+}
+
+/** DESENHO DIFERENTE DO MESMO MAPA (31/12/2026, pedido do Rafael): outro
+ *  recorte, rua mais larga, quadra que sumiu ou entrou. Só entra quando a
+ *  leitura de sempre não dá conta. O que casar na dúvida fica incerto. */
+export function lerPeloDesenho(
+  bolinhas: Bolinha[],
+  pontos: Array<{ quadra: string; lote: string; x: number; y: number }>,
+  proporcao: number,
+  proporcaoCadastro = proporcao
+): ResultadoLeitura {
+  const universo = pontos.map((p) => chaveSimples(p.quadra, p.lote)), n = bolinhas.length;
+  const nao = (motivo: string): ResultadoLeitura => ({ ok: false, motivo, bolinhas: n, lotes: [], incertos: pontos.map((p) => ({ quadra: p.quadra, lote: p.lote })), universo });
+  const c = casarComCadastro(bolinhas, pontos.map((p) => ({ q: p.quadra, l: p.lote, x: p.x, y: p.y })), proporcao, proporcaoCadastro);
+  const casou = c.de.filter((k) => k >= 0).length;
+  if (c.ambiguo) return nao("o desenho encaixa em mais de um lugar e não dá pra saber qual quadra é qual. Nada foi lido.");
+  // Quadra pode sumir ou entrar, mas o que existe dos dois lados tem de bater.
+  if (c.parte < 0.5 || casou < Math.min(n, pontos.length) * 0.85) return nao(`só ${casou} de ${pontos.length} lotes do sistema foram reconhecidos no desenho deste PDF (${Math.round(c.parte * 100)}%). Nada foi lido.`);
+  const lotes: LoteNoPdf[] = [], lugares: Array<{ quadra: string; x: number; y: number }> = [], lidos = new Set<number>();
+  c.de.forEach((k, b) => {
+    if (k < 0 || c.longe.has(b)) return;
+    lidos.add(k);
+    lotes.push({ quadra: pontos[k].quadra, lote: pontos[k].lote, cor: bolinhas[b].cor });
+    lugares.push({ quadra: pontos[k].quadra, x: bolinhas[b].x, y: bolinhas[b].y });
+  });
+  if (lotes.length < Math.max(10, pontos.length * 0.4)) return nao(`só ${lotes.length} de ${pontos.length} lotes foram reconhecidos com certeza no desenho deste PDF. Nada foi lido.`);
+  // Quadra com bolinha no lugar dela (mesmo na dúvida) não sumiu: andou.
+  const andaram = new Set([...c.longe].map((b) => pontos[c.de[b]].quadra));
+  const d = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, (a.y - b.y) * proporcao);
+  const vizinha = bolinhas.map((a, i) => bolinhas.reduce((m, b, j) => (i === j ? m : Math.min(m, d(a, b))), 1)).sort((a, b) => a - b)[n >> 1];
+  for (const o of c.sobra) if (bolinhas.some((b, i) => (c.de[i] < 0 || c.longe.has(i)) && d(o, b) < vizinha * 1.3)) andaram.add(pontos[o.i].quadra);
+  return { ok: true, lotes, lugares, universo, bolinhas: n, andaram: [...andaram], incertos: pontos.filter((_, i) => !lidos.has(i)).map((p) => ({ quadra: p.quadra, lote: p.lote })), semDono: bolinhas.filter((_, b) => c.de[b] < 0) };
+}
+
+export interface DesenhoMudou { sumiram: Array<{ quadra: string; lotes: number }>; novas: number; perto: string }
+/** Quadra inteira sem nenhuma bolinha e bolinha que não é de lote nenhum. */
+export function desenhoMudou(r: ResultadoLeitura, proporcao: number): DesenhoMudou | null {
+  if (!r.ok) return null;
+  const total = new Map<string, number>(), fora = new Map<string, number>();
+  for (const k of r.universo) { const q = k.slice(0, k.indexOf("-")); total.set(q, (total.get(q) || 0) + 1); }
+  for (const i of r.incertos) { const q = chaveSimples(i.quadra, "").replace(/-$/, ""); fora.set(q, (fora.get(q) || 0) + 1); }
+  const novas = r.semDono || [];
+  // Na leitura de sempre não dá pra saber se ela andou: se sobrou bolinha,
+  // não diz que sumiu (os lotes saem no aviso de leitura em parte).
+  const sumiram = !r.andaram && novas.length >= 3 ? [] : [...fora].filter(([q, n]) => n >= 3 && n === total.get(q) && !r.andaram?.includes(q)).map(([quadra, lotes]) => ({ quadra, lotes }));
+  let perto = "", m = Infinity;
+  if (novas.length >= 3) for (const b of novas) for (const l of r.lugares || []) { const d = Math.hypot(b.x - l.x, (b.y - l.y) * proporcao); if (d < m) { m = d; perto = l.quadra; } }
+  return sumiram.length || novas.length >= 3 ? { sumiram, novas: novas.length >= 3 ? novas.length : 0, perto } : null;
 }
 
 /** NUMERAÇÃO TROCADA (30/12/2026, caso Bela Vista): sobrou bolinha sem lote e
