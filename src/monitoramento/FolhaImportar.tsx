@@ -4,22 +4,38 @@
 // o cartãozinho do canto do mapa ("Último PDF", na Central) e o
 // cartão "Importar" das Configurações do Monitoramento.
 //  · Importar MAPA: o PDF do mapa marcado, com o horário em que
-//    foi salvo (nasceu na Função B, 01/01/2027 — morava na
-//    Central e veio pra cá quando a folha ganhou a segunda
-//    escolha). O cartãozinho mostra a data da última importação
+//    foi salvo. O cartãozinho mostra a data da última importação
 //    AUTOMÁTICA; importar na mão NÃO move esse relógio.
 //  · Importar CONVERSA: o arquivo da conversa exportada do
 //    WhatsApp (.zip com mídia ou .txt) de um grupo que ele
 //    CONFIRMA — o sistema lê tudo, ignora o que já tem e
 //    processa só o novo, com o horário original de cada
-//    mensagem. É a reserva do automático (o caso típico é o
-//    WhatsApp desconectado).
+//    mensagem. Mensagem apagada no arquivo desfaz a marcação.
+//
+// SEGUNDO PLANO (01/01/2027, correção das falhas do uso real):
+// as duas importações viraram JOB no servidor. Apertar o botão
+// só ABRE o job e sobe o arquivo DIRETO pro Storage (URL
+// assinada — o arquivo não passa mais pelo corpo da API, que
+// recusava o PDF de mapa de ~5 MB, nem fica preso numa
+// requisição longa, que morria no meio da conversa). A folha
+// pode fechar: o andamento aparece na barrinha do sistema
+// (IndicadorImportacao) e, ao reabrir a folha com um job
+// rodando, ela mostra o andamento em vez do formulário.
 // ─────────────────────────────────────────────────────────────
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FileText, MessageSquare, Upload, X } from "lucide-react";
-import { authFetch } from "../lib/authFetch";
 import { agoraInputLocal, inputLocalParaISO } from "./PainelSelecaoLotes";
 import { quandoCurto } from "./marcarTexto";
+import {
+  detectarGrupoPeloArquivo,
+  dirigirImportacao,
+  importacoesAtivas,
+  iniciarImportacao,
+  linhasResumoConversa,
+  linhasResumoMapa,
+  subirArquivoImportacao,
+  type JobImportacaoCliente,
+} from "./importacaoJobsCliente";
 
 /** Lê um arquivo como base64 puro (sem o prefixo data:). */
 export const arquivoParaBase64 = (f: File): Promise<string> => new Promise((resolve, reject) => {
@@ -29,14 +45,15 @@ export const arquivoParaBase64 = (f: File): Promise<string> => new Promise((reso
   r.readAsDataURL(f);
 });
 
-/** O arquivo da importação vira PDF ANTES de sair do aparelho:
- *  PDF vai como está; IMAGEM vira um PDF de uma página com a
- *  imagem inteira embutida sem perdas (PNG) — o servidor recebe
- *  sempre o mesmo formato dos mapas que chegam pelo grupo, e o
- *  leitor lê a imagem dentro do PDF como lê os de grupo. */
-export async function arquivoImportadoParaPdf(f: File): Promise<{ base64: string; nome: string }> {
+/** O arquivo da importação de mapa vira PDF ANTES de sair do
+ *  aparelho: PDF vai como está; IMAGEM vira um PDF de uma página
+ *  com a imagem inteira embutida sem perdas (PNG) — o servidor
+ *  recebe sempre o mesmo formato dos mapas que chegam pelo
+ *  grupo, e o leitor lê a imagem dentro do PDF como lê os de
+ *  grupo. Devolve o Blob pronto pra subir direto pro Storage. */
+export async function arquivoImportadoParaPdfBlob(f: File): Promise<{ blob: Blob; nome: string }> {
   if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
-    return { base64: await arquivoParaBase64(f), nome: f.name };
+    return { blob: f, nome: f.name };
   }
   const url = URL.createObjectURL(f);
   try {
@@ -58,26 +75,108 @@ export async function arquivoImportadoParaPdf(f: File): Promise<{ base64: string
     const { default: JsPDF } = await import("jspdf");
     const pdf = new JsPDF({ orientation: w >= h ? "landscape" : "portrait", unit: "pt", format: [w, h] });
     pdf.addImage(canvas.toDataURL("image/png"), "PNG", 0, 0, w, h);
-    const base64 = pdf.output("datauristring").split(",")[1] || "";
-    if (!base64) throw new Error("Não consegui converter a imagem.");
-    return { base64, nome: f.name.replace(/\.(png|jpe?g|webp|heic)$/i, "") + ".pdf" };
+    const blob = pdf.output("blob") as Blob;
+    if (!blob || blob.size === 0) throw new Error("Não consegui converter a imagem.");
+    return { blob, nome: f.name.replace(/\.(png|jpe?g|webp|heic)$/i, "") + ".pdf" };
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
-/** Importar mapa na mão (01/01/2027, pedido dele): ele escolhe o
- *  arquivo do mapa marcado (o mesmo PDF que iria pro grupo;
- *  imagem é convertida em PDF no aparelho) e o horário em que o
- *  mapa foi salvo — nasce com o agora, editável. O servidor põe
- *  o arquivo na MESMA fila dos mapas de grupo, com o horário
- *  informado ordenando as versões (mapa mais velho não passa por
- *  cima de um mais novo), lê na hora e devolve o resumo, que
- *  aparece aqui. O fluxo automático dos grupos não muda — e
- *  importar na mão não move o horário do cartãozinho, que é só
- *  do automático. Aberta pela folha de importar: com dev fixo
- *  (vinda do mapa) ou com o seletor de empreendimento (vinda das
- *  Configurações). */
+/** Compat: a versão em base64 (o job não a usa mais). */
+export async function arquivoImportadoParaPdf(f: File): Promise<{ base64: string; nome: string }> {
+  const { blob, nome } = await arquivoImportadoParaPdfBlob(f);
+  const base64 = await new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || "").split(",")[1] || "");
+    r.onerror = () => reject(new Error("Não consegui ler o arquivo."));
+    r.readAsDataURL(blob);
+  });
+  return { base64, nome };
+}
+
+/** O ANDAMENTO de um job dentro da folha: barrinha + numerozinho
+ *  enquanto roda; o resumo completo quando termina; o motivo em
+ *  palavras simples quando falha. */
+function AndamentoImportacao({ job, onFechar, onTerminou }: {
+  job: JobImportacaoCliente;
+  onFechar: () => void;
+  onTerminou: () => void;
+}) {
+  const p = job.progresso;
+  const linhas = job.status === "concluida"
+    ? (job.tipo === "mapa" ? linhasResumoMapa(job.resumo) : linhasResumoConversa(job.resumo))
+    : [];
+  const mapaSemEntrar = job.tipo === "mapa" && job.resumo?.motivo === "mapa_mais_novo";
+  return (
+    <div className="mt-3">
+      {job.status === "processando" || job.status === "aguardando_upload" ? (
+        <div className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-3">
+          <p className="text-[13px] font-bold text-slate-800">Importando em segundo plano…</p>
+          <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+            <div
+              className="h-full rounded-full bg-[#b45309] transition-all"
+              style={{ width: p.pct != null ? `${p.pct}%` : "35%" }}
+            />
+          </div>
+          <p className="mt-1.5 text-[13px] font-semibold text-slate-600">
+            {p.rotulo}{p.total > 0 ? <> — {p.feitos} de {p.total}</> : null}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Pode fechar esta folha: a importação continua e o andamento aparece no sistema.</p>
+        </div>
+      ) : job.status === "falhou" ? (
+        <div className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-[13px] text-red-900">
+          <p className="font-bold">A importação falhou.</p>
+          <p>{job.erro || "Algo deu errado no caminho."}</p>
+        </div>
+      ) : (
+        <div className={`rounded-xl border px-3 py-2 text-[13px] space-y-0.5 ${mapaSemEntrar ? "border-amber-300 bg-amber-50 text-amber-900" : "border-emerald-300 bg-emerald-50 text-emerald-900"}`}>
+          {linhas.map((l, i) => (
+            <p key={i} className={i === 0 ? "font-bold" : undefined}>{l}</p>
+          ))}
+          {job.tipo === "mapa" && job.resumo?.aplicado && (
+            <p>O estado anterior do cadastro ficou guardado no backup do mapa.</p>
+          )}
+        </div>
+      )}
+      <button type="button" onClick={() => { if (job.status === "concluida" || job.status === "falhou") onTerminou(); onFechar(); }} className="mt-4 w-full min-h-[52px] rounded-xl bg-[#b45309] text-[15px] font-bold text-white">
+        {job.status === "concluida" || job.status === "falhou" ? "Pronto" : "Fechar e continuar importando"}
+      </button>
+    </div>
+  );
+}
+
+/** Dirige o job enquanto a folha está aberta (o servidor anda
+ *  uma fatia por chamada; fechar a folha não perde o job). */
+function useDirigirJob(job: JobImportacaoCliente | null, setJob: (j: JobImportacaoCliente) => void, onTerminou: () => void) {
+  const vivoRef = useRef(true);
+  useEffect(() => {
+    vivoRef.current = true;
+    return () => { vivoRef.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!job || job.status === "concluida" || job.status === "falhou") return;
+    let cancelado = false;
+    void dirigirImportacao(job.id, (j) => {
+      if (!cancelado && vivoRef.current) {
+        setJob(j);
+        if (j.status === "concluida") onTerminou();
+      }
+    }, () => cancelado || !vivoRef.current);
+    return () => { cancelado = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job?.id]);
+}
+
+/** Importar mapa na mão: ele escolhe o arquivo do mapa marcado
+ *  (o mesmo PDF que iria pro grupo; imagem é convertida em PDF
+ *  no aparelho) e o horário em que o mapa foi salvo — nasce com
+ *  o agora, editável. Apertar o botão abre o JOB: o arquivo sobe
+ *  direto pro Storage e entra na MESMA fila dos mapas de grupo,
+ *  com o horário informado ordenando as versões (mapa mais velho
+ *  não passa por cima de um mais novo); a leitura roda em
+ *  segundo plano pelo caminho de sempre. Importar na mão não
+ *  move o horário do cartãozinho, que é só do automático. */
 function FolhaImportarMapa({ nome, devId, pdfEm, seletorDev, onFechar, onImportado, onVoltar }: {
   nome: string; devId: string; pdfEm?: string | null;
   seletorDev?: { empreendimentos: { id: string; nome: string }[]; valor: string; onMudar: (id: string) => void };
@@ -87,38 +186,47 @@ function FolhaImportarMapa({ nome, devId, pdfEm, seletorDev, onFechar, onImporta
   const [horario, setHorario] = useState(agoraInputLocal);
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState("");
-  const [resultado, setResultado] = useState<any | null>(null);
+  const [job, setJob] = useState<JobImportacaoCliente | null>(null);
+  const [horarioAjustado, setHorarioAjustado] = useState(false);
+  useDirigirJob(job, setJob, onImportado);
+
+  // Ao abrir com um job de mapa rodando (ou recém-terminado),
+  // mostra o andamento em vez do formulário.
+  useEffect(() => {
+    let cancelado = false;
+    void importacoesAtivas().then((jobs) => {
+      if (cancelado) return;
+      const ativo = jobs.find((j) => j.tipo === "mapa" && j.empreendimentoId === devId)
+        || jobs.find((j) => j.tipo === "mapa" && j.status !== "concluida" && j.status !== "falhou");
+      if (ativo) setJob(ativo);
+    });
+    return () => { cancelado = true; };
+  }, [devId]);
 
   const importar = async () => {
     if (!arquivo || enviando) return;
     setEnviando(true);
     setErro("");
-    setResultado(null);
     try {
-      const conv = await arquivoImportadoParaPdf(arquivo);
-      const r = await authFetch("/api/monitoramento/importar-mapa", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          empreendimentoId: devId,
-          nomeArquivo: conv.nome,
-          conteudoBase64: conv.base64,
-          horario: inputLocalParaISO(horario),
-        }),
+      const conv = await arquivoImportadoParaPdfBlob(arquivo);
+      const ini = await iniciarImportacao({
+        tipo: "mapa",
+        nomeArquivo: conv.nome,
+        empreendimentoId: devId,
+        horario: inputLocalParaISO(horario),
       });
-      const j: any = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j?.error || "A importação falhou.");
-      setResultado(j);
-      onImportado();
+      setHorarioAjustado(!!ini.horarioAjustado);
+      await subirArquivoImportacao(ini.upload, conv.blob);
+      const { processarImportacao } = await import("./importacaoJobsCliente");
+      const j = await processarImportacao(ini.jobId);
+      setJob(j);
+      if (j.status === "concluida") onImportado();
     } catch (e) {
-      setErro(e instanceof Error ? e.message : "A importação falhou.");
+      setErro(e instanceof Error ? e.message : "Não consegui começar a importação. Tenta de novo.");
     } finally {
       setEnviando(false);
     }
   };
-
-  const res = resultado?.resumo;
-  const mudouAlgo = !!res && ((res.novosVendidos || 0) > 0 || (res.confirmados || 0) > 0 || (res.liberados || 0) > 0 || (res.revertidos || 0) > 0 || (res.protegidos || 0) > 0 || (res.reservasCaidas?.length || 0) > 0 || (res.incertos || 0) > 0);
 
   return (
     <div className="fixed inset-0 z-[100000] flex items-end justify-center">
@@ -132,113 +240,106 @@ function FolhaImportarMapa({ nome, devId, pdfEm, seletorDev, onFechar, onImporta
           <button type="button" onClick={onFechar} aria-label="Fechar" className="h-9 w-9 shrink-0 rounded-full bg-slate-100 flex items-center justify-center text-slate-700"><X size={16} /></button>
         </div>
         {onVoltar && <button type="button" onClick={onVoltar} className="mt-1 text-[13px] font-bold text-[#b45309]">← Voltar</button>}
-        <p className="mt-2 text-[13px] text-slate-500">
-          {pdfEm !== undefined && <>{pdfEm ? <>Última importação automática: <b className="text-slate-700">{quandoCurto(pdfEm)}</b>. </> : "Nenhuma importação automática nos últimos 45 dias. "}</>}
-          O arquivo entra na mesma fila dos mapas de grupo e é lido na hora.
-        </p>
-        {seletorDev && (
-          <label className="mt-3 block">
-            <span className="text-[13px] font-bold text-slate-700">Empreendimento</span>
-            <select value={seletorDev.valor} disabled={enviando} onChange={(e) => { seletorDev.onMudar(e.target.value); setResultado(null); setErro(""); }} className="mt-1.5 block w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900">
-              {seletorDev.empreendimentos.map((e) => <option key={e.id} value={e.id}>{e.nome}</option>)}
-            </select>
-          </label>
+        {job ? (
+          <>
+            {horarioAjustado && (
+              <p className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[13px] font-semibold text-amber-900">O horário estava no futuro — valeu o horário de agora.</p>
+            )}
+            <AndamentoImportacao job={job} onFechar={onFechar} onTerminou={onImportado} />
+          </>
+        ) : (
+          <>
+            <p className="mt-2 text-[13px] text-slate-500">
+              {pdfEm !== undefined && <>{pdfEm ? <>Última importação automática: <b className="text-slate-700">{quandoCurto(pdfEm)}</b>. </> : "Nenhuma importação automática nos últimos 45 dias. "}</>}
+              O arquivo entra na mesma fila dos mapas de grupo e é lido em segundo plano — pode fechar a folha depois de importar.
+            </p>
+            {seletorDev && (
+              <label className="mt-3 block">
+                <span className="text-[13px] font-bold text-slate-700">Empreendimento</span>
+                <select value={seletorDev.valor} disabled={enviando} onChange={(e) => { seletorDev.onMudar(e.target.value); setErro(""); }} className="mt-1.5 block w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900">
+                  {seletorDev.empreendimentos.map((e) => <option key={e.id} value={e.id}>{e.nome}</option>)}
+                </select>
+              </label>
+            )}
+            <label className="mt-3 block">
+              <span className="text-[13px] font-bold text-slate-700">Arquivo do mapa (PDF ou imagem)</span>
+              <span className="mt-1.5 flex min-h-[48px] w-full items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 text-[15px] font-semibold text-slate-900">
+                <Upload size={16} aria-hidden="true" className="shrink-0 text-slate-400" />
+                <span className="truncate">{arquivo ? arquivo.name : "Escolher o arquivo…"}</span>
+              </span>
+              <input type="file" accept="application/pdf,image/*" className="sr-only" disabled={enviando}
+                onChange={(e) => { setArquivo(e.target.files?.[0] || null); setErro(""); }} />
+            </label>
+            <label className="mt-3 block">
+              <span className="text-[13px] font-bold text-slate-700">Horário em que o mapa foi salvo</span>
+              <input type="datetime-local" value={horario} max={agoraInputLocal()} disabled={enviando} onChange={(e) => setHorario(e.target.value)} className="mt-1.5 block w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900" />
+              <span className="mt-1 block text-xs text-slate-500">É dele que as versões se ordenam: um mapa mais velho não passa por cima de um mais novo.</span>
+            </label>
+            {erro && <p role="alert" className="mt-3 text-sm font-semibold text-red-700">{erro}</p>}
+            <button type="button" disabled={!arquivo || enviando} onClick={() => void importar()} className="mt-4 w-full min-h-[52px] rounded-xl bg-[#b45309] text-[15px] font-bold text-white disabled:opacity-60">
+              {enviando ? "Enviando o arquivo…" : "Importar e aplicar"}
+            </button>
+            {enviando && <p className="mt-2 text-center text-xs text-slate-500">O arquivo sobe direto — a leitura roda em segundo plano.</p>}
+          </>
         )}
-        <label className="mt-3 block">
-          <span className="text-[13px] font-bold text-slate-700">Arquivo do mapa (PDF ou imagem)</span>
-          <span className="mt-1.5 flex min-h-[48px] w-full items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 text-[15px] font-semibold text-slate-900">
-            <Upload size={16} aria-hidden="true" className="shrink-0 text-slate-400" />
-            <span className="truncate">{arquivo ? arquivo.name : "Escolher o arquivo…"}</span>
-          </span>
-          <input type="file" accept="application/pdf,image/*" className="sr-only" disabled={enviando}
-            onChange={(e) => { setArquivo(e.target.files?.[0] || null); setResultado(null); setErro(""); }} />
-        </label>
-        <label className="mt-3 block">
-          <span className="text-[13px] font-bold text-slate-700">Horário em que o mapa foi salvo</span>
-          <input type="datetime-local" value={horario} max={agoraInputLocal()} disabled={enviando} onChange={(e) => setHorario(e.target.value)} className="mt-1.5 block w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900" />
-          <span className="mt-1 block text-xs text-slate-500">É dele que as versões se ordenam: um mapa mais velho não passa por cima de um mais novo.</span>
-        </label>
-        {resultado?.horarioAjustado && (
-          <p className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[13px] font-semibold text-amber-900">O horário estava no futuro — valeu o horário de agora.</p>
-        )}
-        {resultado && resultado.aplicado && res && (
-          <div className="mt-3 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-900 space-y-0.5">
-            <p className="font-bold">Mapa aplicado.</p>
-            <p>{res.lidos} bolinhas lidas.</p>
-            {(res.novosVendidos || 0) > 0 && <p>{res.novosVendidos} lotes viraram vendido.</p>}
-            {(res.confirmados || 0) > 0 && <p>{res.confirmados} vendas confirmadas.</p>}
-            {(res.reservasCaidas?.length || 0) > 0 && <p>{res.reservasCaidas.length} reservas caíram (o lote saiu vendido no mapa).</p>}
-            {(res.liberados || 0) > 0 && <p>{res.liberados} reservas liberadas.</p>}
-            {(res.revertidos || 0) > 0 && <p>{res.revertidos} vendidos voltaram a disponível.</p>}
-            {(res.protegidos || 0) > 0 && <p>{res.protegidos} com selo de divergência.</p>}
-            {(res.incertos || 0) > 0 && <p>{res.incertos} lotes ficaram pra Revisão.</p>}
-            {mudouAlgo && <p>O estado anterior do cadastro ficou guardado no backup do mapa.</p>}
-          </div>
-        )}
-        {resultado && resultado.motivo === "mapa_mais_novo" && (
-          <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[13px] text-amber-900 space-y-0.5">
-            <p className="font-bold">Este mapa NÃO entrou por cima.</p>
-            <p>Já existe um mapa mais novo deste empreendimento{resultado.vigente ? <> ({quandoCurto(resultado.vigente.em)}{resultado.vigente.arquivo ? <> — {resultado.vigente.arquivo}</> : null})</> : null}. O arquivo ficou guardado na fila, marcado como substituído.</p>
-          </div>
-        )}
-        {resultado && resultado.motivo === "leitura_falhou" && (
-          <div className="mt-3 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-[13px] text-red-900 space-y-0.5">
-            <p className="font-bold">A leitura falhou — nada foi aplicado.</p>
-            <p>{resultado.erroLeitura || "Não consegui ler o mapa."} O arquivo ficou guardado na fila (Mapas recebidos).</p>
-          </div>
-        )}
-        {erro && <p role="alert" className="mt-3 text-sm font-semibold text-red-700">{erro}</p>}
-        <button type="button" disabled={!arquivo || enviando} onClick={() => void importar()} className="mt-4 w-full min-h-[52px] rounded-xl bg-[#b45309] text-[15px] font-bold text-white disabled:opacity-60">
-          {enviando ? "Importando e lendo o mapa…" : "Importar e aplicar"}
-        </button>
-        {enviando && <p className="mt-2 text-center text-xs text-slate-500">A leitura pode demorar alguns segundos.</p>}
       </div>
     </div>
   );
 }
 
-/** Importar conversa na mão (01/01/2027, pedido dele): ele
- *  CONFIRMA de qual grupo é o arquivo (o zip não declara o
- *  grupo de forma confiável) e escolhe a exportação do WhatsApp
- *  (.zip com mídia ou o .txt). O servidor lê a conversa inteira,
- *  ignora o que o sistema já tem e processa só o que é novo, com
- *  o horário original de cada mensagem — o resumo volta aqui:
- *  lidas, já existiam, novas, marcações, mapas, apagadas
- *  revertidas e o que caiu pra Revisão. */
+/** Importar conversa na mão: ele CONFIRMA de qual grupo é o
+ *  arquivo e escolhe a exportação do WhatsApp (.zip com mídia
+ *  ou o .txt). Se o arquivo mantém o nome original da
+ *  exportação, o grupo é DETECTADO do nome do arquivo e nasce
+ *  pré-selecionado, em destaque, pra ele só confirmar; arquivo
+ *  renomeado não declara grupo nenhum e o seletor nasce VAZIO
+ *  — nunca no primeiro grupo da lista (o padrão antigo jogou
+ *  138 linhas no grupo errado) — e o botão fica desabilitado
+ *  até ele escolher conscientemente. Apertar o botão abre o
+ *  JOB e o processamento roda em segundo plano, em lotes: o
+ *  sistema lê a conversa inteira, ignora o que ele já tem e
+ *  processa só o que é novo, com o horário original de cada
+ *  mensagem. */
 function FolhaImportarConversa({ grupos, onFechar, onImportado, onVoltar }: {
   grupos: { jid: string; nome: string }[];
   onFechar: () => void; onImportado: () => void; onVoltar?: () => void;
 }) {
-  const [grupoJid, setGrupoJid] = useState(grupos[0]?.jid || "");
+  const [grupoJid, setGrupoJid] = useState("");
+  const [grupoDetectado, setGrupoDetectado] = useState<string | null>(null);
   const [arquivo, setArquivo] = useState<File | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState("");
-  const [resultado, setResultado] = useState<any | null>(null);
+  const [job, setJob] = useState<JobImportacaoCliente | null>(null);
+  useDirigirJob(job, setJob, onImportado);
+
+  useEffect(() => {
+    let cancelado = false;
+    void importacoesAtivas().then((jobs) => {
+      if (cancelado) return;
+      const ativo = jobs.find((j) => j.tipo === "conversa");
+      if (ativo) setJob(ativo);
+    });
+    return () => { cancelado = true; };
+  }, []);
 
   const importar = async () => {
     if (!arquivo || !grupoJid || enviando) return;
     setEnviando(true);
     setErro("");
-    setResultado(null);
     try {
-      const base64 = await arquivoParaBase64(arquivo);
-      const r = await authFetch("/api/monitoramento/importar-conversa", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ grupoJid, nomeArquivo: arquivo.name, arquivoBase64: base64 }),
-      });
-      const j: any = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j?.mensagem || j?.error || "A importação falhou.");
-      setResultado(j);
-      onImportado();
+      const ini = await iniciarImportacao({ tipo: "conversa", nomeArquivo: arquivo.name, grupoJid });
+      await subirArquivoImportacao(ini.upload, arquivo);
+      const { processarImportacao } = await import("./importacaoJobsCliente");
+      const j = await processarImportacao(ini.jobId);
+      setJob(j);
+      if (j.status === "concluida") onImportado();
     } catch (e) {
-      setErro(e instanceof Error ? e.message : "A importação falhou.");
+      setErro(e instanceof Error ? e.message : "Não consegui começar a importação. Tenta de novo.");
     } finally {
       setEnviando(false);
     }
   };
 
-  const res = resultado;
   return (
     <div className="fixed inset-0 z-[100000] flex items-end justify-center">
       <button type="button" aria-label="Fechar" onClick={onFechar} className="absolute inset-0 bg-slate-950/50" />
@@ -251,55 +352,65 @@ function FolhaImportarConversa({ grupos, onFechar, onImportado, onVoltar }: {
           <button type="button" onClick={onFechar} aria-label="Fechar" className="h-9 w-9 shrink-0 rounded-full bg-slate-100 flex items-center justify-center text-slate-700"><X size={16} /></button>
         </div>
         {onVoltar && <button type="button" onClick={onVoltar} className="mt-1 text-[13px] font-bold text-[#b45309]">← Voltar</button>}
-        <p className="mt-2 text-[13px] text-slate-500">
-          O sistema lê a conversa inteira, <b className="text-slate-700">ignora o que ele já tem</b> e processa só o que é novo, com o horário original de cada mensagem. Mensagem apagada no arquivo desfaz a marcação que ela tinha criado.
-        </p>
-        <label className="mt-3 block">
-          <span className="text-[13px] font-bold text-slate-700">De qual grupo é esta conversa?</span>
-          <select value={grupoJid} disabled={enviando} onChange={(e) => { setGrupoJid(e.target.value); setResultado(null); setErro(""); }} className="mt-1.5 block w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900">
-            {grupos.map((g) => <option key={g.jid} value={g.jid}>{g.nome}</option>)}
-          </select>
-          <span className="mt-1 block text-xs text-slate-500">Confere bem: é neste grupo que as mensagens vão entrar.</span>
-        </label>
-        <label className="mt-3 block">
-          <span className="text-[13px] font-bold text-slate-700">Arquivo da conversa</span>
-          <span className="mt-1.5 flex min-h-[48px] w-full items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 text-[15px] font-semibold text-slate-900">
-            <Upload size={16} aria-hidden="true" className="shrink-0 text-slate-400" />
-            <span className="truncate">{arquivo ? arquivo.name : "Escolher o arquivo…"}</span>
-          </span>
-          <input type="file" accept=".zip,.txt,application/zip,text/plain" className="sr-only" disabled={enviando}
-            onChange={(e) => { setArquivo(e.target.files?.[0] || null); setResultado(null); setErro(""); }} />
-          <span className="mt-1 block text-xs text-slate-500">Exporta com mídia pra os mapas em PDF entrarem junto, casados pelo nome do arquivo.</span>
-        </label>
-        {res && (
-          <div className="mt-3 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-900 space-y-0.5">
-            <p className="font-bold">Conversa importada.</p>
-            <p>{res.lidas} mensagens lidas no arquivo.</p>
-            {(res.jaExistiam || 0) > 0 && <p>{res.jaExistiam} já existiam e foram puladas.</p>}
-            <p>{res.novas} novas entraram.</p>
-            {(res.marcacoes || 0) > 0 && <p>{res.marcacoes} marcações criadas.</p>}
-            {(res.mapasEnfileirados || 0) > 0 && <p>{res.mapasEnfileirados} mapas entraram na fila.</p>}
-            {(res.apagadasRevertidas || 0) > 0 && <p>{res.apagadasRevertidas} marcações desfeitas (mensagem apagada).</p>}
-            {(res.praRevisao || 0) > 0 && <p>{res.praRevisao} foram pra Revisão.</p>}
-            {(res.falhas || 0) > 0 && <p>{res.falhas} falharam no caminho.</p>}
-          </div>
+        {job ? (
+          <AndamentoImportacao job={job} onFechar={onFechar} onTerminou={onImportado} />
+        ) : (
+          <>
+            <p className="mt-2 text-[13px] text-slate-500">
+              O sistema lê a conversa inteira, <b className="text-slate-700">ignora o que ele já tem</b> e processa só o que é novo, com o horário original de cada mensagem. Mensagem apagada no arquivo desfaz a marcação que ela tinha criado. O processamento roda em segundo plano — pode fechar a folha.
+            </p>
+            <label className="mt-3 block">
+              <span className="text-[13px] font-bold text-slate-700">De qual grupo é esta conversa?</span>
+              <select value={grupoJid} disabled={enviando} onChange={(e) => { setGrupoJid(e.target.value); setGrupoDetectado(null); setErro(""); }} className="mt-1.5 block w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900">
+                <option value="">Escolha o grupo…</option>
+                {grupos.map((g) => <option key={g.jid} value={g.jid}>{g.nome}</option>)}
+              </select>
+              {grupoDetectado && grupoJid === grupoDetectado ? (
+                <span className="mt-1.5 block rounded-lg bg-amber-50 border border-amber-300 px-2.5 py-2 text-xs font-semibold text-amber-900">
+                  Pelo nome do arquivo, esta conversa é do grupo <b>{grupos.find((g) => g.jid === grupoDetectado)?.nome}</b>. Confere se é esse mesmo — é nele que as mensagens vão entrar.
+                </span>
+              ) : (
+                <span className="mt-1 block text-xs text-slate-500">Confere bem: é neste grupo que as mensagens vão entrar.</span>
+              )}
+            </label>
+            <label className="mt-3 block">
+              <span className="text-[13px] font-bold text-slate-700">Arquivo da conversa</span>
+              <span className="mt-1.5 flex min-h-[48px] w-full items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 text-[15px] font-semibold text-slate-900">
+                <Upload size={16} aria-hidden="true" className="shrink-0 text-slate-400" />
+                <span className="truncate">{arquivo ? arquivo.name : "Escolher o arquivo…"}</span>
+              </span>
+              <input type="file" accept=".zip,.txt,application/zip,text/plain" className="sr-only" disabled={enviando}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  setArquivo(f);
+                  setErro("");
+                  // Detecção pelo nome do arquivo: casou com um
+                  // grupo monitorado → pré-seleciona (ele só
+                  // confirma); não casou → seletor VAZIO, sem
+                  // grupo padrão nenhum.
+                  const det = f ? detectarGrupoPeloArquivo(f.name, grupos) : null;
+                  setGrupoDetectado(det);
+                  setGrupoJid(det || "");
+                }} />
+              <span className="mt-1 block text-xs text-slate-500">Exporta com mídia pra os mapas em PDF entrarem junto, casados pelo nome do arquivo.</span>
+            </label>
+            {erro && <p role="alert" className="mt-3 text-sm font-semibold text-red-700">{erro}</p>}
+            <button type="button" disabled={!arquivo || !grupoJid || enviando} onClick={() => void importar()} className="mt-4 w-full min-h-[52px] rounded-xl bg-[#b45309] text-[15px] font-bold text-white disabled:opacity-60">
+              {enviando ? "Enviando o arquivo…" : "Importar conversa"}
+            </button>
+            {enviando && <p className="mt-2 text-center text-xs text-slate-500">O arquivo sobe direto — o processamento roda em segundo plano.</p>}
+          </>
         )}
-        {erro && <p role="alert" className="mt-3 text-sm font-semibold text-red-700">{erro}</p>}
-        <button type="button" disabled={!arquivo || !grupoJid || enviando} onClick={() => void importar()} className="mt-4 w-full min-h-[52px] rounded-xl bg-[#b45309] text-[15px] font-bold text-white disabled:opacity-60">
-          {enviando ? "Importando a conversa…" : "Importar conversa"}
-        </button>
-        {enviando && <p className="mt-2 text-center text-xs text-slate-500">Conversa grande pode demorar — não fecha a folha.</p>}
       </div>
     </div>
   );
 }
 
-/** A FOLHA DE IMPORTAR: as duas escolhas (quadro 02 da prévia
- *  aprovada). Do cartãozinho do mapa ela abre já com o
- *  empreendimento em vista (devFixo); das Configurações, o
- *  empreendimento do mapa é escolhido na hora. onImportado
- *  recarrega a Central (a importação mexe em mapa, horários e
- *  Revisão). */
+/** A FOLHA DE IMPORTAR: as duas escolhas. Do cartãozinho do mapa
+ *  ela abre já com o empreendimento em vista (devFixo); das
+ *  Configurações, o empreendimento do mapa é escolhido na hora.
+ *  onImportado recarrega a Central (a importação mexe em mapa,
+ *  horários e Revisão). */
 export function FolhaImportar({ grupos, empreendimentos, devFixo, pdfEm, onFechar, onImportado }: {
   grupos: { jid: string; nome: string }[];
   empreendimentos: { id: string; nome: string }[];

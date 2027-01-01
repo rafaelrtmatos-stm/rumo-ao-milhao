@@ -194,6 +194,20 @@ import { limparPdfsVelhos } from "./limpezaPdfs.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
 import { validarBytesPdf } from "../src/monitoramento/renderizadorMapaPdf.js";
 import {
+  MAX_CLASSIFICACAO_FATIA,
+  MAX_ITENS_FATIA,
+  ORCAMENTO_FATIA_MS,
+  contadoresZerados,
+  mensagemSimplesDeErro,
+  progressoDoJob,
+  reviverMarcacao,
+  serializarMarcacao,
+  travaValida,
+  type ContadoresImportacao,
+  type ItemImportacaoConversa,
+  type JobImportacao,
+} from "./importacaoJobs.js";
+import {
   GRUPO_IMPORTACAO_MANUAL,
   montarDocumentoImportacaoManual,
   montarIdImportacao,
@@ -3882,6 +3896,895 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         mensagem: `A importação falhou: ${String(e?.message || e)}`,
       });
     }
+  });
+
+  // ── IMPORTAÇÕES EM SEGUNDO PLANO (jobs, 01/01/2027) ──────
+  // A correção de fundo das falhas do uso real (ver
+  // importacaoJobs.ts): iniciar guarda o arquivo DIRETO no
+  // Storage (URL assinada — fora do limite de corpo da API que
+  // matou o mapa de ~5 MB) e devolve o recibo; processar anda
+  // UMA fatia retomável por chamada; a folha pode fechar e o
+  // andamento vive no job (a barrinha lê /importacoes/ativas).
+  // As rotas síncronas acima seguem existindo (testes e
+  // emergência), mas a folha não as usa mais.
+
+  const bucketJobs = () => process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO;
+
+  async function buscarJob(supabase: any, userId: string, jobId: string): Promise<JobImportacao | null> {
+    const { data } = await supabase
+      .from("mon_importacoes")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("id", jobId)
+      .maybeSingle();
+    return (data as JobImportacao) || null;
+  }
+
+  async function salvarJob(supabase: any, userId: string, job: JobImportacao, patch: Partial<JobImportacao>): Promise<void> {
+    const completo = { ...patch, updated_at: new Date().toISOString() };
+    await supabase.from("mon_importacoes").update(completo).eq("user_id", userId).eq("id", job.id);
+    Object.assign(job, completo);
+  }
+
+  /** Trava otimista: só avança quem leu a versão atual do job
+   *  (updated_at é o carimbo da versão). Devolve false quando
+   *  outra fatia está com a trava válida. */
+  async function travarJob(supabase: any, userId: string, job: JobImportacao): Promise<boolean> {
+    if (travaValida(job, Date.now())) return false;
+    const { data } = await supabase
+      .from("mon_importacoes")
+      .update({ travado_em: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq("user_id", userId)
+      .eq("id", job.id)
+      .eq("updated_at", job.updated_at)
+      .select("id");
+    return Array.isArray(data) && data.length > 0;
+  }
+
+  async function baixarArquivoDoJob(supabase: any, job: JobImportacao): Promise<Buffer> {
+    const { data, error } = await supabase.storage.from(job.bucket).download(job.storage_path);
+    if (error || !data) throw new Error(`download: ${error?.message || "arquivo não encontrado"}`);
+    return Buffer.from(await data.arrayBuffer());
+  }
+
+  /** Contadores da fase de processamento, recalculados dos
+   *  itens (crash-safe: item feito guarda o desfecho, então a
+   *  soma nunca depende de uma fatia ter salvo no fim). */
+  async function contadoresDosItens(supabase: any, userId: string, job: JobImportacao): Promise<Partial<ContadoresImportacao>> {
+    const { data } = await supabase
+      .from("mon_importacao_itens")
+      .select("feito, desfecho, n_marcacoes, revisao")
+      .eq("user_id", userId)
+      .eq("job_id", job.id);
+    const linhas = (data || []) as Array<{ feito: boolean; desfecho: string | null; n_marcacoes: number; revisao: boolean }>;
+    const feitos = linhas.filter((l) => l.feito);
+    return {
+      novas: feitos.filter((l) => l.desfecho === "ok").length,
+      falhas: feitos.filter((l) => l.desfecho === "falha").length,
+      marcacoes: feitos.filter((l) => l.desfecho === "ok").reduce((s, l) => s + (l.n_marcacoes || 0), 0),
+      praRevisao:
+        (Number((job.contadores as any)?.praRevisaoClasse) || 0) +
+        feitos.filter((l) => l.desfecho === "ok" && l.revisao).length,
+    };
+  }
+
+  // ── Conversa: fase CLASSIFICAR (fatiada pelo cursor) ─────
+  // A MESMA classificação da rota síncrona (dedupe, apagadas
+  // com reversão/ambiguidade/registro), mas anda
+  // MAX_CLASSIFICACAO_FATIA mensagens por chamada e guarda o
+  // cursor no job. Reentrar é seguro: o que esta fase já gravou
+  // volta como "conhecida" na leitura seguinte e é pulado SEM
+  // contar de novo (linha criada por ESTE job, reconhecida
+  // pelo created_at).
+  async function avancarClassificacaoConversa(
+    supabase: any,
+    userId: string,
+    job: JobImportacao,
+    inicio: number
+  ): Promise<void> {
+    const grupoJid = job.grupo_jid || "";
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+    if (!selecao?.configurada || !selecao.jids.has(grupoJid)) {
+      throw new Error("grupo_nao_monitorado");
+    }
+    const bytes = await baixarArquivoDoJob(supabase, job);
+    const arquivo = lerArquivoExportacao(bytes, job.nome_arquivo);
+    if (!arquivo) throw new Error("arquivo_invalido");
+    const mensagens = analisarExportacaoWhatsApp(arquivo.textoChat);
+    if (mensagens.length === 0) throw new Error("conversa_vazia");
+    if (mensagens.length > 20000) throw new Error("conversa_muito_grande");
+
+    const ajustes = await lerAjustesMonitor().catch(() => null);
+    void ajustes;
+    const conhecidas: LinhaConhecida[] = [];
+    for (let de = 0; ; de += 1000) {
+      const { data, error } = await supabase
+        .from("mon_mensagens")
+        .select("id, mensagem_id, remetente_nome, remetente_jid, texto_original, tipo_midia, recebida_em, resultado, created_at")
+        .eq("user_id", userId)
+        .eq("grupo_jid", grupoJid)
+        .order("recebida_em", { ascending: true })
+        .range(de, de + 999);
+      if (error) throw new Error(error.message);
+      const lote = (data || []) as unknown as LinhaConhecida[];
+      conhecidas.push(...lote);
+      if (lote.length < 1000) break;
+    }
+    const idsConhecidos = new Set(conhecidas.map((l) => l.mensagem_id));
+    const criadasPorEsteJob = new Set(
+      conhecidas
+        .filter((l: any) => l.resultado?.origem === ORIGEM_IMPORTACAO_CONVERSA && new Date((l as any).created_at || 0).getTime() >= new Date(job.created_at).getTime())
+        .map((l) => l.mensagem_id)
+    );
+    const cfgImp = await lerConfigCompartilhada().catch(() => null);
+    const donoCorretor = normalizarCorretores((cfgImp as any)?.monitorCorretores).find((c) => c.dono);
+    const nomesDele: string[] = donoCorretor ? [donoCorretor.nome, ...(donoCorretor.nomes || [])] : [];
+    const jidsDele: string[] = donoCorretor?.jids || [];
+    const ehDele = (msg: MensagemExportada): boolean => {
+      const dig = (msg.remetenteJid || "").replace(/\D/g, "");
+      if (dig && jidsDele.some((j) => String(j).replace(/\D/g, "") === dig)) return true;
+      return nomesDele.some((n) => remetentesBatem({ nome: msg.remetenteNome }, { nome: n }));
+    };
+
+    const cont: ContadoresImportacao = { ...contadoresZerados(), ...(job.contadores as ContadoresImportacao) };
+    cont.lidas = mensagens.length;
+    const revertidas = new Set<string>();
+    let i = Math.max(0, job.cursor || 0);
+    const fimFatia = Math.min(mensagens.length, i + MAX_CLASSIFICACAO_FATIA);
+    for (; i < fimFatia; i++) {
+      if (Date.now() - inicio > ORCAMENTO_FATIA_MS) break;
+      const msg = mensagens[i];
+      if (msg.apagada) {
+        const idApag = montarIdMensagemImportada(msg.dataHora, msg.remetenteNome, "apagada");
+        if (idsConhecidos.has(idApag)) {
+          // Linha que ESTA fase já gravou (ambígua/sem
+          // correspondente) não conta como "já existia".
+          if (!criadasPorEsteJob.has(idApag)) cont.jaExistiam++;
+          continue;
+        }
+        const alvos = encontrarAlvosApagada(msg, conhecidas).filter((a) => !revertidas.has(a.mensagem_id));
+        if (alvos.length === 1) {
+          const alvo = alvos[0];
+          const eraMarcacao = alvo.resultado?.tipo === "venda" || alvo.resultado?.tipo === "marcacao";
+          const aplicada = await processarMensagemApagada({
+            mensagemId: idApag,
+            grupoJid,
+            remetenteJid: msg.remetenteJid,
+            remetenteNome: msg.remetenteNome,
+            texto: "",
+            tipoMidia: "apagada",
+            dataHora: msg.dataHora,
+            deMim: ehDele(msg),
+            apagada: true,
+            citadaId: alvo.mensagem_id,
+          } as MensagemEvolution).catch(() => false);
+          if (aplicada) {
+            revertidas.add(alvo.mensagem_id);
+            alvo.tipo_midia = "apagada";
+            await sincronizarMensagemMon(alvo.id).catch(() => {});
+            if (eraMarcacao) cont.apagadasRevertidas++;
+          } else {
+            cont.falhas++;
+          }
+        } else if (alvos.length > 1) {
+          const resultadoAmb: Record<string, unknown> = {
+            tipo: "revisao",
+            motivo: "apagada_ambigua",
+            origem: ORIGEM_IMPORTACAO_CONVERSA,
+            apagada: true,
+            candidatasApagada: alvos.length,
+          };
+          const persistida = await persistirMensagemBruta({
+            id: `${grupoJid}:${idApag}`,
+            grupoJid,
+            mensagemId: idApag,
+            remetenteJid: msg.remetenteJid || "",
+            remetenteNome: msg.remetenteNome,
+            texto: "",
+            tipoMidia: "apagada",
+            recebidaEm: msg.dataHora,
+            deMim: ehDele(msg),
+            resultado: resultadoAmb,
+          });
+          if (persistida) {
+            idsConhecidos.add(idApag);
+            cont.apagadasAmbiguas++;
+            (cont as any).praRevisaoClasse = (Number((cont as any).praRevisaoClasse) || 0) + 1;
+            await persistirDerivacaoDaMensagem({
+              linha: {
+                id: `${grupoJid}:${idApag}`,
+                grupo_jid: grupoJid,
+                mensagem_id: idApag,
+                remetente_jid: msg.remetenteJid || "",
+                remetente_nome: msg.remetenteNome,
+                texto_original: "",
+                tipo_midia: "apagada",
+                recebida_em: msg.dataHora.toISOString(),
+                resultado: resultadoAmb,
+              },
+            });
+          } else {
+            cont.falhas++;
+          }
+        } else {
+          const persistida = await persistirMensagemBruta({
+            id: `${grupoJid}:${idApag}`,
+            grupoJid,
+            mensagemId: idApag,
+            remetenteJid: msg.remetenteJid || "",
+            remetenteNome: msg.remetenteNome,
+            texto: "",
+            tipoMidia: "apagada",
+            recebidaEm: msg.dataHora,
+            deMim: ehDele(msg),
+            resultado: { tipo: "apagada", origem: ORIGEM_IMPORTACAO_CONVERSA },
+          });
+          if (persistida) idsConhecidos.add(idApag);
+        }
+        continue;
+      }
+      const idImp = montarIdMensagemImportada(msg.dataHora, msg.remetenteNome, msg.texto);
+      if (idsConhecidos.has(idImp) || encontrarConhecida(msg, conhecidas)) {
+        cont.jaExistiam++;
+        continue;
+      }
+      // Nova: quem conta e processa é a fase de itens.
+    }
+    const terminou = i >= mensagens.length;
+    await salvarJob(supabase, userId, job, {
+      cursor: i,
+      total_lidas: mensagens.length,
+      contadores: cont,
+      fase: terminou ? "preparar" : "classificar",
+      travado_em: null,
+    });
+  }
+
+  // ── Conversa: fase PREPARAR (roda o motor e monta os itens)
+  // Espelho da rota síncrona: enfileira os PDFs do zip, roda o
+  // motor UMA vez sobre o histórico mesclado e guarda cada
+  // mensagem nova como ITEM com o resultado já calculado. As
+  // fatias seguintes só executam o funil item a item.
+  async function prepararItensConversa(supabase: any, userId: string, job: JobImportacao): Promise<void> {
+    const grupoJid = job.grupo_jid || "";
+    const selecao = await lerSelecaoGrupos().catch(() => null);
+    if (!selecao?.configurada || !selecao.jids.has(grupoJid)) throw new Error("grupo_nao_monitorado");
+    const bytes = await baixarArquivoDoJob(supabase, job);
+    const arquivo = lerArquivoExportacao(bytes, job.nome_arquivo);
+    if (!arquivo) throw new Error("arquivo_invalido");
+    const mensagens = analisarExportacaoWhatsApp(arquivo.textoChat);
+    const ajustes = await lerAjustesMonitor().catch(() => null);
+    const lerMarcacoes = ajustes?.grupos[grupoJid]?.ler !== false;
+
+    const conhecidas: LinhaConhecida[] = [];
+    for (let de = 0; ; de += 1000) {
+      const { data, error } = await supabase
+        .from("mon_mensagens")
+        .select("id, mensagem_id, remetente_nome, remetente_jid, texto_original, tipo_midia, recebida_em, resultado")
+        .eq("user_id", userId)
+        .eq("grupo_jid", grupoJid)
+        .order("recebida_em", { ascending: true })
+        .range(de, de + 999);
+      if (error) throw new Error(error.message);
+      const lote = (data || []) as unknown as LinhaConhecida[];
+      conhecidas.push(...lote);
+      if (lote.length < 1000) break;
+    }
+    const idsConhecidos = new Set(conhecidas.map((l) => l.mensagem_id));
+    const novas: MensagemExportada[] = [];
+    for (const msg of mensagens) {
+      if (msg.apagada) continue;
+      const idImp = montarIdMensagemImportada(msg.dataHora, msg.remetenteNome, msg.texto);
+      if (idsConhecidos.has(idImp) || encontrarConhecida(msg, conhecidas)) continue;
+      novas.push(msg);
+    }
+
+    // Recomeço limpo dos itens (preparar pode repetir se a
+    // função morreu no meio da montagem).
+    await supabase.from("mon_importacao_itens").delete().eq("user_id", userId).eq("job_id", job.id);
+
+    const cont: ContadoresImportacao = { ...contadoresZerados(), ...(job.contadores as ContadoresImportacao) };
+    if (novas.length === 0) {
+      await salvarJob(supabase, userId, job, {
+        total_itens: 0,
+        itens_feitos: 0,
+        contadores: cont,
+        fase: "processar",
+        travado_em: null,
+      });
+      return;
+    }
+
+    const grupo = estadoDoGrupo(grupoJid);
+    const config = await configMotorDoPainel();
+    const contexto = contextoDoGrupo(
+      selecao,
+      grupoJid,
+      await nomesConhecidosMapas(selecao),
+      await empreendimentosDoGrupo(grupoJid),
+      await lerLotesPorEmpreendimentoCadastro().catch(() => lotesCadastroMemoria)
+    );
+    const prazo = await prazoReservaHorasDoPainel().catch(() => undefined);
+
+    const filasPorMsg = new Map<string, DocumentoFila>();
+    for (const msg of novas) {
+      if (msg.tipoMidia !== "documento" || !msg.nomeArquivo) continue;
+      const bytesPdf = arquivo.pdfs.get(msg.nomeArquivo);
+      if (!bytesPdf) continue;
+      const idImp = montarIdMensagemImportada(msg.dataHora, msg.remetenteNome, msg.texto);
+      const fila = await enfileirarPdfImportado({ grupoJid, mensagemId: idImp, nomeArquivo: msg.nomeArquivo, bytes: bytesPdf });
+      filasPorMsg.set(idImp, fila);
+      if (fila.arquivoSalvo) cont.mapasEnfileirados++;
+    }
+
+    const entradas = novas.map((msg) => {
+      const idImp = montarIdMensagemImportada(msg.dataHora, msg.remetenteNome, msg.texto);
+      const entrada: MensagemEntrada = {
+        id: idImp,
+        grupoId: grupoJid,
+        remetenteNome: msg.remetenteNome,
+        remetenteJid: msg.remetenteJid || undefined,
+        texto: msg.texto,
+        dataHora: msg.dataHora,
+      };
+      if (!grupo.mensagens.some((m) => m.id === idImp)) grupo.mensagens.push(entrada);
+      return { msg, entrada };
+    });
+
+    const historicoGrupo = await historicoComBanco(grupoJid, grupo.mensagens);
+    const processamento = processarMensagens(historicoGrupo, config, contexto);
+
+    const itens = entradas.map(({ msg, entrada }, indice) => {
+      const marcacao = lerMarcacoes ? processamento.marcacoes.find((x) => x.mensagemId === entrada.id) : undefined;
+      const itemRevisao = lerMarcacoes ? processamento.revisao.find((x) => x.mensagemId === entrada.id) : undefined;
+      const fila = filasPorMsg.get(entrada.id);
+      const resultadoBase: Record<string, unknown> = marcacao
+        ? {
+            tipo: marcacao.tipo,
+            confianca: marcacao.confianca,
+            chave: marcacao.chave,
+            ...lotesDoResultado(processamento, entrada.id),
+            ...(marcacao.empreendimento ? { empreendimento: marcacao.empreendimento } : {}),
+            ...(marcacao.quadraDeduzida ? { quadraDeduzida: true } : {}),
+          }
+        : itemRevisao
+          ? {
+              tipo: "revisao",
+              motivo: itemRevisao.motivo,
+              ...(itemRevisao.candidatos ? { candidatos: itemRevisao.candidatos } : {}),
+            }
+          : { tipo: msg.tipoMidia === "documento" ? "documento_mapa" : "sem_marcacao" };
+      const resultado: Record<string, unknown> = {
+        ...resultadoBase,
+        origem: ORIGEM_IMPORTACAO_CONVERSA,
+        ...(msg.nomeArquivo ? { nomeArquivo: msg.nomeArquivo } : {}),
+        ...(msg.editada ? { editada: true } : {}),
+      };
+      const marcacoesDoLote = marcacao
+        ? processamento.marcacoes
+            .filter(
+              (x) =>
+                x.chave === marcacao.chave &&
+                (x.empreendimento || "") === (marcacao.empreendimento || "") &&
+                x.estado === "aguardando_confirmacao" &&
+                marcacao.dataHora.getTime() - x.dataHora.getTime() < (prazo ?? 24) * 3600_000
+            )
+            .map((x) => ({ mensagemId: x.mensagemId, clienteNome: x.clienteNome, corretorNome: x.corretorNome }))
+        : null;
+      const liberacoes = processamento.liberacoes
+        .filter((x) => x.mensagemId === entrada.id)
+        .map((x) => ({ origemMensagemId: x.origemMensagemId, chave: x.chave, tipo: x.tipo }));
+      const item: ItemImportacaoConversa = {
+        entradaId: entrada.id,
+        msg: {
+          dataHora: msg.dataHora.toISOString(),
+          remetenteNome: msg.remetenteNome,
+          ...(msg.remetenteJid ? { remetenteJid: msg.remetenteJid } : {}),
+          texto: msg.texto,
+          tipoMidia: msg.tipoMidia,
+          apagada: msg.apagada,
+          editada: msg.editada,
+          ...(msg.nomeArquivo ? { nomeArquivo: msg.nomeArquivo } : {}),
+        },
+        resultado,
+        marcacao: marcacao ? serializarMarcacao(marcacao) : null,
+        nMarcacoes: marcacao ? processamento.marcacoes.filter((x) => x.mensagemId === entrada.id).length : 0,
+        ehRevisao: !!itemRevisao,
+        marcacoesDoLote,
+        liberacoes,
+        fila: fila ? (fila as unknown as Record<string, unknown>) : null,
+        filaEmpreendimento: fila?.empreendimento || null,
+      };
+      return {
+        id: `${job.id}:${indice}`,
+        job_id: job.id,
+        user_id: userId,
+        indice,
+        data: item as unknown as Record<string, unknown>,
+        n_marcacoes: item.nMarcacoes,
+        revisao: item.ehRevisao,
+      };
+    });
+    for (let de = 0; de < itens.length; de += 100) {
+      const { error } = await supabase.from("mon_importacao_itens").insert(itens.slice(de, de + 100));
+      if (error) throw new Error(error.message);
+    }
+    await salvarJob(supabase, userId, job, {
+      total_itens: itens.length,
+      itens_feitos: 0,
+      contadores: cont,
+      fase: "processar",
+      travado_em: null,
+    });
+  }
+
+  // ── Conversa: fase PROCESSAR (fatias de itens) ───────────
+  // O MESMO corpo por mensagem da rota síncrona — persistir,
+  // regra do mapa, derivação, liberações, descida e leitura
+  // de mapa — um item por vez, com orçamento de tempo.
+  async function avancarItensConversa(supabase: any, userId: string, job: JobImportacao, inicio: number): Promise<void> {
+    const grupoJid = job.grupo_jid || "";
+    const { data: pendentes } = await supabase
+      .from("mon_importacao_itens")
+      .select("id, indice")
+      .eq("user_id", userId)
+      .eq("job_id", job.id)
+      .eq("feito", false);
+    const fila = ((pendentes || []) as Array<{ id: string; indice: number }>).sort((a, b) => a.indice - b.indice);
+    if (fila.length === 0) {
+      await concluirJobConversa(supabase, userId, job);
+      return;
+    }
+    const prazo = await prazoReservaHorasDoPainel().catch(() => undefined);
+    const cfgImp = await lerConfigCompartilhada().catch(() => null);
+    const donoCorretor = normalizarCorretores((cfgImp as any)?.monitorCorretores).find((c) => c.dono);
+    const nomesDele: string[] = donoCorretor ? [donoCorretor.nome, ...(donoCorretor.nomes || [])] : [];
+    const jidsDele: string[] = donoCorretor?.jids || [];
+
+    let feitosNestaFatia = 0;
+    for (const ref of fila) {
+      if (feitosNestaFatia >= MAX_ITENS_FATIA) break;
+      if (feitosNestaFatia > 0 && Date.now() - inicio > ORCAMENTO_FATIA_MS) break;
+      const { data: linhasItem } = await supabase
+        .from("mon_importacao_itens")
+        .select("data")
+        .eq("user_id", userId)
+        .eq("id", ref.id)
+        .limit(1);
+      const item = (linhasItem?.[0]?.data || null) as ItemImportacaoConversa | null;
+      if (!item) continue;
+      const msg = {
+        dataHora: new Date(item.msg.dataHora),
+        remetenteNome: item.msg.remetenteNome,
+        remetenteJid: item.msg.remetenteJid,
+        texto: item.msg.texto,
+        tipoMidia: item.msg.tipoMidia,
+        apagada: item.msg.apagada,
+        editada: item.msg.editada,
+        nomeArquivo: item.msg.nomeArquivo,
+      } as MensagemExportada;
+      const deMim = (() => {
+        const dig = (msg.remetenteJid || "").replace(/\D/g, "");
+        if (dig && jidsDele.some((j) => String(j).replace(/\D/g, "") === dig)) return true;
+        return nomesDele.some((n) => remetentesBatem({ nome: msg.remetenteNome }, { nome: n }));
+      })();
+      const marcacao = reviverMarcacao(item.marcacao);
+      const filaDoc = (item.fila || undefined) as unknown as DocumentoFila | undefined;
+      let desfecho: "ok" | "falha" = "ok";
+      try {
+        const linhaId = `${grupoJid}:${item.entradaId}`;
+        const persistida = await persistirMensagemBruta({
+          id: linhaId,
+          grupoJid,
+          mensagemId: item.entradaId,
+          remetenteJid: msg.remetenteJid || "",
+          remetenteNome: msg.remetenteNome || "",
+          texto: msg.texto,
+          tipoMidia: msg.tipoMidia,
+          recebidaEm: msg.dataHora,
+          deMim,
+          documento: filaDoc ? (filaDoc as unknown as Record<string, unknown>) : undefined,
+          resultado: item.resultado,
+        });
+        if (!persistida) {
+          desfecho = "falha";
+        } else {
+          let mapasAfetados: string[] = [];
+          if (item.filaEmpreendimento && filaDoc) {
+            const regra = await aplicarRegraMapaMaisNovo({
+              empreendimento: item.filaEmpreendimento,
+              grupoJid,
+              mensagemId: item.entradaId,
+              recebidaEm: msg.dataHora,
+              nomeArquivo: filaDoc.nomeArquivo,
+            }).catch(() => null);
+            mapasAfetados = regra?.atualizados || [];
+          }
+          const status = marcacao ? await statusLoteCadastroDaMarcacao(marcacao) : null;
+          await persistirDerivacaoDaMensagem({
+            linha: {
+              id: linhaId,
+              grupo_jid: grupoJid,
+              mensagem_id: item.entradaId,
+              remetente_jid: msg.remetenteJid || "",
+              remetente_nome: msg.remetenteNome || "",
+              texto_original: msg.texto,
+              tipo_midia: msg.tipoMidia,
+              recebida_em: msg.dataHora.toISOString(),
+              resultado: {
+                ...item.resultado,
+                ...(marcacao?.clienteNome ? { clienteNome: marcacao.clienteNome } : {}),
+              },
+              ...(filaDoc ? { documento: filaDoc as unknown as Record<string, unknown> } : {}),
+            },
+            marcacoesDoLote: item.marcacoesDoLote || undefined,
+            statusLoteCadastro: status,
+            prazoReservaHoras: prazo,
+          });
+          if (item.liberacoes.length) {
+            await liberarMon(
+              item.liberacoes.map((x) => ({ origemLinhaId: `${grupoJid}:${x.origemMensagemId}`, chave: x.chave, tipo: x.tipo as any })),
+              item.entradaId
+            );
+          }
+          if (marcacao) await aplicarDescidaMon(linhaId);
+          if (filaDoc?.empreendimento && filaDoc.arquivoSalvo && !mapasAfetados.includes(linhaId)) {
+            await processarMapaMon(linhaId, prazo);
+          }
+          for (const idAfetado of mapasAfetados) {
+            void sincronizarMensagemMon(idAfetado);
+          }
+        }
+      } catch {
+        desfecho = "falha";
+      }
+      await supabase
+        .from("mon_importacao_itens")
+        .update({ feito: true, desfecho })
+        .eq("user_id", userId)
+        .eq("id", ref.id);
+      feitosNestaFatia++;
+    }
+    const parciais = await contadoresDosItens(supabase, userId, job);
+    const { count } = await supabase
+      .from("mon_importacao_itens")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId)
+      .eq("job_id", job.id)
+      .eq("feito", true);
+    const feitos = typeof count === "number" ? count : job.itens_feitos + feitosNestaFatia;
+    const cont: ContadoresImportacao = { ...contadoresZerados(), ...(job.contadores as ContadoresImportacao), ...parciais };
+    if (feitos >= (job.total_itens || 0)) {
+      await salvarJob(supabase, userId, job, { itens_feitos: feitos, contadores: cont, travado_em: null });
+      await concluirJobConversa(supabase, userId, job);
+    } else {
+      await salvarJob(supabase, userId, job, { itens_feitos: feitos, contadores: cont, travado_em: null });
+    }
+  }
+
+  async function concluirJobConversa(supabase: any, userId: string, job: JobImportacao): Promise<void> {
+    const grupoJid = job.grupo_jid || "";
+    let nomeGrupo = grupoJid;
+    try {
+      const { data } = await supabase.from("mon_grupos").select("nome").eq("grupo_jid", grupoJid).limit(1);
+      if ((data as any)?.[0]?.nome) nomeGrupo = (data as any)[0].nome;
+    } catch { /* nome é cosmético */ }
+    const cont: ContadoresImportacao = { ...contadoresZerados(), ...(job.contadores as ContadoresImportacao) };
+    const resumo = {
+      grupo: nomeGrupo,
+      lidas: cont.lidas || job.total_lidas || 0,
+      jaExistiam: cont.jaExistiam || 0,
+      novas: cont.novas || 0,
+      marcacoes: cont.marcacoes || 0,
+      mapasEnfileirados: cont.mapasEnfileirados || 0,
+      apagadasRevertidas: cont.apagadasRevertidas || 0,
+      apagadasAmbiguas: cont.apagadasAmbiguas || 0,
+      praRevisao: cont.praRevisao || 0,
+      falhas: cont.falhas || 0,
+    };
+    await salvarJob(supabase, userId, job, { status: "concluida", fase: null, resumo, erro: null, travado_em: null });
+  }
+
+  // ── Mapa: enfileirar (a leitura é do mecanismo) ──────────
+  // O mesmo começo da rota síncrona — guardar o arquivo, gravar
+  // a linha na fila com o horário informado, regra do mapa mais
+  // novo, derivar a versão — mas SEM ler na mesma requisição: a
+  // leitura é disparada pelo caminho de sempre (processarMapaMon
+  // + a varredura de pendentes das tarefas do Monitoramento) e
+  // o job acompanha o documento da linha até a leitura sair.
+  async function avancarJobMapa(supabase: any, userId: string, job: JobImportacao, inicio: number): Promise<void> {
+    void inicio;
+    if (!job.linha_id) {
+      const bytes = await baixarArquivoDoJob(supabase, job);
+      try {
+        validarBytesPdf(bytes);
+      } catch {
+        throw new Error("O arquivo não é um PDF válido");
+      }
+      const linhasEmp = await linhasComPontos(supabase).catch(() => [] as Array<{ id: string; data: any }>);
+      const escolhido = linhasEmp.find((l) => l.id === job.empreendimento_id);
+      if (!escolhido) throw new Error("Empreendimento não encontrado no cadastro.");
+      const empreendimento = nomeDaMarcacao(escolhido, linhasEmp);
+      const bucket = bucketJobs();
+      const nomeArquivo = nomeLimpoDoArquivoImportado(job.nome_arquivo || "mapa.pdf");
+      const mensagemId = montarIdImportacao(Date.now(), Math.random());
+      const storagePath = `${GRUPO_IMPORTACAO_MANUAL}/${mensagemId}/${nomeArquivo}`;
+      const { error: erroUpload } = await supabase.storage.from(bucket).upload(storagePath, bytes, {
+        contentType: "application/pdf",
+        upsert: true,
+      });
+      if (erroUpload) throw new Error(`upload: ${erroUpload.message}`);
+      const documento = montarDocumentoImportacaoManual({ nomeArquivo, bucket, storagePath, empreendimento });
+      const linhaId = `${GRUPO_IMPORTACAO_MANUAL}:${mensagemId}`;
+      const horario = job.horario_mapa ? new Date(job.horario_mapa) : new Date();
+      const persistida = await persistirMensagemBruta({
+        id: linhaId,
+        grupoJid: GRUPO_IMPORTACAO_MANUAL,
+        mensagemId,
+        remetenteNome: "Importação manual",
+        texto: "",
+        tipoMidia: "documento",
+        recebidaEm: horario,
+        resultado: { tipo: "documento_mapa", origem: "manual" },
+        documento,
+      });
+      if (!persistida) throw new Error("Não consegui gravar o mapa na fila — nada foi aplicado.");
+      const regra = await aplicarRegraMapaMaisNovo({
+        empreendimento,
+        grupoJid: GRUPO_IMPORTACAO_MANUAL,
+        mensagemId,
+        recebidaEm: horario,
+        nomeArquivo,
+        supabaseCliente: supabase,
+      }).catch(() => null);
+      const horarioUsado = horario.toISOString();
+      if (regra?.superado) {
+        const { data: linhasVig } = await supabase
+          .from("mon_mensagens")
+          .select("recebida_em, documento")
+          .eq("user_id", userId)
+          .eq("tipo_midia", "documento")
+          .order("recebida_em", { ascending: false })
+          .limit(300);
+        const alvo = normalizarTexto(empreendimento);
+        const vig = (linhasVig || []).find(
+          (l: any) => l?.documento && normalizarTexto(l.documento.empreendimento || "") === alvo && l.documento.status !== "substituido"
+        ) as any;
+        void sincronizarMensagemMon(linhaId);
+        for (const idAfetado of regra.atualizados || []) {
+          if (idAfetado !== linhaId) void sincronizarMensagemMon(idAfetado);
+        }
+        await salvarJob(supabase, userId, job, {
+          status: "concluida",
+          fase: null,
+          linha_id: linhaId,
+          resumo: {
+            aplicado: false,
+            motivo: "mapa_mais_novo",
+            horarioUsado,
+            vigente: vig ? { em: vig.recebida_em, arquivo: vig.documento?.nomeArquivo || "" } : null,
+          },
+          travado_em: null,
+        });
+        return;
+      }
+      await sincronizarMensagemNasTabelas(supabase, userId, linhaId, { origemHistorico: "motor" }).catch(() => null);
+      await salvarJob(supabase, userId, job, {
+        fase: "lendo",
+        linha_id: linhaId,
+        resumo: { horarioUsado },
+        travado_em: null,
+      });
+      const prazo = await prazoReservaHorasDoPainel().catch(() => undefined);
+      void processarMapaMon(linhaId, prazo);
+      return;
+    }
+    // Fase LENDO: acompanha o documento da linha.
+    const { data } = await supabase
+      .from("mon_mensagens")
+      .select("documento")
+      .eq("user_id", userId)
+      .eq("id", job.linha_id)
+      .maybeSingle();
+    const doc: any = (data as any)?.documento || null;
+    if (doc?.erroLeitura) {
+      await salvarJob(supabase, userId, job, {
+        status: "falhou",
+        erro: `A leitura do mapa falhou: ${String(doc.erroLeitura)}`,
+        travado_em: null,
+      });
+      return;
+    }
+    if (doc?.leituraServidor || doc?.processadoEm) {
+      await salvarJob(supabase, userId, job, {
+        status: "concluida",
+        fase: null,
+        resumo: { ...(job.resumo || {}), aplicado: true, resumo: doc.leituraServidor || null },
+        travado_em: null,
+      });
+      return;
+    }
+    // Ainda lendo: cutuca o leitor se a última tentativa esfriou.
+    const tentadoEm = doc?.tentadoEm ? new Date(doc.tentadoEm).getTime() : 0;
+    if (Date.now() - tentadoEm > 45_000) {
+      const prazo = await prazoReservaHorasDoPainel().catch(() => undefined);
+      void processarMapaMon(job.linha_id, prazo);
+    }
+    await salvarJob(supabase, userId, job, { travado_em: null });
+  }
+
+  /** Uma fatia do job (a trava garante uma de cada vez). */
+  async function avancarJob(supabase: any, userId: string, job: JobImportacao): Promise<JobImportacao> {
+    const inicio = Date.now();
+    if (job.status === "aguardando_upload") {
+      // O arquivo precisa ter chegado ao Storage.
+      const { data, error } = await supabase.storage.from(job.bucket).download(job.storage_path);
+      if (error || !data) return job; // ainda não chegou — a folha tenta de novo
+      await salvarJob(supabase, userId, job, { status: "processando", fase: job.tipo === "mapa" ? "enfileirar" : "classificar" });
+    }
+    if (!(await travarJob(supabase, userId, job))) return job;
+    try {
+      if (job.tipo === "mapa") {
+        await avancarJobMapa(supabase, userId, job, inicio);
+      } else if (job.fase === "preparar") {
+        await prepararItensConversa(supabase, userId, job);
+        await salvarJob(supabase, userId, job, { travado_em: null });
+      } else if (job.fase === "processar") {
+        await avancarItensConversa(supabase, userId, job, inicio);
+      } else {
+        await avancarClassificacaoConversa(supabase, userId, job, inicio);
+      }
+    } catch (e) {
+      await salvarJob(supabase, userId, job, { status: "falhou", erro: mensagemSimplesDeErro(e), travado_em: null }).catch(() => {});
+    }
+    const fresco = await buscarJob(supabase, userId, job.id);
+    return fresco || job;
+  }
+
+  const jobPublico = (job: JobImportacao) => ({
+    id: job.id,
+    tipo: job.tipo,
+    status: job.status,
+    fase: job.fase,
+    nomeArquivo: job.nome_arquivo,
+    grupoJid: job.grupo_jid,
+    empreendimentoId: job.empreendimento_id,
+    empreendimentoNome: job.empreendimento_nome,
+    progresso: progressoDoJob(job),
+    contadores: { ...contadoresZerados(), ...(job.contadores as ContadoresImportacao) },
+    resumo: job.resumo,
+    erro: job.erro,
+    criadaEm: job.created_at,
+  });
+
+  router.post("/monitoramento/importacoes/iniciar", async (req: any, res: any) => {
+    const u = exigirAdmin(req, res);
+    if (!u) return;
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) {
+      return res.status(503).json({ error: "persistencia_indisponivel", mensagem: "A persistência do Monitoramento não está configurada neste servidor." });
+    }
+    const tipo = req.body?.tipo === "mapa" ? "mapa" : req.body?.tipo === "conversa" ? "conversa" : null;
+    const nomeArquivo = typeof req.body?.nomeArquivo === "string" ? req.body.nomeArquivo : "";
+    if (!tipo || !nomeArquivo) {
+      return res.status(400).json({ error: "faltou_tipo_ou_arquivo", mensagem: "Escolha o arquivo pra importar." });
+    }
+    const bucket = bucketJobs();
+    const jobId = `job-${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffffffff).toString(36)}`;
+    const nomeLimpo = nomeArquivo.replace(/[^\w.\-]+/g, "_").slice(-120) || "arquivo";
+    const storagePath = `importacoes/${jobId}/${nomeLimpo}`;
+    const base: Partial<JobImportacao> = {
+      id: jobId,
+      user_id: userId,
+      tipo,
+      status: "aguardando_upload",
+      nome_arquivo: nomeArquivo,
+      storage_path: storagePath,
+      bucket,
+      contadores: contadoresZerados(),
+    };
+    if (tipo === "conversa") {
+      const grupoJid = typeof req.body?.grupoJid === "string" ? req.body.grupoJid : "";
+      if (!grupoJid) return res.status(400).json({ error: "faltou_grupo", mensagem: "Confirme o grupo da conversa." });
+      const selecao = await lerSelecaoGrupos().catch(() => null);
+      if (!selecao?.configurada || !selecao.jids.has(grupoJid)) {
+        return res.status(404).json({ error: "grupo_nao_monitorado", mensagem: "Esse grupo não está na seleção monitorada — a importação é de um grupo que o Monitoramento acompanha." });
+      }
+      // Trava extra (diagnóstico de 01/01/2027): a importação
+      // que falhou no uso real teve DUAS submissões sobrepostas
+      // da mesma conversa — uma importação de conversa por
+      // grupo de cada vez. Job "processando" bloqueia sempre
+      // (ele retoma e termina pela barrinha); "aguardando_upload"
+      // bloqueia só na janela do envio (30 min) — passou disso
+      // sem arquivo, o envio morreu e não segura a próxima.
+      const { data: rodandoGrupo } = await supabase
+        .from("mon_importacoes")
+        .select("id, status, created_at")
+        .eq("user_id", userId)
+        .eq("tipo", "conversa")
+        .eq("grupo_jid", grupoJid)
+        .in("status", ["aguardando_upload", "processando"])
+        .order("created_at", { ascending: false })
+        .limit(5);
+      const emAndamento = (rodandoGrupo || []).some((j: any) =>
+        j.status === "processando" ||
+        (j.status === "aguardando_upload" && Date.now() - new Date(j.created_at).getTime() < 30 * 60_000));
+      if (emAndamento) {
+        return res.status(409).json({ error: "importacao_em_andamento", mensagem: "Já tem uma importação desta conversa rodando pra este grupo — espera ela terminar. O andamento aparece no topo do Mapa por corretor." });
+      }
+      base.grupo_jid = grupoJid;
+      base.fase = "classificar";
+    } else {
+      const empreendimentoId = typeof req.body?.empreendimentoId === "string" ? req.body.empreendimentoId : "";
+      if (!empreendimentoId) return res.status(400).json({ error: "faltou_empreendimento", mensagem: "Escolha o empreendimento do mapa." });
+      const vh = validarHorarioImportacao(req.body?.horario, new Date());
+      if (vh.ok === false) return res.status(400).json({ error: "horario_invalido", mensagem: vh.erro });
+      const linhasEmp = await linhasComPontos(supabase).catch(() => [] as Array<{ id: string; data: any }>);
+      const escolhido = linhasEmp.find((l) => l.id === empreendimentoId);
+      if (!escolhido) return res.status(404).json({ error: "empreendimento_nao_encontrado", mensagem: "Não achei esse empreendimento no cadastro." });
+      base.empreendimento_id = empreendimentoId;
+      base.empreendimento_nome = nomeDaMarcacao(escolhido, linhasEmp);
+      base.horario_mapa = vh.horario.toISOString();
+      base.fase = "enfileirar";
+      (base as any).horarioAjustado = undefined;
+      if (vh.ajustado) (base as any).resumo = { horarioAjustado: true, horarioUsado: vh.horario.toISOString() };
+    }
+    const { error: erroJob } = await supabase.from("mon_importacoes").insert(base);
+    if (erroJob) {
+      return res.status(502).json({ error: "job_falhou", mensagem: "Não consegui abrir a importação. Tenta de novo." });
+    }
+    const { data: assinado, error: erroAssinatura } = await supabase.storage.from(bucket).createSignedUploadUrl(storagePath);
+    if (erroAssinatura || !assinado) {
+      await supabase.from("mon_importacoes").delete().eq("user_id", userId).eq("id", jobId);
+      return res.status(502).json({ error: "upload_indisponivel", mensagem: "Não consegui preparar o envio do arquivo. Tenta de novo." });
+    }
+    return res.json({
+      ok: true,
+      jobId,
+      upload: { bucket, path: storagePath, token: (assinado as any).token, signedUrl: (assinado as any).signedUrl },
+      ...(tipo === "mapa" && (base as any).resumo?.horarioAjustado ? { horarioAjustado: true } : {}),
+    });
+  });
+
+  router.post("/monitoramento/importacoes/:id/processar", async (req: any, res: any) => {
+    const u = exigirAdmin(req, res);
+    if (!u) return;
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return res.status(503).json({ error: "persistencia_indisponivel", mensagem: "A persistência do Monitoramento não está configurada neste servidor." });
+    const job = await buscarJob(supabase, userId, String(req.params.id || ""));
+    if (!job) return res.status(404).json({ error: "job_nao_encontrado", mensagem: "Não achei essa importação." });
+    if (job.status === "concluida" || job.status === "falhou") return res.json({ ok: true, job: jobPublico(job) });
+    const avancado = await avancarJob(supabase, userId, job);
+    return res.json({ ok: true, job: jobPublico(avancado) });
+  });
+
+  router.get("/monitoramento/importacoes/ativas", async (req: any, res: any) => {
+    const u = exigirAdmin(req, res);
+    if (!u) return;
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return res.status(503).json({ error: "persistencia_indisponivel", mensagem: "A persistência do Monitoramento não está configurada neste servidor." });
+    const { data } = await supabase
+      .from("mon_importacoes")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("vista", false)
+      .order("created_at", { ascending: false })
+      .limit(5);
+    const jobs = ((data || []) as JobImportacao[]).map(jobPublico);
+    return res.json({ ok: true, jobs });
+  });
+
+  router.post("/monitoramento/importacoes/:id/vista", async (req: any, res: any) => {
+    const u = exigirAdmin(req, res);
+    if (!u) return;
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !userId) return res.status(503).json({ error: "persistencia_indisponivel" });
+    await supabase.from("mon_importacoes").update({ vista: true }).eq("user_id", userId).eq("id", String(req.params.id || ""));
+    return res.json({ ok: true });
   });
 
   router.get("/monitoramento/pdfs/:id/url", async (req: any, res: any) => {
