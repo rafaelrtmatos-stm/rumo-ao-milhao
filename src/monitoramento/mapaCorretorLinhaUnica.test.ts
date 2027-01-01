@@ -40,7 +40,7 @@ const iPer = painel.indexOf("<CampoPeriodo");
 const iFiltros = painel.indexOf(">Filtros</span>");
 const iChave = painel.indexOf('nome="Mostrar reservas vencidas"');
 ok(iMapa >= 0 && iPer > iMapa && iFiltros > iPer && iChave > iFiltros, "1. linha única: mapa, período, Filtros e Reservas vencidas, nesta ordem");
-ok(painel.includes('className="mb-2 flex items-stretch gap-1.5"'), "1. os 4 itens moram na mesma linha flex");
+ok(painel.includes('className="relative mb-2 flex items-stretch gap-1.5"'), "1. os 4 itens moram na mesma linha flex");
 ok(!painel.includes('nome="Qual mapa?"'), "1. o seletor com rótulo 'Qual mapa?' empilhado saiu (o nome vai no próprio seletor)");
 ok(!tela.includes("mon-filtros") && !css.includes(".mon-filtros{"), "1. a grade antiga de controles (mon-filtros) saiu da tela e do CSS");
 
@@ -52,6 +52,11 @@ ok(campo.indexOf('className="mon-vk"') < campo.indexOf('grid grid-cols-4'), "2. 
 ok(nomeDoPeriodo({ periodo: "Tudo", de: "", ate: "" }) === "Tudo", "2. nome do período: Tudo");
 ok(nomeDoPeriodo({ periodo: "Personalizado", de: "2026-12-23", ate: "2026-12-23" }) === "23/12", "2. personalizado de um dia só mostra o dia");
 ok(nomeDoPeriodo({ periodo: "Personalizado", de: "2026-12-23", ate: "2026-12-25" }) === "23/12 a 25/12", "2. personalizado em faixa mostra de–até (o intervalo escolhido)");
+
+const pecas = readFileSync(join(aqui, "pecasCentral.tsx"), "utf8");
+ok(pecas.includes('<section style={{ overflow: "visible" }}'), "2. o cartão não corta o calendário no celular");
+ok(campo.includes('ref={caixa} className="min-w-0 flex-1 flex"'), "2. o calendário se centraliza na linha inteira, não no botão");
+ok(/\.mon-vj\{[^}]*z-index:30/.test(css), "2. o calendário fica por cima do mapa e dos botões de zoom");
 
 // ── 3) Último PDF sobre o mapa + expandir logo abaixo ───────────
 ok(!painel.includes("pdf.erro || (pdf.vermelhos"), "3. a linha solta do Último PDF acima do mapa sumiu");
