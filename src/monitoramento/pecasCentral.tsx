@@ -19,8 +19,10 @@ export function Cartao({ chave, titulo, tituloFechado, resumo, extra, children, 
     if (controlado) { onVirarFora?.(); return; }
     const v = !fechadoInt; setFechadoInt(v); try { localStorage.setItem(guarda, v ? "1" : "0"); } catch { /* sem espaço */ }
   };
+  // overflow visível: no celular o CSS global do App põe overflow-x
+  // hidden em toda <section>, o que cortava o calendário do período.
   return (
-    <section className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2">
+    <section style={{ overflow: "visible" }} className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2">
       <div className="flex items-center gap-2">
         <h3 className="min-w-0 flex-1">
           <button type="button" aria-expanded={!fechado} onClick={virar} className="w-full min-h-[44px] flex items-center justify-between gap-3 text-left">

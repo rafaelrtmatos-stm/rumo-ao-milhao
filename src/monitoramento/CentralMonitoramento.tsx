@@ -1238,7 +1238,7 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
           na mesma linha, no lugar das linhas empilhadas de antes.
           A linha solta do "Último PDF" saiu daqui: virou um
           cartãozinho branco sobre o mapa (mais abaixo). */}
-      <div className="mb-2 flex items-stretch gap-1.5">
+      <div className="relative mb-2 flex items-stretch gap-1.5">
         <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { gravarUltimoMapa(usuario, e.target.value); setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
           {porNome(devs).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
         </select>

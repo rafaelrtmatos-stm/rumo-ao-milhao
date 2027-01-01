@@ -42,7 +42,9 @@ export function CampoPeriodo({ per, dias, agora, total, onMudar }: { per: Per; d
     else { onMudar({ periodo: "Personalizado", de: x, ate: x }); setInicio(x); }
   };
   return (
-    <div ref={caixa} className="relative min-w-0 flex-1 flex">
+    // Sem "relative": o calendário se centraliza na linha inteira de
+    // controles (que é relative), senão sai pela esquerda no celular.
+    <div ref={caixa} className="min-w-0 flex-1 flex">
       <button type="button" aria-haspopup="dialog" aria-expanded={aberto} aria-label={`Período: ${nome}`} onClick={() => { setInicio(""); setMes((proprio ? per.ate : hoje).slice(0, 7)); setAberto((v) => !v); }} className="w-full min-h-[44px] h-full rounded-xl border border-slate-300 bg-white px-2.5 text-sm font-semibold text-slate-900 flex items-center gap-1.5">
         <Calendar size={18} aria-hidden="true" className="shrink-0 text-[#4d7c2a]" />
         <span className="truncate">{nome}{per.periodo !== "Tudo" && <span className="text-slate-500"> ({total})</span>}</span>
