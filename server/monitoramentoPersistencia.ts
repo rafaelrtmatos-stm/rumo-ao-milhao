@@ -536,7 +536,10 @@ export function derivarRegistrosMonitoramento(
           ? `${typeof doc.bucket === "string" && doc.bucket ? doc.bucket : "monitoramento-pdfs"}/${doc.storagePath}`
           : null,
       hash: null,
-      origem: "grupo",
+      // Importação manual pela folha do Mapa por corretor
+      // (01/01/2027) grava origem "manual" no resultado; o resto
+      // é mapa que chegou por um grupo, como sempre.
+      origem: (resultado as any)?.origem === "manual" ? "manual" : "grupo",
       status,
       leitura: Object.keys(leitura).length ? leitura : null,
       created_at: ocorridaEm,

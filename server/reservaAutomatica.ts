@@ -342,6 +342,20 @@ export const TRAVA_ENVIO_RESERVA_MS = 3 * 60 * 1000;
 const PODA_POSTAGEM_RESERVA_MS = 48 * 60 * 60 * 1000;
 const MAX_POSTAGENS_RESERVA = 200;
 
+/** O carimbo de UMA entrada `aguardandoGrupo` do histórico: o
+ *  instante do LANÇAMENTO da reserva no sistema. Desde o horário
+ *  informado (01/01/2027) o `data` da entrada é o horário em que o
+ *  corretor reservou — dois lançamentos com o mesmo horário
+ *  informado teriam o mesmo `data` e a idempotência confundiria um
+ *  com o outro; o lançamento de verdade mora em `registradoEm` e é
+ *  ele que amarra ESTE evento. Entrada antiga, sem `registradoEm`,
+ *  usa o `data`, como sempre foi. */
+export function carimboDaEntradaReserva(h: any): string {
+  const reg = typeof h?.registradoEm === "string" ? h.registradoEm : "";
+  if (reg) return reg;
+  return typeof h?.data === "string" ? h.data : "";
+}
+
 export function chavePostagemReserva(empreendimentoId: string, lotes: LoteQl[], carimboReserva = ""): string {
   const chaves = (lotes || [])
     .map((l) => `${parteLoteComparavel(l.quadra)}-${parteLoteComparavel(l.lote)}`)

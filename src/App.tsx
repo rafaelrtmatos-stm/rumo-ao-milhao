@@ -7935,7 +7935,7 @@ const LotDashboard = ({
     const c = corretoresDoPainel.find((x) => x.id === e.corretor) || corretoresDoPainel[0], dono = nomeNaBolinha(c), lotes = alvos.map((p) => ({ quadra: String(p.quadra), lote: String(p.lote) }));
     setAlterandoStatus(true); setErroSelMapa("");
     try {
-      await gravarPontos((p, agora) => pontoReservado(p, { para: e.para, dono, por: rotuloLogado() }, agora), alvos, "reservado");
+      await gravarPontos((p, agora) => pontoReservado(p, { para: e.para, dono, por: rotuloLogado(), em: e.quando }, agora), alvos, "reservado");
     } catch (x) { setAlterandoStatus(false); await tratarFalhaDeltaStatus(localDev.id, x); return; }
     if (central?.admin && c.id) await gravarDonoDaReserva(String(localDev.id), localDev.nome, lotes, c, dono).catch(() => undefined);
     const post = e.grupo ? await postarNoGrupo(String(localDev.id), lotes) : null;

@@ -603,6 +603,90 @@ async function main() {
     ok(b.status === "reservado", "9b. fusão com 'Vendido': apagar o post NÃO derruba a reserva do sistema");
   }
 
+  // ── 9c) Horário informado antigo NÃO quebra a fusão ────────
+  // Reserva manual com horário (01/01/2027): ele lança a reserva
+  // de um corretor com o horário em que o corretor reservou —
+  // aqui 30h antes do post. O `data` da entrada é o horário
+  // informado; quem ancora a janela da fusão é o LANÇAMENTO
+  // (`registradoEm`, 2 min antes do post): funde igual.
+  {
+    const supa = criarSupabaseFalso();
+    semearCadastros(supa);
+    const b0 = acharBolinha(supa, "1798049392345", "12", "18");
+    b0.status = "reservado";
+    b0.historico.push({
+      tipo: "alteracao_status",
+      de: "disponivel",
+      para: "reservado",
+      usuario: "Rafael Tavares Corretor",
+      data: "2026-12-22T08:30:00.000Z",
+      registradoEm: "2026-12-23T14:30:00.000Z",
+      aguardandoGrupo: true,
+    });
+    const l = linha({
+      id: `${GRUPO_ALENQUER}:W11H`,
+      mensagem_id: "W11H",
+      texto_original: "Lote 18\nQuadra 12\nPaes de Carvalho\nVendido\nRafael Tavares",
+      recebida_em: "2026-12-23T14:32:00.000Z",
+      resultado: {
+        tipo: "marcacao",
+        chave: "12-18",
+        lotes: ["12-18"],
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+        origem: "mapa",
+        deMim: true,
+      },
+    });
+    await processarComoPipeline(supa, l);
+    const r = await aplicarDescidaDaMensagem(supa, USER, l.id);
+    const b = acharBolinha(supa, "1798049392345", "12", "18");
+    ok(r.duplicidades.length === 0, "9c. horário informado de 30h atrás: fusão acontece (âncora no lançamento)");
+    ok(supa.tabelas.mon_alertas.size === 0, "9c. nenhum alerta gravado");
+    ok(b.status === "reservado", "9c. a bolinha segue reservada (a mesma reserva)");
+    ok(
+      b.historico.some((h: any) => h.fundidaComCadastro === true && h.mensagemId === "W11H"),
+      "9c. o histórico registra a prova da fusão"
+    );
+  }
+
+  // ── 9d) Entrada ANTIGA (sem registradoEm) não muda nada ─────
+  // Lançamento de antes do horário informado: sem `registradoEm`,
+  // a janela segue medida do `data` — 30h depois do `data`, o
+  // post NÃO funde (é o comportamento de sempre).
+  {
+    const supa = criarSupabaseFalso();
+    semearCadastros(supa);
+    const b0 = acharBolinha(supa, "1798049392345", "12", "18");
+    b0.status = "reservado";
+    b0.historico.push({
+      tipo: "alteracao_status",
+      de: "disponivel",
+      para: "reservado",
+      usuario: "Rafael Tavares Corretor",
+      data: "2026-12-22T08:30:00.000Z",
+      aguardandoGrupo: true,
+    });
+    const l = linha({
+      id: `${GRUPO_ALENQUER}:W11A`,
+      mensagem_id: "W11A",
+      texto_original: "Lote 18\nQuadra 12\nPaes de Carvalho\nVendido\nRafael Tavares",
+      recebida_em: "2026-12-23T14:32:00.000Z",
+      resultado: {
+        tipo: "marcacao",
+        chave: "12-18",
+        lotes: ["12-18"],
+        confianca: "alta",
+        empreendimento: "PAES DE CARVALHO",
+        origem: "mapa",
+        deMim: true,
+      },
+    });
+    await processarComoPipeline(supa, l);
+    const r = await aplicarDescidaDaMensagem(supa, USER, l.id);
+    ok(r.duplicidades.join() === "12-18", "9d. sem registradoEm, 30h depois do data: NÃO funde (como sempre foi)");
+  }
+
   // ── 10) Sem o carimbo, a mesma cena segue duplicidade ───────
   // Reserva feita por fora (sem aguardandoGrupo): a marcação dele
   // no grupo continua alertando como duplicidade contra o cadastro
