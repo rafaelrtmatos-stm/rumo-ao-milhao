@@ -9582,6 +9582,22 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           salvo: d.salvo === "true",
         }];
       });
+      // Última importação AUTOMÁTICA por empreendimento (correção
+      // dele, 01/01/2027): o cartãozinho do canto do mapa mostra o
+      // último mapa que chegou SOZINHO pelo grupo — a importação
+      // manual NÃO move esse relógio (ela é a reserva do
+      // automático: o caso de não haver automática recente é,
+      // na prática, o WhatsApp desconectado). mapasPdf já vem
+      // do mais novo pro mais antigo; o primeiro de grupo de
+      // cada empreendimento é a última automática dele.
+      const vistosAuto = new Set<string>();
+      const mapasAuto = mapasPdf.flatMap((d) => {
+        if (d.grupo_jid === GRUPO_IMPORTACAO_MANUAL) return [];
+        const l = d.emp ? encontrarEmpreendimento(linhas, d.emp) : null;
+        if (!l || vistosAuto.has(l.id)) return [];
+        vistosAuto.add(l.id);
+        return [{ emp: l.id, em: d.recebida_em }];
+      });
       const historico = Object.entries(decisoes)
         .sort((a, b) => +new Date(b[1].em) - +new Date(a[1].em)).slice(0, 400)
         .map(([id, d]) => ({ id, r: d.r, em: d.em, por: d.por || "", lote: d.lote || id, titulo: d.titulo || "", mapa: d.mapa || "", rotulo: d.rotulo || "" }));
@@ -9595,7 +9611,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         pendencias: u.isAdmin ? [...avisos.pendencias, ...c.pendencias.filter((p) => p.t === "dup"), ...pendMsg, ...c.pendencias.filter((p) => p.t === "pos")] : [],
         historico: u.isAdmin ? [...historico, ...avisos.historico].sort((a, b) => +new Date(b.em) - +new Date(a.em)) : [],
         empreendimentos: comMapa.filter((l) => !c.absorvidos.includes(l.id)).map((l) => ({ id: l.id, nome: tituloMapa(l.data.nome) })).sort((a, b) => a.nome.localeCompare(b.nome, "pt", { numeric: true })),
-        mapas, grupos, ajustes, prazoHoras: prazo, avisoMin: estado.config.avisoReservaMin,
+        mapas, mapasAuto, grupos, ajustes, prazoHoras: prazo, avisoMin: estado.config.avisoReservaMin,
         // A ordem dos blocos DESTE usuário (vazia = a de sempre).
         ordemBlocos: normalizarOrdemBlocos((cfg?.[CHAVE_ORDEM_BLOCOS] as Record<string, unknown> | undefined)?.[u.id]),
       });

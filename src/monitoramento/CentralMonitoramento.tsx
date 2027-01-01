@@ -684,8 +684,12 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
   // "Editar quem vendeu" em lote (30/12/2026): folha de corretores
   // da barra da seleção, salvamento e o aviso de sucesso.
   const [quemAberto, setQuemAberto] = useState(false);
-  // Importar mapa na mão (01/01/2027): o chip do "Último PDF"
-  // vira botão (só admin) e abre a folha de importar.
+  // Importar mapa na mão (01/01/2027): tocar no cartãozinho do
+  // "Último PDF" — o cartão que SEMPRE existiu no canto do mapa,
+  // sem selo nem ícone novo (correção dele, 01/01) — abre a
+  // folha de importar (só admin). O manual é a reserva do
+  // automático: sem mapa automático recente, na prática, é o
+  // WhatsApp desconectado — aí ele puxa o mapa por esse cartão.
   const [importarAberto, setImportarAberto] = useState(false);
   const [avisoQuem, setAvisoQuem] = useState("");
   // Some sozinho: parado, ele cobria as bolinhas da vez seguinte.
@@ -828,7 +832,11 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
   const pontoDeSel = useMemo(() => new Map(pontosDoMapa(atual?.dev).map((p) => [p.k, p])), [atual?.dev]);
   if (!atual) return null;
   const n = contarPontos(pontos);
-  const pdf = d.mapas.filter((m) => m.emp === atual.id).sort((a, b) => +new Date(b.em) - +new Date(a.em))[0];
+  // O horário do cartãozinho do canto é o da última importação
+  // AUTOMÁTICA deste empreendimento (mapasAuto, montado no
+  // servidor): a importação manual não move esse relógio —
+  // correção dele, 01/01/2027.
+  const pdfAuto = (d.mapasAuto || []).find((m) => m.emp === atual.id);
   // Corretores com marcação neste mapa (os mesmos da antiga fileira
   // de chips) e as contagens de cada um, no formato de sempre.
   const listaCorretores = d.corretores.filter((c) => n.porC.has(c.id));
@@ -1327,14 +1335,13 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
             botão "Sair", no mesmo canto. */}
         {!editando && <div className="absolute left-2.5 top-2.5 z-10 flex flex-col items-start gap-2">
           {!telaCheia && (d.admin ? (
-            <button type="button" onClick={() => setImportarAberto(true)} title="Importar o mapa deste empreendimento"
-              className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 shadow-md flex items-center gap-1.5">
-              {pdf ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdf.em)}</b></> : "Sem PDF nos últimos 45 dias"}
-              <Upload size={12} aria-hidden="true" className="shrink-0 text-slate-400" />
+            <button type="button" onClick={() => setImportarAberto(true)}
+              className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 shadow-md">
+              {pdfAuto ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdfAuto.em)}</b></> : "Sem PDF nos últimos 45 dias"}
             </button>
           ) : (
             <p className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 shadow-md">
-              {pdf ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdf.em)}</b></> : "Sem PDF nos últimos 45 dias"}
+              {pdfAuto ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdfAuto.em)}</b></> : "Sem PDF nos últimos 45 dias"}
             </p>
           ))}
           <button type="button" onClick={() => setTelaCheia((v) => !v)} aria-label={telaCheia ? "Sair da tela cheia" : "Ver o mapa em tela cheia"} aria-pressed={telaCheia}
@@ -1427,7 +1434,7 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
           onEscolher={(c) => void aplicarMarcarVendido(c)} onCancelar={() => setQuemMarcarAberto(false)} />
       )}
       {importarAberto && d.admin && (
-        <FolhaImportarMapa nome={atual.nome} devId={atual.id} pdfEm={pdf?.em || null}
+        <FolhaImportarMapa nome={atual.nome} devId={atual.id} pdfEm={pdfAuto?.em || null}
           onFechar={() => setImportarAberto(false)} onImportado={() => onRecarregar?.()} />
       )}
       <button type="button" aria-expanded={baixar} onClick={() => setBaixar((v) => !v)} className="mt-2 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900 flex items-center justify-center gap-2"><Download size={16} />Baixar mapa</button>
@@ -1514,15 +1521,21 @@ async function arquivoImportadoParaPdf(f: File): Promise<{ base64: string; nome:
   }
 }
 
-/** Importar mapa na mão (01/01/2027, pedido dele): a folha que o
- *  chip do "Último PDF" abre. Ele escolhe o arquivo do mapa
- *  marcado (o mesmo PDF que iria pro grupo; imagem é convertida
- *  em PDF no aparelho) e o horário em que o mapa foi salvo —
- *  nasce com o agora, editável. O servidor põe o arquivo na
- *  MESMA fila dos mapas de grupo, com o horário informado
- *  ordenando as versões (mapa mais velho não passa por cima de
- *  um mais novo), lê na hora e devolve o resumo, que aparece
- *  aqui. O fluxo automático dos grupos não muda. */
+/** Importar mapa na mão (01/01/2027, pedido dele): a folha que
+ *  abre ao tocar no cartãozinho do "Último PDF" — o cartão que
+ *  sempre existiu no canto do mapa, mostrando a última
+ *  importação AUTOMÁTICA (pdfEm). O manual é a reserva do
+ *  automático: sem mapa automático recente é, na prática, o
+ *  WhatsApp desconectado, e aí ele puxa o mapa por aqui. Ele
+ *  escolhe o arquivo do mapa marcado (o mesmo PDF que iria pro
+ *  grupo; imagem é convertida em PDF no aparelho) e o horário
+ *  em que o mapa foi salvo — nasce com o agora, editável. O
+ *  servidor põe o arquivo na MESMA fila dos mapas de grupo, com
+ *  o horário informado ordenando as versões (mapa mais velho não
+ *  passa por cima de um mais novo), lê na hora e devolve o
+ *  resumo, que aparece aqui. O fluxo automático dos grupos não
+ *  muda — e importar na mão não move o horário do cartãozinho,
+ *  que é só do automático. */
 function FolhaImportarMapa({ nome, devId, pdfEm, onFechar, onImportado }: {
   nome: string; devId: string; pdfEm: string | null;
   onFechar: () => void; onImportado: () => void;
@@ -1576,7 +1589,7 @@ function FolhaImportarMapa({ nome, devId, pdfEm, onFechar, onImportado }: {
           <button type="button" onClick={onFechar} aria-label="Fechar" className="h-9 w-9 shrink-0 rounded-full bg-slate-100 flex items-center justify-center text-slate-700"><X size={16} /></button>
         </div>
         <p className="mt-2 text-[13px] text-slate-500">
-          {pdfEm ? <>Mapa vigente hoje: <b className="text-slate-700">{quandoCurto(pdfEm)}</b>. </> : "Nenhum mapa nos últimos 45 dias. "}
+          {pdfEm ? <>Última importação automática: <b className="text-slate-700">{quandoCurto(pdfEm)}</b>. </> : "Nenhuma importação automática nos últimos 45 dias. "}
           O arquivo entra na mesma fila dos mapas de grupo e é lido na hora.
         </p>
         <label className="mt-3 block">

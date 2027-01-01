@@ -53,6 +53,11 @@ export interface CentralTela {
    *  cancelada — quem manda no lote continua sendo a bolinha. */
   canceladas?: string[];
   mapas: { id: string; emp: string; nome: string; em: string; arquivo: string; grupo: string; vermelhos: number; erro: string; salvo?: boolean }[];
+  /** Última importação AUTOMÁTICA (mapa de grupo) por
+   *  empreendimento — é o horário que o cartãozinho do canto do
+   *  mapa mostra (correção dele, 01/01/2027: importação manual
+   *  não move esse relógio). Ausente em respostas antigas. */
+  mapasAuto?: { emp: string; em: string }[];
   grupos: GrupoTela[]; ajustes: AjustesTela; prazoHoras: number; avisoMin: number;
   /** Ordem dos blocos do Painel que ESTE usuário salvou no
    *  servidor (ordem dele, 29/12/2026 — engrenagem → Configurações
