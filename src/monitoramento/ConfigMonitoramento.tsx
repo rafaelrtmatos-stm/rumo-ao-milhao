@@ -12,9 +12,11 @@ import type { Mandar } from "./CentralMonitoramento";
 import type { AjustesTela, CentralTela, CorretorTela } from "./centralTela";
 import { BLOCOS_MONITORAMENTO, mesmaOrdem, moverBloco, ordenarBlocos } from "./ordemBlocos";
 import { Cartao, Chave, Opcao, Pilula } from "./pecasCentral";
+import { FolhaImportar } from "./FolhaImportar";
 
-export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Mandar }) {
+export function ConfigMonitoramento({ d, mandar, onImportar }: { d: CentralTela; mandar: Mandar; onImportar?: () => void }) {
   const [ocupado, setOcupado] = useState(false);
+  const [importarAberto, setImportarAberto] = useState(false);
   const [erro, setErro] = useState("");
   const [juntar, setJuntar] = useState<string[] | null>(null);
   const salvar = async (corpo: any) => {
@@ -56,6 +58,14 @@ export function ConfigMonitoramento({ d, mandar }: { d: CentralTela; mandar: Man
         <OrdemDosBlocos d={d} salvando={ocupado} onSalvarOrdem={salvarOrdemBlocos} />
       </Cartao>
       <Cartao chave="config-whatsapp" titulo="WhatsApp"><ConexaoWhatsappLive /></Cartao>
+      <Cartao chave="config-importar" titulo="Importar">
+        <p className="text-sm text-slate-600">A porta manual do que o automático não trouxe: um mapa salvo fora do grupo, ou a conversa exportada do WhatsApp de um grupo monitorado — entra só o que o sistema ainda não tem.</p>
+        <button type="button" onClick={() => setImportarAberto(true)} className="mt-3 w-full min-h-[46px] rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-900">Importar mapa ou conversa</button>
+        {importarAberto && (
+          <FolhaImportar grupos={d.grupos.map((g) => ({ jid: g.jid, nome: g.nome }))} empreendimentos={d.empreendimentos}
+            onFechar={() => setImportarAberto(false)} onImportado={() => onImportar?.()} />
+        )}
+      </Cartao>
       <Cartao chave="config-reserva" titulo="Reserva">
         <Opcao titulo="Tempo da reserva" texto="Vale para as próximas marcações">{passo("o tempo", `${d.prazoHoras}h`, () => void salvar({ prazoHoras: Math.max(1, d.prazoHoras - 1) }), () => void salvar({ prazoHoras: Math.min(168, d.prazoHoras + 1) }))}</Opcao>
         <Opcao titulo="Avisar antes de vencer" texto="Só na sua tela do Monitoramento">{passo("o aviso", `${d.avisoMin} min`, () => void salvar({ avisoMin: Math.max(0, d.avisoMin - 15) }), () => void salvar({ avisoMin: Math.min(720, d.avisoMin + 15) }))}</Opcao>

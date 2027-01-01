@@ -149,6 +149,8 @@ const RESUMOS_REVISAO: Record<string, string> = {
     "O lote citado não existe no mapa do empreendimento. Nada foi marcado nele — aguarda conferência.",
   mensagem_apagada:
     "A mensagem que tinha gerado a marcação foi apagada no grupo. A marcação foi desfeita e o caso aguarda conferência.",
+  apagada_ambigua:
+    "Na conversa importada, uma mensagem apagada bate com mais de uma mensagem conhecida de quem apagou naquele horário. Nada foi desfeito — aguarda conferência.",
 };
 
 export function resumoRevisaoMon(motivo: unknown): string {

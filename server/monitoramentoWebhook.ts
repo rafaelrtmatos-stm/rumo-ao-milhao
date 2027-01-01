@@ -200,6 +200,17 @@ import {
   nomeLimpoDoArquivoImportado,
   validarHorarioImportacao,
 } from "./importacaoMapa.js";
+import {
+  ORIGEM_IMPORTACAO_CONVERSA,
+  analisarExportacaoWhatsApp,
+  encontrarAlvosApagada,
+  encontrarConhecida,
+  lerArquivoExportacao,
+  montarIdMensagemImportada,
+  remetentesBatem,
+  type LinhaConhecida,
+  type MensagemExportada,
+} from "./importacaoConversa.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
 import { CHAVE_POSTAGENS_RESERVA_GRUPO, carimboDaEntradaReserva, chavePostagemReserva, decisaoPostagemReserva, decidirVerificacaoPostagem, gruposDoEmpreendimento, mensagemConferePostagem, planoPostagemReserva, podarPostagensReserva, type LoteQl, type RegistroPostagensReserva } from "./reservaAutomatica.js";
 
@@ -1355,6 +1366,69 @@ async function enfileirarPdf(m: MensagemEvolution): Promise<DocumentoFila> {
       fila.identificadoPor = idt.por;
       // O grupo aprende mais um empreendimento (trava por grupo).
       registrarEmpreendimentoDoGrupo(m.grupoJid, idt.empreendimento);
+    }
+  } catch {
+    /* identificação é complementar */
+  }
+  return fila;
+}
+
+/** Gêmea da enfileirarPdf pra IMPORTAÇÃO DE CONVERSA (01/01/2027):
+ *  os bytes do PDF já vêm no zip do export (casados pelo NOME do
+ *  arquivo com a linha da conversa) — nada de baixar da Evolution.
+ *  Sobe pro mesmo bucket, no mesmo caminho de Storage, e roda a
+ *  MESMA identificação automática. Nunca lança. */
+async function enfileirarPdfImportado(opts: {
+  grupoJid: string;
+  mensagemId: string;
+  nomeArquivo: string;
+  bytes: Buffer;
+}): Promise<DocumentoFila> {
+  const bucket = process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO;
+  const fila: DocumentoFila = {
+    nomeArquivo: opts.nomeArquivo,
+    mimeType: "application/pdf",
+    bucket,
+    arquivoSalvo: false,
+    status: "pendente",
+    processadoEm: null,
+  };
+  const supabase = clienteServicoSupabase();
+  if (!supabase) {
+    fila.erroDownload = "Persistência não configurada (SUPABASE_SERVICE_ROLE_KEY).";
+    return fila;
+  }
+  const nomeLimpo = opts.nomeArquivo.replace(/[^\w.\-]+/g, "_").slice(-120) || "documento.pdf";
+  const storagePath = `${opts.grupoJid.replace(/[^0-9A-Za-z]+/g, "_")}/${opts.mensagemId}/${nomeLimpo}`;
+  try {
+    const { error } = await supabase.storage.from(bucket).upload(storagePath, opts.bytes, {
+      contentType: "application/pdf",
+      upsert: true,
+    });
+    if (error) {
+      fila.erroDownload = `Falha ao guardar o arquivo no Storage: ${error.message}`;
+      return fila;
+    }
+  } catch (e: any) {
+    fila.erroDownload = `Falha ao guardar o arquivo no Storage: ${String(e?.message || e)}`;
+    return fila;
+  }
+  fila.storagePath = storagePath;
+  fila.arquivoSalvo = true;
+  try {
+    const m = {
+      mensagemId: opts.mensagemId,
+      grupoJid: opts.grupoJid,
+      texto: "",
+      tipoMidia: "documento",
+      dataHora: new Date(),
+      documentoBruto: { key: null, message: null, fileName: opts.nomeArquivo, mimeType: "application/pdf" },
+    } as unknown as MensagemEvolution;
+    const idt = await identificarMapaDoArquivo(m, opts.bytes);
+    if (idt.empreendimento) {
+      fila.empreendimento = idt.empreendimento;
+      fila.identificadoPor = idt.por;
+      registrarEmpreendimentoDoGrupo(opts.grupoJid, idt.empreendimento);
     }
   } catch {
     /* identificação é complementar */
@@ -3245,6 +3319,569 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       ...ajuste,
       resumo: r,
     });
+  });
+
+  // ── IMPORTAR CONVERSA (função C do conjunto manual, 01/01/2027
+  // — irmã da importar-mapa acima, na MESMA folha da tela) ─────
+  // Ele exporta a conversa no WhatsApp (.zip com mídia ou o .txt
+  // solto) e CONFIRMA de qual grupo é (o arquivo não declara o
+  // grupo de forma confiável). O sistema lê a conversa INTEIRA e
+  // processa SÓ o que ele ainda não tem (regra dele: "ignora o
+  // que já tem") — dedupe mensagem a mensagem contra
+  // mon_mensagens (horário + remetente + texto, com tolerância
+  // de ±2 min), SEM corte seco na última conhecida: o histórico
+  // antigo é justamente o que ele quer trazer. Cada mensagem
+  // nova entra com o horário ORIGINAL do arquivo (nunca o da
+  // importação — senão o relógio de 24h e a ordem dos mapas
+  // quebram) e passa pelo MESMO funil do ao vivo (motor →
+  // derivação → descida → mapa), com o selo de origem
+  // "importacao" no resultado. As proteções de sempre valem:
+  // vendido nunca volta, mapa mais novo manda — marcação antiga
+  // em conflito cai em duplicidade/divergência na descida, nunca
+  // reverte o cadastro. PDFs do export COM mídia casam pelo NOME
+  // do arquivo com as linhas de documento e entram na fila de
+  // mapas existente. Linha "Mensagem apagada": nunca vira
+  // marcação; se casa com UMA mensagem conhecida, a marcação
+  // dela é revertida pelo mesmo caminho do ao vivo; se casa com
+  // mais de uma, NÃO desfaz no escuro — entra como Revisão
+  // (motivo apagada_ambigua). É a reserva do automático: o caso
+  // típico é o WhatsApp desconectado.
+  router.post("/monitoramento/importar-conversa", async (req: any, res: any) => {
+    const u = exigirAdmin(req, res);
+    if (!u) return;
+    try {
+      const grupoJid =
+        typeof req.body?.grupoJid === "string" ? req.body.grupoJid : "";
+      const nomeArquivo =
+        typeof req.body?.nomeArquivo === "string"
+          ? req.body.nomeArquivo
+          : "conversa";
+      const base64 =
+        typeof req.body?.arquivoBase64 === "string"
+          ? req.body.arquivoBase64
+          : "";
+      if (!grupoJid || !base64) {
+        return res.status(400).json({
+          error: "faltou_arquivo_ou_grupo",
+          mensagem:
+            "Confirme o grupo e escolha o arquivo da conversa exportada.",
+        });
+      }
+      const bytes = Buffer.from(base64, "base64");
+      if (bytes.length > 30 * 1024 * 1024) {
+        return res.status(413).json({
+          error: "arquivo_muito_grande",
+          mensagem:
+            "O arquivo passou de 30 MB — exporta um período menor da conversa.",
+        });
+      }
+      const selecao = await lerSelecaoGrupos().catch(() => null);
+      if (!selecao?.configurada || !selecao.jids.has(grupoJid)) {
+        return res.status(404).json({
+          error: "grupo_nao_monitorado",
+          mensagem:
+            "Esse grupo não está na seleção monitorada — a importação é de um grupo que o Monitoramento acompanha.",
+        });
+      }
+      const arquivo = lerArquivoExportacao(bytes, nomeArquivo);
+      if (!arquivo) {
+        return res.status(400).json({
+          error: "arquivo_invalido",
+          mensagem:
+            "Não achei a conversa nesse arquivo. Exporta pelo WhatsApp (abrir a conversa → Exportar conversa) e manda o .zip ou o .txt.",
+        });
+      }
+      const mensagens = analisarExportacaoWhatsApp(arquivo.textoChat);
+      if (mensagens.length === 0) {
+        return res.status(400).json({
+          error: "conversa_vazia",
+          mensagem:
+            "O arquivo não tem mensagens no formato da exportação do WhatsApp.",
+        });
+      }
+      if (mensagens.length > 20000) {
+        return res.status(413).json({
+          error: "conversa_muito_grande",
+          mensagem:
+            "A conversa passou de 20 mil mensagens — exporta um período menor.",
+        });
+      }
+
+      const supabase = clienteServicoSupabase();
+      const userId = await resolverUsuarioDonoMonitoramento().catch(
+        () => null
+      );
+      if (!supabase || !userId) {
+        return res.status(503).json({
+          error: "persistencia_indisponivel",
+          mensagem:
+            "A persistência do Monitoramento não está configurada neste servidor.",
+        });
+      }
+      const ajustes = await lerAjustesMonitor().catch(() => null);
+      const lerMarcacoes = ajustes?.grupos[grupoJid]?.ler !== false;
+
+      // TODAS as linhas já conhecidas deste grupo (a dedupe é
+      // contra a conversa inteira, não contra uma janela).
+      const conhecidas: LinhaConhecida[] = [];
+      for (let de = 0; ; de += 1000) {
+        const { data, error } = await supabase
+          .from("mon_mensagens")
+          .select(
+            "id, mensagem_id, remetente_nome, remetente_jid, texto_original, tipo_midia, recebida_em, resultado"
+          )
+          .eq("user_id", userId)
+          .eq("grupo_jid", grupoJid)
+          .order("recebida_em", { ascending: true })
+          .range(de, de + 999);
+        if (error) throw new Error(error.message);
+        const lote = (data || []) as unknown as LinhaConhecida[];
+        conhecidas.push(...lote);
+        if (lote.length < 1000) break;
+      }
+      const idsConhecidos = new Set(conhecidas.map((l) => l.mensagem_id));
+
+      // Quem é ELE no arquivo: o corretor DONO do cadastro de
+      // corretores (monitorCorretores, o de dono: true — nomes e
+      // JIDs dele). É o equivalente honesto do fromMe do ao vivo:
+      // marca as mensagens dele com deMim na linha gravada (a
+      // reserva DELE vale como dele na Central).
+      const cfgImp = await lerConfigCompartilhada().catch(() => null);
+      const donoCorretor = normalizarCorretores(
+        (cfgImp as any)?.monitorCorretores
+      ).find((c) => c.dono);
+      const nomesDele: string[] = donoCorretor
+        ? [donoCorretor.nome, ...(donoCorretor.nomes || [])]
+        : [];
+      const jidsDele: string[] = donoCorretor?.jids || [];
+      const ehDele = (msg: MensagemExportada): boolean => {
+        const dig = (msg.remetenteJid || "").replace(/\D/g, "");
+        if (
+          dig &&
+          jidsDele.some((j) => String(j).replace(/\D/g, "") === dig)
+        ) {
+          return true;
+        }
+        return nomesDele.some((n) =>
+          remetentesBatem({ nome: msg.remetenteNome }, { nome: n })
+        );
+      };
+
+      const resumo = {
+        lidas: mensagens.length,
+        jaExistiam: 0,
+        novas: 0,
+        marcacoes: 0,
+        mapasEnfileirados: 0,
+        apagadasRevertidas: 0,
+        apagadasAmbiguas: 0,
+        praRevisao: 0,
+        falhas: 0,
+      };
+      const novas: MensagemExportada[] = [];
+      const revertidas = new Set<string>();
+
+      // ── Classificação: dedupe, apagadas e o que é novo ──────
+      for (const msg of mensagens) {
+        if (msg.apagada) {
+          const idApag = montarIdMensagemImportada(
+            msg.dataHora,
+            msg.remetenteNome,
+            "apagada"
+          );
+          if (idsConhecidos.has(idApag)) {
+            resumo.jaExistiam++;
+            continue;
+          }
+          const alvos = encontrarAlvosApagada(msg, conhecidas).filter(
+            (a) => !revertidas.has(a.mensagem_id)
+          );
+          if (alvos.length === 1) {
+            // REVERTE pelo mesmo caminho do ao vivo: o alvo ganha
+            // o selo de apagada e a sincronização desfaz a
+            // marcação/descida dele. O evento em si não vira
+            // linha (igual ao ao vivo).
+            const alvo = alvos[0];
+            const eraMarcacao =
+              alvo.resultado?.tipo === "venda" ||
+              alvo.resultado?.tipo === "marcacao";
+            const aplicada = await processarMensagemApagada({
+              mensagemId: idApag,
+              grupoJid,
+              remetenteJid: msg.remetenteJid,
+              remetenteNome: msg.remetenteNome,
+              texto: "",
+              tipoMidia: "apagada",
+              dataHora: msg.dataHora,
+              deMim: ehDele(msg),
+              apagada: true,
+              citadaId: alvo.mensagem_id,
+            } as MensagemEvolution).catch(() => false);
+            if (aplicada) {
+              revertidas.add(alvo.mensagem_id);
+              alvo.tipo_midia = "apagada";
+              await sincronizarMensagemMon(alvo.id).catch(() => {});
+              if (eraMarcacao) resumo.apagadasRevertidas++;
+            } else {
+              resumo.falhas++;
+            }
+          } else if (alvos.length > 1) {
+            // AMBÍGUA (regra dele): não desfaz no escuro — a
+            // linha apagada entra como REVISÃO.
+            const resultadoAmb: Record<string, unknown> = {
+              tipo: "revisao",
+              motivo: "apagada_ambigua",
+              origem: ORIGEM_IMPORTACAO_CONVERSA,
+              apagada: true,
+              candidatasApagada: alvos.length,
+            };
+            const persistida = await persistirMensagemBruta({
+              id: `${grupoJid}:${idApag}`,
+              grupoJid,
+              mensagemId: idApag,
+              remetenteJid: msg.remetenteJid || "",
+              remetenteNome: msg.remetenteNome,
+              texto: "",
+              tipoMidia: "apagada",
+              recebidaEm: msg.dataHora,
+              deMim: ehDele(msg),
+              resultado: resultadoAmb,
+            });
+            if (persistida) {
+              idsConhecidos.add(idApag);
+              resumo.apagadasAmbiguas++;
+              resumo.praRevisao++;
+              await persistirDerivacaoDaMensagem({
+                linha: {
+                  id: `${grupoJid}:${idApag}`,
+                  grupo_jid: grupoJid,
+                  mensagem_id: idApag,
+                  remetente_jid: msg.remetenteJid || "",
+                  remetente_nome: msg.remetenteNome,
+                  texto_original: "",
+                  tipo_midia: "apagada",
+                  recebida_em: msg.dataHora.toISOString(),
+                  resultado: resultadoAmb,
+                },
+              });
+            } else {
+              resumo.falhas++;
+            }
+          } else {
+            // Apagada sem correspondente conhecido: só o registro
+            // (a conversa fica completa; nunca vira marcação).
+            const persistida = await persistirMensagemBruta({
+              id: `${grupoJid}:${idApag}`,
+              grupoJid,
+              mensagemId: idApag,
+              remetenteJid: msg.remetenteJid || "",
+              remetenteNome: msg.remetenteNome,
+              texto: "",
+              tipoMidia: "apagada",
+              recebidaEm: msg.dataHora,
+              deMim: ehDele(msg),
+              resultado: {
+                tipo: "apagada",
+                origem: ORIGEM_IMPORTACAO_CONVERSA,
+              },
+            });
+            if (persistida) idsConhecidos.add(idApag);
+          }
+          continue;
+        }
+        const idImp = montarIdMensagemImportada(
+          msg.dataHora,
+          msg.remetenteNome,
+          msg.texto
+        );
+        if (
+          idsConhecidos.has(idImp) ||
+          encontrarConhecida(msg, conhecidas)
+        ) {
+          resumo.jaExistiam++;
+          continue;
+        }
+        novas.push(msg);
+      }
+
+      // ── O que é novo: mesmo funil do ao vivo ────────────────
+      if (novas.length) {
+        const grupo = estadoDoGrupo(grupoJid);
+        const config = await configMotorDoPainel();
+        const contexto = contextoDoGrupo(
+          selecao,
+          grupoJid,
+          await nomesConhecidosMapas(selecao),
+          await empreendimentosDoGrupo(grupoJid),
+          await lerLotesPorEmpreendimentoCadastro().catch(
+            () => lotesCadastroMemoria
+          )
+        );
+        const prazo = await prazoReservaHorasDoPainel().catch(
+          () => undefined
+        );
+
+        // PDFs do zip, casados pelo NOME do arquivo: sobem pra
+        // fila de mapas ANTES da rodada — a linha já nasce com o
+        // documento, como no ao vivo.
+        const filasPorMsg = new Map<string, DocumentoFila>();
+        for (const msg of novas) {
+          if (msg.tipoMidia !== "documento" || !msg.nomeArquivo) continue;
+          const bytesPdf = arquivo.pdfs.get(msg.nomeArquivo);
+          if (!bytesPdf) continue;
+          const idImp = montarIdMensagemImportada(
+            msg.dataHora,
+            msg.remetenteNome,
+            msg.texto
+          );
+          const fila = await enfileirarPdfImportado({
+            grupoJid,
+            mensagemId: idImp,
+            nomeArquivo: msg.nomeArquivo,
+            bytes: bytesPdf,
+          });
+          filasPorMsg.set(idImp, fila);
+          if (fila.arquivoSalvo) resumo.mapasEnfileirados++;
+        }
+
+        const entradas = novas.map((msg) => {
+          const idImp = montarIdMensagemImportada(
+            msg.dataHora,
+            msg.remetenteNome,
+            msg.texto
+          );
+          const entrada: MensagemEntrada = {
+            id: idImp,
+            grupoId: grupoJid,
+            remetenteNome: msg.remetenteNome,
+            remetenteJid: msg.remetenteJid || undefined,
+            texto: msg.texto,
+            dataHora: msg.dataHora,
+          };
+          if (!grupo.mensagens.some((m) => m.id === idImp)) {
+            grupo.mensagens.push(entrada);
+          }
+          return { msg, entrada };
+        });
+
+        // UMA rodada cronológica sobre o histórico mesclado
+        // (memória + últimas 48h do banco + o lote importado): é
+        // a mesma conta que o ao vivo faz mensagem a mensagem —
+        // agir só nas saídas das mensagens IMPORTADAS.
+        const historicoGrupo = await historicoComBanco(
+          grupoJid,
+          grupo.mensagens
+        );
+        const processamento = processarMensagens(
+          historicoGrupo,
+          config,
+          contexto
+        );
+
+        for (const { msg, entrada } of entradas) {
+          try {
+            const marcacao = lerMarcacoes
+              ? processamento.marcacoes.find(
+                  (x) => x.mensagemId === entrada.id
+                )
+              : undefined;
+            const itemRevisao = lerMarcacoes
+              ? processamento.revisao.find(
+                  (x) => x.mensagemId === entrada.id
+                )
+              : undefined;
+            const fila = filasPorMsg.get(entrada.id);
+            const resultadoBase: Record<string, unknown> = marcacao
+              ? {
+                  tipo: marcacao.tipo,
+                  confianca: marcacao.confianca,
+                  chave: marcacao.chave,
+                  ...lotesDoResultado(processamento, entrada.id),
+                  ...(marcacao.empreendimento
+                    ? { empreendimento: marcacao.empreendimento }
+                    : {}),
+                  ...(marcacao.quadraDeduzida
+                    ? { quadraDeduzida: true }
+                    : {}),
+                }
+              : itemRevisao
+                ? {
+                    tipo: "revisao",
+                    motivo: itemRevisao.motivo,
+                    ...(itemRevisao.candidatos
+                      ? { candidatos: itemRevisao.candidatos }
+                      : {}),
+                  }
+                : {
+                    tipo:
+                      msg.tipoMidia === "documento"
+                        ? "documento_mapa"
+                        : "sem_marcacao",
+                  };
+            const resultado: Record<string, unknown> = {
+              ...resultadoBase,
+              origem: ORIGEM_IMPORTACAO_CONVERSA,
+              ...(msg.nomeArquivo
+                ? { nomeArquivo: msg.nomeArquivo }
+                : {}),
+              ...(msg.editada ? { editada: true } : {}),
+            };
+            const linhaId = `${grupoJid}:${entrada.id}`;
+            const persistida = await persistirMensagemBruta({
+              id: linhaId,
+              grupoJid,
+              mensagemId: entrada.id,
+              remetenteJid: entrada.remetenteJid || "",
+              remetenteNome: entrada.remetenteNome || "",
+              texto: entrada.texto,
+              tipoMidia: msg.tipoMidia,
+              recebidaEm: new Date(entrada.dataHora),
+              deMim: ehDele(msg),
+              documento: fila
+                ? (fila as unknown as Record<string, unknown>)
+                : undefined,
+              resultado,
+            });
+            if (!persistida) {
+              resumo.falhas++;
+              continue;
+            }
+            resumo.novas++;
+            idsConhecidos.add(entrada.id);
+            conhecidas.push({
+              id: linhaId,
+              mensagem_id: entrada.id,
+              remetente_nome: entrada.remetenteNome,
+              remetente_jid: entrada.remetenteJid,
+              texto_original: entrada.texto,
+              tipo_midia: msg.tipoMidia,
+              recebida_em: new Date(entrada.dataHora).toISOString(),
+              resultado,
+            });
+            if (marcacao) {
+              resumo.marcacoes += processamento.marcacoes.filter(
+                (x) => x.mensagemId === entrada.id
+              ).length;
+            }
+            if (itemRevisao) resumo.praRevisao++;
+
+            // REGRA DO MAPA MAIS NOVO (igual ao ao vivo).
+            let mapasAfetados: string[] = [];
+            if (fila?.empreendimento) {
+              const regra = await aplicarRegraMapaMaisNovo({
+                empreendimento: fila.empreendimento,
+                grupoJid,
+                mensagemId: entrada.id,
+                recebidaEm: new Date(entrada.dataHora),
+                nomeArquivo: fila.nomeArquivo,
+              }).catch(() => null);
+              mapasAfetados = regra?.atualizados || [];
+            }
+
+            const status = marcacao
+              ? await statusLoteCadastroDaMarcacao(marcacao)
+              : null;
+            await persistirDerivacaoDaMensagem({
+              linha: {
+                id: linhaId,
+                grupo_jid: grupoJid,
+                mensagem_id: entrada.id,
+                remetente_jid: entrada.remetenteJid || "",
+                remetente_nome: entrada.remetenteNome || "",
+                texto_original: entrada.texto,
+                tipo_midia: msg.tipoMidia,
+                recebida_em: new Date(entrada.dataHora).toISOString(),
+                resultado: {
+                  ...resultado,
+                  ...(marcacao?.clienteNome
+                    ? { clienteNome: marcacao.clienteNome }
+                    : {}),
+                },
+                ...(fila
+                  ? {
+                      documento:
+                        fila as unknown as Record<string, unknown>,
+                    }
+                  : {}),
+              },
+              marcacoesDoLote: marcacao
+                ? processamento.marcacoes
+                    .filter(
+                      (x) =>
+                        x.chave === marcacao.chave &&
+                        (x.empreendimento || "") ===
+                          (marcacao.empreendimento || "") &&
+                        x.estado === "aguardando_confirmacao" &&
+                        // Marcação de mais de 24h já venceu: não é repetido.
+                        marcacao.dataHora.getTime() -
+                          x.dataHora.getTime() <
+                          (prazo ?? 24) * 3600_000
+                    )
+                    .map((x) => ({
+                      mensagemId: x.mensagemId,
+                      clienteNome: x.clienteNome,
+                      corretorNome: x.corretorNome,
+                    }))
+                : undefined,
+              statusLoteCadastro: status,
+              prazoReservaHoras: prazo,
+            });
+            const pedidos = processamento.liberacoes.filter(
+              (x) => x.mensagemId === entrada.id
+            );
+            if (pedidos.length) {
+              await liberarMon(
+                pedidos.map((x) => ({
+                  origemLinhaId: `${grupoJid}:${x.origemMensagemId}`,
+                  chave: x.chave,
+                  tipo: x.tipo,
+                })),
+                entrada.id
+              );
+            }
+            if (marcacao) {
+              await aplicarDescidaMon(linhaId);
+            }
+            if (
+              fila?.empreendimento &&
+              fila.arquivoSalvo &&
+              !mapasAfetados.includes(linhaId)
+            ) {
+              await processarMapaMon(linhaId, prazo);
+            }
+            for (const idAfetado of mapasAfetados) {
+              void sincronizarMensagemMon(idAfetado);
+            }
+          } catch {
+            resumo.falhas++;
+          }
+        }
+      }
+
+      // Nome do grupo pra resposta: o cadastro de grupos
+      // (mon_grupos); sem ele, o próprio JID.
+      let nomeGrupo = grupoJid;
+      try {
+        const { data } = await supabase
+          .from("mon_grupos")
+          .select("nome")
+          .eq("grupo_jid", grupoJid)
+          .limit(1);
+        if ((data as any)?.[0]?.nome) nomeGrupo = (data as any)[0].nome;
+      } catch {
+        /* nome é cosmético */
+      }
+      return res.json({
+        ok: true,
+        grupo: nomeGrupo,
+        ...resumo,
+      });
+    } catch (e: any) {
+      return res.status(500).json({
+        error: "importacao_falhou",
+        mensagem: `A importação falhou: ${String(e?.message || e)}`,
+      });
+    }
   });
 
   router.get("/monitoramento/pdfs/:id/url", async (req: any, res: any) => {
