@@ -176,6 +176,20 @@ export function travaValida(job: JobImportacao, agoraMs: number): boolean {
   return Number.isFinite(t) && agoraMs - t < TRAVA_JOB_MS;
 }
 
+/** O erro de leitura gravado no documento do mapa é VEREDITO
+ *  FINAL pro job? Só quando quem escreveu foi o leitor VIGENTE.
+ *  Erro de leitor ANTIGO (leitorVersao menor que a atual) NÃO
+ *  encerra o job: a fila de mapas relee a linha com o leitor novo
+ *  (é o desenho da varredura — leitorVersao < atual volta pra
+ *  fila), e o job segue acompanhando até a releitura sair. Foi
+ *  assim que o job do mapa da 3ª Etapa morreu em 01/01/2027: a
+ *  fase "lendo" tratou o erro do leitor 5 como final minutos
+ *  antes de o leitor 6 (casamento parcial) entrar no ar. */
+export function erroDeLeituraEhFinal(doc: any, versaoLeitorAtual: number): boolean {
+  if (!doc?.erroLeitura) return false;
+  return Number(doc.leitorVersao || 0) >= versaoLeitorAtual;
+}
+
 // ── Itens da conversa (o trabalho fatiado) ──────────────────
 // Na fase de preparo, a conversa inteira é classificada e o
 // motor roda UMA vez sobre o histórico mesclado — exatamente

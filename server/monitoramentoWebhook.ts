@@ -191,13 +191,14 @@ import { vencerReservas } from "./monitoramentoVencimento.js";
 import { lerMapaPendente } from "./monitoramentoMapasPendentes.js";
 import { avisosDeMapa } from "./avisoMapa.js";
 import { limparPdfsVelhos } from "./limpezaPdfs.js";
-import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
+import { processarMapaVersaoServidor, VERSAO_LEITOR_MAPA } from "./mapaLeituraServidor.js";
 import { validarBytesPdf } from "../src/monitoramento/renderizadorMapaPdf.js";
 import {
   MAX_CLASSIFICACAO_FATIA,
   MAX_ITENS_FATIA,
   ORCAMENTO_FATIA_MS,
   contadoresZerados,
+  erroDeLeituraEhFinal,
   mensagemSimplesDeErro,
   progressoDoJob,
   reviverMarcacao,
@@ -4587,7 +4588,11 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       .eq("id", job.linha_id)
       .maybeSingle();
     const doc: any = (data as any)?.documento || null;
-    if (doc?.erroLeitura) {
+    // Só o erro do leitor VIGENTE encerra o job: o de leitor antigo
+    // volta pra fila e é relido pelo leitor novo (varredura), então
+    // o job segue acompanhando — e cutucando — em vez de morrer com
+    // um veredito que o próprio sistema já marcou pra rever.
+    if (erroDeLeituraEhFinal(doc, VERSAO_LEITOR_MAPA)) {
       await salvarJob(supabase, userId, job, {
         status: "falhou",
         erro: `A leitura do mapa falhou: ${String(doc.erroLeitura)}`,
@@ -4604,7 +4609,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       });
       return;
     }
-    // Ainda lendo: cutuca o leitor se a última tentativa esfriou.
+    // Ainda lendo (ou erro de leitor antigo esperando a releitura):
+    // cutuca o leitor se a última tentativa esfriou.
     const tentadoEm = doc?.tentadoEm ? new Date(doc.tentadoEm).getTime() : 0;
     if (Date.now() - tentadoEm > 45_000) {
       const prazo = await prazoReservaHorasDoPainel().catch(() => undefined);

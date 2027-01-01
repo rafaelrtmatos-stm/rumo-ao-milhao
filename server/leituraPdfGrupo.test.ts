@@ -3,7 +3,8 @@
 import fs from "node:fs";
 import { acharBolinhas, fotoDoPdf, lerPeloEncaixe, lerPeloGabarito, nomeDeArquivoEhTabelaPreco, nomeDeArquivoNaoEMapa, nomeDescartadoComoMapa, type Foto } from "./mapaBolinhas.js";
 import { gabaritoDoMapa, gabaritosDoMapa } from "./gabaritosMapa.js";
-import { escolherMapaPendente, lerMapaPendente } from "./monitoramentoMapasPendentes.js";
+import { escolherMapaPendente, lerMapaPendente, sincronizarJobDoMapaRelido } from "./monitoramentoMapasPendentes.js";
+import { erroDeLeituraEhFinal } from "./importacaoJobs.js";
 import { mapaDeDiaPosteriorMs } from "../src/monitoramento/reservas.js";
 
 let falhas = 0;
@@ -153,6 +154,38 @@ ok(escolherMapaPendente([d("a", "2026-12-24T11:00:00Z", "mapa1.pdf"), d("c", "20
 ok(escolherMapaPendente([d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 99 })]) === null, "mapa já lido não repete");
 const semCad = (tentadoEm: string) => [d("b", "2026-12-24T15:52:00Z", "mapa2.pdf", { leitorVersao: 99, tentadoEm, erroLeitura: 'empreendimento "PAES" não encontrado no cadastro' })];
 ok(escolherMapaPendente(semCad("2026-12-24T15:52:00Z"), Date.parse("2026-12-24T16:10:00Z"))?.id === "b" && escolherMapaPendente(semCad("2026-12-24T16:05:00Z"), Date.parse("2026-12-24T16:10:00Z")) === null, "cadastro não achado: tenta de novo depois de 10 minutos");
+
+// Prioridade do mapa MANUAL (01/01/2027): o importado à mão é o
+// mais novo da fila e ficava atrás de todos os de grupo.
+ok(escolherMapaPendente([d("grupo:1", "2026-12-24T11:00:00Z", "mapa1.pdf", { leitorVersao: 5 }), d("manual:imp-1", "2026-12-24T17:00:00Z", "mapa2.pdf", { empreendimento: "Outro", leitorVersao: 5 })])?.id === "manual:imp-1", "mapa manual passa na frente do mapa de grupo mais antigo");
+ok(escolherMapaPendente([d("manual:imp-2", "2026-12-24T17:00:00Z", "mapa2.pdf", { empreendimento: "Outro", leitorVersao: 5 }), d("manual:imp-1", "2026-12-24T12:00:00Z", "mapa1.pdf", { empreendimento: "Terceiro", leitorVersao: 5 })])?.id === "manual:imp-1", "entre dois manuais, o mais antigo vai primeiro");
+ok(escolherMapaPendente([d("grupo:1", "2026-12-24T11:00:00Z", "mapa1.pdf", { leitorVersao: 5 }), d("manual:imp-1", "2026-12-24T17:00:00Z", "mapa2.pdf", { empreendimento: "Outro", leitorVersao: 99 })])?.id === "grupo:1", "manual já lido pelo leitor atual não toma a frente");
+
+// Erro de leitura: só o do leitor vigente é veredito final pro job.
+ok(!erroDeLeituraEhFinal({ erroLeitura: "só 51 de 254 encaixaram", leitorVersao: 5 }, 6), "erro do leitor 5 com o 6 no ar NÃO é final: o job segue acompanhando");
+ok(erroDeLeituraEhFinal({ erroLeitura: "mapa estranho", leitorVersao: 6 }, 6), "erro do leitor vigente É final");
+ok(!erroDeLeituraEhFinal({ leitorVersao: 5 }, 6) && !erroDeLeituraEhFinal(null, 6), "sem erroLeitura, nada é final");
+
+// Job morto na fase "lendo" é sincronizado pela releitura.
+async function sincronizaJobMorto() {
+  const supa: any = criarSupabaseFalso();
+  supa.tabelas.mon_importacoes = new Map();
+  const U = "u1";
+  supa.tabelas.mon_importacoes.set("job-1", { id: "job-1", user_id: U, tipo: "mapa", status: "falhou", fase: "lendo", linha_id: "manual:imp-9", resumo: { horarioUsado: "2027-01-01T18:48:00.000Z" }, erro: "erro velho", vista: true });
+  supa.tabelas.mon_mensagens.set("manual:imp-9", { id: "manual:imp-9", user_id: U, tipo_midia: "documento", recebida_em: "2027-01-01T18:48:00Z", documento: { processadoEm: "2027-01-01T20:30:00Z", leituraServidor: { lidos: 234 } }, resultado: { tipo: "documento_mapa" } });
+  await sincronizarJobDoMapaRelido(supa, U, "manual:imp-9");
+  const j1 = supa.tabelas.mon_importacoes.get("job-1");
+  ok(j1.status === "concluida" && j1.resumo?.aplicado === true && j1.resumo?.resumo?.lidos === 234 && j1.erro === null && j1.vista === false, "releitura boa conclui o job morto com o resumo novo", j1);
+  supa.tabelas.mon_importacoes.set("job-2", { id: "job-2", user_id: U, tipo: "mapa", status: "falhou", fase: "lendo", linha_id: "manual:imp-8", resumo: {}, erro: "erro velho", vista: true });
+  supa.tabelas.mon_mensagens.set("manual:imp-8", { id: "manual:imp-8", user_id: U, tipo_midia: "documento", recebida_em: "2027-01-01T18:48:00Z", documento: { erroLeitura: "mapa de outro lugar", leitorVersao: 6 }, resultado: { tipo: "documento_mapa" } });
+  await sincronizarJobDoMapaRelido(supa, U, "manual:imp-8");
+  const j2 = supa.tabelas.mon_importacoes.get("job-2");
+  ok(j2.status === "falhou" && /mapa de outro lugar/.test(j2.erro || "") && j2.vista === false, "releitura que falha de novo troca o motivo do job pelo erro atual", j2);
+  supa.tabelas.mon_importacoes.set("job-3", { id: "job-3", user_id: U, tipo: "conversa", status: "falhou", fase: "lendo", linha_id: "manual:imp-9", resumo: {}, erro: "x" });
+  await sincronizarJobDoMapaRelido(supa, U, "manual:imp-9");
+  ok(supa.tabelas.mon_importacoes.get("job-3").status === "falhou", "job de conversa não é tocado pela sincronização do mapa");
+}
+const sincronizacaoJobMorto = sincronizaJobMorto();
 ok(!mapaDeDiaPosteriorMs(Date.parse("2026-12-23T20:00:00Z"), Date.parse("2026-12-24T01:30:00Z")) && mapaDeDiaPosteriorMs(Date.parse("2026-12-24T01:30:00Z"), Date.parse("2026-12-24T11:00:00Z")), "dia seguinte pelo horário de Santarém");
 
 { // Cumaru redesenhada em 26/12/2026: cada PDF encaixa só no seu desenho.
@@ -210,7 +243,7 @@ async function comPdfReal(caminho: string) {
   ok(cad._versao === 8 && supa.tabelas.mon_mensagens.get("pdf").documento.status === "processado", "grava uma vez, com a trava");
   ok((await lerMapaPendente(supa, U, { agora: () => new Date("2026-12-24T16:05:00Z") })) === null, "não lê de novo");
 }
-(process.argv[2] ? comPdfReal(process.argv[2]) : Promise.resolve()).then(() => {
+(process.argv[2] ? comPdfReal(process.argv[2]) : Promise.resolve()).then(() => sincronizacaoJobMorto).then(() => {
   console.log(falhas ? `${falhas} FALHA(S)` : "TUDO OK");
   process.exit(falhas ? 1 : 0);
 });
