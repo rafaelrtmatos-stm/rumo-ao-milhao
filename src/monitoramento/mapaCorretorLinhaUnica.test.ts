@@ -62,7 +62,7 @@ const iExpandir = regiaoMapa.indexOf('aria-label={telaCheia ? "Sair da tela chei
 ok(iCard >= 0 && regiaoMapa.includes("absolute left-2.5 top-2.5"), "3. o cartãozinho do Último PDF fica sobre o mapa, no canto superior esquerdo");
 ok(iExpandir > iCard, "3. o botão de expandir vem logo abaixo do cartãozinho");
 ok(regiaoMapa.includes("{!telaCheia && ("), "3. na tela cheia o cartãozinho some (lá é só o mapa e o Sair)");
-ok(regiaoMapa.includes("quandoCurto(pdf.em)"), "3. o cartãozinho mostra a data/hora real do último PDF (quandoCurto)");
+ok(regiaoMapa.includes("quandoCurto(pdfAuto.em)"), "3. o cartãozinho mostra a data/hora real da última importação automática (quandoCurto do pdfAuto)");
 
 console.log(falhas ? `\n${falhas} FALHA(S)` : "\nTUDO PASSOU");
 process.exit(falhas ? 1 : 0);
