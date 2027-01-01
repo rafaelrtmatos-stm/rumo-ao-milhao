@@ -9,7 +9,13 @@ import { avisosDaMudanca, chipsDaLinha, NOME_TIPO, resumoDaSelecao, type ContaSe
 import { formatarQuandoHistorico, type EntradaHistoricoLote } from "./historicoLote";
 import type { TipoReserva } from "../../server/mapaReservas";
 
-export interface EscolhaReserva { corretor: string; para: TipoReserva; grupo: boolean }
+export interface EscolhaReserva {
+  corretor: string; para: TipoReserva; grupo: boolean;
+  /** Horário da reserva (ISO): o campo da folha, que nasce com o
+   *  agora e ele troca pro horário em que o corretor reservou
+   *  (01/01/2027). É dele que o relógio da reserva conta. */
+  quando?: string;
+}
 export interface ReservarNoPainel {
   corretores: { id: string; nome: string; dono?: boolean }[];
   /** Quantos da seleção entram e o motivo dos que ficam de fora. */
@@ -31,12 +37,28 @@ export const HistoricoDoPainel = ({ entradas }: { entradas: EntradaHistoricoLote
   </div>
 );
 
-/** "Quem reservou?", "Esta reserva é para quê?" e a caixinha do grupo. */
+/** Valor do campo de data/hora no fuso do aparelho ("AAAA-MM-DDTHH:mm"). */
+export const agoraInputLocal = () => {
+  const d = new Date(), p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+/** O campo vira ISO; vazio, inválido ou no futuro cai pro agora. */
+export const inputLocalParaISO = (v: string): string => {
+  const t = new Date(v).getTime(), agora = Date.now();
+  return Number.isFinite(t) && t <= agora ? new Date(t).toISOString() : new Date(agora).toISOString();
+};
+
+/** "Quem reservou?", "Esta reserva é para quê?", o horário da
+ *  reserva e a caixinha do grupo. */
 function FormReservar({ r, salvando }: { r: ReservarNoPainel; salvando?: boolean }) {
   const eu = r.corretores.find((c) => c.dono);
   const [corretor, setCorretor] = useState(eu?.id ?? r.corretores[0]?.id ?? "");
   const [para, setPara] = useState<TipoReserva>("cliente");
   const [grupo, setGrupo] = useState(false);
+  // Horário da reserva (01/01/2027): nasce com o agora; ele troca
+  // pro horário em que o corretor reservou de verdade — e é dele
+  // que o prazo conta (a conta mora em pontoReservado).
+  const [quando, setQuando] = useState(agoraInputLocal);
   const minha = !!eu && corretor === eu.id;
   const texto: Record<TipoReserva, string> = {
     cliente: `Falta cadastrar a venda.${r.vender === null ? "" : " No link fica vermelho."}`,
@@ -62,12 +84,16 @@ function FormReservar({ r, salvando }: { r: ReservarNoPainel; salvando?: boolean
       ) : (
         <p className="rounded-xl bg-slate-100 px-3 py-2.5 text-sm text-slate-700">Reserva de outro corretor vale 24 horas.{r.vender === null ? "" : " No link fica vermelho."}</p>
       )}
+      <label className="block text-[15px] font-bold text-slate-900">Horário da reserva
+        <input type="datetime-local" value={quando} max={agoraInputLocal()} disabled={salvando} onChange={(e) => setQuando(e.target.value)} className="mt-1.5 block w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-base font-semibold text-slate-900" />
+        <span className="mt-1 block text-[13px] font-normal text-slate-600">Nasce com o horário de agora — troque pelo horário em que o corretor reservou. É dele que a reserva conta.</span>
+      </label>
       <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-[15px] font-semibold text-slate-900">
         <input type="checkbox" checked={grupo} disabled={salvando} onChange={(e) => { setGrupo(e.target.checked); if (e.target.checked) setPara("cliente"); }} className="h-[22px] w-[22px] shrink-0 accent-[#4d7c2a]" />
         <span>Enviar no grupo{grupo ? <span className="block text-[13px] font-normal text-slate-600">Sai como "Vendido" no grupo do empreendimento.</span> : null}</span>
       </label>
       {r.fora.length > 0 && <p className="text-[13px] font-semibold text-amber-800">Ficam de fora: {r.fora.slice(0, 6).join(" · ")}{r.fora.length > 6 ? ` e mais ${r.fora.length - 6}` : ""}</p>}
-      <button type="button" disabled={salvando} onClick={() => void r.onConfirmar({ corretor, para: minha ? para : "cliente", grupo })} className="w-full min-h-[52px] rounded-xl bg-[#b45309] text-[15px] font-bold text-white disabled:opacity-60">{salvando ? "Reservando…" : r.entram > 1 ? `Confirmar ${r.entram} reservas` : "Confirmar reserva"}</button>
+      <button type="button" disabled={salvando} onClick={() => void r.onConfirmar({ corretor, para: minha ? para : "cliente", grupo, quando: inputLocalParaISO(quando) })} className="w-full min-h-[52px] rounded-xl bg-[#b45309] text-[15px] font-bold text-white disabled:opacity-60">{salvando ? "Reservando…" : r.entram > 1 ? `Confirmar ${r.entram} reservas` : "Confirmar reserva"}</button>
     </div>
   );
 }

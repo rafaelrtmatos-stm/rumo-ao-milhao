@@ -243,14 +243,20 @@ function idDaMarcacaoDoItem(
  *  post no grupo vem logo em seguida — a mensagem que chega é a
  *  MESMA reserva, não uma segunda. Só vale se o carimbo for da
  *  ÚLTIMA mudança de status da bolinha e tiver acontecido perto
- *  da mensagem (nunca depois dela, além de 5 min de folga). */
+ *  da mensagem (nunca depois dela, além de 5 min de folga).
+ *  A PERTO é medida do LANÇAMENTO no sistema (`registradoEm`,
+ *  01/01/2027): com o horário informado da reserva, o `data` da
+ *  entrada pode ser de horas (ou dias) antes — é o horário em que
+ *  o corretor reservou, não o do lançamento — e a fusão é sobre o
+ *  lançamento. Entrada antiga, sem `registradoEm`, usa o `data`
+ *  como sempre. */
 function reservaDoSistemaAguardandoGrupo(ponto: any, eventoISO: string): boolean {
   if (!Array.isArray(ponto?.historico)) return false;
   for (let i = ponto.historico.length - 1; i >= 0; i--) {
     const h = ponto.historico[i];
     if (!h || typeof h.para !== "string") continue;
     if (h.para !== "reservado" || h.aguardandoGrupo !== true) return false;
-    const quando = new Date(h.data || "").getTime();
+    const quando = new Date(h.registradoEm || h.data || "").getTime();
     const evento = new Date(eventoISO).getTime();
     return (
       Number.isFinite(quando) &&

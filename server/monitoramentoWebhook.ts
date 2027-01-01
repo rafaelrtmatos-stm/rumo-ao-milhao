@@ -192,8 +192,16 @@ import { lerMapaPendente } from "./monitoramentoMapasPendentes.js";
 import { avisosDeMapa } from "./avisoMapa.js";
 import { limparPdfsVelhos } from "./limpezaPdfs.js";
 import { processarMapaVersaoServidor } from "./mapaLeituraServidor.js";
+import { validarBytesPdf } from "../src/monitoramento/renderizadorMapaPdf.js";
+import {
+  GRUPO_IMPORTACAO_MANUAL,
+  montarDocumentoImportacaoManual,
+  montarIdImportacao,
+  nomeLimpoDoArquivoImportado,
+  validarHorarioImportacao,
+} from "./importacaoMapa.js";
 import { traduzirChavePaes } from "./monitoramentoTraducaoPaes.js";
-import { CHAVE_POSTAGENS_RESERVA_GRUPO, chavePostagemReserva, decisaoPostagemReserva, decidirVerificacaoPostagem, gruposDoEmpreendimento, mensagemConferePostagem, planoPostagemReserva, podarPostagensReserva, type LoteQl, type RegistroPostagensReserva } from "./reservaAutomatica.js";
+import { CHAVE_POSTAGENS_RESERVA_GRUPO, carimboDaEntradaReserva, chavePostagemReserva, decisaoPostagemReserva, decidirVerificacaoPostagem, gruposDoEmpreendimento, mensagemConferePostagem, planoPostagemReserva, podarPostagensReserva, type LoteQl, type RegistroPostagensReserva } from "./reservaAutomatica.js";
 
 // ── Identidade resolvida pelo host (JWT do login único ou sessão) ──
 // As rotas públicas (status/webhook) NÃO usam isto. As rotas de
@@ -1776,14 +1784,18 @@ async function identificarMapaDoArquivo(
  *  PENDENTE mais antigo do mesmo empreendimento; se já existe um
  *  mapa MAIS NOVO (pendente ou processado), quem nasce substituído
  *  é a própria chegada. Devolve true se a chegada ficou superada. */
-async function aplicarRegraMapaMaisNovo(opts: {
+export async function aplicarRegraMapaMaisNovo(opts: {
   empreendimento: string;
   grupoJid: string;
   mensagemId: string;
   recebidaEm: Date;
   nomeArquivo: string;
+  /** Cliente pronto (a rota de importar mapa já resolveu o
+   *  dela; os testes injetam um falso). Sem ele, cria o de
+   *  serviço, como sempre. */
+  supabaseCliente?: any;
 }): Promise<{ superado: boolean; atualizados: string[] }> {
-  const supabase = clienteServicoSupabase();
+  const supabase = opts.supabaseCliente || clienteServicoSupabase();
   const userId = await resolverUsuarioDonoMonitoramento();
   if (!supabase || !userId) return { superado: false, atualizados: [] };
   const { data } = await supabase
@@ -3098,6 +3110,140 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       empreendimento,
       mensagem:
         "Mapa identificado — os próximos com o mesmo padrão de nome são reconhecidos sozinhos.",
+    });
+  });
+
+  // ── Importar mapa manualmente (só admin, 01/01/2027) ──────
+  // A porta manual da fila de mapas, pedida por ele: no Mapa por
+  // corretor, o chip do "Último PDF" abre a folha de importar —
+  // ele escolhe o arquivo (o mesmo PDF que iria pro grupo;
+  // imagem é convertida em PDF no aparelho antes de enviar) e o
+  // HORÁRIO em que o mapa foi salvo. Daqui pra frente é a
+  // tubulação de sempre, sem atalho: o arquivo sobe pro mesmo
+  // bucket dos mapas de grupo, a linha entra em mon_mensagens
+  // com recebida_em = horário informado (é ele que ordena as
+  // versões), a regra do mapa mais novo decide se ele vale —
+  // mapa importado com horário mais antigo NÃO passa por cima
+  // de um mais novo — e o leitor do servidor lê e aplica na
+  // hora, com o resumo de volta pra folha. O fluxo automático
+  // dos grupos não muda em nada.
+  router.post("/monitoramento/importar-mapa", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const empreendimentoId = typeof req.body?.empreendimentoId === "string" ? req.body.empreendimentoId : "";
+    const nomeOriginal = typeof req.body?.nomeArquivo === "string" ? req.body.nomeArquivo : "";
+    const base64 = typeof req.body?.conteudoBase64 === "string" ? req.body.conteudoBase64.replace(/^data:[^;]+;base64,/, "") : "";
+    if (!empreendimentoId) return res.status(400).json({ error: "Escolha o empreendimento do mapa." });
+    if (!base64) return res.status(400).json({ error: "Escolha o arquivo do mapa." });
+    const agora = new Date();
+    const vh = validarHorarioImportacao(req.body?.horario, agora);
+    if (!vh.ok) return res.status(400).json({ error: vh.erro });
+    const bytes = Buffer.from(base64, "base64");
+    if (!bytes.length) return res.status(400).json({ error: "O arquivo chegou vazio — tente de novo." });
+    if (bytes.length > 30 * 1024 * 1024) return res.status(400).json({ error: "Arquivo grande demais (o limite é 30 MB)." });
+    try {
+      validarBytesPdf(bytes);
+    } catch {
+      return res.status(400).json({ error: "O arquivo não é um PDF válido — envie o PDF do mapa, o mesmo que vai pro grupo." });
+    }
+    const supabase = clienteServicoSupabase();
+    const userId = await resolverUsuarioDonoMonitoramento();
+    if (!supabase || !userId) {
+      return res.status(503).json({ error: "Persistência do Monitoramento não configurada." });
+    }
+    const linhasEmp = await linhasComPontos(supabase).catch(() => [] as Array<{ id: string; data: any }>);
+    const escolhido = linhasEmp.find((l) => l.id === empreendimentoId);
+    if (!escolhido) return res.status(404).json({ error: "Não achei esse empreendimento no cadastro." });
+    const empreendimento = nomeDaMarcacao(escolhido, linhasEmp);
+    const bucket = process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO;
+    const nomeArquivo = nomeLimpoDoArquivoImportado(nomeOriginal || "mapa.pdf");
+    const mensagemId = montarIdImportacao(agora.getTime(), Math.random());
+    const storagePath = `${GRUPO_IMPORTACAO_MANUAL}/${mensagemId}/${nomeArquivo}`;
+    const { error: erroUpload } = await supabase.storage.from(bucket).upload(storagePath, bytes, {
+      contentType: "application/pdf",
+      upsert: true,
+    });
+    if (erroUpload) {
+      return res.status(502).json({ error: `Não consegui guardar o arquivo: ${erroUpload.message}` });
+    }
+    const documento = montarDocumentoImportacaoManual({ nomeArquivo, bucket, storagePath, empreendimento });
+    const linhaId = `${GRUPO_IMPORTACAO_MANUAL}:${mensagemId}`;
+    const persistida = await persistirMensagemBruta({
+      id: linhaId,
+      grupoJid: GRUPO_IMPORTACAO_MANUAL,
+      mensagemId,
+      remetenteNome: "Importação manual",
+      texto: "",
+      tipoMidia: "documento",
+      recebidaEm: vh.horario,
+      resultado: { tipo: "documento_mapa", origem: "manual" },
+      documento,
+    });
+    if (!persistida) {
+      return res.status(502).json({ error: "Não consegui gravar o mapa na fila — nada foi aplicado." });
+    }
+    // Regra do mapa mais novo com o horário INFORMADO: pendente
+    // mais antigo do mesmo empreendimento sai da fila; se já
+    // existe um mapa mais novo, quem nasce substituído é ESTE.
+    const regra = await aplicarRegraMapaMaisNovo({
+      empreendimento,
+      grupoJid: GRUPO_IMPORTACAO_MANUAL,
+      mensagemId,
+      recebidaEm: vh.horario,
+      nomeArquivo,
+      supabaseCliente: supabase,
+    }).catch(() => null);
+    const horarioUsado = vh.horario.toISOString();
+    const ajuste = vh.ajustado ? { horarioAjustado: true } : {};
+    if (regra?.superado) {
+      // A versão vigente (a mais nova não substituída) é a prova
+      // que a folha mostra pra ele: o mapa dele não entrou.
+      const { data: linhasVig } = await supabase
+        .from("mon_mensagens")
+        .select("recebida_em, documento")
+        .eq("user_id", userId)
+        .eq("tipo_midia", "documento")
+        .order("recebida_em", { ascending: false })
+        .limit(300);
+      const alvo = normalizarTexto(empreendimento);
+      const vig = (linhasVig || []).find(
+        (l: any) => l?.documento && normalizarTexto(l.documento.empreendimento || "") === alvo && l.documento.status !== "substituido"
+      ) as any;
+      void sincronizarMensagemMon(linhaId);
+      for (const idAfetado of regra.atualizados || []) {
+        if (idAfetado !== linhaId) void sincronizarMensagemMon(idAfetado);
+      }
+      return res.json({
+        ok: true,
+        aplicado: false,
+        motivo: "mapa_mais_novo",
+        horarioUsado,
+        ...ajuste,
+        vigente: vig ? { em: vig.recebida_em, arquivo: vig.documento?.nomeArquivo || "" } : null,
+      });
+    }
+    // Deriva a versão (mon_mapas_versoes) antes da leitura, como
+    // na chegada pelo grupo, e lê NA HORA com os mesmos ajustes
+    // do leitor automático (o backup pré-mapa é do próprio
+    // leitor, igual ao dos mapas de grupo).
+    await sincronizarMensagemNasTabelas(supabase, userId, linhaId, { origemHistorico: "motor" }).catch(() => null);
+    const aj = await lerAjustesMonitor().catch(() => null);
+    const prazo = await prazoReservaHorasDoPainel().catch(() => undefined);
+    const r = await processarMapaVersaoServidor(supabase, userId, linhaId, {
+      prazoReservaHoras: prazo,
+      ignorarTabelaPreco: aj?.ignorarTabelaPreco,
+      vendidoNuncaVolta: aj?.vendidoNuncaVolta,
+    });
+    void sincronizarMensagemMon(linhaId);
+    for (const idAfetado of regra?.atualizados || []) {
+      if (idAfetado !== linhaId) void sincronizarMensagemMon(idAfetado);
+    }
+    return res.json({
+      ok: true,
+      aplicado: r.ok,
+      ...(r.ok ? {} : { motivo: "leitura_falhou", erroLeitura: r.motivo || "a leitura falhou" }),
+      horarioUsado,
+      ...ajuste,
+      resumo: r,
     });
   });
 
@@ -6633,17 +6779,22 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   });
 
   // O carimbo que amarra a postagem NESTE evento de reserva: o
-  // `data` mais novo das entradas `aguardandoGrupo` no histórico
-  // dos pontos pedidos. A rota de postar e a de VERIFICAR usam a
-  // MESMA conta — se divergirem, a conferência procura a reserva
-  // errada e o falso fracasso volta.
+  // carimbo mais novo das entradas `aguardandoGrupo` no histórico
+  // dos pontos pedidos (carimboDaEntradaReserva: o LANÇAMENTO —
+  // desde o horário informado de 01/01/2027 o `data` da entrada é
+  // o horário em que o corretor reservou, e quem identifica ESTE
+  // lançamento é o `registradoEm`). A rota de postar e a de
+  // VERIFICAR usam a MESMA conta — se divergirem, a conferência
+  // procura a reserva errada e o falso fracasso volta.
   const carimboDaReserva = (pontosCad: any[], lotes: LoteQl[]): string => {
     const chavesPedidas = new Set(lotes.map((l) => chaveDoLote(l.quadra, l.lote)));
     let carimbo = "";
     for (const p of pontosCad) {
       if (!chavesPedidas.has(chaveDoLote(p?.quadra, p?.lote))) continue;
       for (const h of Array.isArray(p?.historico) ? p.historico : []) {
-        if (h?.aguardandoGrupo === true && typeof h?.data === "string" && h.data > carimbo) carimbo = h.data;
+        if (h?.aguardandoGrupo !== true) continue;
+        const c = carimboDaEntradaReserva(h);
+        if (c > carimbo) carimbo = c;
       }
     }
     return carimbo;
@@ -6696,8 +6847,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     // "falhou" mas a mensagem saiu DUAS VEZES no grupo): a chave
     // da postagem amarra neste EVENTO de reserva — empreendimento
     // + lotes + o carimbo `aguardandoGrupo` mais novo do histórico
-    // dos pontos (o `data` da gravação da reserva pelo botão
-    // Reservar). Repetição da mesma reserva cai na mesma chave e
+    // dos pontos (o instante do LANÇAMENTO da reserva pelo botão
+    // Reservar — carimboDaEntradaReserva). Repetição da mesma reserva cai na mesma chave e
     // devolve o post existente; cancelar e reservar de novo gera
     // carimbo novo, chave nova, e posta de novo.
     const pontosCad: any[] = Array.isArray((empRow as any)?.data?.mapaPontos) ? (empRow as any).data.mapaPontos : [];

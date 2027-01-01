@@ -256,14 +256,26 @@ export function soltarVencida(data: any, ponto: any, agoraISO: string): string |
   return chave;
 }
 /** Reserva feita no painel: quem ficou com ela e para quê. O carimbo
- *  aguardandoGrupo é o que junta a mensagem do grupo com esta reserva. */
-export function pontoReservado(p: any, r: { para: TipoReserva; dono: string; por: string }, agoraISO: string): any {
+ *  aguardandoGrupo é o que junta a mensagem do grupo com esta reserva.
+ *  HORÁRIO INFORMADO (01/01/2027, pedido do Rafael): a folha de
+ *  reservar ganhou o campo de data/hora — `r.em` é o horário em que
+ *  o corretor reservou DE VERDADE (a folha nasce com o agora e ele
+ *  troca se quiser). É ESSE horário que vira `reserva.em` (o relógio
+ *  do contando/vencida conta dele) e o `data` da entrada do
+ *  histórico (é o horário que aparece como o da reserva). O instante
+ *  real do lançamento fica em `registradoEm` na entrada — é ele que
+ *  ancora a fusão com o post do grupo e o carimbo de idempotência
+ *  da postagem, que são sobre ESTE lançamento, não sobre o horário
+ *  informado. Horário no futuro não existe: vale o agora. */
+export function pontoReservado(p: any, r: { para: TipoReserva; dono: string; por: string; em?: string }, agoraISO: string): any {
   const s = situacaoDoLote(p, Date.parse(agoraISO));
   const era = s.venceu?.corretor || null;
-  const novo = { ...p, status: "reservado", atualizadoEm: agoraISO, reserva: { para: r.para, dono: r.dono, em: agoraISO, por: r.por } };
+  const informado = ms(r.em);
+  const emReserva = Number.isFinite(informado) && informado <= ms(agoraISO) ? new Date(informado).toISOString() : agoraISO;
+  const novo = { ...p, status: "reservado", atualizadoEm: agoraISO, reserva: { para: r.para, dono: r.dono, em: emReserva, por: r.por } };
   delete novo.reservaVencida;
   novo.historico = [...(Array.isArray(p?.historico) ? p.historico : []), {
-    tipo: "alteracao_status", de: String(p?.status || "disponivel").toLowerCase(), para: "reservado", usuario: r.por, data: agoraISO, aguardandoGrupo: true,
+    tipo: "alteracao_status", de: String(p?.status || "disponivel").toLowerCase(), para: "reservado", usuario: r.por, data: emReserva, registradoEm: agoraISO, aguardandoGrupo: true,
     reservaDe: r.dono, tipoReserva: r.para, ...(era ? { eraReservaVencidaDe: era } : {}),
   }];
   return novo;
