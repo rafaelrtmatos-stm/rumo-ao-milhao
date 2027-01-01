@@ -85,6 +85,14 @@ export interface Venda {
   // Recibo pago em 2+ formas (ex.: Pix 700 + Dinheiro 300). Vazio = forma única.
   reciboFormas?: { forma: string; valor: number }[];
   numeroRecibo?: string;
+  // Recibo em dois estados (01/01/2027): recibo que NASCE depois
+  // desta frente é marcado com reciboDoisEstados no nascimento
+  // (junto com a reserva do número) e nasce AGUARDANDO pagamento —
+  // a folha sai "Aguardando pagamento" (âmbar, sem selo verde, sem
+  // carimbo e sem assinatura) até confirmarem o pagamento
+  // (reciboCarimboPago). Recibos antigos NÃO têm a marca e seguem
+  // renderizando exatamente como sempre. Ver lib/reciboEstado.
+  reciboDoisEstados?: boolean;
 }
 
 
