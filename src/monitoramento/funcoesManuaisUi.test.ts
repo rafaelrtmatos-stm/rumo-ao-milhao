@@ -22,6 +22,8 @@ import { dirname, join } from "path";
 const aqui = dirname(fileURLToPath(import.meta.url));
 const painel = readFileSync(join(aqui, "PainelSelecaoLotes.tsx"), "utf8");
 const central = readFileSync(join(aqui, "CentralMonitoramento.tsx"), "utf8");
+const folha = readFileSync(join(aqui, "FolhaImportar.tsx"), "utf8");
+const config = readFileSync(join(aqui, "ConfigMonitoramento.tsx"), "utf8");
 const app = readFileSync(join(aqui, "../App.tsx"), "utf8");
 const servidor = readFileSync(join(aqui, "../../server/monitoramentoWebhook.ts"), "utf8");
 
@@ -49,8 +51,10 @@ ok(app.includes("em: e.quando"), "A. o Ver Mapa passa o horário pra reserva do 
   ok(iFolha >= 0 && !folhaVenda.includes("datetime-local") && !folhaVenda.includes("Horário"), "A-escopo. a folha 'Quem vendeu?' NÃO tem campo de horário nenhum");
   const camposPainel = painel.split('type="datetime-local"').length - 1;
   const camposCentral = central.split('type="datetime-local"').length - 1;
+  const camposFolha = folha.split('type="datetime-local"').length - 1;
   ok(camposPainel === 1, "A-escopo. no painel só existe UM campo de data/hora: o da reserva");
-  ok(camposCentral === 1, "A-escopo. na Central só existe UM campo de data/hora: o da importação de mapa (Função B)");
+  ok(camposCentral === 0, "A-escopo. a Central não tem campo de data/hora (a folha de importar mora em FolhaImportar.tsx)");
+  ok(camposFolha === 1, "A-escopo. na folha de importar só existe UM campo de data/hora: o do mapa (Função B) — a conversa usa o horário do arquivo");
 }
 
 // ── Função B ─────────────────────────────────────────────────
@@ -59,13 +63,29 @@ ok(!central.includes("<Upload size={12}"), "B. NENHUM selo/ícone novo no canto 
 ok(central.includes("Último PDF: "), "B. o cartão de sempre segue no canto, com o mesmo texto");
 ok(central.includes("pdfAuto") && central.includes("d.mapasAuto"), "B. o cartão mostra a última importação AUTOMÁTICA (mapasAuto)");
 ok(servidor.includes("mapasAuto") && servidor.includes("d.grupo_jid === GRUPO_IMPORTACAO_MANUAL"), "B. o servidor monta mapasAuto pulando as importações manuais");
-ok(central.includes("function FolhaImportarMapa"), "B. a folha de importar existe");
-ok(central.includes("Horário em que o mapa foi salvo"), "B. a folha tem o horário do mapa (nasce com o agora)");
-ok(central.includes('"/api/monitoramento/importar-mapa"'), "B. a folha envia pra rota de importar mapa");
-ok(central.includes("arquivoImportadoParaPdf"), "B. imagem é convertida em PDF no aparelho antes de enviar");
-ok(central.includes("mapa_mais_novo"), "B. a folha mostra o desfecho 'mapa mais novo já existe'");
-ok(central.includes("leitura_falhou"), "B. a folha mostra o desfecho 'a leitura falhou'");
+ok(folha.includes("function FolhaImportarMapa"), "B. a folha de importar mapa existe (FolhaImportar.tsx)");
+ok(folha.includes("Horário em que o mapa foi salvo"), "B. a folha tem o horário do mapa (nasce com o agora)");
+ok(folha.includes('"/api/monitoramento/importar-mapa"'), "B. a folha envia pra rota de importar mapa");
+ok(folha.includes("arquivoImportadoParaPdf"), "B. imagem é convertida em PDF no aparelho antes de enviar");
+ok(folha.includes("mapa_mais_novo"), "B. a folha mostra o desfecho 'mapa mais novo já existe'");
+ok(folha.includes("leitura_falhou"), "B. a folha mostra o desfecho 'a leitura falhou'");
+ok(central.includes("<FolhaImportar"), "B. o cartãozinho abre a FOLHA DE IMPORTAR (duas escolhas), com o empreendimento em vista fixo");
 ok(central.includes("onRecarregar={() => void carregar()}"), "B. importar recarrega a Central (Mapas recebidos e o mapa se atualizam; o cartão segue marcando só o automático)");
+
+// ── Função C: importar conversa (01/01/2027) ─────────────────
+// A MESMA folha ganha a segunda escolha: ele confirma o grupo e
+// manda o export do WhatsApp; a rota processa só o que o
+// sistema ainda não tem, com o horário original de cada
+// mensagem (a lógica mora em server/importacaoConversa.ts e na
+// rota — as provas dela são os testes daquele módulo e da rota).
+ok(folha.includes("function FolhaImportarConversa"), "C. a folha de importar conversa existe");
+ok(folha.includes("De qual grupo é esta conversa?"), "C. ele CONFIRMA de qual grupo é o arquivo");
+ok(folha.includes('"/api/monitoramento/importar-conversa"'), "C. a folha envia pra rota de importar conversa");
+ok(folha.includes("ignora o que ele já tem"), "C. a folha explica a regra: ignora o que já tem, processa só o novo");
+ok(folha.includes("já existiam e foram puladas"), "C. o resultado mostra quantas já existiam (puladas)");
+ok(folha.includes("marcações desfeitas (mensagem apagada)"), "C. o resultado mostra as apagadas revertidas");
+ok(servidor.includes('"/monitoramento/importar-conversa"'), "C. a rota existe no servidor");
+ok(config.includes("Importar mapa ou conversa") && config.includes("<FolhaImportar"), "C. as Configurações abrem a MESMA folha (cartão Importar)");
 
 console.log(`\n${total - falhas}/${total}`);
 if (falhas) process.exit(1);
