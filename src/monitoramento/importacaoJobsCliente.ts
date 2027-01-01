@@ -171,6 +171,7 @@ export function linhasResumoMapa(resumo: any): string[] {
   const r = resumo.resumo;
   if (!resumo.aplicado || !r) return [];
   const linhas: string[] = ["Mapa aplicado.", `${r.lidos || 0} bolinhas lidas.`];
+  if ((r.foraDoEmpreendimento || 0) > 0) linhas.push(`${r.foraDoEmpreendimento} bolinhas do PDF ficaram de fora por serem de outra etapa.`);
   if ((r.novosVendidos || 0) > 0) linhas.push(`${r.novosVendidos} lotes viraram vendido.`);
   if ((r.confirmados || 0) > 0) linhas.push(`${r.confirmados} vendas confirmadas.`);
   if ((r.reservasCaidas?.length || 0) > 0) linhas.push(`${r.reservasCaidas.length} reservas caíram (o lote saiu vendido no mapa).`);

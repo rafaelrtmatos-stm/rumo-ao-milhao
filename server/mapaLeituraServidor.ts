@@ -152,7 +152,7 @@ const require = createRequire(import.meta.url);
 /** Sobe quando o leitor muda: mapa que falhou no leitor antigo é relido.
  *  v5 (28/12/2026): leitura PARCIAL (o certo aplica, o duvidoso vai pra
  *  Revisão) + gabaritos do Mararu Ville, Mararu Ville 2 e Bela Vista. */
-export const VERSAO_LEITOR_MAPA = 5;
+export const VERSAO_LEITOR_MAPA = 6;
 
 // ── 1) Retângulo da imagem principal (PURO) ─────────────────
 
@@ -473,6 +473,10 @@ export interface ResumoLeituraMapaServidor {
   liberados: number;
   emNegociacao: number;
   incertos: number;
+  /** Bolinhas do PDF que ficaram de fora por serem de OUTRA
+   *  etapa/empreendimento (o PDF do grupo traz o mapa completo;
+   *  o cadastro é de uma etapa só) — 01/01/2027. Não é erro. */
+  foraDoEmpreendimento?: number;
   /** Lotes livres que passaram a vendido por estarem vermelhos no PDF. */
   novosVendidos?: number;
   /** Lotes reservados que viraram vendido pelo vermelho do
@@ -1335,6 +1339,7 @@ export async function processarMapaVersaoServidor(
     // universo que o PDF representa (pra mudança de desenho só
     // ser calculada em leitura completa).
     let incertosLeitura: string[] = [];
+    let foraDoEmpreendimento: number | undefined;
     let quadrasSuspeitas: string[] = [];
     let desenho: DesenhoMudou | null = null;
     let universoLeitura: string[] | null = null;
@@ -1380,6 +1385,9 @@ export async function processarMapaVersaoServidor(
         precisaConferencia: false,
       }));
       incertosLeitura = lido.incertos.map((i) => chaveLote(i.quadra, i.lote));
+      // Bolinhas do PDF além das lidas e das incertas DESTE
+      // cadastro: são das outras etapas do mapa completo.
+      foraDoEmpreendimento = Math.max(0, lido.bolinhas - lido.lotes.length - lido.incertos.length);
       universoLeitura = lido.universo;
       desenho = desenhoMudou(lido, proporcao);
       // Lote do SISTEMA fora do universo do gabarito (o encaixe
@@ -1444,9 +1452,10 @@ export async function processarMapaVersaoServidor(
     }
 
     // ── g) reconciliação das marcações abertas ──────────────
-    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca" | "reservasCaidas" | "revertidos" | "protegidos" | "substituidas" | "vigenteRestaurada" | "retencao" | "parcial" | "desenho"> = {
+    const resumo: typeof RESUMO_VAZIO & Pick<ResumoLeituraMapaServidor, "novosVendidos" | "novosLotes" | "mudanca" | "reservasCaidas" | "revertidos" | "protegidos" | "substituidas" | "vigenteRestaurada" | "retencao" | "parcial" | "desenho" | "foraDoEmpreendimento"> = {
       ...RESUMO_VAZIO,
       lidos: leitura.length,
+      ...(foraDoEmpreendimento ? { foraDoEmpreendimento } : {}),
     };
     const leituraPorChave = new Map<string, (typeof leitura)[number]>();
     for (const l of leitura) leituraPorChave.set(l.chave, l);

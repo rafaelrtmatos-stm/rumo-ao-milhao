@@ -79,5 +79,37 @@ export function lerMapaDoGrupo(empId: string, dev: any, bolinhas: Bolinha[], pro
     if (outro.ok && c.batem && seguros(outro, proporcao) > seguros(r.lido, r.proporcao)) return { lido: outro, proporcao, giro: 0 };
     if (!r.lido.ok && outro.ok && !c.batem) return duvida(`o desenho mudou e as cores não batem: ${c.livres} lotes vendidos no sistema aparecem livres neste PDF. Nada foi mudado.`);
   }
+
+  // MAPA COMPLETO × CADASTRO DE UMA ETAPA (01/01/2027, fato do
+  // negócio dito pelo Rafael): nada leu — nem gabarito, nem
+  // encaixe de sempre, nem outro desenho. O PDF do grupo traz o
+  // empreendimento INTEIRO (todas as etapas) e o cadastro é de
+  // uma etapa só: o encaixe ancorado nas vendas procura o
+  // subconjunto DESTA etapa no desenho inteiro e lê o que é
+  // dela; o resto do PDF fica de fora. Só entra como último
+  // recurso, sem competir com gabarito nem com a arbitragem de
+  // giro (que já tiveram a vez deles acima).
+  if (!r.lido.ok) {
+    const encaixe = lerPeloEncaixe(bolinhas, pontos, proporcao, {
+      proporcaoCadastro: cad.proporcao || proporcao,
+      // Na MESMA forma de chave que o encaixe monta por dentro
+      // ("quadra-lote" cru do cadastro, sem normalizar zero).
+      // `pontos` segue a ordem de `cad.pontos` (pontosParaEncaixe
+      // só troca a posição), então o status vem pelo índice.
+      vendidas: new Set(
+        pontos.filter((p: any) => antes.get(chaveLote(p.quadra, p.lote))).map((p: any) => `${p.quadra}-${p.lote}`)
+      ),
+      disponiveis: new Set(
+        pontos
+          .filter((_: any, i: number) => String(cad.pontos[i]?.status ?? "") === "disponivel")
+          .map((p: any) => `${p.quadra}-${p.lote}`)
+      ),
+    });
+    if (encaixe.ok) return { lido: encaixe, proporcao, giro: 0 };
+    // Sem gabarito, o motivo que vale é o desta tentativa (é o
+    // encaixe mais forte e fala em cobertura do cadastro); com
+    // gabarito, fica o motivo dele, como sempre foi.
+    if (!gabaritos.length) return { lido: encaixe, proporcao, giro: 0 };
+  }
   return { lido: r.lido, proporcao: r.proporcao, giro: r.giro };
 }
