@@ -136,6 +136,7 @@ import { LOGO_RT_DATA_URL } from "./lib/logoRt";
 import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF, separarRgOrgao, resolverCpfDoRecibo } from "./lib/masks";
 import { FormasPagamentoRecibo } from './components/FormasPagamentoRecibo';
 import { FormaPagaRecibo, formasReciboFecham, lerFormasRecibo } from './lib/formasPagamentoRecibo';
+import { estadoDoRecibo, rotuloReciboLista } from "./lib/reciboEstado";
 import { PuxarParaAtualizar } from './components/PuxarParaAtualizar';
 import { LigacaoAviso } from './whatsapp/LigacaoAviso';
 import { travarFundo } from './lib/travarFundo';
@@ -25281,6 +25282,7 @@ const HistoricoVendasSection = ({
   onContrato,
   onExcluirVenda,
   onEditarVenda,
+  onConfirmarPagamentoRecibo,
 }: {
   sales: Venda[];
   clients: Cliente[];
@@ -25289,6 +25291,7 @@ const HistoricoVendasSection = ({
   onContrato: (v: Venda) => void;
   onExcluirVenda: (v: Venda) => void;
   onEditarVenda: (v: Venda) => void;
+  onConfirmarPagamentoRecibo?: (v: Venda) => void;
 }) => {
   const [busca, setBusca] = useState("");
   const [filtroStatus, setFiltroStatus] = useState<"todas" | "ativas" | "canceladas">("todas");
@@ -25445,6 +25448,10 @@ const HistoricoVendasSection = ({
           {filtradas.map((v) => {
             const cancelada = v.status === "cancelado";
             const preVenda = v.status === "rascunho" || (v as any).origemReserva === "site_publico";
+            // Recibo em dois estados (01/01/2027): estado e rótulo
+            // vêm da lib/reciboEstado — a mesma fonte do modal.
+            const estRecibo = estadoDoRecibo(v);
+            const rotuloRecibo = rotuloReciboLista(v);
             return (
               <div
                 key={v.id}
@@ -25489,6 +25496,26 @@ const HistoricoVendasSection = ({
                     )}
                   </div>
                 </div>
+
+                {/* Estado do recibo (01/01/2027): só aparece pra quem
+                    já tem recibo (com número). Aguardando ganha a
+                    ação de confirmar o pagamento direto na lista,
+                    sem precisar abrir o recibo. */}
+                {rotuloRecibo && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg ${estRecibo === "aguardando" ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"}`}>
+                      {rotuloRecibo}
+                    </span>
+                    {estRecibo === "aguardando" && onConfirmarPagamentoRecibo && (
+                      <button
+                        onClick={() => onConfirmarPagamentoRecibo(v)}
+                        className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-amber-500 text-white shadow-sm transition-all active:scale-95"
+                      >
+                        Confirmar pagamento
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex items-end justify-between gap-2">
                   <p className={`font-display font-bold text-lg whitespace-nowrap shrink-0 ${cancelada ? "text-red-400" : "text-primary-main"}`}>
@@ -25721,6 +25748,27 @@ const SeloCheckVerde = ({ size = 92 }: { size?: number }) => {
   );
 };
 
+// Selo ÂMBAR de "aguardando" do topo da folha (recibo em dois
+// estados, 01/01/2027): a mesma roseta serrilhada do selo verde, em
+// âmbar e com um RELÓGIO branco no lugar do check — o recibo que
+// ainda não foi pago NÃO ganha o selo verde de confirmação.
+const SeloAguardandoAmbar = ({ size = 92 }: { size?: number }) => {
+  const pts: string[] = [];
+  const N = 16, R = 47, r = 40.5, c = 50;
+  for (let i = 0; i < N * 2; i++) {
+    const ang = (Math.PI * i) / N;
+    const rad = i % 2 === 0 ? R : r;
+    pts.push(`${(c + rad * Math.cos(ang)).toFixed(1)},${(c + rad * Math.sin(ang)).toFixed(1)}`);
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 100 100" style={{ display: 'block' }}>
+      <polygon points={pts.join(' ')} fill="#f59e0b" stroke="#f59e0b" strokeWidth="7" strokeLinejoin="round" />
+      <circle cx="50" cy="50" r="19" fill="none" stroke="#ffffff" strokeWidth="7" />
+      <path d="M50 39 L50 50 L59 55" fill="none" stroke="#ffffff" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+};
+
 // Ícones de linha das linhas da folha do recibo (SVG inline, traço
 // fino, no espírito do modelo enviado pelo Rafael).
 const iconeReciboProps = {
@@ -25809,6 +25857,12 @@ const ReciboModalPadrao = ({
   const [vendaAtual, setVendaAtual] = useState<Venda>(venda);
   const [reciboObservacao, setReciboObservacao] = useState((venda as any).reciboObservacao || "");
   const [comCarimbo, setComCarimbo] = useState(Boolean((venda as any).reciboCarimboPago));
+  // RECIBO EM DOIS ESTADOS (01/01/2027): a marca de nascimento do
+  // recibo no fluxo novo (gravada junto com a reserva do número,
+  // no efeito da numeração). Sem a marca = recibo antigo, que
+  // renderiza como sempre; com a marca e sem confirmar = folha
+  // "Aguardando pagamento". Ver lib/reciboEstado.
+  const [reciboDoisEstados, setReciboDoisEstados] = useState(Boolean((venda as any).reciboDoisEstados));
   const [reciboCidade, setReciboCidade] = useState((venda as any).reciboCidade || "");
   // Vendedor do recibo — TRAVA POR CONTA (22/12/2026, decisão do
   // Rafael): a lista suspensa compartilhada ACABOU. O recibo sai
@@ -25943,7 +25997,12 @@ const ReciboModalPadrao = ({
           const j = await r.json();
           if (j?.numero) {
             setNumeroRecibo(String(j.numero));
-            persistir({ numeroRecibo: String(j.numero) });
+            // Nascimento no fluxo de DOIS ESTADOS (01/01/2027): o
+            // recibo nasce AGUARDANDO pagamento (a marca vai junto
+            // com o número) até confirmarem — nunca nasce "recebido"
+            // de um pagamento que ainda não aconteceu.
+            setReciboDoisEstados(true);
+            persistir({ numeroRecibo: String(j.numero), reciboDoisEstados: true });
           }
         }
       } catch { /* recibo sai sem número, mas sai */ }
@@ -26159,6 +26218,13 @@ const ReciboModalPadrao = ({
   // Valores derivados da folha nova (modelo do Rafael, 20/12/2026).
   const fmtBRL = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
   const valorRecibo = vendaAtual.quantidadeParcelas === 0 ? vendaAtual.valorLote : vendaAtual.valorEntrada;
+  // Estado exibido do recibo (lib/reciboEstado, 01/01/2027):
+  // pago = pagamento confirmado (carimbo ligado); aguardando =
+  // nasceu no fluxo de dois estados e ainda não confirmou — a
+  // folha sai âmbar, sem selo verde, sem carimbo e sem assinatura;
+  // legado = recibo antigo, render exatamente como sempre foi.
+  const estadoRecibo = estadoDoRecibo({ reciboCarimboPago: comCarimbo, reciboDoisEstados });
+  const aguardandoPagamento = estadoRecibo === "aguardando";
   // Dividido e a soma não fecha com o total: não deixa baixar.
   const formasFecham = formasReciboFecham(reciboFormas, valorRecibo);
   const extensoRecibo = (() => { const t = numeroPorExtensoReais(valorRecibo); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; })();
@@ -26219,23 +26285,36 @@ const ReciboModalPadrao = ({
                     <X size={22} />
                   </button>
                 </div>
-                {/* MARCAR COMO PAGO (fluxo do Rafael, 21/12/2026): botão
-                    explícito ANTES de gerar — o cliente pagou, ele aperta
-                    o botão e o recibo sai com o carimbo PAGO (o estado
-                    fica gravado na venda, reciboCarimboPago). Sem apertar,
-                    o recibo sai SEM o carimbo. Apertar de novo desmarca. */}
+                {/* CONFIRMAR PAGAMENTO (fluxo do Rafael, 21/12/2026, com
+                    os DOIS ESTADOS de 01/01/2027): botão explícito ANTES
+                    de gerar — o cliente pagou, ele aperta o botão e o
+                    recibo sai "Pagamento recebido" com o carimbo PAGO e
+                    a assinatura (o estado fica gravado na venda,
+                    reciboCarimboPago). Recibo NOVO nasce AGUARDANDO:
+                    sem confirmar, a folha sai "Aguardando pagamento" em
+                    âmbar, sem selo verde, sem carimbo e sem assinatura
+                    — nada de "recebido" antes do dinheiro entrar.
+                    Recibo antigo (sem a marca de nascimento) segue o
+                    comportamento de sempre. Apertar de novo desmarca:
+                    o recibo novo volta pra aguardando; o antigo, pro
+                    render de sempre. */}
                 <button type="button" onClick={() => {
                     const val = !comCarimbo;
                     setComCarimbo(val);
                     persistir({ reciboCarimboPago: val });
                   }}
-                  className={`mb-3 w-full h-12 rounded-2xl text-sm font-black uppercase tracking-widest flex items-center justify-center gap-2 transition-all active:scale-[0.98] ${comCarimbo ? 'bg-emerald-600 text-white shadow-md' : 'bg-white border-2 border-emerald-600 text-emerald-700 hover:bg-emerald-50'}`}>
+                  className={`mb-3 w-full h-12 rounded-2xl text-sm font-black uppercase tracking-widest flex items-center justify-center gap-2 transition-all active:scale-[0.98] ${comCarimbo ? 'bg-emerald-600 text-white shadow-md' : aguardandoPagamento ? 'bg-amber-500 text-white shadow-md hover:bg-amber-600' : 'bg-white border-2 border-emerald-600 text-emerald-700 hover:bg-emerald-50'}`}>
                   {comCarimbo ? (
                     <><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5"/></svg> Pago — recibo com carimbo PAGO</>
                   ) : (
-                    <><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.4 2.4 4.6-5.4"/></svg> Marcar como pago</>
+                    <><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.4 2.4 4.6-5.4"/></svg> Confirmar pagamento</>
                   )}
                 </button>
+                {aguardandoPagamento && (
+                  <p className="mb-3 -mt-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
+                    Este recibo está <strong>aguardando pagamento</strong>: a folha sai em âmbar, sem o selo verde e sem o carimbo, com o aviso de que só vale como comprovante após a confirmação. Quando o dinheiro entrar, toque em <strong>Confirmar pagamento</strong> — é o mesmo recibo, com o mesmo número.
+                  </p>
+                )}
                 {/* RECIBO POR CONVERSA (rodada 22/12/2026): o
                     mesmo botão estilo WhatsApp da Nova Venda e
                     do Contrato — cola/dita os dados e a conversa
@@ -26365,19 +26444,35 @@ const ReciboModalPadrao = ({
                         )}
                       </div>
                       <div style={{marginLeft:'auto',flexShrink:0}}>
-                        <SeloCheckVerde size={92} />
+                        {aguardandoPagamento ? <SeloAguardandoAmbar size={92} /> : <SeloCheckVerde size={92} />}
                       </div>
                     </div>
 
-                    {/* FAIXA PAGAMENTO RECEBIDO */}
-                    <div style={{marginTop:'24px',background:'#e4f6ea',borderRadius:'22px',padding:'20px 32px',display:'flex',alignItems:'center',gap:'24px'}}>
-                      <svg width="62" height="62" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{display:'block',flexShrink:0}}>
-                        <circle cx="12" cy="12" r="10" />
-                        <path d="M8 12.5l2.6 2.6L16.2 9.4" />
-                      </svg>
+                    {/* FAIXA DO ESTADO (01/01/2027): "Pagamento recebido"
+                        verde (pago ou recibo antigo) × "Aguardando
+                        pagamento" ÂMBAR (recibo novo ainda não
+                        confirmado) — sem o verde de confirmação, com
+                        relógio no lugar do check e o aviso de que o
+                        recibo só vale como comprovante após a
+                        confirmação do pagamento. */}
+                    <div style={{marginTop:'24px',background: aguardandoPagamento ? '#fef3c7' : '#e4f6ea',borderRadius:'22px',padding:'20px 32px',display:'flex',alignItems:'center',gap:'24px'}}>
+                      {aguardandoPagamento ? (
+                        <svg width="62" height="62" viewBox="0 0 24 24" fill="none" stroke="#d97706" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{display:'block',flexShrink:0}}>
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M12 6.5 L12 12 L15.8 14" />
+                        </svg>
+                      ) : (
+                        <svg width="62" height="62" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{display:'block',flexShrink:0}}>
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M8 12.5l2.6 2.6L16.2 9.4" />
+                        </svg>
+                      )}
                       <div>
-                        <p style={{fontSize:'33px',fontWeight:800,color:'#0a6b32',lineHeight:1.15}}>Pagamento recebido</p>
+                        <p style={{fontSize:'33px',fontWeight:800,color: aguardandoPagamento ? '#92400e' : '#0a6b32',lineHeight:1.15}}>{aguardandoPagamento ? 'Aguardando pagamento' : 'Pagamento recebido'}</p>
                         <p style={{fontSize:'21px',color:'#4a4a4a',marginTop:'2px'}}>Recibo de pagamento</p>
+                        {aguardandoPagamento && (
+                          <p style={{fontSize:'17px',fontWeight:600,color:'#92400e',marginTop:'5px'}}>Este recibo só vale como comprovante após a confirmação do pagamento.</p>
+                        )}
                       </div>
                     </div>
 
@@ -35590,6 +35685,7 @@ export default function App({ onLogout, isAdmin, userId, userEmail, userPermissi
             onContrato={handleGoToContracts}
             onExcluirVenda={(v) => deleteVendaDoHistorico(v.id)}
             onEditarVenda={setEditarVenda}
+            onConfirmarPagamentoRecibo={(v) => handleUpdateVendaRecibo({ ...v, reciboCarimboPago: true })}
           />
         );
       case "contratos":
