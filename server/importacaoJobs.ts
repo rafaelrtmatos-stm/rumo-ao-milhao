@@ -34,12 +34,18 @@
 // ─────────────────────────────────────────────────────────────
 
 /** Orçamento de UMA fatia de processamento: a função tem 30s
- *  (vercel.json); a fatia mira ~18s de trabalho e para de pegar
- *  item novo — o que ficou continua na próxima chamada. */
-export const ORCAMENTO_FATIA_MS = 18_000;
+ *  (vercel.json); a fatia mira ~22s de trabalho e para de pegar
+ *  item novo — o orçamento é conferido ENTRE itens, então o
+ *  estouro máximo é um item (~2s no funil), o que mantém a
+ *  fatia bem abaixo dos 30s. O que ficou continua na próxima
+ *  chamada. (22s desde 01/01/2027: com 18s, cada fatia fazia
+ *  poucas dezenas de itens e a importação andava devagar
+ *  demais no ritmo de abrir-e-fechar do aparelho.) */
+export const ORCAMENTO_FATIA_MS = 22_000;
 /** Teto de itens por fatia (a conversa processa ~4 mensagens
- *  por segundo no funil completo; 40 itens ≈ 10s). */
-export const MAX_ITENS_FATIA = 40;
+ *  por segundo no funil completo; quem manda na prática é o
+ *  orçamento de tempo acima). */
+export const MAX_ITENS_FATIA = 60;
 /** Mensagens classificadas por fatia na fase de preparo da
  *  conversa (a classificação grava as apagadas — é mais leve
  *  que o funil, mas tem escrita no banco). */

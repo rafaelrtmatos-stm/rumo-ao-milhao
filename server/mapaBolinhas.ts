@@ -294,14 +294,35 @@ function ajustar(de: number[][], para: number[][]): number[][] | null {
  * cuja bolinha mais próxima está a no máximo um terço da
  * distância até a bolinha vizinha, sem disputa (disputa: vale a
  * menor distância, o outro ponto fica incerto), é lido com
- * certeza; os demais vão pra Revisão. A leitura só é recusada
- * inteira com menos de 85% dos pontos certos — aí o desenho
- * deve ser outro.
+ * certeza; os demais vão pra Revisão.
+ *
+ * MAPA COMPLETO × CADASTRO DE UMA ETAPA (01/01/2027, fato do
+ * negócio dito pelo Rafael): o PDF do grupo traz o Paes
+ * INTEIRO (todas as etapas), mas o cadastro de cada etapa só
+ * tem as bolinhas dela. Nesse caso o encaixe de sempre (caixa
+ * do cadastro → caixa de TODAS as bolinhas) cai no lugar
+ * errado e quase nada casava — a leitura era recusada como
+ * "mapa errado". Com as opções (vindas do lerMapaDoGrupo), o
+ * encaixe ganha sementes novas: uma votação de translação
+ * ancorada nas vendas (bolinha vermelha do PDF × lote vendido
+ * do cadastro — a cor desempata onde a geometria empata),
+ * refinada com ICP que não mistura vendido com livre, um
+ * polimento local pelos vizinhos já casados e o resgate da
+ * fileira deslocada (a rua principal mais larga no desenho
+ * novo empurra a fileira inteira por um vetor só). O critério
+ * de aceitar passa a ser a COBERTURA DO CADASTRO: quantas
+ * bolinhas DO SISTEMA foram encontradas no PDF — as do PDF
+ * que sobram são das outras etapas e ficam de fora (semDono),
+ * sem derrubar a leitura. Recusa só quando quase nada do
+ * cadastro casa (aí o desenho deve ser de outro lugar).
+ * Sem as opções, o comportamento é exatamente o de sempre
+ * (semente da caixa e mínimo de 85%).
  */
 export function lerPeloEncaixe(
   bolinhas: Bolinha[],
   pontos: Array<{ quadra: string; lote: string; x: number; y: number }>,
-  proporcao: number
+  proporcao: number,
+  opcoes?: { proporcaoCadastro?: number; vendidas?: ReadonlySet<string>; disponiveis?: ReadonlySet<string> }
 ): ResultadoLeitura {
   const n = bolinhas.length;
   const universo = pontos.map((p) => chaveSimples(p.quadra, p.lote));
@@ -311,14 +332,6 @@ export function lerPeloEncaixe(
   if (n < 5) return nao("O PDF não tem bolinhas legíveis pra encaixar com o desenho do sistema. Nada foi lido.");
   const alvo = bolinhas.map((b) => [b.x, b.y * proporcao]);
   const orig = pontos.map((p) => [p.x, p.y]);
-  const caixa = (l: number[][], k: number) => [Math.min(...l.map((v) => v[k])), Math.max(...l.map((v) => v[k]))];
-  const ini = [0, 1].map((k) => {
-    const o = caixa(orig, k);
-    const a = caixa(alvo, k);
-    const esc = o[1] > o[0] ? (a[1] - a[0]) / (o[1] - o[0]) : 1;
-    return [esc, a[0] - o[0] * esc];
-  });
-  let atual = orig.map((v) => [v[0] * ini[0][0] + ini[0][1], v[1] * ini[1][0] + ini[1][1]]);
   const perto = (v: number[], lista: number[][], pular = -1) => {
     let m = -1;
     let d = Infinity;
@@ -332,44 +345,336 @@ export function lerPeloEncaixe(
     }
     return { i: m, d };
   };
-  for (let volta = 0; volta < 40; volta++) {
-    const pares = atual.map((v) => perto(v, alvo).i);
-    const T = ajustar(orig, pares.map((i) => alvo[i]));
-    if (!T) return nao("Não deu pra encaixar o desenho do PDF com o do sistema. Nada foi lido.");
-    const novo = orig.map((v) => [
-      v[0] * T[0][0] + v[1] * T[1][0] + T[2][0],
-      v[0] * T[0][1] + v[1] * T[1][1] + T[2][1],
-    ]);
-    const mov = Math.max(...novo.map((v, i) => Math.hypot(v[0] - atual[i][0], v[1] - atual[i][1])));
-    atual = novo;
-    if (mov < 1e-9) break;
-  }
   // Distância de cada bolinha à vizinha mais próxima: é ela que
   // diz o que é "perto" naquele canto do desenho.
   const vizinha = alvo.map((v, i) => perto(v, alvo, i).d);
-  const candidatos: Array<{ p: number; b: number; d: number }> = [];
-  atual.forEach((v, p) => {
-    const f = perto(v, alvo);
-    if (f.i >= 0 && f.d <= vizinha[f.i] / 3) candidatos.push({ p, b: f.i, d: f.d });
+  const passoFoto = [...vizinha].sort((a, b) => a - b)[n >> 1] || 0.01;
+
+  /** Casa os pontos transformados com as bolinhas (o certo lê,
+   *  o disputado/longe fica incerto) — a regra de sempre. */
+  const casar = (atual: number[][]) => {
+    const candidatos: Array<{ p: number; b: number; d: number }> = [];
+    atual.forEach((v, p) => {
+      const f = perto(v, alvo);
+      if (f.i >= 0 && f.d <= vizinha[f.i] / 3) candidatos.push({ p, b: f.i, d: f.d });
+    });
+    candidatos.sort((a, b) => a.d - b.d);
+    const pontoUsado = new Set<number>();
+    const bolinhaUsada = new Set<number>();
+    const par = new Map<number, number>();
+    for (const c of candidatos) {
+      if (pontoUsado.has(c.p) || bolinhaUsada.has(c.b)) continue;
+      pontoUsado.add(c.p);
+      bolinhaUsada.add(c.b);
+      par.set(c.p, c.b);
+    }
+    return { par, pontoUsado, bolinhaUsada };
+  };
+  /** Vendido no cadastro lido como LIVRE no PDF: o choque que
+   *  denuncia encaixe no vizinho errado. */
+  const vendidas = opcoes?.vendidas;
+  const choques = (par: Map<number, number>) => {
+    if (!vendidas) return 0;
+    let c = 0;
+    for (const [p, b] of par) if (vendidas.has(universo[p]) && bolinhas[b].cor === "disponivel") c++;
+    return c;
+  };
+  const montar = (par: Map<number, number>, bolinhaUsada: Set<number>): ResultadoLeitura => {
+    const lotes: LoteNoPdf[] = [];
+    const lugaresLidos: Array<{ quadra: string; x: number; y: number }> = [];
+    for (const [p, b] of [...par].sort((a, z) => a[0] - z[0])) {
+      lotes.push({ quadra: pontos[p].quadra, lote: pontos[p].lote, cor: bolinhas[b].cor });
+      lugaresLidos.push({ quadra: pontos[p].quadra, x: bolinhas[b].x, y: bolinhas[b].y });
+    }
+    return {
+      ok: true,
+      lotes,
+      incertos: pontos.filter((_, p) => !par.has(p)),
+      universo,
+      bolinhas: n,
+      semDono: bolinhas.filter((_, i) => !bolinhaUsada.has(i)),
+      lugares: lugaresLidos,
+    };
+  };
+
+  /** ICP: aproxima o desenho inteiro das bolinhas, rodada a
+   *  rodada. Com `sensivelCor`, só entram pares PERTO (até 1,2
+   *  passo) e de cor compatível: vendido×livre e livre×vendido
+   *  NÃO entram no ajuste (são o sinal de vizinho errado), e
+   *  par longe é bolinha de outra etapa ou ponto fora do lugar
+   *  — se entrar, arrasta o desenho inteiro pro lugar errado. */
+  const disponiveis = opcoes?.disponiveis;
+  const incompativel = (p: number, b: number) =>
+    (vendidas?.has(universo[p]) && bolinhas[b].cor === "disponivel") ||
+    (disponiveis?.has(universo[p]) && bolinhas[b].cor === "vendido");
+  /** Ajuste afim CENTRADO na origem dos pontos (resolve o
+   *  sistema 2×2 em torno do centróide): numericamente estável
+   *  pros desenhos corrigidos pelo formato, onde o ajuste comum
+   *  (sem centrar) devolve um mapa vizinho do certo. */
+  const ajustarCentrado = (de: number[][], para: number[][]): ((p: number[]) => number[]) | null => {
+    const m = de.length;
+    if (m < 6) return null;
+    const mx = de.reduce((s, p) => s + p[0], 0) / m;
+    const my = de.reduce((s, p) => s + p[1], 0) / m;
+    let xx = 0, xy = 0, yy = 0;
+    const v = [0, 1].map(() => [0, 0, 0]);
+    de.forEach((p, i) => {
+      const x = p[0] - mx, y = p[1] - my;
+      xx += x * x;
+      xy += x * y;
+      yy += y * y;
+      for (const k of [0, 1]) {
+        v[k][0] += x * para[i][k];
+        v[k][1] += y * para[i][k];
+        v[k][2] += para[i][k];
+      }
+    });
+    const det = xx * yy - xy * xy;
+    if (Math.abs(det) < 1e-12) return null;
+    const c = v.map(([a, b, s]) => [(a * yy - b * xy) / det, (b * xx - a * xy) / det, s / m]);
+    return (p: number[]) => [0, 1].map((k) => c[k][0] * (p[0] - mx) + c[k][1] * (p[1] - my) + c[k][2]);
+  };
+  const refinar = (atual: number[][], sensivelCor: boolean): number[][] => {
+    let corrente = atual;
+    for (let volta = 0; volta < 40; volta++) {
+      const de: number[][] = [];
+      const para: number[][] = [];
+      corrente.forEach((v, p) => {
+        const f = perto(v, alvo);
+        if (f.i < 0) return;
+        if (sensivelCor && (f.d > passoFoto * 1.2 || incompativel(p, f.i))) return;
+        de.push(sensivelCor ? PC[p] : orig[p]);
+        para.push(alvo[f.i]);
+      });
+      if (de.length < 10) return corrente;
+      const fonte = sensivelCor ? PC : orig;
+      let novo: number[][] | null = null;
+      if (sensivelCor) {
+        const f = ajustarCentrado(de, para);
+        if (!f) return corrente;
+        novo = fonte.map((p) => f(p));
+      } else {
+        const T = ajustar(de, para);
+        if (!T) return corrente;
+        novo = fonte.map((v) => [
+          v[0] * T[0][0] + v[1] * T[1][0] + T[2][0],
+          v[0] * T[0][1] + v[1] * T[1][1] + T[2][1],
+        ]);
+      }
+      const mov = Math.max(...novo.map((v, i) => Math.hypot(v[0] - corrente[i][0], v[1] - corrente[i][1])));
+      corrente = novo;
+      if (mov < 1e-9) break;
+    }
+    return corrente;
+  };
+
+  // ── Semente de sempre: caixa do cadastro → caixa das bolinhas.
+  const caixa = (l: number[][], k: number) => [Math.min(...l.map((v) => v[k])), Math.max(...l.map((v) => v[k]))];
+  const ini = [0, 1].map((k) => {
+    const o = caixa(orig, k);
+    const a = caixa(alvo, k);
+    const esc = o[1] > o[0] ? (a[1] - a[0]) / (o[1] - o[0]) : 1;
+    return [esc, a[0] - o[0] * esc];
   });
-  candidatos.sort((a, b) => a.d - b.d);
-  const pontoUsado = new Set<number>();
-  const bolinhaUsada = new Set<number>();
-  const lotes: LoteNoPdf[] = [];
-  const lugaresLidos: Array<{ quadra: string; x: number; y: number }> = [];
-  for (const c of candidatos) {
-    if (pontoUsado.has(c.p) || bolinhaUsada.has(c.b)) continue;
-    pontoUsado.add(c.p);
-    bolinhaUsada.add(c.b);
-    lotes.push({ quadra: pontos[c.p].quadra, lote: pontos[c.p].lote, cor: bolinhas[c.b].cor });
-    lugaresLidos.push({ quadra: pontos[c.p].quadra, x: bolinhas[c.b].x, y: bolinhas[c.b].y });
+  const sementeCaixa = orig.map((v) => [v[0] * ini[0][0] + ini[0][1], v[1] * ini[1][0] + ini[1][1]]);
+
+  if (!opcoes) {
+    const { par, bolinhaUsada } = casar(refinar(sementeCaixa, false));
+    const minOk = Math.max(10, Math.ceil(pontos.length * 0.85));
+    if (par.size < minOk) {
+      return nao(
+        `só ${par.size} de ${pontos.length} bolinhas encaixaram uma a uma com os lotes do sistema (${Math.round((par.size / pontos.length) * 100)}%) — abaixo do mínimo pra ler com segurança; o desenho do PDF está muito diferente do cadastro. Nada foi lido.`
+      );
+    }
+    return montar(par, bolinhaUsada);
   }
-  const incertos = pontos.filter((_, p) => !pontoUsado.has(p));
-  const minOk = Math.max(10, Math.ceil(pontos.length * 0.85));
-  if (lotes.length < minOk) {
+
+  // ── Sementes por votação ancorada (mapa completo × etapa) ──
+  // Espaços corrigidos pelo formato de cada desenho: uniformiza
+  // a escala antes de votar a translação.
+  const propCad = opcoes.proporcaoCadastro ?? proporcao;
+  const PC = pontos.map((p) => [p.x, p.y * propCad]);
+  const passoDe = (idx: number[], espaco: number[][]) => {
+    const ds = idx.map((i) => {
+      let m = Infinity;
+      for (const j of idx) {
+        if (j === i) continue;
+        const d = Math.hypot(espaco[i][0] - espaco[j][0], espaco[i][1] - espaco[j][1]);
+        if (d < m) m = d;
+      }
+      return m;
+    }).filter((d) => Number.isFinite(d)).sort((a, b) => a - b);
+    return ds[ds.length >> 1] || 0.01;
+  };
+  const sementesVoto: Array<{ atual: number[][]; votos: number }> = [];
+  const votar = (ancoras: number[], alvos: number[]) => {
+    if (ancoras.length < 8 || alvos.length < 8) return;
+    // O passo é o do desenho INTEIRO (não só das âncoras/alvos):
+    // é ele que define a escala entre os dois desenhos.
+    const passoP = passoDe(pontos.map((_, i) => i), PC);
+    const passoB = passoDe(bolinhas.map((_, i) => i), alvo);
+    const s0 = passoB / passoP;
+    // A votação é POR ESCALA (cada escala vota nos seus bins,
+    // sem misturar com as outras) e guarda as 2 melhores de
+    // cada uma; no fim valem as 8 mais votadas no total.
+    const coletados: Array<{ n: number; s: number; tx: number; ty: number }> = [];
+    for (const j of [0, -0.01, 0.01, -0.02, 0.02, -0.035, 0.035, -0.05, 0.05, -0.08, 0.08]) {
+      const s = s0 * (1 + j);
+      const votos = new Map<string, { n: number; sx: number; sy: number }>();
+      for (const a of ancoras) {
+        for (const r of alvos) {
+          const tx = alvo[r][0] - PC[a][0] * s;
+          const ty = alvo[r][1] - PC[a][1] * s;
+          const chave = `${Math.round(tx / (passoB * 0.6))}:${Math.round(ty / (passoB * 0.6))}`;
+          const v = votos.get(chave) || { n: 0, sx: 0, sy: 0 };
+          v.n++;
+          v.sx += tx;
+          v.sy += ty;
+          votos.set(chave, v);
+        }
+      }
+      for (const v of [...votos.values()].sort((a, b) => b.n - a.n).slice(0, 2)) {
+        coletados.push({ n: v.n, s, tx: v.sx / v.n, ty: v.sy / v.n });
+      }
+    }
+    const ordenados = coletados.sort((a, b) => b.n - a.n);
+    const melhor = ordenados[0];
+    // Portão de qualidade: voto fraco = as âncoras não concordam
+    // num lugar só (desenho girado, outro mapa) — sem semente.
+    if (!melhor || melhor.n < Math.max(8, Math.ceil(ancoras.length * 0.25))) return;
+    for (const v of ordenados.slice(0, 8)) {
+      sementesVoto.push({ atual: PC.map((p) => [p[0] * v.s + v.tx, p[1] * v.s + v.ty]), votos: v.n });
+    }
+  };
+  const idxVendidas = pontos.map((_, i) => i).filter((i) => vendidas?.has(universo[i]));
+  if (idxVendidas.length >= 10) {
+    votar(idxVendidas, bolinhas.map((b, i) => i).filter((i) => bolinhas[i].cor === "vendido"));
+  } else {
+    votar(pontos.map((_, i) => i), bolinhas.map((_, i) => i));
+  }
+
+  // ── Candidatos: caixa (comportamento de sempre) + votos ────
+  // O placar de um encaixe é a COR, nesta ordem: (1) menos
+  // vendido virando livre (o choque que denuncia o vizinho
+  // errado); (2) mais pares com a cor EXATA do cadastro; (3)
+  // mais pares. Encaixe no vizinho errado casa muita bolinha,
+  // mas com a cor trocada — e a sobra dele não é sistemática.
+  interface Cand { atual: number[][]; par: Map<number, number>; bolinhaUsada: Set<number>; ch: number; batem: number; vend: number }
+  const corBate = (p: number, b: number) =>
+    vendidas?.has(universo[p]) ? bolinhas[b].cor === "vendido" : disponiveis?.has(universo[p]) ? bolinhas[b].cor === "disponivel" : bolinhas[b].cor === "reservado";
+  const avaliar = (atual: number[][]): Cand => {
+    const { par, bolinhaUsada } = casar(atual);
+    let batem = 0, vend = 0;
+    for (const [p, b] of par) {
+      if (corBate(p, b)) batem++;
+      if (vendidas?.has(universo[p])) vend++;
+    }
+    return { atual, par, bolinhaUsada, ch: choques(par), batem, vend };
+  };
+  const melhorQue = (a: Cand, b: Cand) =>
+    a.ch < b.ch || (a.ch === b.ch && (a.batem > b.batem || (a.batem === b.batem && a.par.size > b.par.size)));
+  let melhor: Cand = avaliar(refinar(sementeCaixa, false));
+
+  // ── Polimento local: cada ponto anda o desvio típico dos 9
+  // pontos casados mais próximos DELE no desenho já encaixado
+  // (corrige o arrasto local do desenho novo sem mexer no
+  // encaixe global; ponto sem par anda junto e pode casar).
+  const polir = (cand: Cand): Cand => {
+    let atual = cand.atual.map((v) => [...v]);
+    let corrente = cand;
+    for (let volta = 0; volta < 3; volta++) {
+      const casados = [...corrente.par.keys()];
+      if (casados.length < 10) break;
+      const novo = atual.map((v, p) => {
+        const vizinhos = casados
+          .map((q) => ({ q, d: Math.hypot(v[0] - atual[q][0], v[1] - atual[q][1]) }))
+          .sort((a, b) => a.d - b.d)
+          .slice(0, 9);
+        if (vizinhos.length < 4) return [...v];
+        const rx = vizinhos.map(({ q }) => alvo[corrente.par.get(q)!][0] - atual[q][0]).sort((a, b) => a - b);
+        const ry = vizinhos.map(({ q }) => alvo[corrente.par.get(q)!][1] - atual[q][1]).sort((a, b) => a - b);
+        return [v[0] + rx[rx.length >> 1], v[1] + ry[ry.length >> 1]];
+      });
+      atual = novo;
+      // Sem "fica com o melhor": a rodada pode DESCASAR ponto
+      // mal casado — é essa purificação que deixa a sobra
+      // sistemática (a fileira deslocada) visível pro resgate.
+      corrente = avaliar(atual);
+    }
+    return corrente;
+  };
+  // Cada semente de voto é polida antes do placar final: é o
+  // polimento que separa a bacia limpa da bacia vizinha.
+  // Trava do giro: o encaixe novo é entre desenhos EM PÉ (o mapa
+  // completo e a etapa, os dois na posição natural). Se o afim
+  // que casou está GIRADO ou espelhado, ele encaixou o cadastro
+  // no desenho virado — quem lê mapa virado é o gabarito e a
+  // arbitragem de giro do lerMapaDoGrupo, não este caminho.
+  const emPe = (atual: number[][]) => {
+    const f = ajustarCentrado(PC, atual);
+    if (!f) return false;
+    const o = f([0, 0]), ex = f([1, 0]), ey = f([0, 1]);
+    const a = ex[0] - o[0], b = ey[0] - o[0], c = ex[1] - o[1], d = ey[1] - o[1];
+    return a > 0 && d > 0 && Math.abs(b) <= 0.35 * a && Math.abs(c) <= 0.35 * d;
+  };
+  for (const s of sementesVoto) {
+    const c = polir(avaliar(refinar(s.atual, true)));
+    if (!emPe(c.atual)) continue;
+    if (melhorQue(c, melhor)) melhor = c;
+  }
+
+  // ── Resgate da fileira deslocada: pontos sem par cuja bolinha
+  // livre está perto, TODOS empurrados pelo mesmo vetor (a rua
+  // principal mais larga no desenho novo). Só vale com grupo
+  // grande, espalhado por várias quadras e vetor consistente —
+  // ponto solto fora do lugar (cadastro errado) não forma grupo.
+  for (let volta = 0; volta < 2; volta++) {
+    const semPar = pontos.map((_, i) => i).filter((i) => !melhor.par.has(i));
+    // A bolinha certa do ponto sem par pode não ser a mais
+    // próxima (a do vizinho deslocado está na frente): a busca
+    // é só entre as bolinhas LIVRES.
+    const livres = alvo.map((_, i) => i).filter((i) => !melhor.bolinhaUsada.has(i));
+    const candidatos: Array<{ p: number; b: number; dx: number; dy: number }> = [];
+    for (const p of semPar) {
+      let bi = -1;
+      let bd = Infinity;
+      for (const i of livres) {
+        const d = Math.hypot(melhor.atual[p][0] - alvo[i][0], melhor.atual[p][1] - alvo[i][1]);
+        if (d < bd) {
+          bd = d;
+          bi = i;
+        }
+      }
+      if (bi < 0 || bd > passoFoto * 1.4) continue;
+      candidatos.push({ p, b: bi, dx: alvo[bi][0] - melhor.atual[p][0], dy: alvo[bi][1] - melhor.atual[p][1] });
+    }
+    if (candidatos.length < 12) break;
+    const mx = candidatos.map((c) => c.dx).sort((a, b) => a - b)[candidatos.length >> 1];
+    const my = candidatos.map((c) => c.dy).sort((a, b) => a - b)[candidatos.length >> 1];
+    const mag = Math.hypot(mx, my);
+    const grupo = candidatos.filter((c) => Math.hypot(c.dx - mx, c.dy - my) < passoFoto * 0.3);
+    const quadras = new Set(grupo.map((c) => pontos[c.p].quadra));
+    if (grupo.length < 12 || quadras.size < 3 || mag < passoFoto * 0.35 || mag > passoFoto * 1.4) break;
+    const atual = melhor.atual.map((v) => [...v]);
+    for (const c of grupo) {
+      atual[c.p][0] += mx;
+      atual[c.p][1] += my;
+    }
+    const resgatado = avaliar(atual);
+    // O resgate pode trazer vendido→livre DENTRO da trava que o
+    // sistema já usa pra aceitar uma leitura (máx. 5 ou 12% dos
+    // vendidos lidos) — fora dela, o grupo não era a fileira.
+    if (resgatado.par.size > melhor.par.size && resgatado.ch <= Math.max(5, resgatado.vend * 0.12) && resgatado.batem >= melhor.batem) melhor = { ...resgatado, atual };
+    else break;
+  }
+
+  // ── Critério de aceitar: COBERTURA DO CADASTRO. As bolinhas
+  // do PDF que sobram são de outra etapa e ficam de fora.
+  const minOk = Math.max(10, Math.ceil(pontos.length * 0.4));
+  if (melhor.par.size < minOk) {
     return nao(
-      `só ${lotes.length} de ${pontos.length} bolinhas encaixaram uma a uma com os lotes do sistema (${Math.round((lotes.length / pontos.length) * 100)}%) — abaixo do mínimo pra ler com segurança; o desenho do PDF está muito diferente do cadastro. Nada foi lido.`
+      `só ${melhor.par.size} de ${pontos.length} bolinhas do cadastro encaixaram uma a uma neste PDF (${Math.round((melhor.par.size / pontos.length) * 100)}%) — abaixo do mínimo pra ler com segurança; o desenho do PDF deve ser de outro empreendimento. Nada foi lido.`
     );
   }
-  return { ok: true, lotes, incertos, universo, bolinhas: n, semDono: bolinhas.filter((_, i) => !bolinhaUsada.has(i)), lugares: lugaresLidos };
+  return montar(melhor.par, melhor.bolinhaUsada);
 }
