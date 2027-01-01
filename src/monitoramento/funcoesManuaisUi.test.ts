@@ -23,6 +23,8 @@ const aqui = dirname(fileURLToPath(import.meta.url));
 const painel = readFileSync(join(aqui, "PainelSelecaoLotes.tsx"), "utf8");
 const central = readFileSync(join(aqui, "CentralMonitoramento.tsx"), "utf8");
 const folha = readFileSync(join(aqui, "FolhaImportar.tsx"), "utf8");
+const jobsCliente = readFileSync(join(aqui, "importacaoJobsCliente.ts"), "utf8");
+const indicador = readFileSync(join(aqui, "IndicadorImportacao.tsx"), "utf8");
 const config = readFileSync(join(aqui, "ConfigMonitoramento.tsx"), "utf8");
 const app = readFileSync(join(aqui, "../App.tsx"), "utf8");
 const servidor = readFileSync(join(aqui, "../../server/monitoramentoWebhook.ts"), "utf8");
@@ -65,10 +67,12 @@ ok(central.includes("pdfAuto") && central.includes("d.mapasAuto"), "B. o cartão
 ok(servidor.includes("mapasAuto") && servidor.includes("d.grupo_jid === GRUPO_IMPORTACAO_MANUAL"), "B. o servidor monta mapasAuto pulando as importações manuais");
 ok(folha.includes("function FolhaImportarMapa"), "B. a folha de importar mapa existe (FolhaImportar.tsx)");
 ok(folha.includes("Horário em que o mapa foi salvo"), "B. a folha tem o horário do mapa (nasce com o agora)");
-ok(folha.includes('"/api/monitoramento/importar-mapa"'), "B. a folha envia pra rota de importar mapa");
+ok(jobsCliente.includes('"/api/monitoramento/importacoes/iniciar"'), "B. a folha abre o JOB de importação (segundo plano)");
+ok(servidor.includes('"/monitoramento/importacoes/iniciar"'), "B. a rota de iniciar o job existe no servidor");
+ok(jobsCliente.includes("createSignedUploadUrl") || jobsCliente.includes("signedUrl"), "B. o arquivo sobe DIRETO pro Storage (URL assinada, fora do corpo da API)");
 ok(folha.includes("arquivoImportadoParaPdf"), "B. imagem é convertida em PDF no aparelho antes de enviar");
-ok(folha.includes("mapa_mais_novo"), "B. a folha mostra o desfecho 'mapa mais novo já existe'");
-ok(folha.includes("leitura_falhou"), "B. a folha mostra o desfecho 'a leitura falhou'");
+ok(jobsCliente.includes("mapa_mais_novo"), "B. o resumo mostra o desfecho 'mapa mais novo já existe'");
+ok(jobsCliente.includes("linhasResumoMapa") && jobsCliente.includes("linhasResumoConversa"), "B/C. os resumos completos moram no cliente dos jobs (folha e barrinha usam os mesmos)");
 ok(central.includes("<FolhaImportar"), "B. o cartãozinho abre a FOLHA DE IMPORTAR (duas escolhas), com o empreendimento em vista fixo");
 ok(central.includes("onRecarregar={() => void carregar()}"), "B. importar recarrega a Central (Mapas recebidos e o mapa se atualizam; o cartão segue marcando só o automático)");
 
@@ -80,12 +84,34 @@ ok(central.includes("onRecarregar={() => void carregar()}"), "B. importar recarr
 // rota — as provas dela são os testes daquele módulo e da rota).
 ok(folha.includes("function FolhaImportarConversa"), "C. a folha de importar conversa existe");
 ok(folha.includes("De qual grupo é esta conversa?"), "C. ele CONFIRMA de qual grupo é o arquivo");
-ok(folha.includes('"/api/monitoramento/importar-conversa"'), "C. a folha envia pra rota de importar conversa");
 ok(folha.includes("ignora o que ele já tem"), "C. a folha explica a regra: ignora o que já tem, processa só o novo");
-ok(folha.includes("já existiam e foram puladas"), "C. o resultado mostra quantas já existiam (puladas)");
-ok(folha.includes("marcações desfeitas (mensagem apagada)"), "C. o resultado mostra as apagadas revertidas");
-ok(servidor.includes('"/monitoramento/importar-conversa"'), "C. a rota existe no servidor");
+ok(jobsCliente.includes("já existiam e foram puladas"), "C. o resumo mostra quantas já existiam (puladas)");
+ok(jobsCliente.includes("marcações desfeitas (mensagem apagada)"), "C. o resumo mostra as apagadas revertidas");
+ok(servidor.includes('"/monitoramento/importar-conversa"'), "C. a rota síncrona segue no servidor (testes/emergência)");
+
+// ── Jobs em segundo plano (01/01/2027, correção das falhas) ──
+ok(servidor.includes('"/monitoramento/importacoes/:id/processar"'), "J. a rota de andar uma fatia do job existe");
+ok(servidor.includes('"/monitoramento/importacoes/ativas"'), "J. a rota das importações ativas existe (a barrinha lê dela)");
+ok(central.includes("<IndicadorImportacao"), "J. a barrinha mora no topo da Central (Mapa por corretor)");
+ok(indicador.includes("dirigirImportacao"), "J. a barrinha dirige as fatias enquanto o sistema está aberto");
+ok(folha.includes("Pode fechar esta folha"), "J. a folha avisa que pode fechar — a importação continua");
+ok(folha.includes("importacoesAtivas"), "J. a folha, ao abrir com job rodando, mostra o andamento");
 ok(config.includes("Importar mapa ou conversa") && config.includes("<FolhaImportar"), "C. as Configurações abrem a MESMA folha (cartão Importar)");
+
+// ── Detecção do grupo pelo nome do arquivo (01/01/2027) ─────
+// A exportação com o nome original traz o grupo no nome do
+// arquivo e a folha PRÉ-seleciona pra ele só confirmar; arquivo
+// renomeado → seletor VAZIO, sem grupo padrão (o padrão antigo,
+// primeiro da lista, jogou 138 linhas no Base geo). Vale pros
+// dois caminhos: a folha é a MESMA na Central e nas
+// Configurações (asserções C/J acima).
+ok(jobsCliente.includes("nomeGrupoNoNomeDoArquivo") && jobsCliente.includes("detectarGrupoPeloArquivo"), "D. o cliente dos jobs lê o grupo do nome do arquivo");
+ok(folha.includes('const [grupoJid, setGrupoJid] = useState("");'), "D. o seletor de grupo da conversa nasce VAZIO");
+ok(!folha.includes("grupos[0]"), "D. NENHUM grupo padrão (nada de cair no primeiro da lista)");
+ok(folha.includes('<option value="">Escolha o grupo…</option>'), "D. o seletor tem a opção vazia 'Escolha o grupo…'");
+ok(folha.includes("detectarGrupoPeloArquivo(f.name, grupos)"), "D. escolher o arquivo roda a detecção");
+ok(folha.includes("Pelo nome do arquivo, esta conversa é do grupo"), "D. grupo detectado aparece em destaque pra ele confirmar");
+ok(folha.includes("disabled={!arquivo || !grupoJid || enviando}"), "D. sem grupo escolhido, o botão de importar fica desabilitado");
 
 console.log(`\n${total - falhas}/${total}`);
 if (falhas) process.exit(1);

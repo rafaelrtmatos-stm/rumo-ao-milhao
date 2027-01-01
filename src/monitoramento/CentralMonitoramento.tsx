@@ -18,6 +18,7 @@ import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./
 import { ordenarBlocos } from "./ordemBlocos";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { FolhaImportar } from "./FolhaImportar";
+import { IndicadorImportacao } from "./IndicadorImportacao";
 import { MapaToque, pontosDoMapa, type Bola, type MapaToqueRef, type PontoMapa } from "./MapaToque";
 import { type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
 import { HistoricoDoPainel, PainelSelecaoLotes, type EscolhaReserva } from "./PainelSelecaoLotes";
@@ -1225,6 +1226,11 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
   const virarMapa = () => { const v = !fechadoMapa; setFechadoMapa(v); try { localStorage.setItem("monitoramento-mapa-fechado", v ? "1" : "0"); } catch { /* sem espaço */ } };
   return (
    <div className="space-y-3">
+    {/* Importações em segundo plano (01/01/2027): a barrinha com
+        o numerozinho mora aqui, no topo do sistema, enquanto
+        houver importação rodando — e o resumo/falha ficam até
+        ele dispensar. Só admin importa. */}
+    {d.admin && <IndicadorImportacao onTerminou={() => onRecarregar?.()} nomeGrupo={(jid) => d.grupos.find((g) => g.jid === jid)?.nome} />}
     <Cartao chave="mapa" titulo="Mapa por corretor" resumo={`${atual.nome}${fx ? `, ${nomeDoPeriodo(per).toLowerCase()}` : ""}`} fechado={fechadoMapa} onVirar={virarMapa}>
       {/* Linha ÚNICA de controles (prévia aprovada pelo Rafael,
           29/12/2026): seletor do mapa, botão de data do período,
