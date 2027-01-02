@@ -370,6 +370,17 @@ function Ranking({ d, carregando, onAtualizar }: { d: CentralTela; carregando: b
   const [f, setF] = useState<Filtro>(FILTRO_INICIAL);
   const [aberto, setAberto] = useState("");
   const [vendo, setVendo] = useState("");
+  // Folha de filtros (02/01/2027): os 4 filtros moram na folha,
+  // editados num rascunho — Aplicar confirma, fechar sem aplicar
+  // descarta. Com a folha aberta, a página de trás fica travada.
+  const [folha, setFolha] = useState(false);
+  const [rasc, setRasc] = useState<Filtro>(FILTRO_INICIAL);
+  useEffect(() => {
+    if (!folha) return;
+    const antes = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = antes; };
+  }, [folha]);
   const agora = +new Date(d.agora);
   const linhas = useMemo(() => ranking(d, f, agora), [d, f, agora]);
   const vendidosDe = useMemo(() => {
@@ -380,12 +391,15 @@ function Ranking({ d, carregando, onAtualizar }: { d: CentralTela; carregando: b
   const mapas = d.empreendimentos.filter((e) => d.lotes.some((l) => l.emp === e.id)).sort((a, b) => (vendidosDe[b.id] || 0) - (vendidosDe[a.id] || 0));
   const rot = (l: string[], nome: (x: string) => string, s: string) => (!l.length ? "Todos" : l.length === 1 ? nome(l[0]) : `${l.length} ${s}`);
   const br = (x: string) => (x ? `${x.slice(8)}/${x.slice(5, 7)}` : "…");
-  const botoes: [string, string, string, boolean][] = [
-    ["mapas", "Mapas", rot(f.mapas, (x) => nomeMapaDe(d, x), "mapas"), f.mapas.length > 0],
-    ["periodo", "Período", f.periodo === "Personalizado" ? `${br(f.de)} a ${br(f.ate)}` : f.periodo, f.periodo !== "Tudo"],
-    ["corretores", "Corretores", rot(f.corretores, (x) => nomeC(d, x), "corretores"), f.corretores.length > 0],
-    ["grupos", "Grupos", rot(f.grupos, (x) => d.grupos.find((g) => g.jid === x)?.nome || "", "grupos"), f.grupos.length > 0],
+  const botoesDe = (fx: Filtro): [string, string, string, boolean][] => [
+    ["mapas", "Mapas", rot(fx.mapas, (x) => nomeMapaDe(d, x), "mapas"), fx.mapas.length > 0],
+    ["periodo", "Período", fx.periodo === "Personalizado" ? `${br(fx.de)} a ${br(fx.ate)}` : fx.periodo, fx.periodo !== "Tudo"],
+    ["corretores", "Corretores", rot(fx.corretores, (x) => nomeC(d, x), "corretores"), fx.corretores.length > 0],
+    ["grupos", "Grupos", rot(fx.grupos, (x) => d.grupos.find((g) => g.jid === x)?.nome || "", "grupos"), fx.grupos.length > 0],
   ];
+  const botoes = botoesDe(f);
+  const botoesRasc = botoesDe(rasc);
+  const ativos = botoes.filter((b) => b[3]).length;
   const opcoes = aberto === "mapas" ? mapas.map((e) => ({ v: e.id, t: e.nome, n: vendidosDe[e.id] || 0 }))
     : aberto === "corretores" ? d.corretores.map((c) => ({ v: c.id, t: c.nome, cor: c.cor }))
     : d.grupos.map((g) => ({ v: g.jid, t: g.nome }));
@@ -405,18 +419,18 @@ function Ranking({ d, carregando, onAtualizar }: { d: CentralTela; carregando: b
   return (
     <Cartao chave="ranking" titulo={<>Ranking <span className="font-medium text-slate-500">· vendidos</span></>}
       resumo={linhas[0]?.total ? `1º ${linhas[0].c.nome}, ${linhas[0].total} ${linhas[0].total > 1 ? "vendidos" : "vendido"}${f.periodo === "Tudo" ? "" : ` (${botoes[1][2].toLowerCase()})`}` : "Nenhum vendido"}>
-      <div className="mb-2 flex items-center gap-3">
+      <div className="mb-2 flex items-center gap-2">
         <p className="min-w-0 flex-1 text-xs text-slate-500">Atualizado {quandoCurto(d.agora)}</p>
-        <button type="button" disabled={carregando} onClick={onAtualizar} className="shrink-0 min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 flex items-center gap-2 text-sm font-bold text-slate-900 disabled:opacity-60">
-          <RefreshCw size={16} aria-hidden="true" className={`text-[#4d7c2a] ${carregando ? "animate-spin" : ""}`} />{carregando ? "Atualizando…" : "Atualizar ranking"}
+        <button type="button" disabled={carregando} onClick={onAtualizar} aria-label="Atualizar ranking" className="shrink-0 w-[44px] h-[44px] rounded-xl border border-slate-300 bg-white flex items-center justify-center disabled:opacity-60">
+          <RefreshCw size={17} aria-hidden="true" className={`text-[#4d7c2a] ${carregando ? "animate-spin" : ""}`} />
+        </button>
+        <button type="button" onClick={() => { setRasc(f); setAberto(""); setFolha(true); }} className="shrink-0 min-h-[44px] rounded-xl bg-[#223d14] px-3.5 flex items-center gap-2 text-sm font-bold text-white">
+          <Filter size={16} aria-hidden="true" />Filtros
+          {ativos > 0 && <span className="rounded-full bg-[#e8b93c] px-1.5 text-[11px] font-extrabold text-[#223d14]">{ativos}</span>}
         </button>
       </div>
       {carregando && <BarraCarregando passos={["Lendo as marcações dos grupos…", "Conferindo as vendas…", "Montando o ranking…"]} />}
-      <div className="grid grid-cols-2 gap-2">
-        {botoes.map(([k, t, v, a]) => <BotaoFiltro key={k} nome={t} valor={v} aberto={aberto === k} ativo={a} onClick={() => setAberto(aberto === k ? "" : k)} />)}
-      </div>
-      {aberto === "periodo" && <EscolhaPeriodo periodos={PERIODOS} valor={f.periodo} de={f.de} ate={f.ate} onMudar={(p) => setF({ ...f, ...p })} />}
-      {aberto && aberto !== "periodo" && <ListaEscolhas opcoes={opcoes} escolhidos={(f as any)[aberto]} onMudar={(v) => setF({ ...f, [aberto]: v })} onPronto={() => setAberto("")} />}
+      <p className="text-xs text-slate-500">Mostrando: Mapas <b className="text-slate-700">{botoes[0][2]}</b> · Período <b className="text-slate-700">{botoes[1][2]}</b> · Corretores <b className="text-slate-700">{botoes[2][2]}</b> · Grupos <b className="text-slate-700">{botoes[3][2]}</b></p>
       <ol className="mt-2 divide-y divide-slate-100">
         {linhas.map((x, i) => (
           <li key={x.c.id}>
@@ -445,6 +459,26 @@ function Ranking({ d, carregando, onAtualizar }: { d: CentralTela; carregando: b
         ))}
       </ol>
       {!linhas.length && <p className="text-sm text-slate-500 py-3">Nada nesse filtro.</p>}
+      {folha && (
+        <div className="fixed inset-0 z-[99999]">
+          <div className="absolute inset-0 bg-slate-900/45" onClick={() => setFolha(false)} />
+          <div className="absolute inset-x-0 bottom-0 max-h-[84dvh] overflow-y-auto overscroll-contain rounded-t-3xl bg-white px-4 pt-4 shadow-[0_-6px_18px_rgba(15,23,42,0.18)]" style={{ paddingBottom: "calc(1rem + env(safe-area-inset-bottom, 0px))" }}>
+            <div className="mb-3 flex items-center gap-2">
+              <p className="flex-1 text-base font-extrabold text-slate-900">Filtros do ranking</p>
+              <button type="button" aria-label="Fechar" onClick={() => setFolha(false)} className="w-[40px] h-[40px] shrink-0 rounded-full bg-slate-100 flex items-center justify-center text-slate-700"><X size={18} aria-hidden="true" /></button>
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              {botoesRasc.map(([k, t, v, a]) => <BotaoFiltro key={k} nome={t} valor={v} aberto={aberto === k} ativo={a} onClick={() => setAberto(aberto === k ? "" : k)} />)}
+            </div>
+            {aberto === "periodo" && <EscolhaPeriodo periodos={PERIODOS} valor={rasc.periodo} de={rasc.de} ate={rasc.ate} onMudar={(p) => setRasc({ ...rasc, ...p })} />}
+            {aberto && aberto !== "periodo" && <ListaEscolhas opcoes={opcoes} escolhidos={(rasc as any)[aberto]} onMudar={(v) => setRasc({ ...rasc, [aberto]: v })} onPronto={() => setAberto("")} />}
+            <div className="mt-4 flex gap-2">
+              <button type="button" onClick={() => { setF(FILTRO_INICIAL); setFolha(false); }} className="flex-1 min-h-[48px] rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900">Limpar</button>
+              <button type="button" onClick={() => { setF(rasc); setFolha(false); }} className="flex-[2] min-h-[48px] rounded-xl bg-[#223d14] text-sm font-extrabold text-white">Aplicar</button>
+            </div>
+          </div>
+        </div>
+      )}
     </Cartao>
   );
 }
