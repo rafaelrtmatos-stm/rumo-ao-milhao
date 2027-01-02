@@ -173,17 +173,6 @@ export interface Empreendimento {
   lng?: number;
   mapaImagemUrl?: string;
   mapaImagemBase64?: string;
-  // Minuta (modelo de contrato) do empreendimento — campo de TODOS os
-  // cadastros, existentes e futuros (01/01/2027). O PDF mora no Storage
-  // do sistema (bucket `mapas`, prefixo `minutas/`); aqui no cadastro
-  // fica só a REFERÊNCIA — o arquivo nunca entra em base64 no JSON.
-  minuta?: {
-    url: string;
-    path: string;
-    nome: string;
-    tamanho?: number;
-    atualizadaEm: string;
-  } | null;
   // Marca da lista leve (21/12/2026): o registro TEM imagem de mapa em
   // base64 guardada no servidor, mas a lista não a carrega — o app busca
   // sob demanda ao abrir o mapa (dbService.carregarMapaEmpreendimento).
