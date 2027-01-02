@@ -416,6 +416,23 @@ try {
 
 // ══ 3) Venda confirmada por mapa do dia seguinte ═══════════
 {
+  // 01/01/2027: PDF que ficou no WhatsApp é lido com os bytes na mão.
+  const fake = criarSupabaseFalso();
+  const emp = cadastroPaes();
+  fake.tabelas.empreendimentos.set(emp.id, structuredClone(emp));
+  const MAPA = "120363@g.us:SEMARQUIVO";
+  semearMapa(fake, { id: MAPA, recebida: "2026-12-24T15:00:00.000Z" });
+  const linha = fake.tabelas.mon_mensagens.get(MAPA);
+  linha.documento = { ...linha.documento, arquivoSalvo: false, storagePath: undefined, noWhatsapp: true };
+  const deps = { agora: () => new Date("2026-12-24T16:00:00.000Z"), renderizar: renderizarFalso(emp.data.mapaPontos, { "40-9": VERMELHO }) };
+  const sem = await processarMapaVersaoServidor(fake, USER, MAPA, deps);
+  ok(!sem.ok && /não foi salvo/.test(sem.motivo || ""), "sem arquivo e sem bytes, não lê");
+  const r = await processarMapaVersaoServidor(fake, USER, MAPA, { ...deps, bytes: new Uint8Array([1]) });
+  const doc = fake.tabelas.mon_mensagens.get(MAPA).documento;
+  ok(r.ok && pontoDo(fake, "40", "9").status === "vendido", `com os bytes do WhatsApp, lê e aplica: ${JSON.stringify(r)}`);
+  ok(doc.arquivoSalvo === false && !doc.storagePath && !!doc.processadoEm, "e continua sem guardar o arquivo");
+}
+{
   const fake = criarSupabaseFalso();
   const emp = cadastroPaes();
   fake.tabelas.empreendimentos.set(emp.id, structuredClone(emp));

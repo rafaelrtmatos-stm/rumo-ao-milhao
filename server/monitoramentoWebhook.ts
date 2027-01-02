@@ -125,6 +125,8 @@
 import { donoNaBolinha } from "./donoDaReserva.js";
 import { lerEmpreendimentosCopia } from "./copiaEmpreendimentos.js";
 import { depoisDaResposta } from "./depoisDaResposta.js";
+import { avisarTelas, type AvisoTela } from "./avisosTela.js";
+import { CHAVE_ATUALIZACAO_MAPAS, automaticaLigada, escolherPdfDoMapa, idDaEtapa, normalizarAtualizacao, normalizarAtualizacoes, pdfServeAoMapa, type DocMapa } from "./atualizacaoMapas.js";
 import { tirarReservaDoOutro } from "./reservaDeOutro.js";
 import { chaveDoLote, empreendimentoDoArquivo, nomeDaMarcacao, situacaoDosLotes, type MarcacaoBanco } from "./marcarLote.js";
 import { numeroDoContato } from "./numeroContato.js";
@@ -1230,6 +1232,9 @@ interface DocumentoFila {
   status: "pendente" | "processado" | "substituido";
   processadoEm: string | null;
   erroDownload?: string;
+  /** O PDF ficou no WhatsApp (01/01/2027): só é buscado na hora de
+   *  atualizar o mapa e não é guardado. */
+  noWhatsapp?: boolean;
   /** Empreendimento identificado automaticamente (nome do arquivo,
    *  conteúdo, aprendizado ou vínculo do grupo) ou manualmente na
    *  fila. Ausente = ainda não identificado (cai na revisão). */
@@ -1307,75 +1312,29 @@ async function evolutionChamar(
   }
 }
 
-/** Baixa o PDF na Evolution, sobe pro Storage e monta os
- *  metadados da fila. Nunca lança: falha vira arquivoSalvo=false. */
+/** Registra o PDF do grupo na fila SEM baixar nem guardar (01/01/2027,
+ *  ordem dele): o arquivo fica no WhatsApp e só é buscado quando o mapa
+ *  for atualizado. Só quando o nome não diz de qual empreendimento é (e
+ *  não é tabela de preço) os bytes passam pela memória, para procurar o
+ *  nome no conteúdo. Nunca lança. */
 async function enfileirarPdf(m: MensagemEvolution): Promise<DocumentoFila> {
-  const bucket = process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO;
   const bruto = m.documentoBruto!;
   const nomeArquivo = bruto.fileName || `documento-${m.mensagemId}.pdf`;
   const fila: DocumentoFila = {
     nomeArquivo,
     mimeType: bruto.mimeType || "application/pdf",
-    bucket,
+    bucket: process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO,
     arquivoSalvo: false,
+    noWhatsapp: true,
     status: "pendente",
     processadoEm: null,
   };
-  const base = evolutionBase();
-  if (!base) {
-    fila.erroDownload = "Evolution não configurada no servidor (EVOLUTION_API_URL/EVOLUTION_API_KEY).";
-    return fila;
-  }
-  let buffer: Buffer;
   try {
-    const r = await evolutionPost(
-      `/chat/getBase64FromMediaMessage/${encodeURIComponent(base.instancia)}`,
-      { message: { key: bruto.key, message: bruto.message } },
-      EVOLUTION_TIMEOUT_PDF_MS
-    );
-    const b64: string | undefined =
-      typeof r.json?.base64 === "string" ? r.json.base64 : undefined;
-    if (!r.ok || !b64) {
-      fila.erroDownload = `A Evolution não devolveu o arquivo (HTTP ${r.status}).`;
-      return fila;
+    let idt = await identificarMapaDoArquivo(m);
+    if ((!idt.empreendimento || idt.por === "vinculo") && !nomeDeArquivoNaoEMapa(nomeArquivo)) {
+      const buffer = await baixarPdfDaChegada(m).catch(() => null);
+      if (buffer) idt = await identificarMapaDoArquivo(m, buffer);
     }
-    buffer = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ""), "base64");
-    if (buffer.length === 0) {
-      fila.erroDownload = "O arquivo baixado veio vazio.";
-      return fila;
-    }
-  } catch (e: any) {
-    fila.erroDownload = `Falha ao baixar o arquivo: ${descreverFalhaEvolution(e)}`;
-    return fila;
-  }
-  const supabase = clienteServicoSupabase();
-  if (!supabase) {
-    fila.erroDownload = "Persistência não configurada (SUPABASE_SERVICE_ROLE_KEY).";
-    return fila;
-  }
-  const nomeLimpo = nomeArquivo.replace(/[^\w.\-]+/g, "_").slice(-120) || "documento.pdf";
-  const storagePath = `${m.grupoJid.replace(/[^0-9A-Za-z]+/g, "_")}/${m.mensagemId}/${nomeLimpo}`;
-  try {
-    const { error } = await supabase.storage.from(bucket).upload(storagePath, buffer, {
-      contentType: "application/pdf",
-      upsert: true,
-    });
-    if (error) {
-      fila.erroDownload = `Falha ao guardar o arquivo no Storage: ${error.message}`;
-      return fila;
-    }
-  } catch (e: any) {
-    fila.erroDownload = `Falha ao guardar o arquivo no Storage: ${String(e?.message || e)}`;
-    return fila;
-  }
-  fila.storagePath = storagePath;
-  fila.arquivoSalvo = true;
-  // Identificação automática do empreendimento (23/12/2026): com
-  // o arquivo em mãos dá pra tentar nome, aprendizado e CONTEÚDO.
-  // Falha aqui nunca derruba o enfileiramento — a fila identifica
-  // de novo na leitura (só pelo nome/vínculo) se precisar.
-  try {
-    const idt = await identificarMapaDoArquivo(m, buffer);
     if (idt.empreendimento) {
       fila.empreendimento = idt.empreendimento;
       fila.identificadoPor = idt.por;
@@ -1386,6 +1345,19 @@ async function enfileirarPdf(m: MensagemEvolution): Promise<DocumentoFila> {
     /* identificação é complementar */
   }
   return fila;
+}
+
+async function baixarPdfDaChegada(m: MensagemEvolution): Promise<Buffer | null> {
+  const base = evolutionBase();
+  if (!base || !m.documentoBruto) return null;
+  const r = await evolutionPost(
+    `/chat/getBase64FromMediaMessage/${encodeURIComponent(base.instancia)}`,
+    { message: { key: m.documentoBruto.key, message: m.documentoBruto.message } },
+    EVOLUTION_TIMEOUT_PDF_MS
+  );
+  const b64 = typeof r.json?.base64 === "string" ? r.json.base64 : "";
+  const buffer = r.ok && b64 ? Buffer.from(b64.replace(/^data:[^;]+;base64,/, ""), "base64") : null;
+  return buffer?.length ? buffer : null;
 }
 
 /** Gêmea da enfileirarPdf pra IMPORTAÇÃO DE CONVERSA (01/01/2027):
@@ -2370,7 +2342,8 @@ async function processarMapaMon(
       ignorarTabelaPreco: aj.ignorarTabelaPreco,
       vendidoNuncaVolta: aj.vendidoNuncaVolta,
     });
-    if (!r.ok && r.motivo) {
+    // PDF que ficou no WhatsApp espera a atualização dele: não é falha.
+    if (!r.ok && r.motivo && !/não foi salvo no storage/.test(r.motivo)) {
       registrarFalhaPersistencia("leitura_mapa", r.motivo);
     }
   } catch (e) {
@@ -4810,6 +4783,17 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       return res.status(404).json({ error: "PDF não encontrado na fila." });
     }
     const doc: any = (data as any).documento || {};
+    // PDF que ficou no WhatsApp: abre direto de lá, sem guardar.
+    if (doc.noWhatsapp && !doc.arquivoSalvo) {
+      const origem = String(doc.origemLinha || (data as any).id);
+      const corte = origem.lastIndexOf(":");
+      const u = exigirUsuario(req, res);
+      if (!u) return;
+      const token = criarTokenMidia(u.id, origem.slice(0, corte), origem.slice(corte + 1));
+      return token
+        ? res.json({ ok: true, url: `/api/whatsapp/midia?t=${encodeURIComponent(token)}` })
+        : res.status(503).json({ error: "Não consegui abrir o PDF agora." });
+    }
     if (!doc.arquivoSalvo || !doc.storagePath) {
       // RECUPERAÇÃO TARDIA (23/12/2026): o arquivo não foi guardado
       // quando a mensagem chegou (a sessão tinha caído bem na
@@ -5052,6 +5036,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const ligacoes = extrairLigacoes(req.body);
     if (ligacoes.length) await extras.tratarLigacoes(ligacoes).catch(() => {});
     if (recibos.length || ligacoes.length) {
+      if (recibos.length && !depoisDaResposta(() => avisarTelas([{ event: "recibo" }]))) await avisarTelas([{ event: "recibo" }]);
       return res.json({ ok: true, recibos: recibos.length, ligacoes: ligacoes.length });
     }
     if (evento && evento !== "messages.upsert" && apagadas.length === 0 && edicoes.length === 0) {
@@ -5070,6 +5055,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         ? edicoes
         : extrairMensagensEvolution(req.body);
     const resultados: any[] = [];
+    const avisos: AvisoTela[] = [];
     let clientesRegistradas = 0;
 
     // Filtro da seleção do Rafael (aba Monitor → Grupos): com a
@@ -5603,15 +5589,13 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           if (marcacao) {
             await aplicarDescidaMon(`${m.grupoJid}:${m.mensagemId}`);
           }
-          if (
-            documentoFila?.empreendimento &&
-            documentoFila.arquivoSalvo &&
-            !mapasAfetados.includes(`${m.grupoJid}:${m.mensagemId}`)
-          ) {
-            await processarMapaMon(
-              `${m.grupoJid}:${m.mensagemId}`,
-              prazoAgente
-            );
+          // O mapa só é lido agora se ele ligou a automática; nos outros
+          // modos a tela recebe o aviso de mapa novo e espera.
+          if (documentoFila?.empreendimento && !nomeDeArquivoNaoEMapa(documentoFila.nomeArquivo)) {
+            for (const a of await mapasDoPdf(documentoFila.empreendimento).catch(() => [])) {
+              avisos.push({ event: "mapa", payload: { emp: a.emp } });
+              if (a.auto && (await atualizarMapaDoGrupo(a.emp).catch(() => null))?.estado === "atualizado") avisos.push({ event: "mapa_lido", payload: { emp: a.emp } });
+            }
           }
         })().catch(() => {});
       }
@@ -5667,6 +5651,9 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       });
     }
 
+    if (resultados.some((r) => r.ignorada !== "duplicada")) avisos.push({ event: "mensagem" });
+    if (apagadas.length || edicoes.length || resultados.some((r) => r.marcacao || r.revisao)) avisos.push({ event: "marcacao" });
+    if (!depoisDaResposta(() => avisarTelas(avisos))) await avisarTelas(avisos);
     await tarefasDoMonitoramento(
       await prazoReservaHorasDoPainel().catch(() => undefined)
     );
@@ -11004,6 +10991,138 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
   // ── Monitoramento: a tela inteira de uma vez (26/12/2026) ─────
   const CHAVE_CORRETORES = "monitorCorretores";
   const CHAVE_DECISOES = "monitorDecisoes";
+  // ── QUANDO O MAPA ATUALIZA (01/01/2027) ─────────────────────
+  // Regras em atualizacaoMapas.ts. O PDF vem do WhatsApp na hora, é
+  // lido e descartado; só o primeiro do empreendimento fica guardado.
+  const docParaMapa = (d: any): DocMapa => ({
+    id: d.id, recebida_em: d.recebida_em, apagada: d.apagada === "true", arquivo: d.arquivo || "", emp: d.emp || "",
+    lido: !!Number(d.versao), erro: d.erro || "", salvo: d.salvo === "true", ...(d.origem ? { origem: d.origem } : {}),
+  });
+  /** Mapas que este PDF atualiza e se a automática deles está ligada. */
+  async function mapasDoPdf(docEmp: string): Promise<{ emp: string; auto: boolean }[]> {
+    const supabase = clienteServicoSupabase();
+    if (!supabase) return [];
+    const linhas = await linhasComPontosCompletos(supabase);
+    const cfg = normalizarAtualizacoes((await lerConfigCompartilhada())?.[CHAVE_ATUALIZACAO_MAPAS]);
+    return linhas
+      .filter((l) => l.data.mapaPontos.length && pdfServeAoMapa(docEmp, l, linhas))
+      .map((l) => ({ emp: l.id, auto: automaticaLigada(cfg[l.id], new Date()) }));
+  }
+  type DesfechoMapa = { estado: "atualizado" | "sem_novidade" | "sem_pdf" | "nao_abriu" | "falhou" | "desligado" | "ocupado"; mensagem: string; em?: string; arquivo?: string; bytes?: number; resumo?: any };
+  const mapasAtualizando = new Set<string>();
+  async function atualizarMapaDoGrupo(empId: string, op: { conferir?: boolean; insistir?: boolean } = {}): Promise<DesfechoMapa> {
+    if (mapasAtualizando.has(empId)) return { estado: "ocupado", mensagem: "Este mapa já está atualizando. Espere terminar." };
+    mapasAtualizando.add(empId);
+    try {
+      return await buscarELerMapa(empId, !!op.conferir, !!op.insistir);
+    } finally {
+      mapasAtualizando.delete(empId);
+    }
+  }
+  async function buscarELerMapa(empId: string, soConferir: boolean, insistir: boolean): Promise<DesfechoMapa> {
+    const supabase = clienteServicoSupabase();
+    const dono = await resolverUsuarioDonoMonitoramento().catch(() => null);
+    if (!supabase || !dono) return { estado: "falhou", mensagem: "O banco do Monitoramento está fora do ar." };
+    const aj = await lerAjustesMonitor();
+    if (!aj.bolinhasPdf) return { estado: "desligado", mensagem: "A leitura de mapas em PDF está desligada nas Configurações." };
+    const linhas = await linhasComPontosCompletos(supabase);
+    const emp = linhas.find((l) => l.id === empId);
+    if (!emp) return { estado: "falhou", mensagem: "Não achei esse empreendimento no cadastro." };
+    const { data, error } = await supabase
+      .from("mon_mensagens")
+      .select("id, grupo_jid, mensagem_id, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, salvo:documento->>arquivoSalvo, origem:documento->>origemLinha")
+      .eq("user_id", dono).eq("tipo_midia", "documento").gte("recebida_em", new Date(Date.now() - 45 * 86_400_000).toISOString())
+      .not("documento", "is", null).order("recebida_em", { ascending: false }).limit(300);
+    if (error || !Array.isArray(data)) return { estado: "falhou", mensagem: "Não consegui ler os PDFs dos grupos. Tente de novo." };
+    const validos = (data as any[]).filter((d) => aj.grupos[d.grupo_jid]?.pdf !== false);
+    const docs = validos.map(docParaMapa);
+    const alvo = escolherPdfDoMapa(docs, emp, linhas, aj.ignorarTabelaPreco);
+    if (!alvo) return { estado: "sem_pdf", mensagem: "Nenhum PDF deste mapa nos grupos nos últimos 45 dias." };
+    const base = { em: alvo.doc.recebida_em, arquivo: alvo.doc.arquivo };
+    // PDF que já deu erro só é baixado de novo quando é ele que pede.
+    if (alvo.lido && !(alvo.erro && insistir) && !soConferir) return { estado: "sem_novidade", mensagem: "Este mapa já está com o último PDF do grupo.", ...base };
+    const linhaDoc = validos.find((d) => d.id === alvo.doc.id)!;
+    const midia = await obterBytesMidia(String(linhaDoc.grupo_jid), String(linhaDoc.mensagem_id)).catch(() => null);
+    if (!midia) return { estado: "nao_abriu", mensagem: "O WhatsApp não devolveu o PDF. Ele pode ter expirado ou o número está desconectado. Peça para reenviar no grupo ou importe o PDF.", ...base };
+    try {
+      validarBytesPdf(midia.buffer);
+    } catch {
+      return { estado: "nao_abriu", mensagem: "O arquivo que veio do WhatsApp não é um PDF válido.", ...base };
+    }
+    if (soConferir) return { estado: "sem_novidade", mensagem: "PDF encontrado no WhatsApp.", bytes: midia.buffer.length, ...base };
+    // PDF do empreendimento inteiro para uma etapa: a leitura da etapa
+    // tem a própria linha, para não misturar com a da outra.
+    let linhaId = alvo.doc.id;
+    if (alvo.familia) {
+      const mensagemId = idDaEtapa(empId, alvo.doc.id);
+      linhaId = `${GRUPO_IMPORTACAO_MANUAL}:${mensagemId}`;
+      if (!docs.some((d) => d.id === linhaId)) {
+        const gravou = await persistirMensagemBruta({
+          id: linhaId, grupoJid: GRUPO_IMPORTACAO_MANUAL, mensagemId, remetenteNome: "PDF do grupo", texto: "", tipoMidia: "documento",
+          recebidaEm: new Date(alvo.doc.recebida_em), resultado: { tipo: "documento_mapa", origem: "etapa" },
+          documento: { nomeArquivo: alvo.doc.arquivo, mimeType: "application/pdf", bucket: process.env.MONITORAMENTO_PDF_BUCKET || BUCKET_PDFS_PADRAO, arquivoSalvo: false, noWhatsapp: true, status: "pendente", processadoEm: null, empreendimento: emp.data.nome, identificadoPor: "vinculo", origemLinha: alvo.doc.id },
+        });
+        if (!gravou) return { estado: "falhou", mensagem: "Não consegui gravar a leitura. Nada mudou no mapa.", ...base };
+      }
+    }
+    await sincronizarMensagemNasTabelas(supabase, dono, linhaId, { origemHistorico: "motor" }).catch(() => null);
+    const r = await processarMapaVersaoServidor(supabase, dono, linhaId, {
+      bytes: new Uint8Array(midia.buffer),
+      prazoReservaHoras: await prazoReservaHorasDoPainel().catch(() => undefined),
+      ignorarTabelaPreco: aj.ignorarTabelaPreco,
+      vendidoNuncaVolta: aj.vendidoNuncaVolta,
+      ignorarSubstituido: true,
+    });
+    linhasCentralCache = null;
+    await sincronizarMensagemMon(linhaId).catch(() => {});
+    if (!r.ok) return { estado: "falhou", mensagem: `Não consegui ler o mapa: ${r.motivo || "erro na leitura"}.`, ...base };
+    // O primeiro PDF do empreendimento é o único que fica guardado.
+    if (!docs.some((d) => d.salvo && pdfServeAoMapa(d.emp, emp, linhas))) await guardarPrimeiroPdf(supabase, dono, linhaId, midia.buffer).catch(() => {});
+    return { estado: "atualizado", mensagem: "Mapa atualizado.", resumo: r, ...base };
+  }
+  async function guardarPrimeiroPdf(supabase: any, dono: string, linhaId: string, bytes: Buffer): Promise<void> {
+    const { data } = await supabase.from("mon_mensagens").select("grupo_jid, mensagem_id, documento").eq("user_id", dono).eq("id", linhaId).maybeSingle();
+    const doc = data?.documento;
+    if (!doc) return;
+    const bucket = doc.bucket || BUCKET_PDFS_PADRAO;
+    const storagePath = `${String(data.grupo_jid).replace(/[^0-9A-Za-z]+/g, "_")}/${data.mensagem_id}/${String(doc.nomeArquivo || "mapa.pdf").replace(/[^\w.\-]+/g, "_").slice(-120)}`;
+    const { error } = await supabase.storage.from(bucket).upload(storagePath, bytes, { contentType: "application/pdf", upsert: true });
+    if (!error) await supabase.from("mon_mensagens").update({ documento: { ...doc, bucket, storagePath, arquivoSalvo: true } }).eq("user_id", dono).eq("id", linhaId);
+  }
+
+  // Ele tocou em Atualizar.
+  router.post("/monitoramento/mapa/atualizar", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const emp = typeof req.body?.emp === "string" ? req.body.emp : "";
+    if (!emp) return res.status(400).json({ error: "Escolha o mapa." });
+    return res.json({ ok: true, ...(await atualizarMapaDoGrupo(emp, { insistir: true })) });
+  });
+  // A escolha dele para um mapa: manual, horários ou automática.
+  router.post("/monitoramento/mapa/quando", async (req: any, res: any) => {
+    if (!exigirAdmin(req, res)) return;
+    const emp = typeof req.body?.emp === "string" ? req.body.emp : "";
+    if (!emp) return res.status(400).json({ error: "Escolha o mapa." });
+    const valor = normalizarAtualizacao(req.body?.quando);
+    const atual = normalizarAtualizacoes((await lerConfigCompartilhada())?.[CHAVE_ATUALIZACAO_MAPAS]);
+    const ok = await gravarChaveConfigCompartilhada(CHAVE_ATUALIZACAO_MAPAS, { ...atual, [emp]: valor });
+    return ok ? res.json({ ok: true, quando: valor }) : res.status(502).json({ error: "Não consegui salvar. Tente de novo." });
+  });
+  // Quem chama é o banco, no horário escolhido: vale a chave dele, não o
+  // login (tabela painel_vm, que só o servidor lê).
+  router.post("/monitoramento/mapa/agendado", async (req: any, res: any) => {
+    const supabase = clienteServicoSupabase();
+    const veio = Buffer.from(String(req.headers["x-agenda-mapas"] || ""));
+    if (!supabase || veio.length !== 48) return res.status(401).json({ error: "chave" });
+    const { data } = await supabase.from("painel_vm").select("token").eq("id", "agenda-mapas").maybeSingle();
+    const certo = Buffer.from(String((data as any)?.token || ""));
+    if (certo.length !== veio.length || !timingSafeEqual(certo, veio)) return res.status(401).json({ error: "chave" });
+    const emp = typeof req.body?.emp === "string" ? req.body.emp : "";
+    if (!emp) return res.status(400).json({ error: "emp" });
+    const r = await atualizarMapaDoGrupo(emp, { conferir: req.body?.conferir === true });
+    if (r.estado === "atualizado") await avisarTelas([{ event: "mapa_lido", payload: { emp } }]);
+    return res.json({ ok: true, estado: r.estado, mensagem: r.mensagem, em: r.em, arquivo: r.arquivo, bytes: r.bytes });
+  });
+
   router.get("/monitoramento/central", async (req: any, res: any) => {
     const u = exigirUsuario(req, res);
     if (!u) return;
@@ -11025,7 +11144,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
           .eq("user_id", dono).gte("ocorrida_em", desde(400)).order("ocorrida_em", { ascending: false }).limit(5000),
         supabase.from("vendas").select("id, empreendimentoId:data->>empreendimentoId, quadra:data->>quadra, lote:data->>numeroLote, vendedor:data->>vendedor, status:data->>status, data:data->>dataVenda").limit(10000),
         supabase.from("mon_mensagens")
-          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos, salvo:documento->>arquivoSalvo, mudanca:documento->leituraServidor->mudanca, novosLotes:documento->leituraServidor->novosLotes, novos:documento->leituraServidor->novosVendidos, incertos:documento->leituraServidor->parcial->incertosLeitura, numeracao:documento->leituraServidor->parcial->numeracao, desenho:documento->leituraServidor->desenho")
+          .select("id, grupo_jid, remetente_nome, recebida_em, apagada:resultado->>apagada, arquivo:documento->>nomeArquivo, emp:documento->>empreendimento, versao:documento->>leitorVersao, erro:documento->>erroLeitura, vermelhos:documento->leituraServidor->vermelhos, salvo:documento->>arquivoSalvo, origem:documento->>origemLinha, mudanca:documento->leituraServidor->mudanca, novosLotes:documento->leituraServidor->novosLotes, novos:documento->leituraServidor->novosVendidos, incertos:documento->leituraServidor->parcial->incertosLeitura, numeracao:documento->leituraServidor->parcial->numeracao, desenho:documento->leituraServidor->desenho")
           .eq("user_id", dono).eq("tipo_midia", "documento").gte("recebida_em", desde(45)).not("documento", "is", null).order("recebida_em", { ascending: false }).limit(300),
         supabase.from("mon_mensagens")
           .select("id, grupo_jid, remetente_nome, recebida_em, texto_original, motivo:resultado->>motivo")
@@ -11136,13 +11255,18 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
       // na prática, o WhatsApp desconectado). mapasPdf já vem
       // do mais novo pro mais antigo; o primeiro de grupo de
       // cada empreendimento é a última automática dele.
-      const vistosAuto = new Set<string>();
-      const mapasAuto = mapasPdf.flatMap((d) => {
-        if (d.grupo_jid === GRUPO_IMPORTACAO_MANUAL) return [];
-        const l = d.emp ? encontrarEmpreendimento(linhas, d.emp) : null;
-        if (!l || vistosAuto.has(l.id)) return [];
-        vistosAuto.add(l.id);
-        return [{ emp: l.id, em: d.recebida_em }];
+      // Desde 01/01/2027 o horário é o do último PDF LIDO; `novo` diz
+      // que há um mais novo no grupo esperando ele atualizar.
+      const docsMapa = mapasPdf.map(docParaMapa);
+      const atualizacaoMapas = normalizarAtualizacoes(cfg?.[CHAVE_ATUALIZACAO_MAPAS]);
+      const mapasAuto = comMapa.flatMap((l) => {
+        const doGrupo = mapasPdf.filter((d) => {
+          if (d.grupo_jid === GRUPO_IMPORTACAO_MANUAL && !d.origem) return false;
+          return pdfServeAoMapa(d.emp || "", l, linhas) === "direto";
+        });
+        const ultimo = escolherPdfDoMapa(docsMapa, l, linhas, ajustes.ignorarTabelaPreco);
+        const em = (doGrupo.find((d) => Number(d.versao)) || doGrupo[0])?.recebida_em || ultimo?.doc.recebida_em;
+        return em ? [{ emp: l.id, em, ...(ultimo && !ultimo.lido ? { novo: ultimo.doc.recebida_em } : {}) }] : [];
       });
       const historico = Object.entries(decisoes)
         .sort((a, b) => +new Date(b[1].em) - +new Date(a[1].em)).slice(0, 400)
@@ -11157,7 +11281,7 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
         pendencias: u.isAdmin ? [...avisos.pendencias, ...c.pendencias.filter((p) => p.t === "dup"), ...pendMsg, ...c.pendencias.filter((p) => p.t === "pos")] : [],
         historico: u.isAdmin ? [...historico, ...avisos.historico].sort((a, b) => +new Date(b.em) - +new Date(a.em)) : [],
         empreendimentos: comMapa.filter((l) => !c.absorvidos.includes(l.id)).map((l) => ({ id: l.id, nome: tituloMapa(l.data.nome) })).sort((a, b) => a.nome.localeCompare(b.nome, "pt", { numeric: true })),
-        mapas, mapasAuto, grupos, ajustes, prazoHoras: prazo, avisoMin: estado.config.avisoReservaMin,
+        mapas, mapasAuto, atualizacaoMapas, grupos, ajustes, prazoHoras: prazo, avisoMin: estado.config.avisoReservaMin,
         // A ordem dos blocos DESTE usuário (vazia = a de sempre).
         ordemBlocos: normalizarOrdemBlocos((cfg?.[CHAVE_ORDEM_BLOCOS] as Record<string, unknown> | undefined)?.[u.id]),
       });
@@ -11952,7 +12076,8 @@ export function createMonitoramentoRouter(getUser?: ResolvedorUsuarioMon) {
     const buffer = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ""), "base64");
     if (buffer.length === 0) return null;
     if (!contentType) contentType = "application/octet-stream";
-    if (supabase) {
+    // PDF de mapa fica só no WhatsApp: não vai para o cache (01/01/2027).
+    if (supabase && !linha?.documento?.noWhatsapp) {
       try {
         await supabase.storage.from(BUCKET_MIDIA).upload(caminho, buffer, {
           contentType,

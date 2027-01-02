@@ -60,7 +60,7 @@ ok(app.includes("em: e.quando"), "A. o Ver Mapa passa o horário pra reserva do 
 }
 
 // ── Função B ─────────────────────────────────────────────────
-ok(central.includes("setImportarAberto(true)"), "B. tocar no cartãozinho do Último PDF abre a folha de importar");
+ok(central.includes("setImportarAberto(true)"), "B. o importar abre de dentro da folha do Último PDF");
 ok(!central.includes("<Upload size={12}"), "B. NENHUM selo/ícone novo no canto do mapa (o Upload do cartão saiu)");
 ok(central.includes("Último PDF: "), "B. o cartão de sempre segue no canto, com o mesmo texto");
 ok(central.includes("pdfAuto") && central.includes("d.mapasAuto"), "B. o cartão mostra a última importação AUTOMÁTICA (mapasAuto)");

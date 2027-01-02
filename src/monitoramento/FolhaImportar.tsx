@@ -453,7 +453,7 @@ export function FolhaImportar({ grupos, empreendimentos, devFixo, pdfEm, onFecha
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="text-base font-bold text-slate-900">Importar</h3>
-            <p className="mt-0.5 text-[13px] text-slate-500">A porta manual do que o automático não trouxe.</p>
+            <p className="mt-0.5 text-[13px] text-slate-500">A porta manual do que o grupo não trouxe.</p>
           </div>
           <button type="button" onClick={onFechar} aria-label="Fechar" className="h-9 w-9 shrink-0 rounded-full bg-slate-100 flex items-center justify-center text-slate-700"><X size={16} /></button>
         </div>
