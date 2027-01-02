@@ -12,7 +12,7 @@ import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitorame
 import { porNome } from "../lib/porNome";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, aplicarDonosPendentes, type DonoPendente, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordemDoSeletorDeMapas, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
+  FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, aplicarDonosPendentes, type DonoPendente, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor, type StatusBolinha,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
@@ -733,6 +733,16 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
   // sem memória (ou com o mapa fora da lista), abre no primeiro,
   // exatamente como era.
   const [id, setId] = useState(() => pegarUltimoMapa(usuario));
+  // Regra dele (02/01/2027): a aba abre no último mapa que ELE viu.
+  // Se na montagem o usuário/dados ainda não tinham chegado (a
+  // leitura da memória volta vazia), aplica o lembrado assim que
+  // der — sem atropelar uma troca que ele já fez nesta abertura.
+  const escolheuRef = useRef(false);
+  useEffect(() => {
+    if (escolheuRef.current) return;
+    const lembrado = pegarUltimoMapa(usuario);
+    if (lembrado && lembrado !== id && devs.some((x) => x.id === lembrado)) setId(lembrado);
+  }, [usuario, devs, id]);
   const [vencidas, setVencidas] = useState(true);
   // Filtro de corretores (28/12/2026, desenho C aprovado): lista
   // suspensa de múltipla escolha no lugar da fileira de chips que
@@ -1338,12 +1348,13 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
           linha estava "muito grande, aparecendo muito" — alturas,
           fontes, ícones e respiros menores, sem tirar função
           nenhuma: seletor, data, Filtros com o selo e a chave das
-          vencidas seguem os 4 na linha. E a LISTA do seletor abre
-          com o empreendimento do último PDF primeiro (ordem dele,
-          print das 23:05; ordemDoSeletorDeMapas em centralTela). */}
+          vencidas seguem os 4 na linha. A LISTA do seletor é
+          SEMPRE alfabética (regra dele, 02/01/2027): o PDF mais
+          recente não pula pra frente dela — quem decide o mapa da
+          abertura é a memória do último que ele viu (ultimoMapa). */}
       <div className="relative mb-2 flex items-stretch gap-1">
-        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { gravarUltimoMapa(usuario, e.target.value); setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 text-[13px] font-semibold text-slate-900">
-          {ordemDoSeletorDeMapas(devs, d.mapasAuto).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
+        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { escolheuRef.current = true; gravarUltimoMapa(usuario, e.target.value); setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 text-[13px] font-semibold text-slate-900">
+          {porNome(devs).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
         </select>
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setMarcados(null); setStatusMarcados(null); setPer(p); }} />
         <button type="button" aria-expanded={listaC} onClick={() => setListaC((v) => !v)}
