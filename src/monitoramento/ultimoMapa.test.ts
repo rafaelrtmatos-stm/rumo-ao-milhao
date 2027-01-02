@@ -67,7 +67,7 @@ const mc = entre(tela, "function MapaCorretor(", "\n}\n/** Diz quem vendeu");
 ok(mc.includes("const [id, setId] = useState(() => pegarUltimoMapa(usuario));"), "3. o estado do mapa nasce com o último olhado deste usuário");
 ok(mc.includes("gravarUltimoMapa(usuario, e.target.value); setId(e.target.value);"), "3. trocar no seletor grava a escolha ANTES de trocar o estado");
 ok(mc.includes("const atual = devs.find((x) => x.id === id) || devs[0];"), "3. o fallback pro primeiro da lista continua o de sempre");
-ok(mc.includes("{porNome(devs).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}"), "3. a lista e a ordem do seletor não mudaram");
+ok(mc.includes("{ordemDoSeletorDeMapas(devs, d.mapasAuto).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}"), "3. a ORDEM da lista mudou por ordem dele (01/01/2027): o do último PDF primeiro — a memória de abertura acima não mudou");
 ok(mc.includes("<CampoPeriodo per={per}") && mc.includes('nome="Mostrar reservas vencidas"') && mc.includes("setListaC((v) => !v)"), "3. os demais controles da linha (período, Filtros, vencidas) não mudaram");
 ok(tela.includes("usuario={usuario}") && mc.includes("usuario: string"), "3. o usuário do token chega ao MapaCorretor");
 ok(main.includes("apagarUltimoMapa();"), "3. sair da conta (clearAuthToken) apaga a escolha junto da cópia da tela");

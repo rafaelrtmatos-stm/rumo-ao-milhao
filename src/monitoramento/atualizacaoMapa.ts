@@ -13,7 +13,11 @@ export function mudarVezes(horas: string[], n: number): string[] {
 }
 
 const acabou = (q: QuandoAtualiza, agora: number) => q.modo === "auto" && !!q.ate && Date.parse(q.ate) <= agora;
-/** A linha de baixo do cartãozinho do Último PDF. */
+/** O rótulo curto do modo de atualização. Era a linha de baixo do
+ *  cartãozinho do Último PDF até 01/01/2027; o cartãozinho virou
+ *  uma linha só (ordem dele) e o modo passou a morar só dentro da
+ *  folha de atualização — a função segue como a tradução única do
+ *  modo pros textos do servidor/testes. */
 export function rotuloQuando(q: QuandoAtualiza | undefined, agora = Date.now()): string {
   if (!q || q.modo === "manual" || acabou(q, agora)) return "Só quando eu tocar";
   return q.modo === "auto" ? "Automática ligada" : `Em horários, ${q.horas.length}x por dia`;

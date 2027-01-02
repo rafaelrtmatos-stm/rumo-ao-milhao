@@ -2,6 +2,29 @@ import { COR_DO_DONO } from "./coresCorretor";
 // Contas da tela do Monitoramento (26/12/2026): filtros do ranking,
 // períodos e a bolinha de cada lote no mapa por corretor. Sem React.
 import type { Bola } from "./MapaToque";
+import { porNome } from "../lib/porNome";
+
+/** Ordem da lista do seletor do Mapa por corretor (pedido dele,
+ *  01/01/2027, print das 23:05): o empreendimento do ÚLTIMO PDF —
+ *  o de leitura automática mais recente, pelo `mapasAuto` da
+ *  Central — aparece PRIMEIRO na lista; os demais seguem na ordem
+ *  alfabética de sempre. Sem PDF recente de ninguém (ou com o do
+ *  mais recente fora da lista), a lista é a alfabética de sempre.
+ *  É só a ORDEM de exibição: a lista original não muda e a memória
+ *  do último mapa olhado (ultimoMapa.ts) continua mandando em qual
+ *  mapa a tela abre. */
+export function ordemDoSeletorDeMapas<T extends { id: string; nome?: string | null }>(devs: readonly T[], mapasAuto?: { emp: string; em: string }[]): T[] {
+  const alfabetica = porNome(devs);
+  let primeiro: T | undefined;
+  let maior = -Infinity;
+  for (const m of mapasAuto || []) {
+    const t = Date.parse(m.em);
+    if (!Number.isFinite(t) || t <= maior) continue;
+    const achado = alfabetica.find((x) => x.id === m.emp);
+    if (achado) { maior = t; primeiro = achado; }
+  }
+  return primeiro ? [primeiro, ...alfabetica.filter((x) => x !== primeiro)] : alfabetica;
+}
 
 export interface CorretorTela { id: string; nome: string; cor: string; nomes?: string[]; jids?: string[]; antigos?: string[]; dono?: boolean }
 export interface LoteTela { emp: string; k: string; q: string; l: string; c: string; s: "vendido" | "possivel" | "contando" | "vencida"; em: string; fonte: string; grupo: string; pdf?: boolean }

@@ -12,7 +12,7 @@ import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitorame
 import { porNome } from "../lib/porNome";
 import { baixarMapa, type FormaMapa } from "./baixarMapa";
 import {
-  FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, aplicarDonosPendentes, type DonoPendente, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
+  FILTRO_INICIAL, PERIODOS, alternarItemDaSecao, aplicarDonosPendentes, type DonoPendente, alternarTodosDaSecao, bolaDoPonto, canceladasDoMapa, classificacaoDoMapa, contarPontos, diaDe, dividirSelecaoQuemVendeu, eventoDoLote, faixaDoPeriodo, horaDoEvento, noPeriodo, ordemDoSeletorDeMapas, ordenarHorarios, pontoVisivelNoFiltro, pontosPorCorretor, pontosNoPeriodo, porQuadra, ranking, secaoTodaMarcada, statusDaBolinha,
   type CentralTela, type Filtro, type GrupoTela, type HorarioTela, type LoteTela, type Ordem, type PendenciaTela, type PontoCorretor, type StatusBolinha,
 } from "./centralTela";
 import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./CampoPeriodo";
@@ -20,7 +20,7 @@ import { ordenarBlocos } from "./ordemBlocos";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { FolhaImportar } from "./FolhaImportar";
 import { BarraCarregando, FolhaAtualizacaoMapa } from "./FolhaAtualizacaoMapa";
-import { rotuloQuando, textoDaAtualizacao } from "./atualizacaoMapa";
+import { textoDaAtualizacao } from "./atualizacaoMapa";
 import { IndicadorImportacao } from "./IndicadorImportacao";
 import { MapaToque, pontosDoMapa, type Bola, type MapaToqueRef, type PontoMapa } from "./MapaToque";
 import { type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
@@ -1299,21 +1299,28 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
           botão Filtros e o chaveamento das reservas vencidas — os 4
           na mesma linha, no lugar das linhas empilhadas de antes.
           A linha solta do "Último PDF" saiu daqui: virou um
-          cartãozinho branco sobre o mapa (mais abaixo). */}
-      <div className="relative mb-2 flex items-stretch gap-1.5">
-        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { gravarUltimoMapa(usuario, e.target.value); setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-900">
-          {porNome(devs).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
+          cartãozinho branco sobre o mapa (mais abaixo).
+          ENXUTADA (pedido dele, 01/01/2027, print das 23:04): a
+          linha estava "muito grande, aparecendo muito" — alturas,
+          fontes, ícones e respiros menores, sem tirar função
+          nenhuma: seletor, data, Filtros com o selo e a chave das
+          vencidas seguem os 4 na linha. E a LISTA do seletor abre
+          com o empreendimento do último PDF primeiro (ordem dele,
+          print das 23:05; ordemDoSeletorDeMapas em centralTela). */}
+      <div className="relative mb-2 flex items-stretch gap-1">
+        <select aria-label="Qual mapa?" value={atual.id} onChange={(e) => { gravarUltimoMapa(usuario, e.target.value); setId(e.target.value); setMarcados(null); setStatusMarcados(null); setListaC(false); setToque(null); setSel([]); setErroSel(""); setAvisoReserva(""); }} className="min-w-0 flex-1 min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 text-[13px] font-semibold text-slate-900">
+          {ordemDoSeletorDeMapas(devs, d.mapasAuto).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
         </select>
         <CampoPeriodo per={per} dias={dias} agora={agora} total={fx ? Object.keys(pontos).length : 0} onMudar={(p) => { setMarcados(null); setStatusMarcados(null); setPer(p); }} />
         <button type="button" aria-expanded={listaC} onClick={() => setListaC((v) => !v)}
-          className="shrink-0 min-h-[44px] rounded-xl border border-slate-300 bg-white px-2.5 flex items-center gap-1.5 text-slate-900 active:opacity-90">
-          <Filter size={18} aria-hidden="true" className="shrink-0 text-[#4d7c2a]" />
-          <span className="text-sm font-extrabold">Filtros</span>
-          <span className="min-w-[24px] h-6 px-1.5 rounded-full bg-[#eef7e8] text-[#2f5d1f] text-[13px] font-black flex items-center justify-center">{marcasAtivas > 0 ? marcasAtivas : listaCorretores.length}</span>
+          className="shrink-0 min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 flex items-center gap-1 text-slate-900 active:opacity-90">
+          <Filter size={16} aria-hidden="true" className="shrink-0 text-[#4d7c2a]" />
+          <span className="text-[13px] font-extrabold">Filtros</span>
+          <span className="min-w-[20px] h-5 px-1 rounded-full bg-[#eef7e8] text-[#2f5d1f] text-[11px] font-black flex items-center justify-center">{marcasAtivas > 0 ? marcasAtivas : listaCorretores.length}</span>
         </button>
-        <div className="shrink-0 flex flex-col items-center justify-between py-0.5">
-          <p className="text-[9px] font-semibold leading-[1.15] text-center text-slate-500">Reservas<br />vencidas</p>
-          <Chave on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} />
+        <div className="shrink-0 flex flex-col items-center justify-between">
+          <p className="text-[9px] font-semibold leading-[1.1] text-center text-slate-500">Reservas<br />vencidas</p>
+          <Chave pequena on={vencidas} nome="Mostrar reservas vencidas" onMudar={setVencidas} />
         </div>
       </div>
       {listaC && (
@@ -1401,16 +1408,25 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
             PDF" e, LOGO ABAIXO dele, o botão de expandir — o botão
             desceu porque o cartãozinho ficou com o canto. Na tela
             cheia o cartãozinho some (lá é só o mapa) e fica só o
-            botão "Sair", no mesmo canto. */}
+            botão "Sair", no mesmo canto.
+            DISCRETO (pedido dele, 01/01/2027, print das 23:04): o
+            cartãozinho ocupava espaço demais com DUAS linhas — a
+            do horário e a do modo ("Só quando eu tocar"). Agora é
+            UMA linha só, compacta, só com a informação do último
+            PDF e a setinha de que é tocável; o modo de atualização
+            NÃO fica mais na frente: ele mora dentro da folha que
+            abre no toque (FolhaAtualizacaoMapa, que já traz as
+            três escolhas e o aviso de mapa novo). Com mapa novo
+            esperando, o cartãozinho segue âmbar — é só a cor, sem
+            linha extra. */}
         {!editando && <div className="absolute left-2.5 top-2.5 z-10 flex flex-col items-start gap-2">
           {!telaCheia && (d.admin ? (
-            <button type="button" aria-haspopup="dialog" onClick={() => setAtualizacaoAberta(true)}
-              className={`min-h-[44px] rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold shadow-md ${temNovo ? "border border-amber-400 bg-amber-50 text-amber-900" : "bg-white text-slate-600"}`}>
-              {pdfAuto ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdfAuto.em)}</b></> : "Sem PDF nos últimos 45 dias"}
-              <span className={`block ${temNovo ? "font-bold" : "text-[#3d6b1f]"}`}>{temNovo ? "Tem mapa novo. Toque aqui" : rotuloQuando(quando)} ▾</span>
+            <button type="button" aria-haspopup="dialog" aria-label="Último PDF — abrir atualização do mapa" onClick={() => setAtualizacaoAberta(true)}
+              className={`rounded-lg px-2 py-1 text-left text-[11px] font-semibold leading-tight shadow ${temNovo ? "border border-amber-400 bg-amber-50 text-amber-900" : "bg-white text-slate-600"}`}>
+              {pdfAuto ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdfAuto.em)}</b></> : "Sem PDF nos últimos 45 dias"} <span aria-hidden="true" className="text-slate-400">▾</span>
             </button>
           ) : (
-            <p className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 shadow-md">
+            <p className="rounded-lg bg-white px-2 py-1 text-[11px] font-semibold leading-tight text-slate-600 shadow">
               {pdfAuto ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdfAuto.em)}</b></> : "Sem PDF nos últimos 45 dias"}
             </p>
           ))}
