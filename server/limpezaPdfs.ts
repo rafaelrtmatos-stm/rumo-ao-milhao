@@ -70,5 +70,16 @@ export async function limparPdfsVelhos(supabase: any, userId: string, bucketPadr
     if (e3) erros.push(String(e3.message || e3));
     apagados++;
   }
+  // Importação já concluída: a cópia que subiu não serve mais (o mapa do
+  // empreendimento tem o próprio arquivo). 01/01/2027.
+  try {
+    const { data: jobs } = await supabase.from("mon_importacoes").select("id, bucket, storage_path").eq("user_id", userId).eq("status", "concluida").like("storage_path", "importacoes/%").limit(50);
+    for (const j of (jobs || []) as any[]) {
+      const { error: e } = await supabase.storage.from(j.bucket || bucketPadrao).remove([j.storage_path]);
+      if (e) { erros.push(String(e.message || e)); continue; }
+      await supabase.from("mon_importacoes").update({ storage_path: "" }).eq("user_id", userId).eq("id", j.id);
+      apagados++;
+    }
+  } catch { /* sem a tabela de importações não há cópia a limpar */ }
   return { apagados, erros };
 }
