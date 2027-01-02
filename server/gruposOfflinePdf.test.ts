@@ -488,11 +488,29 @@ teste(
 const wh2 = await webhook(eventoDocumento(G_REALIZA, "DOC-FILA-1", "mapa-realiza.pdf"));
 teste("webhook do PDF (grupo selecionado) responde 200", wh2.status === 200);
 const linhaFila = db.mon_mensagens.find((l) => l.id === `${G_REALIZA}:DOC-FILA-1`);
+// 01/01/2027: o PDF do grupo fica no WhatsApp; nada é guardado na chegada.
 teste(
-  "PDF do grupo selecionado entra na fila com o arquivo salvo",
-  linhaFila?.documento?.arquivoSalvo === true && !!linhaFila?.documento?.storagePath,
+  "PDF do grupo selecionado entra na fila SEM guardar o arquivo",
+  linhaFila?.documento?.noWhatsapp === true && linhaFila?.documento?.arquivoSalvo === false && !linhaFila?.documento?.storagePath &&
+    ![...storageObjetos.keys()].some((k) => k.includes("DOC-FILA-1")),
   JSON.stringify(linhaFila?.documento)
 );
+const urlFila = await chamar("GET", `/monitoramento/pdfs/${encodeURIComponent(`${G_REALIZA}:DOC-FILA-1`)}/url`, { usuario: "u-admin" });
+const abertoFila = await fetch(`${origem}${urlFila.j?.url}`);
+teste(
+  "abrir o PDF do grupo busca no WhatsApp e continua sem guardar",
+  abertoFila.status === 200 && Buffer.from(await abertoFila.arrayBuffer()).equals(PDF_BYTES) && ![...storageObjetos.keys()].some((k) => k.includes("DOC-FILA-1")),
+  `status ${abertoFila.status} ${JSON.stringify(urlFila.j)}`
+);
+
+// ══ Atualização do mapa escolhida por ele (01/01/2027) ═══════
+const quando = { modo: "horas", horas: ["08:00"], dias: [0, 1] };
+const semLogin = await chamar("POST", "/monitoramento/mapa/quando", { corpo: { emp: "e1", quando } });
+teste("quando atualizar: sem login não grava", semLogin.status === 401 || semLogin.status === 403, String(semLogin.status));
+const semChave = await chamar("POST", "/monitoramento/mapa/agendado", { corpo: { emp: "e1" } });
+teste("agendado: sem a chave do banco não roda", semChave.status === 401, String(semChave.status));
+const semEmp = await chamar("POST", "/monitoramento/mapa/atualizar", { usuario: "u-admin", corpo: {} });
+teste("atualizar: pede o mapa", semEmp.status === 400, String(semEmp.status));
 
 console.log(`\n${total - falhas}/${total} verificações passaram.`);
 servidor.close();

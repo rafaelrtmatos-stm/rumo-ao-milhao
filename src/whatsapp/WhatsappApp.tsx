@@ -86,6 +86,7 @@ import { createPortal } from "react-dom";
 import { LeitorPdf } from "./LeitorPdf";
 import { baixarArquivo } from "../lib/baixarArquivo";
 import { ConexaoWhatsappLive } from "../monitoramento/ConexaoWhatsapp";
+import { avisosConectados, buscaPorAviso, ouvirAvisos } from "../lib/avisosTela";
 import { authFetch } from "../lib/authFetch";
 import {
   expandirLista,
@@ -2204,14 +2205,28 @@ export default function WhatsappApp({
     [marcarVisto, rolarProFim]
   );
 
-  // Atualização silenciosa a cada 30s (lista + conversa aberta).
+  // Atualização silenciosa SÓ quando chega mensagem (01/01/2027, como no
+  // CRM Rafa; antes era de 30 em 30 segundos, mesmo sem nada novo). Ao
+  // voltar para o app, busca uma vez: no iPhone o aviso não chega em
+  // segundo plano. Sem conexão de avisos, confere a cada minuto.
   useEffect(() => {
-    const t = setInterval(() => {
-      void carregarLista(true);
-      const jid = selJidRef.current;
-      if (jid) void carregarConversa(jid, { silencioso: true });
-    }, 30000);
-    return () => clearInterval(t);
+    const daConversa = () => { const jid = selJidRef.current; if (jid) void carregarConversa(jid, { silencioso: true }); };
+    const tudo = () => { void carregarLista(true); daConversa(); };
+    const [pedirTudo, pararTudo] = buscaPorAviso(tudo);
+    const [pedirRecibo, pararRecibo] = buscaPorAviso(daConversa, 10_000);
+    const sair = ouvirAvisos((tipo) => {
+      if (tipo === "mensagem" || tipo === "voltou") pedirTudo();
+      else if (tipo === "recibo") pedirRecibo();
+    });
+    let saiuEm = 0;
+    const visivel = () => {
+      if (document.visibilityState !== "visible") { saiuEm = Date.now(); return; }
+      if (saiuEm && Date.now() - saiuEm > 5000) pedirTudo();
+      saiuEm = 0;
+    };
+    document.addEventListener("visibilitychange", visivel);
+    const t = setInterval(() => { if (!avisosConectados()) pedirTudo(); }, 60_000);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", visivel); sair(); pararTudo(); pararRecibo(); };
   }, [carregarLista, carregarConversa]);
 
   // ── Histórico automático progressivo (22/12/2026) ──────────

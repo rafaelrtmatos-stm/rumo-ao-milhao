@@ -521,6 +521,8 @@ export interface DepsProcessarMapa {
   ) => Promise<MapaRenderizadoServidor>;
   /** Relógio injetável (testes). */
   agora?: () => Date;
+  /** O PDF já em mãos (01/01/2027): vem do WhatsApp e não é guardado. */
+  bytes?: Uint8Array;
   /** Prazo da reserva quando a marcação não tem expira_em. */
   prazoReservaHoras?: number;
   /** Lê mesmo marcado como substituído (quem chama já provou que é o
@@ -1133,6 +1135,13 @@ async function aplicarRetencaoDeMapas(
     const versoes = await listarVersoesDoEmpreendimento(supabase, userId, empreendimento);
     const plano = planoDeRetencao(versoes, linhaProtegidaId);
     const porId = new Map(versoes.map((v: any) => [String(v.id), v]));
+    // PDF novo não é mais guardado (01/01/2027): se nenhuma das versões
+    // que ficam tem arquivo, a mais nova das que saem mantém o dela.
+    let temGuardado = false;
+    for (const id of plano.manter) {
+      const { data: m } = await supabase.from("mon_mensagens").select("documento").eq("id", id).maybeSingle();
+      if (m?.documento?.arquivoSalvo === true && m.documento.storagePath) { temGuardado = true; break; }
+    }
     for (const id of plano.apagar) {
       try {
         const alvo = porId.get(id);
@@ -1161,7 +1170,9 @@ async function aplicarRetencaoDeMapas(
             : "monitoramento-pdfs";
         const caminho =
           typeof docAnt?.storagePath === "string" ? docAnt.storagePath : "";
-        if (caminho) {
+        if (caminho && docAnt?.arquivoSalvo === true && !temGuardado) {
+          temGuardado = true;
+        } else if (caminho) {
           try {
             const remocao = await supabase.storage
               .from(bucket)
@@ -1258,7 +1269,7 @@ export async function processarMapaVersaoServidor(
       ...RESUMO_VAZIO,
     };
   }
-  if (doc.arquivoSalvo !== true || !doc.storagePath) {
+  if (!deps.bytes && (doc.arquivoSalvo !== true || !doc.storagePath)) {
     return {
       ok: false,
       motivo: "o arquivo do mapa não foi salvo no storage",
@@ -1290,25 +1301,29 @@ export async function processarMapaVersaoServidor(
 
   try {
     // ── b) baixa os bytes do PDF ────────────────────────────
-    const bucket =
-      typeof doc.bucket === "string" && doc.bucket
-        ? doc.bucket
-        : "monitoramento-pdfs";
-    const { data: arquivo, error: erroDownload } = await supabase.storage
-      .from(bucket)
-      .download(doc.storagePath);
-    if (erroDownload) {
-      throw new Error(
-        `download do mapa falhou: ${erroDownload.message || erroDownload}`
+    const baixarGuardado = async (): Promise<Uint8Array> => {
+      const bucket =
+        typeof doc.bucket === "string" && doc.bucket
+          ? doc.bucket
+          : "monitoramento-pdfs";
+      const { data: arquivo, error: erroDownload } = await supabase.storage
+        .from(bucket)
+        .download(doc.storagePath);
+      if (erroDownload) {
+        throw new Error(
+          `download do mapa falhou: ${erroDownload.message || erroDownload}`
+        );
+      }
+      if (!arquivo) throw new Error("download do mapa devolveu vazio");
+      return (
+        arquivo instanceof Uint8Array
+          ? arquivo
+          : arquivo instanceof ArrayBuffer
+            ? new Uint8Array(arquivo)
+            : new Uint8Array(await arquivo.arrayBuffer())
       );
-    }
-    if (!arquivo) throw new Error("download do mapa devolveu vazio");
-    const bytes =
-      arquivo instanceof Uint8Array
-        ? arquivo
-        : arquivo instanceof ArrayBuffer
-          ? new Uint8Array(arquivo)
-          : new Uint8Array(await arquivo.arrayBuffer());
+    };
+    const bytes = deps.bytes || (await baixarGuardado());
 
     // ── c) o empreendimento no cadastro-mãe ─────────────────
     const { data: linhasEmp, error: erroEmp } = await supabase

@@ -9,6 +9,9 @@
 // ─────────────────────────────────────────────────────────────
 import { authFetch } from "../lib/authFetch";
 
+/** Uma importação começou: a barrinha busca a lista uma vez. */
+export const EVENTO_IMPORTACAO = "rumo-importacao-comecou";
+
 export interface ProgressoJob {
   pct: number | null;
   feitos: number;
@@ -105,6 +108,7 @@ export async function subirArquivoImportacao(upload: { signedUrl: string }, arqu
   if (!subida.ok) {
     throw new Error(`Não consegui subir o arquivo (HTTP ${subida.status}). Tenta de novo.`);
   }
+  window.dispatchEvent(new Event(EVENTO_IMPORTACAO));
 }
 
 /** Anda UMA fatia do job e devolve o estado fresco. */

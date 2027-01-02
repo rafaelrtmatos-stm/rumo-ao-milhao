@@ -13,6 +13,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileText, Loader2, MessageSquare } from "lucide-react";
 import {
+  EVENTO_IMPORTACAO,
   dirigirImportacao,
   importacoesAtivas,
   linhasResumoConversa,
@@ -37,9 +38,13 @@ export function IndicadorImportacao({ onTerminou, nomeGrupo }: {
       const lista = await importacoesAtivas();
       if (!cancelado) setJobs(lista);
     };
+    // Uma pergunta ao abrir e outra quando começa uma importação
+    // (01/01/2027); daí em diante quem conta o andamento é a própria
+    // importação. Antes perguntava a cada 4 segundos, sem parar.
     void puxar();
-    const t = setInterval(() => void puxar(), 4000);
-    return () => { cancelado = true; clearInterval(t); };
+    const comecou = () => void puxar();
+    window.addEventListener(EVENTO_IMPORTACAO, comecou);
+    return () => { cancelado = true; window.removeEventListener(EVENTO_IMPORTACAO, comecou); };
   }, []);
 
   // Dirige cada job rodando (uma direção por job; o servidor

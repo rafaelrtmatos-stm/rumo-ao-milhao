@@ -4,7 +4,8 @@
 // 30/12/2026): a seção abre direto no Painel e as Configurações do
 // Monitoramento abrem pela engrenagem do topo da seção.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Download, Filter, History, Loader2, Maximize2, Minimize2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Filter, History, Loader2, Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
+import { buscaPorAviso, ouvirAvisos } from "../lib/avisosTela";
 import { EVENTO_ATUALIZAR, type DetalheAtualizar } from "../lib/atualizarApp";
 import { authFetch, getAuthToken } from "../lib/authFetch";
 import { guardarCopia, pegarCopia, usuarioDoToken } from "../lib/copiaMonitoramento";
@@ -18,6 +19,8 @@ import { CampoPeriodo, PER_TUDO, nomeDoPeriodo, tituloDoDia, type Per } from "./
 import { ordenarBlocos } from "./ordemBlocos";
 import { ConfigMonitoramento } from "./ConfigMonitoramento";
 import { FolhaImportar } from "./FolhaImportar";
+import { BarraCarregando, FolhaAtualizacaoMapa } from "./FolhaAtualizacaoMapa";
+import { rotuloQuando, textoDaAtualizacao } from "./atualizacaoMapa";
 import { IndicadorImportacao } from "./IndicadorImportacao";
 import { MapaToque, pontosDoMapa, type Bola, type MapaToqueRef, type PontoMapa } from "./MapaToque";
 import { type StatusBarraSelecao } from "../components/BarraSelecaoLotes";
@@ -89,25 +92,47 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   // Gravados antes de a leitura começar: a leitura já traz a escolha.
   const gravados = useRef(new Set<number>()), filaDonos = useRef<Promise<unknown>>(Promise.resolve()), nDono = useRef(0);
 
+  // O que chegou nos grupos depois da última carga.
+  const [novidade, setNovidade] = useState<{ marcacao: boolean; mapas: string[] }>({ marcacao: false, mapas: [] });
+  const [carregando, setCarregando] = useState(false);
+
   const carregar = useCallback(async () => {
+    setCarregando(true);
     const vez = ++ocupado.current, prontos = new Set(gravados.current);
     try {
       const resp = await authFetch("/api/monitoramento/central");
       const j = await resp.json().catch(() => ({}));
       if (!resp.ok || !j?.ok) throw new Error(j?.error || `Erro ${resp.status}`);
-      if (vez > mostrado.current) { mostrado.current = vez; setD(j as CentralTela); if (prontos.size) { prontos.forEach((n) => gravados.current.delete(n)); setDonos((l) => l.filter((x) => !prontos.has(x.n))); } setAntiga(false); setErro(""); }
+      if (vez > mostrado.current) { mostrado.current = vez; setD(j as CentralTela); if (prontos.size) { prontos.forEach((n) => gravados.current.delete(n)); setDonos((l) => l.filter((x) => !prontos.has(x.n))); } setAntiga(false); setErro(""); setNovidade({ marcacao: false, mapas: [] }); }
     } catch (e: any) {
       if (vez === ocupado.current) setErro(e?.message || "Não consegui carregar.");
+    } finally {
+      if (vez === ocupado.current) setCarregando(false);
     }
   }, []);
   useEffect(() => {
     void carregar();
-    const t = setInterval(() => document.visibilityState === "visible" && void carregar(), 60_000);
-    const voltar = () => document.visibilityState === "visible" && void carregar();
+    // Não recarrega mais sozinho de minuto em minuto (01/01/2027): cada
+    // carga relia todos os mapas. Carrega ao abrir, quando ele toca em
+    // atualizar e quando um mapa é lido no horário ou na automática. Nos
+    // outros casos o servidor avisa e a tela só diz que tem novidade.
+    const [pedir, parar] = buscaPorAviso(() => void carregar());
+    const sairAvisos = ouvirAvisos((t, emp) => {
+      if (t === "mapa_lido") pedir();
+      else if (t === "marcacao") setNovidade((n) => ({ ...n, marcacao: true }));
+      else if (t === "mapa" && emp) setNovidade((n) => (n.mapas.includes(emp) ? n : { ...n, mapas: [...n.mapas, emp] }));
+    });
+    // Voltar depois de 10 minutos fora conta como abrir de novo.
+    let saiuEm = 0;
+    const voltar = () => {
+      if (document.visibilityState !== "visible") { saiuEm = Date.now(); return; }
+      if (saiuEm && Date.now() - saiuEm > 10 * 60_000) void carregar();
+      saiuEm = 0;
+    };
     document.addEventListener("visibilitychange", voltar);
     const puxou = (e: Event) => (e as CustomEvent<DetalheAtualizar>).detail?.esperar(carregar());
     window.addEventListener(EVENTO_ATUALIZAR, puxou);
-    return () => { clearInterval(t); document.removeEventListener("visibilitychange", voltar); window.removeEventListener(EVENTO_ATUALIZAR, puxou); };
+    return () => { parar(); sairAvisos(); document.removeEventListener("visibilitychange", voltar); window.removeEventListener(EVENTO_ATUALIZAR, puxou); };
   }, [carregar]);
 
   const mandar: Mandar = useCallback(async (rota, corpo) => {
@@ -267,10 +292,10 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
   // mostrar — eles mesmos devolvem null quando não há nada).
   const blocos: Record<string, React.ReactNode> = {
     vencendo: d.admin ? <Vencendo d={d} abrir={abrirConversa} /> : null,
-    ranking: <Ranking d={d} />,
+    ranking: <Ranking d={d} carregando={carregando} onAtualizar={() => void carregar()} />,
     horarios: <Horarios d={d} abrir={abrirConversa} aoZerar={carregar} abaInicial={origemVolta?.area === "horarios" ? origemVolta.aba : undefined} />,
     precisa: d.admin ? <Precisa d={d} mandar={mandar} abrir={abrirConversa} /> : null,
-    mapa: <MapaCorretor d={d} developments={developments} atribuir={atribuir} usuario={usuario} onCadastrarVenda={onCadastrarVenda} onRecarregar={() => void carregar()}
+    mapa: <MapaCorretor d={d} developments={developments} atribuir={atribuir} usuario={usuario} onCadastrarVenda={onCadastrarVenda} onRecarregar={() => void carregar()} mapasNovos={novidade.mapas}
       onMarcarStatusLotes={onMarcarStatusLotes ? async (devId, lotes, status, opcoes) => { await onMarcarStatusLotes(devId, lotes, status, opcoes); void carregar(); } : undefined}
       onPostarReserva={postarReservaNoGrupo} />,
     mapas: <Mapas d={d} aoErrar={setErro} />,
@@ -290,6 +315,12 @@ export function CentralMonitoramento({ developments, onAbrirWhatsapp, onCadastra
         </div>
       )}
       {antiga && <p role="status" className="text-center text-xs text-slate-600">{erro ? "Não consegui atualizar." : "Atualizando…"} Dados de {quandoCurto(d.agora)}.</p>}
+      {novidade.marcacao && !configAberta && (
+        <div role="status" className="flex items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2">
+          <p className="min-w-0 flex-1 text-sm font-semibold text-amber-900">Tem marcação nova nos grupos.</p>
+          <button type="button" disabled={carregando} onClick={() => void carregar()} className="shrink-0 min-h-[44px] rounded-xl border border-amber-400 bg-white px-4 text-sm font-bold text-amber-900 disabled:opacity-60">{carregando ? "Atualizando…" : "Atualizar"}</button>
+        </div>
+      )}
       {erro && !antiga && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
       {configAberta && d.admin ? (
         <>
@@ -335,7 +366,7 @@ function Vencendo({ d, abrir }: { d: CentralTela; abrir: AbrirConversa }) {
 }
 
 // ── Ranking ─────────────────────────────────────────────────────
-function Ranking({ d }: { d: CentralTela }) {
+function Ranking({ d, carregando, onAtualizar }: { d: CentralTela; carregando: boolean; onAtualizar: () => void }) {
   const [f, setF] = useState<Filtro>(FILTRO_INICIAL);
   const [aberto, setAberto] = useState("");
   const [vendo, setVendo] = useState("");
@@ -374,6 +405,13 @@ function Ranking({ d }: { d: CentralTela }) {
   return (
     <Cartao chave="ranking" titulo={<>Ranking <span className="font-medium text-slate-500">· vendidos</span></>}
       resumo={linhas[0]?.total ? `1º ${linhas[0].c.nome}, ${linhas[0].total} ${linhas[0].total > 1 ? "vendidos" : "vendido"}${f.periodo === "Tudo" ? "" : ` (${botoes[1][2].toLowerCase()})`}` : "Nenhum vendido"}>
+      <div className="mb-2 flex items-center gap-3">
+        <p className="min-w-0 flex-1 text-xs text-slate-500">Atualizado {quandoCurto(d.agora)}</p>
+        <button type="button" disabled={carregando} onClick={onAtualizar} className="shrink-0 min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 flex items-center gap-2 text-sm font-bold text-slate-900 disabled:opacity-60">
+          <RefreshCw size={16} aria-hidden="true" className={`text-[#4d7c2a] ${carregando ? "animate-spin" : ""}`} />{carregando ? "Atualizando…" : "Atualizar ranking"}
+        </button>
+      </div>
+      {carregando && <BarraCarregando passos={["Lendo as marcações dos grupos…", "Conferindo as vendas…", "Montando o ranking…"]} />}
       <div className="grid grid-cols-2 gap-2">
         {botoes.map(([k, t, v, a]) => <BotaoFiltro key={k} nome={t} valor={v} aberto={aberto === k} ativo={a} onClick={() => setAberto(aberto === k ? "" : k)} />)}
       </div>
@@ -638,10 +676,12 @@ function ItemPendencia({ p, d, ocupado, erro, decidir, pdf, abrir }: {
 }
 
 // ── Mapa por corretor ───────────────────────────────────────────
-function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva, onRecarregar }: {
+function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, onMarcarStatusLotes, onPostarReserva, onRecarregar, mapasNovos = [] }: {
   d: CentralTela; developments: any[]; atribuir: Atribuir; usuario: string;
   /** Recarrega a Central (depois de importar um mapa na mão). */
   onRecarregar?: () => void;
+  /** Mapas com PDF novo avisado depois da última carga. */
+  mapasNovos?: string[];
   onCadastrarVenda?: (devId: string, quadra: string, lotes: string[], extras?: { quadra: string; lotes: string }[]) => void;
   onMarcarStatusLotes?: (devId: string, lotes: { quadra: string; lote: string }[], status: StatusBarraSelecao, opcoes?: OpcoesMarcar) => Promise<void>;
   /** Reservar pelo Monitoramento: posta a marcação no(s) grupo(s)
@@ -693,6 +733,26 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
   // automático: sem mapa automático recente, na prática, é o
   // WhatsApp desconectado — aí ele puxa o mapa por esse cartão.
   const [importarAberto, setImportarAberto] = useState(false);
+  // Atualização do mapa (01/01/2027): o mesmo cartãozinho abre a
+  // folha com atualizar agora, horários e automática; o importar
+  // continua dentro dela.
+  const [atualizacaoAberta, setAtualizacaoAberta] = useState(false);
+  const [atualizandoMapa, setAtualizandoMapa] = useState("");
+  const [avisoMapa, setAvisoMapa] = useState<{ texto: string; erro: boolean } | null>(null);
+  const atualizarMapa = async (emp: string, nome: string) => {
+    if (atualizandoMapa) return;
+    setAtualizacaoAberta(false); setAvisoMapa(null); setAtualizandoMapa(emp);
+    try {
+      const resp = await authFetch("/api/monitoramento/mapa/atualizar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emp }) });
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok || !j?.ok) throw new Error(j?.error || "O servidor demorou para responder. Espere um minuto e confira o mapa.");
+      setAvisoMapa({ texto: textoDaAtualizacao(nome, j), erro: !["atualizado", "sem_novidade"].includes(j.estado) });
+      if (j.estado !== "sem_pdf") onRecarregar?.();
+    } catch (e: any) {
+      setAvisoMapa({ texto: /Failed to fetch|Load failed|NetworkError/i.test(e?.message || "") ? "A internet falhou. Confira o mapa e tente de novo." : e?.message || "Não consegui atualizar.", erro: true });
+    }
+    setAtualizandoMapa("");
+  };
   const [avisoQuem, setAvisoQuem] = useState("");
   // Some sozinho: parado, ele cobria as bolinhas da vez seguinte.
   useEffect(() => { if (!avisoQuem) return; const t = setTimeout(() => setAvisoQuem(""), 2500); return () => clearTimeout(t); }, [avisoQuem]);
@@ -839,6 +899,8 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
   // servidor): a importação manual não move esse relógio —
   // correção dele, 01/01/2027.
   const pdfAuto = (d.mapasAuto || []).find((m) => m.emp === atual.id);
+  const temNovo = !!pdfAuto?.novo || mapasNovos.includes(atual.id);
+  const quando = d.atualizacaoMapas?.[atual.id];
   // Corretores com marcação neste mapa (os mesmos da antiga fileira
   // de chips) e as contagens de cada um, no formato de sempre.
   const listaCorretores = d.corretores.filter((c) => n.porC.has(c.id));
@@ -1342,9 +1404,10 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
             botão "Sair", no mesmo canto. */}
         {!editando && <div className="absolute left-2.5 top-2.5 z-10 flex flex-col items-start gap-2">
           {!telaCheia && (d.admin ? (
-            <button type="button" onClick={() => setImportarAberto(true)}
-              className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 shadow-md">
+            <button type="button" aria-haspopup="dialog" onClick={() => setAtualizacaoAberta(true)}
+              className={`min-h-[44px] rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold shadow-md ${temNovo ? "border border-amber-400 bg-amber-50 text-amber-900" : "bg-white text-slate-600"}`}>
               {pdfAuto ? <>Último PDF: <b className="text-slate-900">{quandoCurto(pdfAuto.em)}</b></> : "Sem PDF nos últimos 45 dias"}
+              <span className={`block ${temNovo ? "font-bold" : "text-[#3d6b1f]"}`}>{temNovo ? "Tem mapa novo. Toque aqui" : rotuloQuando(quando)} ▾</span>
             </button>
           ) : (
             <p className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 shadow-md">
@@ -1356,6 +1419,11 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
             {telaCheia ? <><Minimize2 size={18} />Sair</> : <Maximize2 size={20} />}
           </button>
         </div>}
+        {atualizandoMapa === atual.id && (
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-white/85 px-8">
+            <div className="w-full max-w-xs"><BarraCarregando grande passos={["Buscando o último PDF no WhatsApp…", "Lendo os lotes…", "Atualizando as bolinhas…"]} /></div>
+          </div>
+        )}
         {/* Os blocos do fluxo de reservar flutuam sobre o rodapé do
             mapa (ver blocosReserva): a pilha não ocupa layout, então
             o mapa nunca muda de tamanho durante o fluxo. Fora dos
@@ -1380,6 +1448,12 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
     )}
     {!fechadoMapa && !telaCheia && (
      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2">
+      {avisoMapa && (
+        <p role="status" className={`mt-1 flex items-center gap-2 rounded-xl border px-3 py-1.5 text-sm font-semibold ${avisoMapa.erro ? "border-red-300 bg-red-50 text-red-900" : "border-emerald-300 bg-emerald-50 text-emerald-900"}`}>
+          <span className="min-w-0 flex-1">{avisoMapa.texto}</span>
+          <button type="button" onClick={() => setAvisoMapa(null)} className="shrink-0 min-h-[40px] px-2 font-bold">OK</button>
+        </p>
+      )}
       {fx && <p className="mt-2 text-xs text-slate-500">Em cinza: fora desse período.{semData > 0 && ` ${semData} vendidos não têm data guardada.`}</p>}
       {/* LEGENDA EM UMA LINHA SÓ, DEPOIS DO MAPA (ordem dele,
           30/12/2026, print anotado das 08:31): os 4 itens —
@@ -1439,6 +1513,13 @@ function MapaCorretor({ d, developments, atribuir, usuario, onCadastrarVenda, on
       {quemMarcarAberto && (
         <FolhaQuemVendeu d={d} rotulos={soltos(itensSel).map((p) => `Q${p.quadra} L${p.lote}`)} fora={0} salvando={salvandoMarcar} erro={erroMarcar} aviso={avisoTroca(itensSel)} rotuloFolha="Quem vendeu"
           onEscolher={(c) => void aplicarMarcarVendido(c)} onCancelar={() => setQuemMarcarAberto(false)} />
+      )}
+      {atualizacaoAberta && d.admin && (
+        <FolhaAtualizacaoMapa key={atual.id} emp={atual.id} nome={atual.nome} inicial={quando} temNovo={temNovo}
+          onFechar={() => setAtualizacaoAberta(false)}
+          onSalvo={(ligouAuto) => { if (ligouAuto) void atualizarMapa(atual.id, atual.nome); else onRecarregar?.(); }}
+          onAtualizar={() => void atualizarMapa(atual.id, atual.nome)}
+          onImportar={() => { setAtualizacaoAberta(false); setImportarAberto(true); }} />
       )}
       {importarAberto && d.admin && (
         <FolhaImportar grupos={d.grupos.map((g) => ({ jid: g.jid, nome: g.nome }))} empreendimentos={d.empreendimentos}
@@ -1567,7 +1648,7 @@ function Mapas({ d, aoErrar }: { d: CentralTela; aoErrar: (t: string) => void })
   const abrir = async (id: string) => {
     const aba = window.open("", "_blank");
     const j = await authFetch(`/api/monitoramento/pdfs/${encodeURIComponent(id)}/url`).then((r) => r.json()).catch(() => null);
-    if (j?.url && aba) aba.location.href = j.url;
+    if (j?.url && aba) aba.location.href = new URL(j.url, window.location.origin).href;
     else { aba?.close(); aoErrar(j?.error || "Não consegui abrir o PDF."); }
   };
   return (

@@ -147,7 +147,7 @@ teste("lista traz o tracinho e liga os avisos do WhatsApp", r.j.clientes?.[0]?.u
 // Ligação
 await hook("call", { id: "C1", from: ANA, status: "offer" }); await hook("call", { id: "C1", from: ANA, status: "ringing" }); await hook("call", { id: "C1", from: ANA, status: "reject" });
 r = await api("ligacao");
-teste("ligação toca uma vez só", r.j.ligacao?.jid === ANA && tab.mon_ligacoes.length === 1 && pushes.length === 1, JSON.stringify([r.j, pushes.length]));
+teste("ligação toca uma vez só", r.j.ligacao?.jid === ANA && tab.mon_ligacoes.length === 1 && pushes.filter((p: any) => JSON.stringify(p).includes('"ligacao"')).length === 1, JSON.stringify([r.j, pushes.length]));
 teste("campainha vai sem nome nem número", !/5593|Ana/.test(JSON.stringify(pushes)));
 teste("corretor não recebe ligação", (await api("ligacao", undefined, "n")).s === 403);
 await hook("call", { id: "C1", from: ANA, status: "timeout" });

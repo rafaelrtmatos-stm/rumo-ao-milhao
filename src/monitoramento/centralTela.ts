@@ -27,6 +27,8 @@ export interface PendenciaTela {
   partes?: { quadras: string; lotes: string }; soVer?: boolean;
 }
 export interface GrupoTela { jid: string; nome: string; ler: boolean; pdf: boolean; emps: string[] }
+/** O mesmo formato de server/atualizacaoMapas.ts. dias: 0 = segunda. */
+export interface QuandoAtualiza { modo: "manual" | "horas" | "auto"; horas: string[]; dias: number[]; ate: string | null }
 export interface AjustesTela { rankingPerde: boolean; mostrarDuvida: boolean; contarDuvida: boolean; bolinhasPdf: boolean; ignorarTabelaPreco: boolean; vendidoNuncaVolta: boolean; grupos: Record<string, { ler: boolean; pdf: boolean; emps: string[] }> }
 export interface HistoricoTela { id: string; r: string; em: string; por: string; lote: string; titulo: string; mapa: string; rotulo: string; fixo?: boolean }
 /** Trilha de editadas/apagadas (28/12/2026): a mensagem da marcação
@@ -57,7 +59,9 @@ export interface CentralTela {
    *  empreendimento — é o horário que o cartãozinho do canto do
    *  mapa mostra (correção dele, 01/01/2027: importação manual
    *  não move esse relógio). Ausente em respostas antigas. */
-  mapasAuto?: { emp: string; em: string }[];
+  mapasAuto?: { emp: string; em: string; /** Há um PDF mais novo no grupo, ainda não lido. */ novo?: string }[];
+  /** Quando cada mapa atualiza (01/01/2027); sem escolha = só quando ele toca. */
+  atualizacaoMapas?: Record<string, QuandoAtualiza>;
   grupos: GrupoTela[]; ajustes: AjustesTela; prazoHoras: number; avisoMin: number;
   /** Ordem dos blocos do Painel que ESTE usuário salvou no
    *  servidor (ordem dele, 29/12/2026 — engrenagem → Configurações

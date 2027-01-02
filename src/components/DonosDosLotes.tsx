@@ -1,7 +1,8 @@
 // De quem é cada lote no mapa principal (26/12/2026). Vem da mesma conta do
-// Monitoramento e se atualiza sozinho enquanto o mapa está aberto.
+// Monitoramento e se atualiza quando o servidor avisa que mudou.
 import { useEffect, useMemo, useState } from "react";
 import { authFetch } from "../lib/authFetch";
+import { buscaPorAviso, ouvirAvisos } from "../lib/avisosTela";
 import { bolaDoMapaPrincipal, VERMELHO, PRETO, AMARELO_OUTROS, type CentralTela } from "../monitoramento/centralTela";
 import { DesenhoBola, type Bola } from "../monitoramento/MapaToque";
 
@@ -22,8 +23,11 @@ export function useDonosDosLotes(ligado: boolean): CentralTela | null {
       } catch { /* fica com a cor de sempre */ }
     };
     void ler();
-    const id = window.setInterval(ler, 60_000);
-    return () => { vivo = false; window.clearInterval(id); };
+    // Só busca de novo quando um grupo marca lote ou um mapa é lido
+    // (01/01/2027); antes perguntava a cada minuto.
+    const [pedir, parar] = buscaPorAviso(() => void ler(), 10_000);
+    const sair = ouvirAvisos((t) => { if (t === "marcacao" || t === "mapa_lido" || t === "voltou") pedir(); });
+    return () => { vivo = false; sair(); parar(); };
   }, [ligado]);
   return central;
 }
