@@ -29,7 +29,7 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { nomeDoPeriodo } from "./CampoPeriodo";
-import { ordemDoSeletorDeMapas } from "./centralTela";
+import { porNome } from "../lib/porNome";
 
 let falhas = 0;
 function ok(cond: boolean, nome: string) {
@@ -94,13 +94,13 @@ ok(!regiaoMapa.includes("rotuloQuando") && !regiaoMapa.includes("Tem mapa novo. 
 ok(regiaoMapa.includes('text-[11px] font-semibold leading-tight shadow'), "4. o cartãozinho é uma linha só, compacta (fonte 11)");
 ok(folha.includes('"Só quando eu tocar"') && folha.includes("Quando atualizar sozinho"), "4. o modo mora dentro da folha que abre no toque do cartãozinho");
 
-// ── 5) A lista do seletor: o do último PDF primeiro ────────────
+// ── 5) A lista do seletor: SEMPRE alfabética ────────────────────
+// (Regra dele, 02/01/2027: revoga a ordem de 01/01/2027 — o PDF
+// mais recente NÃO pula mais pra frente da lista.)
 const lista = [{ id: "ceu", nome: "Céu Azul 2" }, { id: "paes2", nome: "Paes de Carvalho, 2ª etapa" }, { id: "paes3", nome: "Paes de Carvalho, 3ª etapa" }, { id: "mararu", nome: "Mararu Ville" }];
-ok(ordemDoSeletorDeMapas(lista, [{ emp: "paes3", em: "2026-12-30T10:00:00.000Z" }, { emp: "paes2", em: "2026-12-31T21:12:00.000Z" }]).map((x) => x.id).join(",") === "paes2,ceu,mararu,paes3", "5. o do PDF mais recente vai pro topo; o resto segue alfabético");
-ok(ordemDoSeletorDeMapas(lista, []).map((x) => x.id).join(",") === "ceu,mararu,paes2,paes3", "5. sem PDF recente de ninguém, a lista é a alfabética de sempre");
-ok(ordemDoSeletorDeMapas(lista).map((x) => x.id).join(",") === "ceu,mararu,paes2,paes3", "5. sem mapasAuto (resposta antiga), a lista é a alfabética de sempre");
-ok(ordemDoSeletorDeMapas(lista, [{ emp: "fora", em: "2027-01-01T00:00:00.000Z" }, { emp: "mararu", em: "2026-12-31T10:00:00.000Z" }])[0].id === "mararu", "5. o mais recente fora da lista não conta: vale o mais recente DOS da lista");
-ok(painel.includes("{ordemDoSeletorDeMapas(devs, d.mapasAuto).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}"), "5. o seletor desenha a lista nessa ordem");
+ok(porNome(lista).map((x) => x.id).join(",") === "ceu,mararu,paes2,paes3", "5. a lista é a alfabética, sempre");
+ok(painel.includes("{porNome(devs).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}"), "5. o seletor desenha a lista em ordem alfabética");
+ok(!painel.includes("ordemDoSeletorDeMapas"), "5. nada de PDF recente na frente da lista");
 
 console.log(falhas ? `\n${falhas} FALHA(S)` : "\nTUDO PASSOU");
 process.exit(falhas ? 1 : 0);
