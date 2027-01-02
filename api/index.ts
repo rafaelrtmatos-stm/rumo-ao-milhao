@@ -35,7 +35,7 @@ import {
   empreendimentoParaLista,
   preservarCamposPesados,
 } from "../server/listasLeves.js";
-import { converterCamposImagemParaStorage, dataUrlParaBytes, subirMapaParaStorage, ehPdf, subirMinutaParaStorage, type StorageUploader } from "../server/mapaImagemServidor.js";
+import { converterCamposImagemParaStorage, dataUrlParaBytes, subirMapaParaStorage } from "../server/mapaImagemServidor.js";
 import {
   assinarFotosCliente,
   mesclarFotosCliente,
@@ -1685,42 +1685,6 @@ app.post("/api/empreendimentos/:id/imagem-mapa", isAuthenticated, async (req: an
   const url = await subirMapaParaStorage(storageDoBucket("mapas"), req.params.id, bytes);
   if (!url) return res.status(502).json({ error: "A imagem do mapa não foi guardada. Tente de novo." });
   res.json({ url });
-});
-
-// ── MINUTA do empreendimento (01/01/2027) ─────────────────────────
-// Guarda o PDF da minuta no Storage (bucket `mapas`, prefixo
-// `minutas/`) e devolve a referência, SEM mexer no cadastro — mesma
-// filosofia da imagem-mapa acima: quem chama grava a referência no
-// cadastro ao salvar o formulário. O campo `minuta` do cadastro é a
-// estrutura de TODOS os empreendimentos (existentes e futuros).
-let storageMinutaTeste: StorageUploader | null | undefined;
-export function definirStorageMinutaParaTeste(s: StorageUploader | null) {
-  storageMinutaTeste = s;
-}
-function storageMinutaAtual(): StorageUploader | null {
-  return storageMinutaTeste !== undefined ? storageMinutaTeste : (storageDoBucket("mapas") as StorageUploader | null);
-}
-
-app.post("/api/empreendimentos/:id/minuta", isAuthenticated, async (req: any, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const bytes = dataUrlParaBytes(req.body?.arquivo);
-  if (!bytes || !ehPdf(bytes)) {
-    return res.status(400).json({ error: "A minuta precisa ser um arquivo PDF." });
-  }
-  if (bytes.buffer.length > 10 * 1024 * 1024) {
-    return res.status(413).json({ error: "A minuta é grande demais (máximo de 10 MB)." });
-  }
-  if (!(await executorEmpreendimentos.ler(req.params.id, SHARED_USER))) return res.status(404).json({ error: "Empreendimento não encontrado." });
-  const r = await subirMinutaParaStorage(storageMinutaAtual(), req.params.id, bytes);
-  if (!r) return res.status(502).json({ error: "A minuta não foi guardada. Tente de novo." });
-  const nomeBruto = typeof req.body?.nome === "string" ? req.body.nome.trim() : "";
-  res.json({
-    url: r.url,
-    path: r.path,
-    nome: nomeBruto || "minuta.pdf",
-    tamanho: bytes.buffer.length,
-    atualizadaEm: new Date().toISOString(),
-  });
 });
 
 // Upload separado da imagem do mapa (evita 413 — imagens base64 podem ter vários MB)

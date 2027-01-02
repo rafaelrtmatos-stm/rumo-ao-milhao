@@ -137,7 +137,6 @@ import { maskCPF, maskRG, maskCEP, maskPhone, validateCPF, separarRgOrgao, resol
 import { FormasPagamentoRecibo } from './components/FormasPagamentoRecibo';
 import { FormaPagaRecibo, formasReciboFecham, lerFormasRecibo } from './lib/formasPagamentoRecibo';
 import { estadoDoRecibo, rotuloReciboLista } from "./lib/reciboEstado";
-import { enviarMinuta } from "./lib/minutaStorage";
 import { PuxarParaAtualizar } from './components/PuxarParaAtualizar';
 import { LigacaoAviso } from './whatsapp/LigacaoAviso';
 import { travarFundo } from './lib/travarFundo';
@@ -12934,15 +12933,6 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
               <History size={12} />
               Histórico
             </button>
-            {/* Minuta do empreendimento (PDF no cadastro) — abre o arquivo */}
-            {(localDev as any).minuta?.url && (
-              <a href={(localDev as any).minuta.url} target="_blank" rel="noreferrer"
-                className="flex-shrink-0 flex-1 app-map-tab py-1.5 px-1 rounded-xl text-[8px] font-black uppercase transition-all flex flex-col items-center gap-0.5 text-slate-400 hover:text-slate-600 active:scale-95"
-                title={(localDev as any).minuta.nome || "Minuta do empreendimento"}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                Minuta
-              </a>
-            )}
             {mapaImagem && (<>
               {/* Editar + Fileiras mesclados */}
               <button onClick={() => { if (!isEditingMap) entrarEdicao(); setMapAction(isEditingMap && mapAction === "massa" ? "editar" : mapAction === "editar" ? "massa" : "editar"); }}
@@ -14102,15 +14092,6 @@ bolinhasLegadoEl = (mostrarBolinhasMapa || isEditingMap) ? (
                 <History size={13} />
                 Histórico
               </button>
-              {/* Minuta do empreendimento (PDF no cadastro) — abre o arquivo */}
-              {(localDev as any).minuta?.url && (
-                <a href={(localDev as any).minuta.url} target="_blank" rel="noreferrer"
-                  className="flex-shrink-0 flex-1 app-dev-tab py-2 px-2 rounded-xl text-[9px] font-black uppercase tracking-wide transition-all flex flex-col items-center gap-0.5 text-slate-500 hover:text-slate-700"
-                  title={(localDev as any).minuta.nome || "Minuta do empreendimento"}>
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                  Minuta
-                </a>
-              )}
               {/* Editar — abre modo edição completo */}
               {mapaImagem && (
                 <button onClick={() => { if (!isEditingMap) entrarEdicao(); setMapAction("editar"); setDrawerOpen(true); }}
@@ -15158,7 +15139,6 @@ const EmpreendimentosSection = ({
   const emptyForm: Partial<Empreendimento> = {
     nome: "", endereco: "", cidade: "", estado: "Pará", totalLotes: 0,
     descricao: "", comunidade: "", mapaLocalizacaoUrl: "", quadras: "", ruas: "", ruasPorQuadra: {}, ruasFaixas: [], lotesPorQuadra: {},
-    minuta: null,
   } as any;
   // Mapa de reservas (só do site): fica fora do cadastro do empreendimento.
   const mapasReserva = useMapasReserva(isAdmin);
@@ -15169,11 +15149,6 @@ const EmpreendimentosSection = ({
   const [formData, setFormData] = useState<Partial<Empreendimento>>(emptyForm);
   // Localização colada no cadastro: o ponto sempre acompanha o que foi colado.
   const [locStatus, setLocStatus] = useState<"" | "lendo" | "ok" | "erro">("");
-  // Minuta do empreendimento (PDF): envio é imediato pela rota do
-  // servidor; a referência entra no formData e é gravada no cadastro
-  // ao Salvar/Aplicar — igual à imagem do mapa.
-  const [minutaEnviando, setMinutaEnviando] = useState(false);
-  const [minutaErro, setMinutaErro] = useState("");
   const locLidaRef = useRef<string>("");
   const lerLocalizacaoDoCadastro = async (valor: string) => {
     const val = valor.trim();
@@ -15810,7 +15785,6 @@ const EmpreendimentosSection = ({
       ruasPorQuadra: dev.ruasPorQuadra || {},
       ruasFaixas: dev.ruasFaixas || [],
       lotesPorQuadra: dev.lotesPorQuadra || {},
-      minuta: (dev as any).minuta || null,
     } as any);
     setIsAdding(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -15844,35 +15818,6 @@ const EmpreendimentosSection = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     salvarEmpreendimento(true); // OK → salva e fecha
-  };
-
-  // Minuta: o arquivo sobe na hora (rota do servidor guarda no
-  // Storage); a referência fica no formData e só entra no cadastro
-  // quando salvar o formulário — cancelar não quebra nada.
-  const handleMinutaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    if (!editingDev) return; // empreendimento novo: salvar primeiro
-    if (file.type !== "application/pdf" && !/\.pdf$/i.test(file.name)) {
-      setMinutaErro("A minuta precisa ser um arquivo PDF.");
-      return;
-    }
-    setMinutaEnviando(true);
-    setMinutaErro("");
-    try {
-      const ref = await enviarMinuta(editingDev.id, file);
-      setFormData((prev) => ({ ...prev, minuta: ref } as any));
-    } catch (err: any) {
-      setMinutaErro(err?.message || "A minuta não foi guardada. Tente de novo.");
-    } finally {
-      setMinutaEnviando(false);
-    }
-  };
-
-  const removerMinuta = () => {
-    setMinutaErro("");
-    setFormData((prev) => ({ ...prev, minuta: null } as any));
   };
 
   const handleMapUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -16691,71 +16636,6 @@ const EmpreendimentosSection = ({
                       setFormData({ ...formData, totalLotes: Number(e.target.value) })
                     }
                   />
-                )}
-              </div>
-
-              {/* MINUTA DO EMPREENDIMENTO — PDF do modelo de contrato,
-                  guardado no Storage do sistema; o cadastro guarda só
-                  a referência. Campo de todos os empreendimentos. */}
-              <div className="md:col-span-2">
-                <label className="label flex items-center gap-2">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                  Minuta do empreendimento (PDF)
-                  {(formData as any).minuta?.url && (
-                    <span className="text-[10px] text-emerald-600 font-bold ml-1">✓ Anexada</span>
-                  )}
-                </label>
-                {(formData as any).minuta?.url ? (
-                  <div className="rounded-2xl border border-slate-200 bg-white p-3 flex flex-col gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-800 truncate">📄 {(formData as any).minuta.nome}</p>
-                      <p className="text-[11px] text-slate-400">
-                        {(formData as any).minuta.atualizadaEm
-                          ? `Atualizada em ${new Date((formData as any).minuta.atualizadaEm).toLocaleString("pt-BR")}`
-                          : "Minuta salva no sistema"}
-                        {(formData as any).minuta.tamanho ? ` · ${(Math.max(1, Math.round(((formData as any).minuta.tamanho || 0) / 1024)))} KB` : ""}
-                      </p>
-                    </div>
-                    <div className="flex gap-2 flex-wrap">
-                      <a
-                        href={(formData as any).minuta.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-3 py-2 rounded-xl bg-slate-900 text-white text-[11px] font-black uppercase active:scale-95 transition-all"
-                      >
-                        Abrir / baixar
-                      </a>
-                      <label className={`px-3 py-2 rounded-xl bg-blue-600 text-white text-[11px] font-black uppercase active:scale-95 transition-all cursor-pointer ${minutaEnviando ? "opacity-50 pointer-events-none" : ""}`}>
-                        {minutaEnviando ? "Enviando…" : "Trocar"}
-                        <input type="file" accept="application/pdf,.pdf" className="hidden" onChange={handleMinutaUpload} />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={removerMinuta}
-                        className="px-3 py-2 rounded-xl bg-red-50 text-red-600 text-[11px] font-black uppercase active:scale-95 transition-all"
-                      >
-                        Remover
-                      </button>
-                    </div>
-                    <p className="text-[10px] text-slate-400">Trocar ou remover só vale ao salvar o formulário.</p>
-                  </div>
-                ) : editingDev ? (
-                  <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-3 flex flex-col gap-2">
-                    <p className="text-xs text-slate-500">Nenhuma minuta anexada ainda. Envia o PDF do modelo de contrato deste empreendimento — ele fica guardado no sistema.</p>
-                    <div>
-                      <label className={`inline-block px-3 py-2 rounded-xl bg-blue-600 text-white text-[11px] font-black uppercase active:scale-95 transition-all cursor-pointer ${minutaEnviando ? "opacity-50 pointer-events-none" : ""}`}>
-                        {minutaEnviando ? "Enviando…" : "Enviar minuta (PDF)"}
-                        <input type="file" accept="application/pdf,.pdf" className="hidden" onChange={handleMinutaUpload} />
-                      </label>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-3">
-                    <p className="text-xs text-slate-500">Salve o empreendimento primeiro — depois abra a edição dele para anexar a minuta em PDF.</p>
-                  </div>
-                )}
-                {minutaErro && (
-                  <p className="text-xs font-bold text-red-600 mt-1">{minutaErro}</p>
                 )}
               </div>
 
