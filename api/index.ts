@@ -22,6 +22,7 @@ import { createContratosRouter, handleAssinarOgPage } from "../server/contratosA
 import { createMonitoramentoRouter } from "../server/monitoramentoWebhook.js";
 import { createAgenteRouter } from "../server/agenteRouter.js";
 import { createConsumoPainelRouter } from "../server/consumoPainel.js";
+import { createArquivosPainelRouter } from "../server/arquivosPainel.js";
 import { createReservasSiteRouter } from "../server/reservasSite.js";
 import { createReservaAutomaticaRouter, gruposDoEmpreendimento } from "../server/reservaAutomatica.js";
 import { clienteServicoSupabase, lerConfigCompartilhada } from "../server/configCompartilhada.js";
@@ -3343,6 +3344,7 @@ const resolverUsuarioAdmin = (req: any) => {
 app.use("/api", createMonitoramentoRouter(resolverUsuarioAdmin));
 app.use("/api", createAgenteRouter(resolverUsuarioAdmin));
 app.use("/api", createConsumoPainelRouter(resolverUsuarioAdmin));
+app.use("/api", createArquivosPainelRouter(resolverUsuarioAdmin));
 app.use("/api", createReservasSiteRouter(resolverUsuarioAdmin));
 app.use("/api", createReservaAutomaticaRouter());
 

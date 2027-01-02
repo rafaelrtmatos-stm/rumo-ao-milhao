@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { authFetch } from "../lib/authFetch";
+import GerenciadorArquivos from "./GerenciadorArquivos";
 
 const GUARDADO = "rumo_consumo_painel_v1";
 const num = (n: number, casas = 0) => n.toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas });
@@ -43,6 +44,7 @@ const BOTAO = "w-full mt-3 rounded-full min-h-[48px] text-[15px] font-semibold f
 export default function ConsumoPainel() {
   const [d, setD] = useState<any>(() => { try { return JSON.parse(localStorage.getItem(GUARDADO) || "null"); } catch { return null; } });
   const [lendo, setLendo] = useState(false), [erro, setErro] = useState("");
+  const [arquivos, setArquivos] = useState(false);
   const [comando, setComando] = useState(""), [aviso, setAviso] = useState("");
 
   const carregar = useCallback(async () => {
@@ -83,6 +85,7 @@ export default function ConsumoPainel() {
 
   return (
     <div className="space-y-4">
+      {arquivos && <GerenciadorArquivos fechar={() => { setArquivos(false); void carregar(); }} />}
       <div className="flex items-center justify-between gap-3">
         <div>
           <h3 className="text-[20px] font-bold text-slate-900">Consumo</h3>
@@ -103,6 +106,7 @@ export default function ConsumoPainel() {
             <div className="border-t border-slate-200 mt-3.5 pt-1.5">
               {s.partes.map((p: any) => <div key={p.nome} className="flex justify-between text-[14.5px] py-1.5 text-slate-900"><span>{p.nome}</span><b>{tamanho(p.bytes)}</b></div>)}
             </div>
+            <button type="button" onClick={() => setArquivos(true)} className={BOTAO} style={{ backgroundColor: "#1f3010" }}>Gerenciar arquivos</button>
           </>
         ) : <p className="text-[14.5px] text-slate-700 mt-2">{lendo ? <Loader2 className="animate-spin" size={20} aria-label="Carregando" /> : "Não consegui ler agora."}</p>}
       </Cartao>
