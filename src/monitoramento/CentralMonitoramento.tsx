@@ -1675,6 +1675,10 @@ function FolhaQuemVendeu({ aviso, d, rotulos, fora, salvando, erro, onEscolher, 
 }
 function Baixar({ d, dev, nome, soInicial, vencidasInicial, per }: { d: CentralTela; dev: any; nome: string; soInicial: string; vencidasInicial: boolean; per: Per }) {
   const [forma, setForma] = useState<FormaMapa>("lista");
+  // Folha do cliente (pedido dele, 02/01/2027): reservado sai como
+  // vendido pro cliente — nasce ligado na forma cliente; ele pode
+  // desligar pra ver os reservados como reservados (amarelo).
+  const [resVend, setResVend] = useState(true);
   const [vencidas, setVencidas] = useState(vencidasInicial);
   const [so, setSo] = useState(soInicial);
   const [indo, setIndo] = useState(false);
@@ -1685,7 +1689,7 @@ function Baixar({ d, dev, nome, soInicial, vencidasInicial, per }: { d: CentralT
   const quem = d.corretores.filter((c) => Object.values(pontos).some((p) => p.c === c.id));
   const vai = async (tipo: "pdf" | "png") => {
     setIndo(true); setErro("");
-    try { await baixarMapa({ dev, titulo: nome, pontos, corretores: d.corretores, horarios: d.horarios, forma, vencidas, duvida: d.ajustes.mostrarDuvida, so: quem.some((c) => c.id === so) ? so : "", periodo: fx ? nomeDoPeriodo(per) : "" }, tipo); }
+    try { await baixarMapa({ dev, titulo: nome, pontos, corretores: d.corretores, horarios: d.horarios, forma, vencidas, duvida: d.ajustes.mostrarDuvida, so: quem.some((c) => c.id === so) ? so : "", periodo: fx ? nomeDoPeriodo(per) : "", reservadoComoVendido: resVend }, tipo); }
     catch (e: any) { setErro(e?.message || "Não consegui montar o arquivo."); }
     setIndo(false);
   };
@@ -1697,7 +1701,10 @@ function Baixar({ d, dev, nome, soInicial, vencidasInicial, per }: { d: CentralT
         <Selecao nome="Corretor" valor={so} onMudar={setSo} opcoes={[{ v: "", t: "Todos" }, ...quem.map((c) => ({ v: c.id, t: c.nome }))]} />
       </>}
       {fx && <p className="text-xs text-slate-600">Vai sair com o período: <b>{nomeDoPeriodo(per)}</b>.</p>}
-      {forma === "cliente" && <p className="text-xs text-slate-500">Só livre, reservado e vendido, sem nome de corretor.</p>}
+      {forma === "cliente" && <>
+        <p className="text-xs text-slate-500">Sem nome de corretor. As contagens da legenda são livre, reservado e vendido.</p>
+        <div><p className="text-xs text-slate-500 mb-1">Reservados no mapa do cliente</p><div className="flex gap-2"><Pilula on={resVend} onClick={() => setResVend(true)}>Como vendidos</Pilula><Pilula on={!resVend} onClick={() => setResVend(false)}>Como reservados</Pilula></div></div>
+      </>}
       <div className="flex gap-2 items-center"><Pilula on disabled={indo} onClick={() => void vai("pdf")}>Baixar PDF</Pilula><Pilula disabled={indo} onClick={() => void vai("png")}>Baixar imagem</Pilula>{indo && <Loader2 size={18} className="animate-spin text-slate-500" />}</div>
       {erro && <p role="alert" className="text-sm font-semibold text-red-700">{erro}</p>}
     </div>
