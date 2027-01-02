@@ -9146,17 +9146,19 @@ const LotDashboard = ({
               encolheria a cada seleção e as bolinhas sairiam do lugar
               entre um toque e outro. */}
           <div className="relative flex-1 min-h-0 flex">
-          {canEditMap && (localDev as any).mapaOriginal?.url && !selecionadosMapa.length && (
-            <button
-              type="button"
-              onClick={() => { if (window.confirm("Voltar ao mapa original? Ele volta inteiro, como era antes de cortar ou girar. As vendas e reservas de agora continuam.")) void handleRestoreOriginalMap(); }}
-              className="absolute left-3 top-3 z-[550] min-h-[44px] px-4 rounded-2xl bg-white border border-slate-200 shadow-md text-slate-900 text-sm font-bold flex items-center gap-2"
-            >
-              <RotateCcw size={18} /> Voltar ao original
-            </button>
-          )}
+          {/* Sem botão "Voltar ao original" flutuando sobre o mapa (regra
+              do Rafael, 31/12/2026): a vista do mapa fica limpa — desfazer
+              o recorte mora dentro da ferramenta RECORTAR (o modal abre
+              sobre a imagem original e tem o botão lá). E quando a fonte
+              do mapa muda (recorte aplicado, volta ao original, imagem
+              nova), a chave do viewer muda junto: o React desmonta o
+              viewer inteiro e monta um novo, com DOM e Leaflet nascendo
+              do zero na imagem nova — sem depender da troca de imagem
+              dentro do mesmo mapa, que no iPhone podia deixar o mapa
+              morto por baixo da foto (a tela de trás mexia e o mapa
+              não respondia ao toque). */}
           <MapaLeafletViewer
-            key={devIdStr}
+            key={`${devIdStr}|${(localDev as any).mapaImagemUrl || ""}|${(localDev as any).mapaImagemNaturalWidth || 0}x${(localDev as any).mapaImagemNaturalHeight || 0}|${JSON.stringify((localDev as any).mapaCrop || null)}`}
             imageUrl={isPaesMapa ? undefined : imagemAltaMapa}
             natW={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalWidth) || 0}
             natH={isPaesMapa ? 0 : Number((localDev as any).mapaImagemNaturalHeight) || 0}

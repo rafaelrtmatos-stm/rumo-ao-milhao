@@ -681,7 +681,13 @@ export default function MapaLeafletViewer({
   // de criação remove o mapa antigo).
   useEffect(() => {
     const map = mapRef.current;
-    if (map && elRef.current && map.getContainer() !== elRef.current) {
+    if (!map) return;
+    const cont = map.getContainer();
+    // Órfão também quando o nó atual sumiu (ref nula) ou o contêiner do
+    // mapa vivo saiu do documento (troca de fonte do mapa no iPhone podia
+    // deixar o Leaflet preso num nó desconectado: a foto do mapa aparecia,
+    // mas nenhum toque chegava nele e a página atrás é que mexia).
+    if (!elRef.current || cont !== elRef.current || !cont.isConnected) {
       mapRef.current = null;
       layerRef.current = null;
       seloLayerRef.current = null;
