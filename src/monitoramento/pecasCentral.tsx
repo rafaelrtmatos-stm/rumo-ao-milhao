@@ -36,11 +36,11 @@ export function Cartao({ chave, titulo, tituloFechado, resumo, extra, children, 
     </section>
   );
 }
-export function Chave({ on, nome, onMudar, disabled }: { on: boolean; nome: string; onMudar: (v: boolean) => void; disabled?: boolean }) {
+export function Chave({ on, nome, onMudar, disabled, pequena }: { on: boolean; nome: string; onMudar: (v: boolean) => void; disabled?: boolean; /** Versão menor (42×24), pra linha de controles enxuta do Mapa por corretor (01/01/2027). Sem a prop, o tamanho é o de sempre. */ pequena?: boolean }) {
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={nome} disabled={disabled} onClick={() => onMudar(!on)}
-      className={`shrink-0 w-[52px] h-8 rounded-full p-[3px] transition-colors disabled:opacity-50 ${on ? "bg-[#4d7c2a]" : "bg-slate-300"}`}>
-      <span className={`block w-[26px] h-[26px] rounded-full bg-white shadow transition-transform ${on ? "translate-x-5" : ""}`} />
+      className={`shrink-0 ${pequena ? "w-[42px] h-[24px]" : "w-[52px] h-8"} rounded-full p-[3px] transition-colors disabled:opacity-50 ${on ? "bg-[#4d7c2a]" : "bg-slate-300"}`}>
+      <span className={`block ${pequena ? "w-[18px] h-[18px]" : "w-[26px] h-[26px]"} rounded-full bg-white shadow transition-transform ${on ? (pequena ? "translate-x-[18px]" : "translate-x-5") : ""}`} />
     </button>
   );
 }
