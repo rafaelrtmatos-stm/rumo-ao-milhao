@@ -701,15 +701,29 @@ export function PainelMonitoramento({
           (new Date(lados[1].dataHora).getTime() -
             new Date(lados[0].dataHora).getTime()) /
           60000;
-        saida.push({
-          id: `dup|${normTexto(primeira.empreendimento)}|${chaveLote(primeira.quadra, primeira.lote)}|${lados.map((l) => normTexto(l.corretorNome)).sort().join("+")}`,
-          tipo: "dois_corretores",
-          empreendimento: primeira.empreendimento,
-          quadra: primeira.quadra,
-          lote: primeira.lote,
-          lados,
-          diferencaMin: Math.max(0, Math.round(dif)),
-        });
+        // Regra do Rafael (02/01/2027): duplicidade de verdade só
+        // quando a segunda marcação veio DENTRO de 24h da primeira
+        // E o lote está vendido (vermelho) no mapa oficial. Se
+        // passaram 24h e o lote não ficou vermelho, a primeira
+        // marcação não consolidou e a nova é a válida — sem cartão
+        // de conflito. Antes de ficar vermelho também não é
+        // duplicidade: o cartão só nasce quando o mapa confirma.
+        const infoDup = infoDoLote(
+          primeira.empreendimento,
+          primeira.quadra,
+          primeira.lote
+        );
+        if (dif <= 24 * 60 && infoDup?.status === "vendido") {
+          saida.push({
+            id: `dup|${normTexto(primeira.empreendimento)}|${chaveLote(primeira.quadra, primeira.lote)}|${lados.map((l) => normTexto(l.corretorNome)).sort().join("+")}`,
+            tipo: "dois_corretores",
+            empreendimento: primeira.empreendimento,
+            quadra: primeira.quadra,
+            lote: primeira.lote,
+            lados,
+            diferencaMin: Math.max(0, Math.round(dif)),
+          });
+        }
         continue;
       }
       // Segundo tipo: o lote JÁ estava vendido no mapa oficial
