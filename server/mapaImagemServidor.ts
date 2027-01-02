@@ -96,6 +96,55 @@ export async function subirMapaParaStorage(
   }
 }
 
+/** Os bytes são mesmo de um PDF? (assinatura "%PDF-" no começo —
+ *  o mime do data URL vem do aparelho e pode mentir). */
+export function ehPdf(bytes: BytesDeDataUrl): boolean {
+  return (
+    bytes.mime === "application/pdf" &&
+    bytes.buffer.length >= 5 &&
+    bytes.buffer.subarray(0, 5).toString("latin1") === "%PDF-"
+  );
+}
+
+/** Nome determinístico do objeto da MINUTA no bucket: prefixo
+ *  `minutas/`, mesmo empreendimento + mesmo conteúdo = mesmo nome
+ *  (reenvio da mesma minuta cai no mesmo objeto, sem duplicar). */
+export function nomeObjetoMinuta(empreendimentoId: string, bytes: BytesDeDataUrl): string {
+  const hash = createHash("md5").update(bytes.buffer).digest("hex").slice(0, 12);
+  const idLimpo = String(empreendimentoId).replace(/[^a-zA-Z0-9._-]/g, "_");
+  return `minutas/${idLimpo}_minuta_${hash}.pdf`;
+}
+
+/**
+ * Sobe a minuta (PDF) pro Storage e devolve URL pública + caminho.
+ * Devolve null em qualquer falha — quem chama avisa o usuário.
+ */
+export async function subirMinutaParaStorage(
+  storage: StorageUploader | null,
+  empreendimentoId: string,
+  bytes: BytesDeDataUrl,
+): Promise<{ url: string; path: string } | null> {
+  if (!storage) return null;
+  const nome = nomeObjetoMinuta(empreendimentoId, bytes);
+  try {
+    const { error } = await storage.upload(nome, bytes.buffer, {
+      contentType: "application/pdf",
+      upsert: true,
+      cacheControl: "31536000",
+    });
+    if (error) {
+      console.warn("[minutaServidor] upload falhou:", error.message);
+      return null;
+    }
+    const { data } = storage.getPublicUrl(nome);
+    if (!data?.publicUrl) return null;
+    return { url: data.publicUrl, path: nome };
+  } catch (e: any) {
+    console.warn("[minutaServidor] erro no upload:", e?.message || e);
+    return null;
+  }
+}
+
 /**
  * Aplica a conversão nos campos de imagem de um payload de mapa:
  * - `mapaImagemBase64` em data URL → vira `mapaImagemUrl` (Storage) e o
