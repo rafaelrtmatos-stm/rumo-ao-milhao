@@ -35,7 +35,15 @@ const guardas: [string, boolean][] = [
   ["sem lista corrida de Lotes livres", !fonte.includes('t("Lotes livres"')],
   ["folha do cliente termina nas barras", fonte.includes("if (cliente) return;")],
   ["sem espaço guardado pra lista no cliente", fonte.includes('const lista = p.forma === "mapa" || cliente ? 0 : y - depoisDoMapa + 70;')],
+  // Reservados como vendidos na folha do cliente (pedido dele, 02/01/2027).
+  ["pedido aceita reservadoComoVendido", fonte.includes("reservadoComoVendido?: boolean")],
+  ["grupo do cliente funde reservado em vendido com a opção", fonte.includes('p.reservadoComoVendido ? "vendido" : "reservado"')],
 ];
+const tela = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "CentralMonitoramento.tsx"), "utf8");
+guardas.push(
+  ["a folha do cliente tem a opção Como vendidos/Como reservados", tela.includes("Reservados no mapa do cliente") && tela.includes("Como vendidos") && tela.includes("Como reservados")],
+  ["a opção nasce ligada e chega ao baixarMapa", tela.includes("useState(true)") && tela.includes("reservadoComoVendido: resVend")],
+);
 for (const [nome, ok] of guardas) {
   if (!ok) { console.error("FALHOU", nome); process.exit(1); }
   console.log("ok", nome);

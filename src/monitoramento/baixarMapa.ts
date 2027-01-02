@@ -15,6 +15,11 @@ export interface PedidoMapa {
   horarios: HorarioTela[];
   forma: FormaMapa;
   vencidas: boolean; duvida?: boolean;
+  /** Só na folha do cliente (pedido dele, 02/01/2027): os lotes
+   *  reservados (contando) saem como VENDIDOS — bolinha vermelha e
+   *  a contagem da legenda soma nos vendidos, sem grupo "Reservado".
+   *  O cliente não precisa saber que a reserva ainda pode cair. */
+  reservadoComoVendido?: boolean;
   so: string;
   /** "23/12 a 25/12". Vazio = tudo. */
   periodo?: string;
@@ -70,7 +75,7 @@ export async function folhaDoMapa(p: PedidoMapa, solta = false): Promise<Folha> 
   const alturaImg = (1000 * img.naturalHeight) / img.naturalWidth;
   const pts = pontosDoMapa(p.dev).map((q) => ({ ...q, X: q.x * 10, Y: (q.y * alturaImg) / 100 }));
   if (!pts.length) throw new Error("Esse mapa ainda não tem bolinhas.");
-  const grupoCliente = (t?: TipoPonto) => (t === "livre" || t === "vencida" ? "livre" : t === "contando" || t === "reservado" ? "reservado" : "vendido");
+  const grupoCliente = (t?: TipoPonto) => (t === "livre" || t === "vencida" ? "livre" : t === "contando" || t === "reservado" ? (p.reservadoComoVendido ? "vendido" : "reservado") : "vendido");
   const X0 = Math.max(0, Math.min(...pts.map((q) => q.X)) - 24), X1 = Math.min(1000, Math.max(...pts.map((q) => q.X)) + 24);
   const Y0 = Math.max(0, Math.min(...pts.map((q) => q.Y)) - 24), Y1 = Math.min(alturaImg, Math.max(...pts.map((q) => q.Y)) + 24);
   // O mesmo tamanho da tela e da aba Empreendimentos (31/12/2026).
